@@ -6383,28 +6383,45 @@ full stop covers it.
      keys unread: Slack edits, deletions and stopped channels are followed again once N
      serves. The mixed-version gate does not check this rule.
 
-329. **The JVM worker** (`code_scip_jvm_delta`, off by default; no migration). The JVM
-     worker writes `scip_commit_jvm` and `tier_health:jvm`, as JVM uploads do, and
-     `scip_commit_jvm_refused`, which only N's worker reads (`refusal_held`). Its delta
-     files stay in the entry's work directory, which N-1 never reads. N-1 runs no JVM
-     worker, and its upload harness does not yield to N's worker: the worker is off by
-     default, and an operator stops host runs of the upload harness before turning it
-     on. Under the Postgres authority an N-1 workers pod runs its own shard's entries
-     and never hands them over (rule 6), so an entry in that shard gets no JVM pass
-     until an N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere
-     no JVM pass runs while N-1 leads the workers. N-1's checkout sweep may remove a
-     `.jvm` checkout of an entry that names no producer; N's worker clones it again. N-1
-     shows the `jvm_not_built` note with an unknown kind. A build before the JVM failure
-     kinds shows N's `jvm_build`, `jvm_dependency` and `jvm_partly_built` records with an
+329. **The JVM worker** (`code_scip_jvm_delta`, on by default, off under Loom Lite; no
+     migration). The JVM worker writes `scip_commit_jvm` and `tier_health:jvm`, as JVM
+     uploads do, and `scip_commit_jvm_refused`, which only N's worker reads
+     (`refusal_held`). Its delta files stay in the entry's work directory, which N-1
+     never reads. N-1 runs no JVM worker, and its upload harness does not yield to N's
+     worker, which is on by default, so an operator stops host runs of the upload harness
+     before the upgrade. N's harness yields where N's worker runs the entry, and N's
+     `loom code entry-lock --tier` records nothing for a yielding run; N-1's records it
+     as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and
+     its note's inputs in `scip_commit_jvm_note`, which N-1 neither reads, writes nor
+     clears: a note N-1 left without a key gets one full pass from N, and a key of N's
+     that N-1 leaves in place, after a pass of it that left nothing out, costs at most
+     one full pass more. Builds from this release on rebuild every root of an entry only
+     for a key written under lower root rules, or without a build tool they find,
+     whatever record stands, so a roll between two such builds that moves an entry (its
+     shard between pods, or the workers lease) rebuilds it only when the older build
+     wrote the key and the newer one builds more. N's mirror round sweeps the compiler
+     tiers' cache roots and removes only directories whose marker names the root's tier;
+     N-1 sweeps none, so a removed repository's caches stay on a host that runs N-1 until
+     N runs there. N's Go worker marks its module cache entries `tier=go`, adopting one
+     an earlier build left unmarked, and N-1's Go worker uses a marked entry as before.
+     N's Go worker skips each entry under a module cache root that is not a directory of
+     its own (the JVM cache root's rule, `tier_caches.unsafe_root`), where N-1's ran it.
+     Under the Postgres authority an N-1 workers pod runs its own shard's entries and
+     never hands them over (rule 6), so an entry in that shard gets no JVM pass until an
+     N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere no JVM
+     pass runs while N-1 leads the workers. N-1's checkout sweep may remove a `.jvm`
+     checkout of an entry that names no producer; N's worker clones it again. N-1 shows
+     the `jvm_not_built` note with an unknown kind. A build before the JVM failure kinds
+     shows N's `jvm_build`, `jvm_dependency` and `jvm_partly_built` records with an
      unknown kind, counted as `unknown` (shared) in its fleet gauges; a build failure it
      records reads kind `harness`, with no cause in its fixed line; and a pass of it that
      finds the tier current writes ok over a `jvm_partly_built` note, which N's next pass
      that builds writes again. Its `code.index_status` and `code.repos` carry no
      `error_line`, and the dashboard renders such a row without one. N-1 neither reads
      nor writes the checkout marker in `.git`, and runs no JVM worker that would clean
-     the checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
-     create is refused by N's worker with kind `permission`, where N-1's upload harness
-     read it through a worktree. A rollback to a build without the worker leaves
+     the checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did
+     not create is refused by N's worker with kind `permission`, where N-1's upload
+     harness read it through a worktree. A rollback to a build without the worker leaves
      `code_scip_jvm_cache` on disk; the operator removes it. The mixed-version gate does
      not check this rule.
 
@@ -7020,6 +7037,55 @@ full stop covers it.
      one search can disagree with an earlier one. Nothing is stored: a rollback leaves
      nothing behind but stops serving those decisions under `reviewed_only`, and no
      erasure is affected. The mixed-version gate does not check this rule.
+
+363. **`erasure.speaker_preview`** (no migration): N-1 answers it as an unknown operation,
+     404 on `/v1/erasure.speaker_preview` and the unknown-operation catalog through
+     `loom_op`. The Python SDK raises `NotFound`, `loom erasure speaker preview` exits 1
+     with the server's words, and the dashboard's preview shows the error and keeps the
+     entries. It reads only tables both builds write and writes nothing but its audit
+     row, so a rollback leaves nothing behind. `tests/unit/test_speaker_preview.py` and
+     `tests/integration/test_speaker_preview.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+364. **A repository's PR decision offers switch** (`code.repo.set_pr_decisions`, no
+     migration): the op is N's only; N-1 answers 404 for it. N-1's `code.repos` sends no
+     `pr_decisions`, which the card reads as no **Decisions and pull requests** group, and
+     N-1 reads no `pr_decisions` row of a trunk's index state. N stores `read_back` off
+     and no call sets it. While N-1 replicas that serve `decision.pr_block` remain, they
+     ignore the switch, so an offer can still appear for a repository whose offers are
+     off; nothing is written, and offers stop once every replica runs N. A status
+     snapshot an N-1 replica published keeps no `pr_decisions` row, so for up to
+     `code_status_ttl_s` an N listing served from it shows offers on.
+     The mixed-version gate does not check this rule.
+
+365. **The example of a refused MCP call shows `…` for a credential argument on N only**
+     (no migration, no stored form): in the `example` of a `VALIDATION_FAILED` tool
+     result, in the text and in `structuredContent.example`, N shows `…` in place of a
+     non-empty string, array or object under an argument whose name marks a credential,
+     as the caller wrote the name and as the example corrects it, unless the op declares
+     the argument with a fixed set of values; N-1 does not. N applies the length and
+     UTF-8 rules to the example as shown, so a call whose credential alone is longer than
+     an example or not valid UTF-8 gets one; N-1 gives it none. After an example that
+     hides a value the caller sent, N adds one line of text that says so, and N-1 has no
+     such line. A client reads the example the same way on both: it puts its own value
+     back where an example reads `…`, as it fills the `…` of a missing required
+     argument. No fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_arg_feedback.py` checks N's answers. The mixed-version gate does
+     not check this rule.
+
+366. **The read-back queue is written by N's PR history pass only**
+     (`loom.code_pr_decision_reads`, migration `259_code_pr_decision_reads.sql`): N-1
+     neither reads nor writes it. Only N's `code_pr_history` pass queues merged PR
+     descriptions: under ClickHouse alone once an N replica holds the worker lease
+     (rule 6), and under the Postgres authority each N-1 workers pod keeps syncing the
+     entries it owns until it is replaced (rule 6). A PR an N-1 pass synced is not queued
+     until an N pass reads it again, which the tail does when the PR's `updated_at`
+     moves; the history walk never reads a PR the ledger holds. No PR is lost that way:
+     N stores read-back off and no call turns it on (rule 364), so N queues nothing
+     either. N-1's `code_index.purge` reads the `loom.code_*` tables from
+     `system.columns`, so a namespace erasure N-1 runs erases this table too. A rollback
+     leaves the rows, which N-1 neither reads nor writes. The mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

@@ -350,12 +350,19 @@ _HEAD_LABELS = ("source_uri", "version", "superseded_at", "revision", "title", "
 
 
 async def head_labels(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    include_superseded: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Each live source's newest row as `get_many_by_uris` finds it, `_HEAD_LABELS` only;
-    a deleted head is left out. Under the Postgres authority the newer of the head and the
-    ClickHouse row (`_newest`)."""
-    newest = await _newest(org, namespace, source_uris, False, ch, _HEAD_LABELS)
+    """Each source's newest row as `get_many_by_uris` finds it, `_HEAD_LABELS` only; a
+    deleted head is left out unless `include_superseded`. Under the Postgres authority the
+    newer of the head and the ClickHouse row (`_newest`)."""
+    newest = await _newest(org, namespace, source_uris, include_superseded, ch, _HEAD_LABELS)
+    if include_superseded:
+        return newest
     return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
 
 
@@ -997,6 +1004,20 @@ async def copies_owed(
     return await pg_documents.owed_heads(
         org, namespace, prefix, actor, after, limit, tombstones=tombstones
     )
+
+
+async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
+    """(address, revision, deleted) of the namespace's heads, any writer, whose newest
+    commit still waits on its publication to ClickHouse under the Postgres authority
+    (`pg_documents.owed_heads_in`); none under the ClickHouse authority, where a write
+    lands before it answers."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.store import pg_documents
+
+    return await pg_documents.owed_heads_in(org, namespace, limit=limit)
 
 
 async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:

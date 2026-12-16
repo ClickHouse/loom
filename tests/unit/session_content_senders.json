@@ -129,13 +129,25 @@
       "category": "scope",
       "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` a person typed in `loom: work new`; no prompt text, transcript or changed-file payload."
     },
+    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_get:00af8a85ccf2327c2dbe:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` the session is bound to, for the state `loom: help` prints; no prompt text, transcript or changed-file payload."
+    },
     "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_get:bdbd7230b868a45da386:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` the session is bound to, with a fixed include-sections flag, for the list a bare `loom: work` prints; no prompt text, transcript or changed-file payload."
+    },
+    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_get:bdbd7230b868a45da386:2": {
       "category": "scope",
       "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` built from the name a person typed in a `loom: work` switch, with a fixed include-sections flag; no prompt text, transcript or changed-file payload."
     },
     "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_list:e99c116b52dc7a8ac96a:1": {
       "category": "scope",
       "reason": "Sends the organization, namespace, agent, session id, the fixed `work/` key prefix and a fixed limit; no prompt, transcript or changed-file payload."
+    },
+    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_list:8fde3a875ec96c208de6:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace, agent, session id, the fixed `work/` key prefix, a fixed open state and a fixed limit; no prompt text, transcript or changed-file payload."
     },
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs:code.repos:7e64a7a652508549b0c9:1": {
       "category": "scope",
@@ -144,6 +156,10 @@
     "integrations/claude-code-plugin/lib/user-corrections.mjs:memory.user_corrections.list:202ac940c6833afea2e5:1": {
       "category": "scope",
       "reason": "Sends the organization, namespace and fixed offers-only flag."
+    },
+    "integrations/claude-code-plugin/lib/workstream-start.mjs:session.brief_list:eb716b8c1b8eb9e6b29b:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace, agent, the fixed `work/` key prefix and the branch brief key built from the checkout directory's name and the current branch, the repository slug, the branch name, a fixed age bound, a fixed open state and a fixed limit; no prompt text, transcript or changed-file payload."
     },
     "integrations/codex-plugin/hooks/loom-flush.mjs:<dynamic>:e5bf0c87796747ee177e:1": {
       "category": "delivery",
@@ -273,13 +289,25 @@
       "category": "scope",
       "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` a person typed in `loom: work new`; no prompt text, transcript or changed-file payload."
     },
+    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_get:00af8a85ccf2327c2dbe:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` the session is bound to, for the state `loom: help` prints; no prompt text, transcript or changed-file payload."
+    },
     "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_get:bdbd7230b868a45da386:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` the session is bound to, with a fixed include-sections flag, for the list a bare `loom: work` prints; no prompt text, transcript or changed-file payload."
+    },
+    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_get:bdbd7230b868a45da386:2": {
       "category": "scope",
       "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` built from the name a person typed in a `loom: work` switch, with a fixed include-sections flag; no prompt text, transcript or changed-file payload."
     },
     "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_list:e99c116b52dc7a8ac96a:1": {
       "category": "scope",
       "reason": "Sends the organization, namespace, agent, session id, the fixed `work/` key prefix and a fixed limit; no prompt, transcript or changed-file payload."
+    },
+    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_list:8fde3a875ec96c208de6:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace, agent, session id, the fixed `work/` key prefix, a fixed open state and a fixed limit; no prompt text, transcript or changed-file payload."
     },
     "integrations/codex-plugin/lib/tracker-shunt.mjs:code.repos:7e64a7a652508549b0c9:1": {
       "category": "scope",
@@ -288,6 +316,10 @@
     "integrations/codex-plugin/lib/user-corrections.mjs:memory.user_corrections.list:202ac940c6833afea2e5:1": {
       "category": "scope",
       "reason": "Sends the organization, namespace and fixed offers-only flag."
+    },
+    "integrations/codex-plugin/lib/workstream-start.mjs:session.brief_list:eb716b8c1b8eb9e6b29b:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace, agent, the fixed `work/` key prefix and the branch brief key built from the checkout directory's name and the current branch, the repository slug, the branch name, a fixed age bound, a fixed open state and a fixed limit; no prompt text, transcript or changed-file payload."
     },
     "integrations/cursor/cursor-session-hook.sh:<shell-entry>:b049e0a3080ad94b59da:0": {
       "category": "delivery",
@@ -546,7 +578,7 @@
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "90985b953c612679ca3f9837466c6c0fc356210634119b1966e02a8fee350d1e",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
-    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "d3d3ae49116df1ed65ac9c92aa6a54007e486735bc052420e9587ef20f51afb0",
+    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "b782f4b608ed921c3e291e71a6af70e2a88e375d266cefc4255c4ad32a49520c",
     "integrations/claude-code-plugin/lib/capture-review.mjs": "971ceaa46be932fe5a46c3c029cb05cf3dbd50b67a9ba3ee7e5436738991171e",
     "integrations/claude-code-plugin/lib/code-policy.mjs": "7fd2d45993d53debe3a889666afc714a9cdce9e500dd1a91fabdb532de0d0987",
     "integrations/claude-code-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
@@ -563,15 +595,16 @@
     "integrations/claude-code-plugin/lib/repo-scope.mjs": "ac0abc255cf09bfc86459747dc0b03c67809786d77e3df0b7165b046180ed0a9",
     "integrations/claude-code-plugin/lib/session-brief.mjs": "95d86824facbf6fcf43cca2917c4c36e662971c1f3f6d3ce032abcf732f17f16",
     "integrations/claude-code-plugin/lib/session-start.mjs": "50241c1d90f83542ae52509b6344ed8dcfae36cfc3268d73eb1b67bcc76339e8",
-    "integrations/claude-code-plugin/lib/switch-actions.mjs": "664d181218821b48242603fd26499ba13474bb712a576a1066e46f0f3d49c1aa",
+    "integrations/claude-code-plugin/lib/switch-actions.mjs": "71305000ba001cbd8d73b6b2dc062d693bd97bf9991df1f6227285822ca8b21e",
     "integrations/claude-code-plugin/lib/task-inbox.mjs": "affe67093395a8d1f9def48b3a2f5d5e4913fcce315ac29e8a85b2bf5e356f53",
     "integrations/claude-code-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs": "3f78e1c71805c5a009d01684e26821d4cb6cb107cc9a5cb7050fce7fcf70875a",
     "integrations/claude-code-plugin/lib/user-corrections.mjs": "925bcd8fd0e146450dab8a1f688ea270627b7d4ca127493880d326d4ad352f05",
+    "integrations/claude-code-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "90985b953c612679ca3f9837466c6c0fc356210634119b1966e02a8fee350d1e",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
-    "integrations/codex-plugin/hooks/loom-session-start.mjs": "d3d3ae49116df1ed65ac9c92aa6a54007e486735bc052420e9587ef20f51afb0",
+    "integrations/codex-plugin/hooks/loom-session-start.mjs": "b782f4b608ed921c3e291e71a6af70e2a88e375d266cefc4255c4ad32a49520c",
     "integrations/codex-plugin/lib/capture-review.mjs": "971ceaa46be932fe5a46c3c029cb05cf3dbd50b67a9ba3ee7e5436738991171e",
     "integrations/codex-plugin/lib/code-policy.mjs": "7fd2d45993d53debe3a889666afc714a9cdce9e500dd1a91fabdb532de0d0987",
     "integrations/codex-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
@@ -588,11 +621,12 @@
     "integrations/codex-plugin/lib/repo-scope.mjs": "ac0abc255cf09bfc86459747dc0b03c67809786d77e3df0b7165b046180ed0a9",
     "integrations/codex-plugin/lib/session-brief.mjs": "95d86824facbf6fcf43cca2917c4c36e662971c1f3f6d3ce032abcf732f17f16",
     "integrations/codex-plugin/lib/session-start.mjs": "50241c1d90f83542ae52509b6344ed8dcfae36cfc3268d73eb1b67bcc76339e8",
-    "integrations/codex-plugin/lib/switch-actions.mjs": "664d181218821b48242603fd26499ba13474bb712a576a1066e46f0f3d49c1aa",
+    "integrations/codex-plugin/lib/switch-actions.mjs": "71305000ba001cbd8d73b6b2dc062d693bd97bf9991df1f6227285822ca8b21e",
     "integrations/codex-plugin/lib/task-inbox.mjs": "affe67093395a8d1f9def48b3a2f5d5e4913fcce315ac29e8a85b2bf5e356f53",
     "integrations/codex-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/codex-plugin/lib/tracker-shunt.mjs": "3f78e1c71805c5a009d01684e26821d4cb6cb107cc9a5cb7050fce7fcf70875a",
     "integrations/codex-plugin/lib/user-corrections.mjs": "925bcd8fd0e146450dab8a1f688ea270627b7d4ca127493880d326d4ad352f05",
+    "integrations/codex-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
     "integrations/cursor/cursor-session-hook.sh": "701862345ba7adbfa1ebd9248305ea6475ae5fb12e5d536ac097803bf4725e70",
     "integrations/generic/ingest.sh": "83f3d4d93ee040abf97a2be79812457d83c24a9cab0b4f1b1222f754a8e2b5ec",
     "sdk/python/loom/integrations/agno.py": "74aa83737e754b5fa65cbd568bb4d18abbf401aa21f56ababaa20b1f099fc4cc",

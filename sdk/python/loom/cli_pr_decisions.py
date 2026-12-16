@@ -20,9 +20,10 @@ hand is not replaced without `--overwrite`. Text outside the block never changes
 no open PR for the branch, or on a host other than github.com, it prints the block to
 paste. `--json` prints the server's answer in place of the lines.
 
-Exit 0 when the block is shown, applied or already current, or there is nothing to add.
-Exit 1 when nothing is written: no run found, a part of the decisions could not be read,
-the description's block is broken or leaves no room, the block changed since it was
+Exit 0 when the block is shown, applied or already current, there is nothing to add, or
+the repository's maintainers turned decisions blocks off. Exit 1 when nothing is written:
+no run found, the repository's switch or a part of the decisions could not be read, the
+description's block is broken or leaves no room, the block changed since it was
 shown or was edited by hand, or `--apply` has no PR on github.com to write. Exit 2 when
 the command could not run: no repository you can read, gh missing or signed out, a
 failed gh call, no branch to look a PR up by (outside a checkout or on a detached HEAD),
@@ -349,8 +350,10 @@ def _outcome(
 ) -> tuple[list[str], list[str], int]:
     """What the answer prints as text, the notes that follow it on standard error, and
     the exit code; with `--apply`, the write, whose failure is printed here. The first
-    row that holds decides: the states that show nothing come before any block, paste
-    line or apply command."""
+    row that holds decides: the maintainers' switch first, then the states that show
+    nothing, all before any block, paste line or apply command."""
+    if "offers_off" in (answer.get("inactive_because") or []):
+        return [PR_LINES["offers_off"].format(repo_name=ask.repo_name)], [], EXIT_OK
     head = (
         PR_LINES["head"].format(repo_name=ask.repo_name, n=ask.pr.number)
         if ask.pr.number
@@ -358,6 +361,8 @@ def _outcome(
     )
     degraded = [str(d) for d in answer.get("degraded") or []]
     if unread := [d for d in degraded if d not in _BODY_PARTS]:
+        if "switch_unread" in unread:
+            return [head + PR_LINES["switch_unread"]], [], EXIT_NEGATIVE
         return [head + PR_LINES["degraded"].format(part=_parts(unread))], [], EXIT_NEGATIVE
     if not answer.get("runs"):
         lacking = "no_run" if ask.pr.branch else "no_run_no_branch"

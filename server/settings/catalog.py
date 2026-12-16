@@ -1686,7 +1686,9 @@ class CodeSettings(BaseModel):
     # Go modules the delta harness builds in parallel (about 4 GB of memory each).
     code_scip_go_jobs: int = 2
     # Root of the Go module caches kept across passes: one per entry beneath it
-    # (<root>/<org>/<namespace>), never shared between repositories.
+    # (<root>/<org>/<namespace>), never shared between repositories, removed with the entry.
+    # Give it its own directory, not one that holds HOME, the Loom install or Loom's data,
+    # nor one that is, holds or sits in code_scip_jvm_cache.
     code_scip_go_modcache: str = "var/gocache"
     # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
     # without the proxy or checksum database (a vanity import host). Empty = none.
@@ -1696,7 +1698,7 @@ class CodeSettings(BaseModel):
     # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a
     # root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
     # scip-java (scripts/install-jvm-toolchain.sh; in the image).
-    code_scip_jvm_delta_enabled: bool = False
+    code_scip_jvm_delta_enabled: bool = True
     # Seconds between JVM delta passes.
     code_scip_jvm_delta_interval_seconds: int = 900
     # The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path.
@@ -1709,10 +1711,10 @@ class CodeSettings(BaseModel):
     # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's
     # data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets.
     code_scip_jvm_heap_mb: int = Field(default=4096, ge=512)
-    # Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>),
-    # marked as the tier's and never shared between repositories. What a pass downloads and
-    # writes there is removed after the pass. Give it its own directory, not one that holds
-    # HOME, the Loom install or Loom's data, nor one that is, holds or sits in
+    # Root of the JVM build caches kept across passes: one directory per entry beneath it
+    # (<root>/<org>/<namespace>), never shared between repositories, removed with the
+    # entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that
+    # holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in
     # code_scip_go_modcache.
     code_scip_jvm_cache: str = "var/jvmcache"
 
@@ -7478,6 +7480,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.remove_all": 120000,
     "code.repo.set_access": 5000,
     "code.repo.set_documents": 3000,
+    "code.repo.set_pr_decisions": 3000,
     "code.repo.set_source": 3000,
     # One sequentially consistent read of the org's groups (at most 201 rows), one
     # directory read and the admin checks of the members of the groups the caller reads
@@ -7652,6 +7655,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "erasure.list": 150,
     # Multiple ALTER UPDATEs are slow; tolerated for compliance.
     "erasure.request": 2000,
+    # Namespace blocks four at a time under one 20 s deadline, Slack lookups before them.
+    "erasure.speaker_preview": 20000,
     "erasure.status": 25,
     # A point read, a sync insert when the scope holds a policy, the audit row, then two
     # point reads, or for scope org one point read and the org's namespace policies.
