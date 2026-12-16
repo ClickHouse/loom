@@ -19,7 +19,7 @@ from typing import Any, Final, Literal
 
 from server.core.hashing import sha256_text
 from server.memory.domain import prompt_fence
-from server.memory.domain.decision_extract import find_span
+from server.memory.domain.decision_extract import MIN_SPAN_CHARS, document_span
 from server.memory.domain.extraction_policy import with_policy
 from server.memory.domain.memory_stage import said_by_of
 from server.memory.domain.memory_types import KIND_TYPES
@@ -34,16 +34,15 @@ STRUCTURAL: Final = ("depends_on", "derived_from")
 EVIDENCE: Final = ("supports", "refutes", "tests")
 LINK_RELATIONS: Final = (*STRUCTURAL, *EVIDENCE)
 
-# Not settings: the bounds the prompt states and `validate` enforces, the same on every
-# deployment so that the precision recorded for the prompt holds on each.
 # Links one new row may take from one reply.
-MAX_LINKS_PER_ROW: Final = 3
+MAX_LINKS_PER_ROW: Final = 3  # not a setting: the prompt states it; precision is recorded at it
 # Suggestions one reply may make.
-MAX_PER_REPLY: Final = 20
-# Characters of a link's quote: short enough to be copied exactly.
-QUOTE_CHARS: Final = 120
+MAX_PER_REPLY: Final = 20  # not a setting: the prompt states it; precision is recorded at it
+# Characters of a link's quote: short enough to be copied exactly, and at least
+# MIN_SPAN_CHARS, since a shorter quote grounds nothing.
+QUOTE_CHARS: Final = 120  # not a setting: the prompt states it; precision is recorded at it
 # Characters of a suggestion's reason: one plain sentence.
-REASON_CHARS: Final = 200
+REASON_CHARS: Final = 200  # not a setting: the prompt states it; precision is recorded at it
 
 # Named in each stored suggestion, so a suggestion can be traced to the prompt that made
 # it. Change it with PROMPT, `render_prompt` or RESPONSE_FORMAT.
@@ -81,7 +80,7 @@ A planned experiment has no verdict yet: link it to a hypothesis with tests only
 An approach dropped for cost, time, priority or scope was not shown wrong. Never use refutes for it,
 and never mark a decision or requirement refuted.
 
-Every link has "quote": at most 120 characters copied exactly from a new row of that link.
+Every link has "quote": 12 to 120 characters copied exactly from a new row of that link.
 Every suggestion has "reason": one plain sentence of at most 200 characters. \
 Do not reason step by step.
 At most 3 links per new row and 20 suggestions in all.
@@ -215,7 +214,7 @@ class LinkItem:
 class Reply:
     kinds: tuple[KindItem, ...]
     links: tuple[LinkItem, ...]
-    shape: int  # items left out because a field was missing or not text
+    malformed: int  # items left out because a field was missing or not text
 
 
 class ReplyError(ValueError):
@@ -248,14 +247,20 @@ def system_prompt(policy: str) -> str:
     return with_policy(PROMPT, policy)
 
 
+def _kind_words(kind: str, status: str) -> str:
+    return f"{kind}, {status}" if status else kind
+
+
 def _label_line(row: PromptRow) -> str:
+    """Who said a new row, and each row's kind with the status `validate` reads, so the
+    model sees every planned experiment it may link only by `tests`."""
     if row.is_new:
         said = f"said by: {_SAID_WORDS[row.said_by or 'assistant']}"
-        return f"[{row.label}] ({said}; {row.kind})" if row.kind else f"[{row.label}] ({said})"
-    if row.kind:
-        about = f"{row.kind}, {row.status}" if row.status else row.kind
+        about = f"{said}; {_kind_words(row.kind, row.status)}" if row.kind else said
+    elif row.kind:
+        about = _kind_words(row.kind, row.status)
     elif row.pending_kind:
-        about = f"{row.pending_kind} suggested, not accepted"
+        about = f"{_kind_words(row.pending_kind, row.pending_status)}; suggested, not accepted"
     else:
         return f"[{row.label}]"
     return f"[{row.label}] ({about})"
@@ -305,7 +310,7 @@ def _items(payload: Mapping[str, Any], name: str) -> list[Any]:
 
 def parse_reply(payload: object) -> Reply:
     """The kinds and links of a model reply. An item with a field missing or not text is
-    left out and counted in `shape`. Raises ReplyError when the reply is not an object, or
+    left out and counted in `malformed`. Raises ReplyError when the reply is not an object, or
     when its `kinds` or `links` is there and not a list."""
     if not isinstance(payload, Mapping):
         raise ReplyError("the reply is not an object")
@@ -316,7 +321,7 @@ def parse_reply(payload: object) -> Reply:
     return Reply(
         kinds=tuple(KindItem(*k) for k in kinds if k is not None),
         links=tuple(LinkItem(*v) for v in links if v is not None),
-        shape=kinds.count(None) + links.count(None),
+        malformed=kinds.count(None) + links.count(None),
     )
 
 
@@ -397,12 +402,13 @@ def _link(
         return "planned_outcome"
     if not relation_allowed(item.relation, from_kind, to_kind):
         return "direction"
-    quote = " ".join(item.quote.split())
-    if not quote or len(quote) > QUOTE_CHARS:
+    if not MIN_SPAN_CHARS <= len(" ".join(item.quote.split())) <= QUOTE_CHARS:
         return "quote"
     new_ends = [r for r in (a, b) if r.is_new]
-    # Only the new rows' own text grounds a quote: one copied from a stored row fails.
-    if not find_span(quote, [r.value for r in new_ends]):
+    # Only the new rows' own text grounds a quote: one copied from a stored row fails. The
+    # quote kept is the row's own words, which the reviewer reads.
+    quote = document_span(item.quote, [r.value for r in new_ends])
+    if not quote:
         return "ungrounded"
     reason = one_line(item.reason, REASON_CHARS)
     if not reason:
@@ -432,8 +438,8 @@ def validate(
     first, and every other one counted once by why it was left out."""
     rows = {r.label: r for r in (*new_rows, *candidates)}
     drops: Counter[str] = Counter()
-    if reply.shape:
-        drops["shape"] = reply.shape
+    if reply.malformed:
+        drops["shape"] = reply.malformed
     kinds: dict[str, Proposed] = {}
     for kind_item in reply.kinds:
         got = _kind(kind_item, rows, kinds)

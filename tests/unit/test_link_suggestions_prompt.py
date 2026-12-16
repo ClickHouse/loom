@@ -15,6 +15,7 @@ import pytest
 
 from server.memory.domain import link_suggestions as ls
 from server.memory.domain import prompt_fence
+from server.memory.domain.decision_extract import MIN_SPAN_CHARS
 from server.memory.domain.extraction_policy import policy_block
 from server.memory.domain.memory_types import KIND_TYPES
 
@@ -154,10 +155,10 @@ def test_label_lines_name_who_said_it_and_the_kind() -> None:
     lines = _render().splitlines()
     assert [line for line in lines if line.startswith("[")] == [
         "[N1] (said by: person)",
-        "[N2] (said by: assistant; decision)",
+        "[N2] (said by: assistant; decision, decided)",
         "[N3] (said by: person and assistant)",
         "[S1] (decision, decided)",
-        "[S2] (hypothesis suggested, not accepted)",
+        "[S2] (hypothesis, open; suggested, not accepted)",
         "[S3] (requirement)",
     ]
     assert lines[0] == "New rows:"
@@ -198,7 +199,7 @@ def test_prompt_states_the_caps() -> None:
         f"At most {ls.MAX_LINKS_PER_ROW} links per new row and {ls.MAX_PER_REPLY} suggestions in all."
         in ls.PROMPT
     )
-    assert f'"quote": at most {ls.QUOTE_CHARS} characters' in ls.PROMPT
+    assert f'"quote": {MIN_SPAN_CHARS} to {ls.QUOTE_CHARS} characters' in ls.PROMPT
     assert f'"reason": one plain sentence of at most {ls.REASON_CHARS} characters' in ls.PROMPT
 
 
@@ -294,9 +295,9 @@ def test_items_of_the_wrong_shape_are_counted() -> None:
     )
     assert reply.kinds == (ls.KindItem("N1", "hypothesis", "open", "A claim."),)
     assert reply.links == (ls.LinkItem("N1", "S1", "row ids", "It rests on it.", "depends_on"),)
-    assert reply.shape == 4
+    assert reply.malformed == 4
     assert ls.validate(reply, NEW, STORED).drops["shape"] == 4
-    assert ls.parse_reply({}) == ls.Reply(kinds=(), links=(), shape=0)
+    assert ls.parse_reply({}) == ls.Reply(kinds=(), links=(), malformed=0)
 
 
 # --- validation -----------------------------------------------------------------------
@@ -331,7 +332,7 @@ def test_validator_case(path: Path) -> None:
     assert dict(got.drops) == case["expect"]["drops"]
 
 
-def test_a_reason_is_cut_to_one_line_and_a_quote_kept_as_one() -> None:
+def test_a_reason_is_cut_to_one_line_and_a_quote_kept_in_the_rows_words() -> None:
     reply = ls.parse_reply(
         {
             "links": [
@@ -346,7 +347,7 @@ def test_a_reason_is_cut_to_one_line_and_a_quote_kept_as_one() -> None:
         }
     )
     (kept,) = ls.validate(reply, NEW, STORED).kept
-    assert kept.quote == "the LEDGER keeps row ids"
+    assert kept.quote == "The ledger keeps row ids"
     assert len(kept.reason) <= ls.REASON_CHARS and kept.reason.endswith("…")
     assert kept.reason.startswith("Row ids let a replay find its rows")
     assert "\n" not in kept.reason
