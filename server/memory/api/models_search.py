@@ -700,6 +700,9 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # A memory it rests on changed and nobody holds it: `code_change.rank_down` moves it as
     # it moves a row whose code changed (under chronological intent the mark is spent).
     _upstream_ranked_down: bool = False
+    # A refuted or set-aside row: `code_change.rank_down` moves it below current rows of
+    # equal relevance as it moves a row whose code changed; it stays findable.
+    _kind_ranked_down: bool = False
     # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
     _code_settled: bool = False
     # Its upstream state (`upstream.notes_for_rows`), which its use guidance reads.

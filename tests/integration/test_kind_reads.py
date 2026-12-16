@@ -162,6 +162,13 @@ async def test_a_namespace_without_kinds_reads_no_kind_state(ns: _Namespace) -> 
 async def test_a_hypothesis_row_reads_its_kind_on_every_read(ns: _Namespace) -> None:
     # Pinned for memory.stack's pinned section, and about a file for memory.for_file.
     written = await ns.set("hyp:warm-cache", CLAIM, "hypothesis", pinned=True, files=[PATH])
+    # The stack serves the pin with its state while the hypothesis is open, and leaves it
+    # out once refuted: a refuted row is no current context, though search still finds it.
+    stack = await ns.call("memory.stack")
+    pinned = [e for e in stack["entries"] if e["section"] == "pinned"]
+    assert [(e["memory_key"], e["kind_state"]["status"]) for e in pinned] == [
+        ("hyp:warm-cache", "open")
+    ]
     await _add_tags(ns.org, ns.namespace, written["memory_id"], REFUTED)
     want = {
         "kind": "hypothesis",
@@ -184,8 +191,7 @@ async def test_a_hypothesis_row_reads_its_kind_on_every_read(ns: _Namespace) -> 
     pack = await ns.call("context.pack", mode="task", query=QUERY)
     assert _guidance(pack, ns, "hyp:warm-cache")["kind_state"] == want
     stack = await ns.call("memory.stack")
-    pinned = [e for e in stack["entries"] if e["section"] == "pinned"]
-    assert [(e["memory_key"], e["kind_state"]) for e in pinned] == [("hyp:warm-cache", want)]
+    assert "hyp:warm-cache" not in [e["memory_key"] for e in stack["entries"]]
     for_file = await ns.call("memory.for_file", path=PATH)
     assert [(h["memory_key"], h["kind_state"]) for h in for_file["hits"]] == [
         ("hyp:warm-cache", want)

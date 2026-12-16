@@ -94,6 +94,55 @@ async def test_the_stack_serves_no_undecided_row(
     assert served == {"adopted": json.dumps("adopted"), "direct": json.dumps("direct")}
 
 
+# A refuted hypothesis and a set-aside experiment, each also pinned, and an open hypothesis.
+_REFUTED = ["kind-status:refuted", "kind-status-by:writer"]
+_ASIDE = ["set-aside:priority", "set-aside-on:2026-12-14"]
+KIND_ROWS = _insert(
+    ("hyp_refuted", "hypothesis", _REFUTED, 0, 3),
+    ("exp_aside", "experiment", _ASIDE, 0, 3),
+    ("hyp_refuted_pinned", "hypothesis", _REFUTED, 1, 3),
+    ("exp_aside_pinned", "experiment", _ASIDE, 1, 3),
+    ("hyp_open", "hypothesis", ["kind-status:open"], 0, 3),
+)
+
+
+@needs_clickhouse
+async def test_session_start_and_the_stack_leave_refuted_and_set_aside_rows_out(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the session primer or the stack serve a refuted or set-aside row as
+    standing knowledge, a pinned one included, or when a plain listing no longer finds
+    one."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+    from server.memory.store import reads
+
+    await kept.execute(KIND_ROWS)
+    ident = Identity(org="o", namespace="ns", agent="x")
+    primer = await reads.list_by_namespace(
+        ident, scope=WHOLE_NAMESPACE, exclude_undecided=True, ch=kept
+    )
+    assert sorted(r.memory_key for r in primer) == ["adopted", "direct", "hyp_open", "pinned_idea"]
+    listed = await reads.list_by_namespace(ident, scope=WHOLE_NAMESPACE, ch=kept)
+    assert {"hyp_refuted", "exp_aside", "hyp_refuted_pinned"} <= {r.memory_key for r in listed}
+
+    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+        return rows, 0
+
+    async def no_guidance(_org: str, rows: list[Any]) -> tuple[list[Any], list[Any], list[Any]]:
+        return [None] * len(rows), [None] * len(rows), [None] * len(rows)
+
+    monkeypatch.setattr(stack, "current_file_rows", same_rows)
+    monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)
+    request = MemoryStackInput(org="o", namespace="ns", agent="x")
+    recent = stack._StackFill(budget=4000)
+    await stack._stack_recent(kept, request, recent)
+    assert sorted(e.memory_key for e in recent.entries) == ["adopted", "direct", "hyp_open"]
+    pinned = stack._StackFill(budget=4000)
+    await stack._stack_pinned(kept, request, pinned)
+    assert [e.memory_key for e in pinned.entries] == ["pinned_idea"]
+
+
 def _row(**kw: Any) -> MemoryRow:
     fields: dict[str, Any] = {
         "org": "o",

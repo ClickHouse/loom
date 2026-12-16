@@ -233,6 +233,16 @@ stored and found (`server/memory/domain/memory_types.py`):
   `context.pack` and `namespace.worklist`: its kind, its status (a hypothesis `open`,
   `supported` or `refuted`, an experiment `planned` or `done`) and, while it is set aside,
   the reason. A decision's stage stays in `stage`.
+- **Refuted and set-aside rows** stay findable, and every printed line that serves one
+  carries its label: `(refuted by exp:latency-run, 14 Dec)`, `(refuted by its writer,
+14 Dec)`, `(set aside: priorities changed, 14 Dec)` or `(set aside: a constraint,
+"infra budget cut", 15 Dec)`. Only an out-of-date or contradicted label takes its
+  place, and a row both refuted and set aside prints the refuted one. Its `use_guidance`
+  is `inspect_only`, with reason `evidence_refuted` or `not_pursued`. A search serves it
+  below current rows of equal relevance, moved as a memory whose code changed is
+  (`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
+  Session start, `memory.stack`'s recent rows, profiles, the lessons a code read shows
+  and the rows a review brief lists leave it out.
 - **A `procedural` write** whose value is not a procedure body (a non-empty `situation`
   and at least two `steps`) is stored as `semantic`, tagged `retyped_from:procedural`,
   and the response says so in `retyped_from`.

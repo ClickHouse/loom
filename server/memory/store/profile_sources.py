@@ -3,11 +3,11 @@
 Both profile builders read the same rows: the user's current facts, nothing
 superseded, rejected, in status `proposed` (not a fact yet), a duplicate, past its
 stated end or TTL, nothing about someone else, nothing undecided (a decision recorded
-as proposed, or a coding capture's idea nobody decided, `memory_stage`), no stored
-request to forget, and never a `high` row (readable by key only, never folded into a
-profile). A fact's value is served without the hedge it was stored with while nobody
-had decided it (`memory_stage.decided_value`). The free-text fold also keeps to facts the
-extractor keyed on the user (`user_…`).
+as proposed, or a coding capture's idea nobody decided, `memory_stage`), no refuted or
+set-aside row (`record_kinds`), no stored request to forget, and never a `high` row
+(readable by key only, never folded into a profile). A fact's value is served without
+the hedge it was stored with while nobody had decided it (`memory_stage.decided_value`).
+The free-text fold also keeps to facts the extractor keyed on the user (`user_…`).
 
 A structured profile carries its tags (`profile_tags`): the hash of the schema
 it was built under, the digest of the rows it was built from (`SOURCES_DIGEST`,
@@ -28,7 +28,7 @@ from typing import Any
 from server.core.ch import statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.memory.domain import fact_scope, memory_stage, served_label
+from server.memory.domain import fact_scope, memory_stage, record_kinds, served_label
 from server.memory.store.lifecycle import served_rows
 
 # `{types:Array(String)}` is the caller's parameter, so the string is no f-string.
@@ -50,6 +50,10 @@ CURRENT_FACTS = (
 """
     + "    AND NOT "
     + memory_stage.UNDECIDED_SQL
+    + "\n"
+    # a refuted or set-aside row stays findable but is no current fact
+    + "    AND NOT "
+    + record_kinds.NOT_CURRENT_SQL
     + "\n"
     # a memory kept for one session, branch or person: a profile is the same everywhere
     + "    AND NOT "

@@ -42,6 +42,7 @@ from server.memory.domain import (
     fact_scope,
     fix_record,
     memory_stage,
+    record_kinds,
     served_label,
     session_change,
 )
@@ -348,17 +349,21 @@ class _Stage(NamedTuple):
 
 def _stage_of(hit: dict[str, Any]) -> _Stage:
     """The row's `_Stage`. A served row holds its `verification`, which stands for its
-    attestation columns."""
+    attestation columns. A refuted or set-aside row's stage label is its kind label
+    (`served_label.kind_label`), as an undecided row's is its own: neither is headed as a
+    current rule or decision."""
     stage = memory_stage.row_stage(hit)
     said_by = memory_stage.said_by_of(hit.get("tags") or ())
     unverified = _unverified_pr(hit)
+    not_current = served_label.not_current_of(hit)
     return _Stage(
         stage,
-        served_label.label(stage, said_by, unverified_pr=unverified),
+        served_label.label(stage, said_by, not_current=not_current, unverified_pr=unverified),
         served_label.line_label(
             stage,
             said_by,
             _event(hit),
+            not_current=not_current,
             contradicted_on=str(hit.get("contradicted_by_user") or ""),
             upstream=hit.get("upstream_change"),
             scope=printed_scope_label(hit),
@@ -1508,6 +1513,9 @@ async def guided_file_rows(
             stage=memory_stage.row_stage(row),
             event_state="closed" if flag else "not_applicable",
             upstream_state=upstream_state,
+            pursuit=record_kinds.state_value(
+                str(row.get("memory_type") or ""), row.get("tags") or ()
+            ),
         )
 
 
@@ -1523,11 +1531,11 @@ async def listing_rows(
     """(rows, links skipped) for a reader that lists several files' rows itself: each row the
     hit memory.for_file serves with its `memory_id` and `supersedes_ids` (the older rows it
     is placed above), and whether the code-links read failed (a row reached only by a link
-    is then missing). No undecided row is listed, nor a row kept for one session, branch
-    or person. Values are complete so the reader can apply its own output budget.
-    `whole_only` keeps decisions and constraints (typed `decision`, or tagged `decision`
-    or `constraint`). `include_source_links` carries private checked link metadata for
-    callers that match the listing to retained source windows."""
+    is then missing). No undecided, refuted or set-aside row is listed, nor a row kept for
+    one session, branch or person. Values are complete so the reader can apply its own
+    output budget. `whole_only` keeps decisions and constraints (typed `decision`, or
+    tagged `decision` or `constraint`). `include_source_links` carries private checked link
+    metadata for callers that match the listing to retained source windows."""
     path = repo_relative(input.path)
     rows, skipped, _dropped = await _merged_rows(
         input,
@@ -1539,8 +1547,13 @@ async def listing_rows(
         include_source_links=include_source_links,
     )
     # A review brief or a lesson is standing guidance, and its header has no place for a
-    # label legend: an undecided row is left out.
-    rows = [r for r in rows if memory_stage.row_stage(r) != "undecided"]
+    # label legend: an undecided, refuted or set-aside row is left out.
+    rows = [
+        r
+        for r in rows
+        if memory_stage.row_stage(r) != "undecided"
+        and not record_kinds.state_value(str(r.get("memory_type") or ""), r.get("tags") or ())
+    ]
     await guided_file_rows(input.org, rows)
     return [
         _with_ids(_hit(r, input), r)

@@ -6893,6 +6893,17 @@ full stop covers it.
      `tests/integration/test_session_brief_list_reads.py` check N's side; the
      mixed-version gate does not check this rule.
 
+355. **Refuted and set-aside rows are labelled, guided and ranked down** (no migration):
+     N prints the `(refuted by …)` and `(set aside: …)` labels and their legend parts on
+     every line that serves such a row, answers its `use_guidance` with `inspect_only`
+     and reason `evidence_refuted` or `not_pursued`, serves it below current search rows
+     of equal relevance (`score_components.not_current_places`), and leaves it out of
+     session start, both sections of `memory.stack`, profiles, code-read lessons and
+     review brief listings. N-1 does none of this, so an N-1 replica serves such a row as a
+     current one until every replica is N. Clients read the two reasons through the open
+     `UseGuidanceReasonsItem` enum. Rollback: nothing stored. The mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

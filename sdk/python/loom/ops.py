@@ -8711,6 +8711,8 @@ class UseGuidance(TypedDict, total=False):
         list[
             Literal[
                 "diagnostic_only",
+                "evidence_refuted",
+                "not_pursued",
                 "dispute_unresolved",
                 "source_recheck_needed",
                 "code_recheck_needed",

@@ -520,13 +520,14 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         receipts.append(Item(MEMORY, *row) if row else getattr(entry, "_document", None))
         author = author_label([entry.actor]) if layer in STACK_ROW_LAYERS else ""
         cited = label_part(f"{layer}/{entry.memory_key}")
-        # A pinned or recent row is decided: only an event, an upstream change or its
-        # scope labels it.
+        # A pinned or recent row is decided, and neither is refuted nor set aside (the stack
+        # leaves both out): only an event, an upstream change or its scope labels it.
         event = getattr(entry, "event", None)
         label = served_label.line_label(
             "",
             "",
             event,
+            not_current="",
             upstream=getattr(entry, "_upstream_change", None),
             scope=getattr(entry, "_scope_label", ""),
         )
@@ -611,9 +612,10 @@ def _startup_listing(
         user_id=named(input.user_id) or "*",
         session_id=_own_session(input) or "*",
     )
-    # Transcripts, the duplicate, superseded, proposed, lapsed and undecided rows and the
-    # rows off the request's line leave in the statement, before the limit, or they would
-    # take listed rows' places: an undecided memory answers queries, never session start.
+    # Transcripts, the duplicate, superseded, proposed, lapsed, undecided, refuted and
+    # set-aside rows and the rows off the request's line leave in the statement, before the
+    # limit, or they would take listed rows' places: an undecided memory answers queries,
+    # never session start.
     # Across sessions the recall also leaves out what an unfiltered memory.search does
     # (session replays, profiles, reflections).
     shape: dict[str, Any] = {
@@ -704,8 +706,11 @@ async def _pack_startup_recall(st: _PackState) -> None:
     guidance, flags, upstream = await _listed_guidance(input.org, [h.row for h in hits])
     labels = [
         # No undecided row is listed: a pinned idea prints the option alone, and only an
-        # event, an upstream change or the row's scope labels a row.
-        served_label.line_label("", "", flag, upstream=changed, scope=printed_scope_label(h))
+        # event, an upstream change or the row's scope labels a row. The listing leaves out
+        # refuted and set-aside rows too (`exclude_undecided`), so none prints that label.
+        served_label.line_label(
+            "", "", flag, not_current="", upstream=changed, scope=printed_scope_label(h)
+        )
         for h, flag, changed in zip(hits, flags, upstream, strict=True)
     ]
     evidence = [
@@ -800,10 +805,10 @@ class _OtherNamespace:
 async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _OtherNamespace:
     """The guide and the newest pinned rows of `namespace`, listed as the home namespace's
     startup recall lists its own (`_startup_listing`): no high-sensitivity row, no
-    transcript, no duplicate, superseded, proposed, lapsed or undecided row, inside the
-    request's read scope. The limit therefore counts `active` and `conflicted` rows only. A
-    pin the request's repository already carries in an instruction file is left out after
-    the limit (`drop_stated`)."""
+    transcript, no duplicate, superseded, proposed, lapsed, undecided, refuted or set-aside
+    row, inside the request's read scope. The limit therefore counts `active` and
+    `conflicted` rows only. A pin the request's repository already carries in an
+    instruction file is left out after the limit (`drop_stated`)."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
@@ -874,8 +879,9 @@ def _other_pins(
             citation=f"memory:{namespace}/{r.memory_key}",
             text=memory_stage.decided_value(_value_text(r.value)),
             # A pin is decided: only an event, an upstream change or its scope labels it.
+            # Listed as the startup recall lists, with no refuted or set-aside row.
             served_label=served_label.line_label(
-                "", "", flag, upstream=changed, scope=line_scope_label(r.tags)
+                "", "", flag, not_current="", upstream=changed, scope=line_scope_label(r.tags)
             ),
             source="fact",
             group=f"fact:{namespace}",
@@ -1233,6 +1239,7 @@ async def _pack_decisions_from_hits(
             stage,
             str(getattr(h, "said_by", "") or ""),
             event,
+            not_current=served_label.not_current_of(h),
             contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
             upstream=getattr(h, "upstream_change", None),
             scope=printed_scope_label(h),
@@ -1372,6 +1379,7 @@ def _hit_evidence(
         stage,
         str(getattr(h, "said_by", "") or ""),
         event,
+        not_current=served_label.not_current_of(h),
         contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
         upstream=getattr(h, "upstream_change", None),
         scope=printed_scope_label(h),

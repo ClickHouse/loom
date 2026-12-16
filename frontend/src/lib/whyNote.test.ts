@@ -51,6 +51,12 @@ describe("signed / whyTerms", () => {
     expect(terms.map(termText)).toEqual(["+1", "-3", "+0.25"]);
   });
 
+  it("names the places a refuted or set-aside memory moved down", () => {
+    const terms = whyTerms({ not_current_places: -3, semantic: 0.25 });
+    expect(terms.map((t) => t.label)).toEqual(["not current", "semantic"]);
+    expect(terms.map(termText)).toEqual(["-3", "+0.25"]);
+  });
+
   it("shows one term when one move recorded both its code and its upstream", () => {
     const terms = whyTerms({ upstream_changed_places: -3, code_changed_places: -3, semantic: 0.25 });
     expect(terms.map((t) => t.label)).toEqual(["code and upstream changed", "semantic"]);

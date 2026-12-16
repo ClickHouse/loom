@@ -1877,7 +1877,8 @@ async def list_by_namespace(
                      which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
-      - exclude_undecided: no row that reads undecided, as session start lists
+      - exclude_undecided: no row that reads undecided, nor a refuted or set-aside
+                     row (`record_kinds.NOT_CURRENT_SQL`), as session start lists
       - line: only rows an automatic surface serves on that line of work
                      (`fact_scope.in_line_sql`); None = every row
 
@@ -1926,6 +1927,7 @@ async def list_by_namespace(
         params["anonymized"] = ANONYMIZED_REASON
     if exclude_undecided:
         where.append("NOT " + memory_stage.UNDECIDED_SQL)
+        where.append("NOT " + record_kinds.NOT_CURRENT_SQL)
     if line is not None:
         where.append(fact_scope.in_line_sql())
         params.update(fact_scope.in_line_params(line))

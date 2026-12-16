@@ -1,11 +1,12 @@
 // The Memories list says why each search hit ranked where it did: every non-zero score
 // component by magnitude, signed, in plain words. The base scores (`rank_score`,
 // `rank_score_raw`, a reranked row's `rank_score_pre_rerank`) and a rerank's trail of
-// positions (`rerank_*`) are not reasons, so they are skipped. Three moves count places, not
+// positions (`rerank_*`) are not reasons, so they are skipped. Four moves count places, not
 // score: a reranker's (`rerank_delta`, shown as `reranked`), a memory whose linked code
-// changed (`code_changed_places`, shown as `code changed`) and a memory that rests on one
+// changed (`code_changed_places`, shown as `code changed`), a memory that rests on one
 // that changed (`upstream_changed_places`, shown as `upstream changed`; one move that
-// records both shows as `code and upstream changed`). A hit that matched an asked entity
+// records both shows as `code and upstream changed`) and a refuted or set-aside memory
+// (`not_current_places`, shown as `not current`). A hit that matched an asked entity
 // through another name of its cluster names that name on the entity term ("entity (via x)").
 
 export interface WhyTerm {
@@ -42,6 +43,7 @@ const MOVES = new Map([
   ["rerank_delta", "reranked"],
   ["code_changed_places", "code changed"],
   ["upstream_changed_places", "upstream changed"],
+  ["not_current_places", "not current"],
 ]);
 
 const SKIP = new Set(["rank_score_raw", "rank_score", "rank_score_pre_rerank"]);
@@ -74,7 +76,7 @@ export function whyTerms(components: Record<string, unknown> | null | undefined,
     moves.delete("upstream_changed_places");
   }
   // A move counts places, not score: the reranker's, then a stale memory's, then one whose
-  // upstream changed, lead, as in the MCP why note.
+  // upstream changed, then a refuted or set-aside one's, lead, as in the MCP why note.
   return [...[...MOVES.keys()].flatMap((name) => moves.get(name) ?? []), ...out];
 }
 

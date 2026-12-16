@@ -2981,6 +2981,10 @@ pub enum UseGuidanceNextStep {
 pub enum UseGuidanceReasonsItem {
     #[serde(rename = "diagnostic_only")]
     DiagnosticOnly,
+    #[serde(rename = "evidence_refuted")]
+    EvidenceRefuted,
+    #[serde(rename = "not_pursued")]
+    NotPursued,
     #[serde(rename = "dispute_unresolved")]
     DisputeUnresolved,
     #[serde(rename = "source_recheck_needed")]
