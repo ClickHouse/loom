@@ -16,6 +16,7 @@ import pytest
 
 from server.core.errors import OverloadedError
 from server.knowledge.app import source_governance as gov
+from server.knowledge.app import source_rules
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.source_controls import (
@@ -665,11 +666,15 @@ def test_a_pending_rule_change_is_not_swept_before_its_hour(w: GovWorld) -> None
     assert w.removals == [] and w.live(src) == ["https://drive/0"]
 
 
-def test_a_rule_whose_pending_change_lands_after_the_rules_read_is_not_swept(
-    w: GovWorld,
+@pytest.mark.parametrize(
+    "lands_before", ["read rules", "read controls", "read changes", "read states"]
+)
+def test_a_confirm_landing_at_any_point_of_the_namespace_read_sweeps_nothing(
+    w: GovWorld, lands_before: str
 ) -> None:
-    """set_rules writes the change before the rule, so the pass reads rules first: a rule
-    it reads is never without the change that holds back its deletion."""
+    """set_rules writes the change before the rule and the pass reads rules before
+    changes, so a rule the pass reads is never without the change that holds back its
+    deletion, wherever the confirm lands among the namespace read's statements."""
     src = _drive_docs(w, "Salary review")
     w.retention(src, 365)  # governed for its retention, which deletes nothing yet
     landed: list[str] = []
@@ -678,9 +683,25 @@ def test_a_rule_whose_pending_change_lands_after_the_rules_read_is_not_swept(
         _rule_change(w, src, "pc_1", "r_1", due_in=timedelta(minutes=59))
         landed.append(w.rule(src, "title_contains", {"text": "salary"}))
 
-    w.before["read rules"] = confirm_lands
+    w.before[lands_before] = confirm_lands
     _pass(w)
     assert landed == ["r_1"] and w.removals == [] and w.live(src) == ["https://drive/0"]
+
+
+def test_a_change_the_namespace_read_missed_still_holds_back_its_rule(w: GovWorld) -> None:
+    """Fails when the rule leg trusts the namespace read's changes: that statement may land
+    on a replica that has not seen the confirm's change while the rules statement saw the
+    rule, and the rule would be swept before its hour."""
+    src = _drive_docs(w, "Salary review")
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    # Written once the namespace read's changes statement has answered: what a lagging
+    # replica answers for it.
+    w.before["read states"] = lambda: _rule_change(
+        w, src, "pc_1", rule_id, due_in=timedelta(minutes=59)
+    )
+    _pass(w)
+    assert w.removals == [] and w.live(src) == ["https://drive/0"]
+    assert rule_id not in w.detail(src).get("swept_rules", [])
 
 
 def test_a_rule_saved_with_no_match_sweeps_what_a_turn_wrote_since(w: GovWorld) -> None:
@@ -750,6 +771,36 @@ def test_a_sweep_resumes_from_its_cursor(w: GovWorld, monkeypatch: pytest.Monkey
     _pass(w)
     assert len(w.removed()) == 5 and w.detail(src)["swept_rules"] == [rule_id]
     assert "sweep_cursor" not in w.detail(src) or w.detail(src)["sweep_cursor"] == {}
+
+
+def test_a_sweep_scans_about_as_far_as_it_can_remove(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sweep scans the rest of the source on each visit while it can remove
+    only the visit's share of what it finds."""
+    monkeypatch.setattr(gov, "REMOVALS_PER_SOURCE", 3)
+    monkeypatch.setattr(source_rules, "STORED_PAGE", 2)
+    monkeypatch.setattr(source_rules, "HOOK_PAGE", 2)
+    src = _drive_docs(w, *(f"Salary {n}" for n in range(10)))
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    _pass(w)
+    assert len(w.removed()) == 3 and w.count("stored items") == 2
+    assert w.detail(src)["sweep_cursor"] == {rule_id: "https://drive/2"}
+
+
+def test_a_rule_removed_before_its_sweep_ends_leaves_no_cursor(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gov, "REMOVALS_PER_SOURCE", 3)
+    src = _drive_docs(w, *(f"Salary {n}" for n in range(5)))
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    _pass(w)
+    assert w.detail(src)["sweep_cursor"] == {rule_id: "https://drive/2"}
+    w.rules.append(
+        dict(w.rules[-1], state="removed", value="{}", match_keys=[], version=w.version())
+    )
+    _pass(w)
+    assert w.detail(src)["sweep_cursor"] == {} and len(w.removed()) == 3
 
 
 def test_a_stale_copy_a_turn_recorded_is_removed_and_its_entry_dropped(w: GovWorld) -> None:

@@ -62,7 +62,7 @@ def w(monkeypatch: pytest.MonkeyPatch) -> GovWorld:
         return {u: (1, 0) for u in uris}
 
     async def record_candidates(org: str, ns: str, uris: list[str], **kw: Any) -> None:
-        world.candidates_of.append((kw["change_id"], list(uris)))  # type: ignore[attr-defined]
+        world.candidates_of.append((kw["change_id"], kw["rule_id"], list(uris)))  # type: ignore[attr-defined]
 
     async def addresses_in(org: str, ns: str, values: Any) -> dict[str, str | None]:
         world._log("document addresses")
@@ -353,7 +353,7 @@ def test_a_confirmed_rule_is_saved_and_its_matches_wait_an_hour(w: GovWorld) -> 
     (change,) = out.pending_changes
     assert (change.id, change.documents) == ("pc_1", 2)
     assert change.deletes_at == NOW + timedelta(hours=1)
-    assert w.candidates_of == [("pc_1", ["https://drive/0", "https://drive/1"])]  # type: ignore[attr-defined]
+    assert w.candidates_of == [("pc_1", "r_1", ["https://drive/0", "https://drive/1"])]  # type: ignore[attr-defined]
     assert [r.rule_id for r in out.rules] == ["r_1"] and out.rules[0].pending_change == "pc_1"
     assert w.removed() == []  # nothing deleted before the hour
 
@@ -476,7 +476,7 @@ def test_each_added_rule_moves_from_its_provisional_id_to_the_id_it_is_written_u
     assert [p.rule_id for p in out.previews] == ["r_7", "r_8"]
     (change,) = out.pending_changes
     assert change.cause == "rule:r_7"
-    assert w.candidates_of == [(change.id, ["https://drive/0", "https://drive/1"])]  # type: ignore[attr-defined]
+    assert w.candidates_of == [(change.id, "r_7", ["https://drive/0", "https://drive/1"])]  # type: ignore[attr-defined]
     (removal,) = w.removals
     assert (removal["uris"], removal["rule_id"]) == (["https://drive/2"], "r_8")
 
@@ -562,6 +562,25 @@ def test_a_confirm_whose_rule_write_fails_leaves_a_change_with_no_rule(w: GovWor
         call(add=[_title("salary")], confirm=NAME, preview_sha256=digest)
     assert w.active_rules(ORG, "legal", src.name) == []  # nothing to sweep
     assert w.change_state("pc_1") == "pending"  # applies to no rule: deletes nothing
+
+
+def test_a_rule_added_after_a_failed_confirm_takes_an_id_no_change_names(w: GovWorld) -> None:
+    """Fails when the next rule is written under the id the failed confirm's change names:
+    that change would read as the new rule's pending deletion, and its cancel would remove
+    the new rule."""
+    src = _drive(w)
+    digest = call(add=[_title("salary")], dry_run=True).would_delete.preview_sha256
+
+    def down() -> None:
+        raise RuntimeError("the insert failed")
+
+    w.before["insert rules"] = down
+    with pytest.raises(RuntimeError):
+        call(add=[_title("salary")], confirm=NAME, preview_sha256=digest)
+    out = call(add=[_title("budget")])  # matches nothing: saved at once
+    assert [p.rule_id for p in out.previews] == ["r_2"]
+    call(cancel_pending="pc_1")
+    assert [r["rule_id"] for r in w.active_rules(ORG, "legal", src.name)] == ["r_2"]
 
 
 def test_a_cancel_writes_under_one_lease_in_twelve_statements(w: GovWorld) -> None:

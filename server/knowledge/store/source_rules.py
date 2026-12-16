@@ -139,8 +139,9 @@ def _stored(org: str, namespace: str, row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def next_rule_no(org: str, namespace: str, name: str, *, ch: _CHClient | None = None) -> int:
-    """1 + the largest `n` of the source's `r_<n>` ids: never reused. The maximum over
-    every version is the same, so no FINAL."""
+    """1 + the largest `n` of the source's `r_<n>` rows (set_rules also numbers past the
+    ids its changes name, which a failed rule insert leaves without a row). The maximum
+    over every version is the same, so no FINAL."""
     row = await (ch or _default_client()).query_one(
         "SELECT max(toUInt32OrZero(substring(rule_id, 3))) AS n "
         f"FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "

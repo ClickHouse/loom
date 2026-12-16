@@ -345,10 +345,12 @@ async def stored_matches(
     *,
     after: str = "",
     stop: Callable[[], bool] = lambda: False,
+    limit: int | None = None,
 ) -> StoredMatches:
     """What `rules` match among the source's live copies, by address from `after`: per
     rule the items it removes whole, those it removes some parts of, the first SAMPLE
-    samples and what it cannot decide. `stop()` is asked between pages; a cut scan
+    samples and what it cannot decide. `stop()` is asked between pages, and the scan
+    ends after the page that brings the items removed whole to `limit`; a cut scan
     answers `next_after`. One page statement, and one map or header read, a page."""
     out = StoredMatches()
     if not rules:
@@ -409,7 +411,7 @@ async def stored_matches(
         cursor = items[-1].uri
         if len(items) < page:
             break
-        if stop():
+        if stop() or (limit is not None and sum(map(len, out.matches.values())) >= limit):
             out.next_after = cursor
             break
     return out

@@ -827,6 +827,7 @@ async def _record_change_candidates(
             source=src,
             change_id=change.change_id,
             deletes_at=change.deletes_at,
+            rule_id=change.rule_id,
         )
     with sequential_reads():
         rows = await store.read_changes(src.org, src.namespace, [src.name], states=("pending",))

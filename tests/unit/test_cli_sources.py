@@ -692,6 +692,10 @@ def test_rules_add_dry_run_prints_the_full_hash_and_a_command_that_reads_back(
     assert "Matches 2 stored transcripts:" in out
     assert 'Board prep [privileged]     matched topic "Board prep [privileged]"' in out
     assert (
+        "  Not checked: 3 stored transcripts have no meeting topic Loom can read; they stay "
+        "in Loom." in out
+    )
+    assert (
         "  Would delete 2 transcripts and 12 decisions mined only from them, for good, 1 hour "
         "after you confirm." in out
     )
@@ -709,7 +713,13 @@ def test_rules_add_dry_run_prints_the_full_hash_and_a_command_that_reads_back(
 def test_rules_add_dry_run_says_one_of_each_count_in_the_singular(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    preview = {"index": 0, "kind": "title_contains", "matches": 2, "sample": []}
+    preview = {
+        "index": 0,
+        "kind": "title_contains",
+        "matches": 2,
+        "sample": [],
+        "unchecked": {"count": 1, "reason": "no_participant_data"},
+    }
     would = _would(1) | {"decisions_deleted": 1, "decisions_kept": 1, "documents_on_hold": 1}
     wired(
         ScriptedServer(
@@ -726,6 +736,10 @@ def test_rules_add_dry_run_says_one_of_each_count_in_the_singular(
     )
     assert "  1 document is on legal hold and is deleted when the hold is released." in out
     assert "  1 decision a person kept stays, marked 'Source gone'." in out
+    assert (
+        "  Not checked: 1 stored document has no attendee data, so this rule can't match it; "
+        "it stays in Loom." in out
+    )
 
 
 @pytest.mark.parametrize(

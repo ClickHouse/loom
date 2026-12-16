@@ -14,8 +14,8 @@ fetched and deletes the stored items it matches for good.
 This page covers the controls, change and rule tables, the preview and its hash, the
 pending change, exclusion rules, the sync gate that keeps items out before a fetch, the
 governance pass, the blocked sync state, the rolling-upgrade gate, both memory
-authorities and what removing a source does. The documents a removal leaves and how they are purged is
-[decision lineage](decision-lineage.md#purge); legal holds are
+authorities and what removing a source does. The documents a removal leaves and how they
+are purged is [decision lineage](decision-lineage.md#purge); legal holds are
 [legal holds](legal-holds.md).
 
 ## Tables
@@ -35,9 +35,10 @@ retired with the source's other rows by the erasure step `knowledge_sources.reti
 
 The governance pass keeps one row per governed source in `loom.code_index_state` under
 the key `knowledge_source_governance:<source name>`: when the source was last governed,
-its counts (`retention_pending`, `retention_unknown_time`), and the ids of changes whose
-candidate records are not settled yet. The prefix is not `knowledge_source:`, so no sync
-state read finds it.
+its counts (`retention_pending`, `retention_unknown_time`), the ids of changes whose
+candidate records are not settled yet, and for exclusion rules the rules swept, where an
+unfinished sweep goes on, and what each rule deleted. The prefix is not
+`knowledge_source:`, so no sync state read finds it.
 
 ## Retention and its scope
 
@@ -109,10 +110,13 @@ from a fresh read of the rules and changes, and opens one pending change per mat
 rule (cause `rule:<rule id>`), which waits the hour; `cancel_pending` with its id removes
 that rule and deletes nothing. A rule's pending change is written before the rule's row,
 and a removed rule's row before its change is cancelled; the governance pass reads rules
-before changes. A change whose rule is not active deletes nothing, so a write that fails
-part way, or a pass that reads between two writes, never deletes before the hour ends. A `document` rule deletes its copy at once, or defers it
-when a legal hold covers the copy, and its note is the document's title, the only place
-an admin later reads which document it names.
+before changes, and reads both again with sequential consistency before it sweeps. A
+change whose rule is not active deletes nothing, so a write that fails part way, or a
+pass that reads between two writes, never deletes before the hour ends. A new rule's
+number is past every rule row and every rule id a change names, so the change a failed
+rule write leaves never names a later rule. A `document` rule deletes its copy at once,
+or defers it when a legal hold covers the copy, and its note is the document's title, the
+only place an admin later reads which document it names.
 
 From the moment a rule is saved the sync never fetches what it matches:
 
@@ -127,13 +131,13 @@ From the moment a rule is saved the sync never fetches what it matches:
 
 The governance pass's rule leg deletes the stored matches of each rule whose change has
 applied, decided on the document's head, through the document funnel; a held match is
-deferred, and the `("*", "rule")` evaluator removes it when the hold is released if the
-rule that matched is still active on the source. The table is deleted with the namespace and never by a user erasure:
-a rule that names a person is what keeps that person's meetings out. A speaker erasure
-rewrites a document rule's note that names the person (`retitle_document_notes`), since
-the copy that carried the title is usually purged before it runs. A rule row this build
-cannot decode blocks the source (`exclusion_rules_unreadable`) until a removal names it
-with `confirm`.
+deferred under a record that names the rule, and the `("*", "rule")` evaluator removes it
+when the hold is released if that rule is still active on the source. The table is
+deleted with the namespace and never by a user erasure: a rule that names a person is
+what keeps that person's meetings out. A speaker erasure rewrites a document rule's note
+that names the person (`retitle_document_notes`), since the copy that carried the title
+is usually purged before it runs. A rule row this build cannot decode blocks the source
+(`exclusion_rules_unreadable`) until a removal names it with `confirm`.
 
 Source details' **Excluded** is the one list of what a source excludes: the restorable
 exclusions with **Let back in**, then each rule by number with what it deleted and
@@ -188,12 +192,13 @@ cancelled by the next pass's settle step.
 ## The sync gate
 
 A sync turn of a served source, Slack's included, opens a gate before it lists: it reads
-the controls and the acting change rows, and the namespace's held set. When either cannot
-be read the turn lists nothing and the source shows `blocked` (below). A Slack source
-takes no retention, so its gate keeps no item out; it still blocks the turn on unreadable
-holds, and on a controls row this build cannot read, such as a retention a later build
-set. With the gate open, each listed item
-is checked right after its address and before any fetch:
+the controls and the acting change rows, the namespace's held set, and the source's
+exclusion rules with their version. When any of them cannot be read the turn lists
+nothing and the source shows `blocked` (below). A Slack source takes no retention and no
+rule in this build, so its gate keeps no item out; it still blocks the turn on unreadable
+holds or rules, and on a controls row this build cannot read, such as a retention a later
+build set. With the gate open, each listed item is checked right after its address and
+before any fetch:
 
 - An item past the source's retention is kept out: never fetched, never written, none of
   the pass bound. The turn records its id in the sync state's `kept_out` by reason, at
@@ -203,6 +208,8 @@ is checked right after its address and before any fetch:
   and not written, and recorded in `knowledge_source_kept_items` with its modified time.
   The next full listing reads those rows and skips an item whose time is unchanged; a
   changed time fetches it again.
+- An item an exclusion rule matches is kept out the same way, under the rule's id
+  ([exclusion rules](#exclusion-rules)).
 
 The gate keeps a past-retention item out whether or not a legal hold covers it: a hold
 keeps the copy already stored and defers only its removal, in the pass, which runs every
@@ -212,14 +219,17 @@ removal through the document funnel.
 
 The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
 runs the sources leg first, then the release leg (what released legal holds let go). A
-failed sources leg is noted on the pass and the release leg still runs. Four
+failed sources leg is noted on the pass and the release leg still runs. Five
 deployment-wide reads (the active sources, the governance rows, the controls that can
-delete, the due changes) decide which sources a pass takes, and why:
+delete, the sources with an active exclusion rule, the due changes) decide which sources
+a pass takes, and why:
 
 - work, every pass: a source with no governance row or one written for another source id,
   a due pending change, `unsettled` ids, removals the last visit left, or `blocked`
   reasons;
-- a recheck: a source whose controls can delete, last governed 14 minutes ago or more;
+- a recheck: a source whose controls can delete or that has an active exclusion rule
+  (only a visit finds a rule's sweep and its stale copies), last governed 14 minutes ago
+  or more;
 - a recount: any other source, last governed 6 hours ago or more.
 
 Work comes first, then rechecks, then recounts, each least recently governed first. A
@@ -227,18 +237,29 @@ source with none of these is not visited, and an idle namespace costs no stateme
 
 For each source, under its turn lease:
 
-1. Apply the due pending changes: the controls take the change's `next` values and the
-   change becomes `applied`.
+1. Apply the due pending changes: a retention change's controls take its `next` values,
+   and the change becomes `applied`.
 2. Remove the documents past retention, in pages of 500, at most 1,000 per source per
-   pass, each decided on the document's head (`_still_due`) and removed through
-   `document_removals.privacy_remove`. A held document is deferred, not removed. Every
-   removal of one call shares one pass id.
-3. Settle each of the row's `unsettled` ids: an applied change once the retention leg has
-   finished (a short page, or no retention to apply) or once it is more than 8 days old;
-   a cancelled change, or an id whose change row no longer reads, at once. Its candidate
-   records are cancelled once, by the change id (a Zoom store check's by its check id),
-   and the id leaves the row. A change still pending is left.
-4. Write the counts, and clear or set `blocked`.
+   pass for this step and the next together, each decided on the document's head
+   (`_still_due`) and removed through `document_removals.privacy_remove`. A held document
+   is deferred, not removed. Every removal of one call shares one pass id.
+3. Sweep each active exclusion rule not swept yet whose change is not pending. The rules,
+   then their pending changes, are read again with sequential consistency, so a rule
+   whose change the namespace read missed waits. A sweep scans the stored copies from
+   the rule's cursor until it holds what the visit may still remove, and removes those
+   its head still matches at the revision scanned, in batches, under the rule's id; the
+   rules version is read before each batch, so a rule removed meanwhile stops. A scan
+   that reaches the end marks the rule swept and drops its cursor, and the mark and
+   cursor of a rule no longer active are dropped. Then each copy a turn noted at another
+   revision under a swept rule (`rule_stale`) is removed, and its entry leaves the sync
+   state.
+4. Settle each of the row's `unsettled` ids: an applied rule change once its rule is
+   swept; another applied change once the visit's legs have finished (a short page, or
+   nothing to apply); either once it is more than 8 days old; a cancelled change, or an
+   id whose change row no longer reads, at once. Its candidate records are cancelled
+   once, by the change id (a Zoom store check's by its check id), and the id leaves the
+   row. A change still pending is left.
+5. Write the counts, and clear or set `blocked`.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `candidates_cancelled`, `sources` and
@@ -251,11 +272,15 @@ A legal hold defers a removal; when the hold is released, the worker's release l
 the evaluator registered for the deferral's cause. The `("*", "retention")` evaluator
 answers `remove` for a document still past its source's retention, `cancel` for one that
 is not (retention shortened away, the source gone, the head changed), and `keep` when
-the controls or the head cannot be read.
+the controls or the head cannot be read. The `("*", "rule")` evaluator answers `remove`
+while the rule its record names is active on the source, `cancel` once it is not (the
+rule removed, its change cancelled, the source gone, the copy no longer the source's),
+and `keep` when the rules or the head cannot be read; it does not judge the match again.
 
-A hold's answers carry `conflicts.past_retention`: how many documents the hold keeps
-that their source's retention would delete. The dashboard and the CLI warn with it
-before a hold is placed.
+A hold's answers carry `conflicts.past_retention`, how many documents the hold keeps
+that their source's retention would delete, and `conflicts.rule_matched`, how many of
+the documents its targets cover an exclusion rule deletes once no hold covers them. The
+dashboard and the CLI warn with both before a hold is placed.
 
 ### Audit rows and pass ids
 
@@ -354,7 +379,7 @@ and every rule write waits for it the same way (rule 363).
 
 Under the Postgres memory authority document lifetimes are bounded by source retention
 and namespace retention, never by table TTLs: governance removes through the document
-funnel (`knowledge_heads` first), and the purge worker finishes. The three tables and the
+funnel (`knowledge_heads` first), and the purge worker finishes. The four tables and the
 governance rows stay in ClickHouse in both modes, placed with `knowledge_sources` for the
 move to Postgres ([storage authority](storage-authority.md)).
 
@@ -367,7 +392,7 @@ and adding the changes just cancelled. A removal cancels those ids' candidate re
 after the lease; what it could not finish, and the ids of sources retired with their
 namespace or repository, the next governance pass settles while the namespace is active.
 A source added again under the name reads none of it: every row names the source id it
-was written for. Erasing the namespace deletes the three tables' rows once every sync
+was written for. Erasing the namespace deletes the four tables' rows once every sync
 turn and governance visit of its sources has ended.
 
 ## Every action on every surface

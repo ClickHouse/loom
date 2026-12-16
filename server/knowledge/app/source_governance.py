@@ -250,14 +250,16 @@ class _Read:
     states: Mapping[str, gov_store.StoredState]  # decisions only: writes re-read
     held: HeldSet | None  # None: the held set could not be read
     # name -> its active rule rows; None: the rules could not be read
-    rules: Mapping[str, Sequence[Mapping[str, Any]]] | None = None
+    rules: Mapping[str, Sequence[Mapping[str, Any]]] | None
 
 
 async def _read(org: str, ns: str, names: Sequence[str]) -> _Read:
     # Rules before changes: set_rules writes a rule's pending change before the rule's
     # row, so a rule read here finds its pending change in the read after it; and it
     # removes a rule's row before cancelling its change, so a rule whose change reads
-    # cancelled is gone from the rule leg's re-read. Neither is swept early.
+    # cancelled is gone from the rule leg's re-read. Neither is swept early. These two
+    # statements may land on replicas at different points, so the rule leg reads both
+    # again with sequential consistency before it sweeps.
     rules = await _rules_or_none(org, ns, names)
     return _Read(
         controls=await store_controls.read_controls(org, ns, names),
@@ -643,14 +645,17 @@ async def _rule_leg(
 ) -> RuleLeg:
     """Sweep each active rule not swept yet and with no pending change, then delete the
     copies a turn kept out at another revision (`rule_stale`). Rules are re-read under
-    the turn lease, and their version checked before each batch: a rule removed since is
-    not swept further."""
+    the turn lease, then their pending changes, and their version checked before each
+    batch: a rule removed since is not swept further."""
     leg = RuleLeg()
     state = read.states.get(src.name)
     detail = state.detail if state is not None and state.source_id == src.source_id else {}
     first, _ = source_rules.decoded(src, rows)
     swept = set(_strings(detail.get("swept_rules")))
+    cursors = detail.get("sweep_cursor")
+    cursors = cursors if isinstance(cursors, dict) else {}
     leg.swept_drop = sorted(r for r in swept if not first.active(r))
+    leg.cursor_drop = sorted(r for r in cursors if not first.active(r))
     leg.done = {r for r in swept if first.active(r)}
     if not first.rules:
         return leg
@@ -671,8 +676,8 @@ async def _rule_leg(
     except RulesUnreadable:
         leg.blocked = (RULES_UNREADABLE,)
         return leg
-    cursors = detail.get("sweep_cursor")
-    cursors = cursors if isinstance(cursors, dict) else {}
+    if wanted:
+        wanted -= await _rules_waiting(src)
     pass_id = new_pass_id()
     for rule in (r for r in rules.rules if r.rule_id in wanted):
         cursor = cursors.get(rule.rule_id)
@@ -681,6 +686,22 @@ async def _rule_leg(
             return leg
     await _stale_copies(src, rules, leg, stale, version, held, result, pass_id)
     return leg
+
+
+async def _rules_waiting(src: KnowledgeSource) -> set[str]:
+    """The rules of the source's pending changes, read after the rules with sequential
+    consistency. The namespace read's two statements may land on replicas at different
+    points, so it can hold a rule without the change written before it; this read
+    cannot. One statement."""
+    with sequential_reads():
+        rows = await store_controls.read_changes(
+            src.org, src.namespace, [src.name], states=("pending",)
+        )
+    return {
+        str(r.get("rule_id") or "")
+        for r in rows
+        if r.get("cause") == "rule" and str(r.get("source_id")) == src.source_id
+    }
 
 
 async def _sweep(
@@ -696,7 +717,9 @@ async def _sweep(
 ) -> bool:
     """One rule's matches from `after`, in batches confirmed on their heads; False when a
     bound or a rules change cut it (the cursor is where to go on)."""
-    found = await source_rules.stored_matches(src, [rule], after=after, stop=run.budget.exhausted)
+    found = await source_rules.stored_matches(
+        src, [rule], after=after, stop=run.budget.exhausted, limit=run.left
+    )
     items = found.of_rule_id(rule.rule_id)
     handed = after
     while items:
@@ -818,7 +841,7 @@ async def _settle(
     leg_done: bool,
     now: datetime,
     result: GovernResult,
-    swept: RuleLeg | None = None,
+    swept: RuleLeg,
 ) -> list[str]:
     """Cancel the candidate records of each `unsettled` id whose change is done; answer the
     ids settled. An applied rule change is done once its rule is swept. A row of another
@@ -840,8 +863,7 @@ async def _settle(
         if known is not None and known.state == "pending":
             continue  # a cancel the namespace read has not seen yet
         if known is not None and known.state == "applied" and known.cause == "rule":
-            swept_now = swept is not None and known.rule_id in swept.done
-            if not swept_now and known.changed_at >= now - SETTLE_AFTER:
+            if known.rule_id not in swept.done and known.changed_at >= now - SETTLE_AFTER:
                 continue
             target = cid
         elif known is not None and known.state == "applied":

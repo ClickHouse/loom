@@ -62,15 +62,17 @@ ITEM_NOUNS: Final[Mapping[str, tuple[str, str]]] = {
     "recording": ("stored transcript", "stored transcripts"),
     "slack": ("stored thread", "stored threads"),
 }
+# Why a rule can't check some stored items, by reason; `{n}` is the count with its noun,
+# and the other fields agree with it (`_unchecked_words`).
 UNCHECKED_WORDS: Final[Mapping[str, str]] = {
-    "no_participant_data": "{n} have no attendee data, so this rule can't match them; they "
-    "stay in Loom.",
-    "no_participant_emails": "{n} have no attendee emails, so this rule can't match them; "
-    "they stay in Loom.",
-    "no_slack_ids": "{n} have no Slack user ids, so this rule can't match them; they stay in Loom.",
-    "no_topic": "{n} have no meeting topic Loom can read; they stay in Loom.",
-    "text_not_read": "{n} messages are too far into their day for this preview to read; Loom "
-    "checks them at the next sync.",
+    "no_participant_data": "{n} {has} no attendee data, so this rule can't match {them}; "
+    "{stay} in Loom.",
+    "no_participant_emails": "{n} {has} no attendee emails, so this rule can't match {them}; "
+    "{stay} in Loom.",
+    "no_slack_ids": "{n} {has} no Slack user ids, so this rule can't match {them}; {stay} in Loom.",
+    "no_topic": "{n} {has} no meeting topic Loom can read; {stay} in Loom.",
+    "text_not_read": "{n} {is_} too far into {its} day for this preview to read; Loom checks "
+    "{them} at the next sync.",
 }
 # One flag per rule kind: (dest, flag, kind, value key).
 RULE_FLAGS: Final = (
@@ -306,6 +308,21 @@ def _decisions(would: Mapping[str, Any]) -> str:
     return f"at least {words}" if would.get("decisions_exact") is False else words
 
 
+def _unchecked_words(count: int, reason: str, one: str, many: str) -> str:
+    """Why `count` stored items can't be checked, in the singular for one. `text_not_read`
+    counts the messages of a day, not stored items."""
+    single = count == 1
+    nouns = ("message", "messages") if reason == "text_not_read" else (one, many)
+    return UNCHECKED_WORDS.get(reason, "{n} can't be checked.").format(
+        n=_plural(count, *nouns),
+        has="has" if single else "have",
+        is_="is" if single else "are",
+        its="its" if single else "their",
+        them="it" if single else "them",
+        stay="it stays" if single else "they stay",
+    )
+
+
 def _would_lines(would: Mapping[str, Any], *, kind: str, now: bool, title: str) -> list[str]:
     held = int(would.get("documents_on_hold") or 0)
     documents = int(would.get("documents") or 0)
@@ -374,8 +391,8 @@ def add_preview_lines(
         )
     unchecked = preview.get("unchecked") or {}
     if count := int(unchecked.get("count") or 0):
-        words = UNCHECKED_WORDS.get(str(unchecked.get("reason") or ""), "{n} can't be checked.")
-        lines.append(f"  Not checked: {words.format(n=_plural(count, one, many))}")
+        words = _unchecked_words(count, str(unchecked.get("reason") or ""), one, many)
+        lines.append(f"  Not checked: {words}")
     for warning in preview.get("warnings") or []:
         if warning == "name_only":
             shown = (rule.get("value") or {}).get("speaker_name", "")

@@ -76,6 +76,7 @@ from server.knowledge.domain.source_rules import (
     RuleSet,
     canonical,
     parse_rule,
+    rule_number,
 )
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import source_controls as controls_store
@@ -497,7 +498,13 @@ async def _write_rules(
     actor, now = writer_actor(), utc_now()
     written: list[Rule] = []
     if added:
-        first = await store.next_rule_no(src.org, src.namespace, src.name)
+        # Past every id a change names too: a confirm whose rule insert failed left a
+        # change for an id the rules table never got, and a new rule under that id would
+        # be the one that change's cancel removes.
+        named = (rule_number(c.rule_id) for c in fresh.changes if c.cause == "rule")
+        first = max(
+            await store.next_rule_no(src.org, src.namespace, src.name), 1 + max(named, default=0)
+        )
         written = [
             replace(r, rule_id=f"r_{first + k}", created_by=actor, created_at=utc_instant(now))
             for k, r in enumerate(added)
