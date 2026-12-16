@@ -138,13 +138,24 @@ async def test_item_facts_of_no_document_read_nothing(monkeypatch):
     assert await discussion_reads.item_facts("acme", "team", []) == {}
 
 
+_SOURCE = "11111111-2222-4333-8444-555555555555"
+
+
 @pytest.mark.asyncio
-async def test_item_facts_leave_out_a_withheld_copy_unread(monkeypatch):
-    held = "source-doc:11111111-2222-4333-8444-555555555555/notes"
+@pytest.mark.parametrize(
+    "held_back",
+    [
+        copy_freshness.Withheld(pairs=frozenset({("team", _SOURCE)})),
+        copy_freshness.Withheld(unread=frozenset({"team"})),
+    ],
+    ids=["past the bound", "stamps unread"],
+)
+async def test_item_facts_leave_out_a_withheld_copy_unread(monkeypatch, held_back):
+    held = f"source-doc:{_SOURCE}/notes"
     asked: list[list[str]] = []
 
     async def withheld(org, namespaces, *, ch=None):
-        return copy_freshness.Withheld(unread=frozenset(namespaces))
+        return held_back
 
     async def item_rows(org, namespace, uris):
         asked.append(list(uris))

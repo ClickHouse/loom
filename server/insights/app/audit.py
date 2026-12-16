@@ -121,7 +121,7 @@ async def _finish_the_write(
 
 # The documents one day's deletion check reads: a recording source holds a few dozen
 # meetings a day at most.
-# not a setting: sdk/python/loom/cli_audit.py holds the same cap to say a check reached it
+# not a setting: CheckDocument.tsx and cli_audit.py hold the same cap to say a check reached it
 MAX_DAY_DOCUMENTS = 100
 
 

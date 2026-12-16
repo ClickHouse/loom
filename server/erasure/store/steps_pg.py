@@ -978,7 +978,7 @@ async def scrub_pg_document_people(
 
 # The learnings queue (`pg_learnings.delete`): the most rows a transaction deletes or
 # blanks in one table.
-# not a setting: a bound on one transaction
+# not a setting: each page's transaction holds the org's learnings lock, which every writer waits on
 _LEARNINGS_BATCH = 1000
 
 
