@@ -9,7 +9,9 @@ fields, NUL-terminated as the script's own snippet writes them; git runs for rea
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,6 +22,7 @@ _FAKE_PYTHON = """#!/usr/bin/env bash
 # the path-list filter is real; the converter and the identity query are stubbed
 case "$1" in
   *utf8_paths.py) exec python3 "$@" ;;
+  -c) exec "$REAL_PYTHON" "$@" ;;
 esac
 if [[ "$1" == "-" ]]; then
   cat >/dev/null
@@ -89,6 +92,7 @@ def _script(r: dict[str, object], **extra: str) -> subprocess.CompletedProcess[s
         "PYTHON": str(Path(str(r["bin"])) / "python"),
         "SCIP_PYTHON": str(Path(str(r["bin"])) / "scip-python"),
         "LOOM_API_KEY": "k",
+        "REAL_PYTHON": sys.executable,
         **extra,
     }
     env.pop("DELTA_OUT", None)
@@ -98,6 +102,7 @@ def _script(r: dict[str, object], **extra: str) -> subprocess.CompletedProcess[s
         cwd=str(r["tmp"]),
         capture_output=True,
         text=True,
+        preexec_fn=lambda: os.umask(0o022),
     )
 
 
@@ -747,3 +752,37 @@ def test_an_identity_read_cut_short_stops_before_git(repos) -> None:
     assert "the identity read ends before BASE" in done.stderr
     assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
     assert not Path(str(repos["calls"])).exists()
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing-empty"])
+@pytest.mark.parametrize("shared", [False, True], ids=["private", "shared"])
+def test_python_s_own_checkout_gets_the_compiler_worker_s_mode(repos, shared, existing) -> None:
+    """Under umask 022, Python's own checkout beside the entry's gets the mode the compiler
+    worker gives a checkout before git writes into it: 0700, or 2770 when its group is
+    `code_repos_shared_gid`. An existing empty directory gets it too."""
+    tmp = Path(str(repos["tmp"]))
+    own = Path(f"{repos['checkout']}.python")
+    extra = {}
+    if shared:
+        os.chmod(tmp, 0o2775)  # the runbook's shared root: its group, setgid
+        extra["LOOM_CODE_REPOS_SHARED_GID"] = str(tmp.stat().st_gid)
+    if existing:
+        own.mkdir()
+        own.chmod(0o755)
+    done = _script(
+        repos,
+        **_ident(
+            repos,
+            "org",
+            "code-x",
+            str(repos["c1"]),
+            str(repos["c2"]),
+            str(repos["bare"]),
+            "manual",
+            str(own),
+        ),
+        **extra,
+    )
+    assert done.returncode == 0, done.stderr
+    assert oct(stat.S_IMODE(own.stat().st_mode)) == oct(0o2770 if shared else 0o700)
+    assert _git(own, "rev-parse", "HEAD") == repos["c2"]

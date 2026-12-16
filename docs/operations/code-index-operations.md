@@ -671,7 +671,10 @@ Python build file only the branch tip has waits until the parser lands that comm
 the Python worker is on and runs it. For an entry whose `scip_producer` is `go` or
 `typescript`, that tier's worker moves the entry's checkout, so the script indexes Python's
 own checkout beside it (`<checkout>.python`), the one the Python worker uses. A first run
-starts it empty. It fetches the head from the mirror. When the mirror cannot be read or
+starts it empty, with the mode the compiler worker gives a checkout: 0700, or 2770 when its
+group is `code_repos_shared_gid`. Run the script under `loom code entry-lock`, which also
+sets the server's umask, so what git writes in a shared checkout stays writable by the
+group. It fetches the head from the mirror. When the mirror cannot be read or
 lacks the commit, it fetches from the entry's checkout if that holds the commit, then from
 an `origin`, its own or the one the entry's checkout names. With none of them the script
 stops before it checks anything out. The script stops before it fetches when the folder

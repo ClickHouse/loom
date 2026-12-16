@@ -140,8 +140,9 @@ PYEOF
   if [[ -n "$OWN_CHECKOUT" ]]; then
     # a first pass starts it empty; the entry's checkout stays a fetch source below
     ENTRY_CHECKOUT=$CHECKOUT
-    mkdir -p "$OWN_CHECKOUT"
-    if [[ -z "$(ls -A "$OWN_CHECKOUT")" ]]; then
+    if [[ ! -e "$OWN_CHECKOUT" ]] || [[ -z "$(ls -A "$OWN_CHECKOUT")" ]]; then
+      # the compiler worker's mode before git writes into it: 0700, or 2770 in the shared group
+      (cd "$LOOM_ROOT" && "$PYTHON" -c 'import sys; from server.code.app.index.repo_modes import make_repo_dir; make_repo_dir(sys.argv[1])' "$OWN_CHECKOUT")
       git init -q "$OWN_CHECKOUT"
     fi
     echo ">> $NS: the $OWN_CHECKOUT checkout holds the python tier beside the entry's"

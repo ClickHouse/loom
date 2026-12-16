@@ -36,7 +36,7 @@ from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
-from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
+from server.code.app.index.repo_modes import make_repo_dir, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
@@ -578,8 +578,7 @@ def _prepare_checkout(checkout: Path, bare: Path) -> str | None:
 
     if not checkout.exists():
         try:
-            os.makedirs(checkout, mode=PRIVATE_DIR_MODE, exist_ok=True)
-            set_repo_dir_mode(str(checkout))
+            make_repo_dir(str(checkout))
         except OSError as e:
             logger.warning("compiler tier: could not create %s: %s", checkout, e)
             return "mkdir failed"

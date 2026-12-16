@@ -73,3 +73,11 @@ def prepare_lock_file(path: str) -> int:
 def set_repo_dir_mode(path: str) -> None:
     """`repo_dir_mode` on the directory `path`. Sync: callers run it in a thread."""
     os.chmod(path, repo_dir_mode(os.stat(path).st_gid))
+
+
+def make_repo_dir(path: str) -> None:
+    """Create the mirror or checkout directory `path` when missing (0700) and give it
+    `repo_dir_mode` before anything is written into it; an existing one gets the mode too.
+    Sync: callers run it in a thread."""
+    os.makedirs(path, mode=PRIVATE_DIR_MODE, exist_ok=True)
+    set_repo_dir_mode(path)
