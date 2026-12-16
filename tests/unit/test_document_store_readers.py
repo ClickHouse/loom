@@ -76,6 +76,7 @@ READS: dict[str, frozenset[str]] = {
             "get_one",
             "head_facts",
             "head_labels",
+            "heads_owed_in",
             "holds_protected",
             "known_uris",
             "list_deleted",
@@ -113,6 +114,7 @@ READS: dict[str, frozenset[str]] = {
             "owed_ending",
             "owed_heads",
             "owed_heads_at",
+            "owed_heads_in",
             "owed_originals",
             "parked_count",
             "publication_may_land",
@@ -423,6 +425,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
+    # A speaker preview lists the person's words in every copy the erasure that follows it
+    # rewrites, a withheld one too.
+    "knowledge.app.speaker_documents.heads_of": "erasure",
+    "knowledge.app.speaker_documents.load_current": "erasure",
+    "knowledge.app.speaker_documents.load_deleted": "erasure",
+    "knowledge.app.speaker_documents.owed_heads": "erasure",
     # The turn backfill reads a source's stored transcripts to map them: a recording or
     # Drive source's copies are never withheld.
     "knowledge.app.turn_backfill._drive_maps": "retirement and sync",
@@ -495,6 +503,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/source_claims.py": "listed",
     "server/knowledge/app/source_controls.py": "text",
     "server/knowledge/app/search.py": "listed",
+    "server/knowledge/app/speaker_documents.py": "text",
     "server/knowledge/app/vector_index_read.py": "listed",
     "server/knowledge/app/writes.py": "listed",
     "server/knowledge/domain/access_list.py": "text",
@@ -555,6 +564,9 @@ TABLE_MODULES: dict[str, str] = {
     # past it.
     "server/knowledge/store/source_governance.py": "retirement and sync",
     "server/knowledge/store/sources.py": "worker, retirement and sync, count",
+    # A speaker preview's statements find one person's words wherever the erasure that
+    # follows it reaches, a withheld copy too.
+    "server/knowledge/store/speaker_matches.py": "erasure",
     "server/knowledge/store/tune.py": "store",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",

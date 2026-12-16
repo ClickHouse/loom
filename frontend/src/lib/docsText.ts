@@ -104,6 +104,11 @@ export const DOCS_TEXT = {
   "ui.repo.none_stale": "No section that describes this repository is marked.",
   "ui.repo.left_out": "Left out: {names}. {reason}",
   "ui.repo.none_writable": "None of these documents is one you can write.",
+  // The Review line of the card's Decisions and pull requests group, before its Review link.
+  "ui.repo.pr_undecided": "{n} undecided decisions from merged PRs — ",
+  "ui.repo.pr_undecided_one": "1 undecided decision from merged PRs — ",
+  "ui.repo.pr_undecided_unread": "Couldn't count the undecided decisions from merged PRs — ",
+  "ui.repo.review": "Review",
   // The worklist's kind of sections with an open mark, and Stewardship's count of them.
   "ui.worklist.stale_section": "Possibly stale sections",
   "ui.worklist.open_section": "Open {section} of {uri} in the Library",

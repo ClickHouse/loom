@@ -1372,6 +1372,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("erasure.status", true, true, &[], &[]),
     ("erasure.export", true, false, &["org"], &[]),
     ("erasure.list", true, true, &["org"], &[]),
+    ("erasure.speaker_preview", true, false, &["org"], &[]),
     ("cost.summary", true, true, &["org"], &[]),
     ("cost.budget_status", true, true, &["org"], &[]),
     (
@@ -2196,6 +2197,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     (
         "code.repo.set_documents",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "code.repo.set_pr_decisions",
         true,
         false,
         &["namespace", "org"],
@@ -21096,6 +21104,87 @@ impl CodeRepoSetDocumentsInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CodeRepoPrDecisionsEffects {
+    #[serde(default = "default_code_repo_pr_decisions_effects_offers")]
+    pub offers: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoSetPrDecisionsOutput {
+    pub org: String,
+    pub namespace: String,
+    pub offers: bool,
+    pub previous_offers: bool,
+    pub effects: CodeRepoPrDecisionsEffects,
+    #[serde(default = "default_code_repo_set_pr_decisions_output_set_at")]
+    pub set_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoSetPrDecisionsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub offers: Option<Option<bool>>,
+}
+impl Default for CodeRepoSetPrDecisionsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CodeRepoSetPrDecisionsInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            offers: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn offers(mut self, offers: bool) -> Self {
+        self.offers = Some(Some(offers));
+        self
+    }
+    pub fn offers_null(mut self) -> Self {
+        self.offers = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeRepoSetPrDecisionsOutput>, crate::CallFailure> {
+        client
+            .call("code.repo.set_pr_decisions", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeRepoSetSourceOutput {
     pub org: String,
     pub namespace: String,
@@ -21381,6 +21470,20 @@ pub struct CodeRepoDocuments {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CodeRepoPrDecisions {
+    pub namespace: String,
+    #[serde(default = "default_code_repo_pr_decisions_offers")]
+    pub offers: bool,
+    #[serde(default = "default_code_repo_pr_decisions_effects")]
+    pub effects: CodeRepoPrDecisionsEffects,
+    #[serde(default = "default_code_repo_pr_decisions_undecided")]
+    pub undecided: Option<Integer>,
+    #[serde(default = "default_code_repo_pr_decisions_set_at")]
+    pub set_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeRepoSummary {
     #[serde(
         default,
@@ -21610,6 +21713,12 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_nullable"
     )]
     pub documents: Option<Option<CodeRepoDocuments>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub pr_decisions: Option<Option<CodeRepoPrDecisions>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -30713,6 +30822,13 @@ pub enum DecisionPrBlockOutputForge {
     Empty,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionPrBlockOutputInactiveBecauseItem {
+    #[serde(rename = "offers_off")]
+    OffersOff,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionPrBlockOutput {
@@ -30754,6 +30870,8 @@ pub struct DecisionPrBlockOutput {
     pub edited: bool,
     #[serde(default = "default_decision_pr_block_output_forge")]
     pub forge: DecisionPrBlockOutputForge,
+    #[serde(default = "default_decision_pr_block_output_inactive_because")]
+    pub inactive_because: Vec<DecisionPrBlockOutputInactiveBecauseItem>,
     #[serde(default = "default_decision_pr_block_output_degraded")]
     pub degraded: Vec<String>,
     #[serde(default = "default_decision_pr_block_output_ignored_args")]
@@ -32998,6 +33116,310 @@ impl ErasureRequestInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<ErasureRequestOutput>, crate::CallFailure> {
         client.call("erasure.request", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerPreviewDocumentMatchBasis {
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "slack_id")]
+    SlackId,
+    #[serde(rename = "name_only")]
+    NameOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerPreviewDocument {
+    pub source_uri: String,
+    pub title: String,
+    #[serde(default = "default_speaker_preview_document_item_time")]
+    pub item_time: Option<String>,
+    pub item_type: String,
+    #[serde(default = "default_speaker_preview_document_source_name")]
+    pub source_name: String,
+    pub revision: Integer,
+    pub matched_names: Vec<String>,
+    pub selected_names: Vec<String>,
+    pub match_basis: SpeakerPreviewDocumentMatchBasis,
+    pub turns: Integer,
+    pub turn_sha256s: Vec<String>,
+    #[serde(default = "default_speaker_preview_document_participant_only")]
+    pub participant_only: bool,
+    #[serde(default = "default_speaker_preview_document_on_hold")]
+    pub on_hold: bool,
+    #[serde(default = "default_speaker_preview_document_hold_ids")]
+    pub hold_ids: Vec<String>,
+    #[serde(default = "default_speaker_preview_document_deleted")]
+    pub deleted: bool,
+    #[serde(default = "default_speaker_preview_document_deleted_at")]
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerUncheckedReason {
+    #[serde(rename = "no_participant_emails")]
+    NoParticipantEmails,
+    #[serde(rename = "no_participants_stored")]
+    NoParticipantsStored,
+    #[serde(rename = "slack_email_scope_missing")]
+    SlackEmailScopeMissing,
+    #[serde(rename = "slack_unreachable")]
+    SlackUnreachable,
+    #[serde(rename = "names_only")]
+    NamesOnly,
+    #[serde(rename = "mirrored_source")]
+    MirroredSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerUnchecked {
+    pub source_name: String,
+    #[serde(default = "default_speaker_unchecked_documents")]
+    pub documents: Option<Integer>,
+    pub reason: SpeakerUncheckedReason,
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerResolved {
+    pub email: String,
+    pub workspace: String,
+    pub member_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerSuggestionSource {
+    pub name: String,
+    pub items: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerNameSuggestion {
+    pub label: String,
+    pub sources: Vec<SpeakerSuggestionSource>,
+    pub sample_turn: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerTitle {
+    pub source_uri: String,
+    pub title: String,
+    pub matched_text: String,
+    pub can_retitle: bool,
+    #[serde(default = "default_speaker_title_decisions_citing")]
+    pub decisions_citing: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerHeld {
+    pub source_uri: String,
+    pub hold_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerQuotingDecision {
+    pub memory_id: String,
+    pub namespace: String,
+    pub memory_key: String,
+    pub outcome: String,
+    pub frozen: bool,
+    #[serde(default = "default_speaker_quoting_decision_frozen_by")]
+    pub frozen_by: String,
+    #[serde(default = "default_speaker_quoting_decision_source_uri")]
+    pub source_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerNamingDecision {
+    pub memory_id: String,
+    pub namespace: String,
+    pub outcome: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerPreviewNamespace {
+    pub namespace: String,
+    pub documents: Vec<SpeakerPreviewDocument>,
+    #[serde(default = "default_speaker_preview_namespace_documents_more")]
+    pub documents_more: Integer,
+    pub unchecked: Vec<SpeakerUnchecked>,
+    pub resolved: Vec<SpeakerResolved>,
+    pub name_suggestions: Vec<SpeakerNameSuggestion>,
+    pub titles_naming: Vec<SpeakerTitle>,
+    pub held: Vec<SpeakerHeld>,
+    pub decisions_quoting: Vec<SpeakerQuotingDecision>,
+    pub decisions_naming: Vec<SpeakerNamingDecision>,
+    #[serde(default = "default_speaker_preview_namespace_decisions_outside_scope")]
+    pub decisions_outside_scope: Integer,
+    pub mentions: Integer,
+    pub changes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ErasureSpeakerPreviewOutput {
+    pub namespaces: Vec<SpeakerPreviewNamespace>,
+    pub preview_sha256: String,
+    pub leads_with_unchecked: bool,
+    pub as_of: String,
+    #[serde(default = "default_erasure_speaker_preview_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_erasure_speaker_preview_output_unchecked_namespaces")]
+    pub unchecked_namespaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerIdentifiersInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub emails: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub slack_user_ids: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub speaker_names: Option<Vec<String>>,
+}
+impl Default for SpeakerIdentifiersInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SpeakerIdentifiersInput {
+    pub fn new() -> Self {
+        Self {
+            emails: None,
+            slack_user_ids: None,
+            speaker_names: None,
+        }
+    }
+    pub fn emails(mut self, emails: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.emails = Some(emails.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn slack_user_ids(
+        mut self,
+        slack_user_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.slack_user_ids = Some(slack_user_ids.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn speaker_names(
+        mut self,
+        speaker_names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.speaker_names = Some(speaker_names.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ErasureSpeakerPreviewInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub namespaces: Vec<String>,
+    pub identifiers: SpeakerIdentifiersInput,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub selection:
+        Option<std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub earlier:
+        Option<std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub earlier_revisions:
+        Option<std::collections::HashMap<String, std::collections::HashMap<String, Integer>>>,
+}
+impl ErasureSpeakerPreviewInput {
+    pub fn new(
+        namespaces: impl IntoIterator<Item = impl Into<String>>,
+        identifiers: SpeakerIdentifiersInput,
+    ) -> Self {
+        Self {
+            org: None,
+            namespaces: namespaces.into_iter().map(Into::into).collect(),
+            identifiers,
+            selection: None,
+            earlier: None,
+            earlier_revisions: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn selection(
+        mut self,
+        selection: std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, Vec<String>>,
+        >,
+    ) -> Self {
+        self.selection = Some(selection);
+        self
+    }
+    pub fn earlier(
+        mut self,
+        earlier: std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>,
+    ) -> Self {
+        self.earlier = Some(earlier);
+        self
+    }
+    pub fn earlier_revisions(
+        mut self,
+        earlier_revisions: std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, Integer>,
+        >,
+    ) -> Self {
+        self.earlier_revisions = Some(earlier_revisions);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ErasureSpeakerPreviewOutput>, crate::CallFailure> {
+        client.call("erasure.speaker_preview", &self, options).await
     }
 }
 
@@ -102054,6 +102476,12 @@ fn default_code_repo_set_documents_output_previous_body_marks(
 ) -> CodeRepoSetDocumentsOutputPreviousBodyMarks {
     serde_json::from_str("\"demote\"").expect("schema default")
 }
+fn default_code_repo_pr_decisions_effects_offers() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_pr_decisions_output_set_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_repo_set_source_output_tracker_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -102133,6 +102561,18 @@ fn default_code_repo_documents_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_repo_documents_enable_effects() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_pr_decisions_offers() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_code_repo_pr_decisions_effects() -> CodeRepoPrDecisionsEffects {
+    serde_json::from_str("{\"offers\":\"\"}").expect("schema default")
+}
+fn default_code_repo_pr_decisions_undecided() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_code_repo_pr_decisions_set_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_repos_output_self_service() -> bool {
@@ -103528,6 +103968,10 @@ fn default_decision_pr_block_output_edited() -> bool {
 fn default_decision_pr_block_output_forge() -> DecisionPrBlockOutputForge {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_decision_pr_block_output_inactive_because(
+) -> Vec<DecisionPrBlockOutputInactiveBecauseItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_decision_pr_block_output_degraded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -103938,6 +104382,51 @@ fn default_erasure_request_output_steps_completed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_erasure_request_output_ignored_args() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_preview_document_item_time() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_preview_document_source_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_preview_document_participant_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_preview_document_on_hold() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_preview_document_hold_ids() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_preview_document_deleted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_preview_document_deleted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_preview_namespace_documents_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_speaker_unchecked_documents() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_title_decisions_citing() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_speaker_quoting_decision_frozen_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_quoting_decision_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_preview_namespace_decisions_outside_scope() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_unchecked_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_erasure_status_output_org() -> Option<String> {

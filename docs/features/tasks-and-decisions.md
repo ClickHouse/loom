@@ -1077,6 +1077,23 @@ block as `loom pr decisions` does: with `--apply` on a private repository, and o
 visibility gh does not report, as the dry run whose preview the user approves before the agent runs the apply command
 it prints ([the offer](integrations/claude-code.md#decisions-blocks-in-pull-requests)).
 
+A repository's maintainers, the admins of its trunk code namespace, turn these offers off and on with
+`code.repo.set_pr_decisions` (`offers`), or with **Decisions blocks in PR descriptions** in the repository card's
+**Settings** ([the dashboard](dashboard.md)). Offers are on until a maintainer turns them off. With offers off,
+`decision.pr_block` reads no decision for the repository and answers `inactive_because: ["offers_off"]` with no block:
+the plugins offer none, and `loom pr decisions` prints `PR decisions blocks are off for <owner/name> (set by its
+maintainers).`, exits 0 and writes nothing, with `--apply` too. A caller who cannot read the trunk is answered as for a
+repository Loom does not index, without the switch, so the answer does not say what the maintainers chose. A switch
+that could not be read puts `switch_unread` in `degraded`, and the command and the plugins' helper then refuse to apply.
+The switch is a row of the trunk's index state that names no person; the op's audit row records who set it. The same
+value sent again writes nothing, a call that names no switch is refused with `NOTHING_TO_SET`, and a branch index is
+refused with the name of its trunk. On `code.repos`, each row of a trunk the caller maintains carries `pr_decisions`:
+`offers`, the sentence that says what the switch changes for that repository (`effects.offers`), and `undecided`, the
+number of the trunk's undecided decisions read back from merged PRs (null when the count could not be read). The count
+holds the rows read-back writes, under the agent `loom-decisions` with user and session `-`. The Memories page lists
+them with `undecided_only` and the tag `source-kind:pr_description`, beside any decision another writer tagged that way
+by hand, which the count leaves out.
+
 Read-back records the decisions a merged pull request's description states.
 `loom decisions extract-pr` reads one PR, whether or not anything else reads PRs, with
 the same extractor as `loom decisions extract` and the same exit codes:

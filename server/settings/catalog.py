@@ -7478,6 +7478,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.remove_all": 120000,
     "code.repo.set_access": 5000,
     "code.repo.set_documents": 3000,
+    "code.repo.set_pr_decisions": 3000,
     "code.repo.set_source": 3000,
     # One sequentially consistent read of the org's groups (at most 201 rows), one
     # directory read and the admin checks of the members of the groups the caller reads
@@ -7652,6 +7653,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "erasure.list": 150,
     # Multiple ALTER UPDATEs are slow; tolerated for compliance.
     "erasure.request": 2000,
+    # Namespace blocks four at a time under one 20 s deadline, Slack lookups before them.
+    "erasure.speaker_preview": 20000,
     "erasure.status": 25,
     # A point read, a sync insert when the scope holds a policy, the audit row, then two
     # point reads, or for scope org one point read and the org's namespace policies.

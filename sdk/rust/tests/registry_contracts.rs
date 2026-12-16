@@ -8603,6 +8603,26 @@ fn erasure_list() {
     );
 }
 #[test]
+fn erasure_speaker_preview() {
+    let value: clickhouse_loom::ErasureSpeakerPreviewInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespaces\":[],\"identifiers\":{}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ErasureSpeakerPreviewOutput = serde_json::from_str("{\"namespaces\":[],\"preview_sha256\":\"sample\",\"leads_with_unchecked\":false,\"as_of\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.speaker_preview:truncated"
+    );
+    assert_eq!(
+        encoded["unchecked_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:unchecked_namespaces"
+    );
+}
+#[test]
 fn cost_summary() {
     let value: clickhouse_loom::CostSummaryInput = serde_json::from_str(
         "{\"org\":\"sample\",\"from_date\":\"sample\",\"to_date\":\"sample\"}",
@@ -9151,6 +9171,11 @@ fn decision_pr_block() {
         encoded["forge"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "decision.pr_block:forge"
+    );
+    assert_eq!(
+        encoded["inactive_because"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.pr_block:inactive_because"
     );
     assert_eq!(
         encoded["degraded"],
@@ -16583,6 +16608,21 @@ fn code_repo_set_documents() {
         encoded["previous_body_marks"],
         serde_json::from_str::<serde_json::Value>("\"demote\"").unwrap(),
         "code.repo.set_documents:previous_body_marks"
+    );
+}
+#[test]
+fn code_repo_set_pr_decisions() {
+    let value: clickhouse_loom::CodeRepoSetPrDecisionsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoSetPrDecisionsOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"offers\":false,\"previous_offers\":false,\"effects\":{}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["set_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_pr_decisions:set_at"
     );
 }
 #[test]

@@ -30,7 +30,14 @@ Commands fall into three kinds:
   repairs). They run with the deployment's credentials, so run them where those
   credentials live.
 - **Client commands** talk to a running server over HTTP with a URL and a token.
-  `LOOM_CONFIG_FILE` moves `~/.loom/config.json` for all of them.
+  `LOOM_CONFIG_FILE` moves `~/.loom/config.json` for all of them. A token from `--token`,
+  `LOOM_API_KEY`, a token file or the config file is sent without the white space at its
+  ends. One that holds a character outside printable ASCII, such as a line break inside it,
+  ends the command (exit 1) before a request is built or an entry is written, with a line
+  that names where the token came from and holds no part of it. `loom doctor --client`
+  reports it as a failed `client:token` check: none of the doctor's own requests carries
+  such a token, and it does not start the code hook's check script while the token a run
+  without `--token` finds is one.
   - `install`, `init` and `demo` take `--server-url` (`--base-url` on `demo`) and, except
     `init`, `--token`, resolved in the plugin hooks' order: the URL from `LOOM_BASE_URL`, then
     `~/.loom/config.json` `url`, else `http://localhost:7777`; the token from `LOOM_API_KEY`,
@@ -359,11 +366,13 @@ The exit code:
 
 - 0: the block is shown, applied or already current, or there is nothing to add: the runs
   recorded no current decision, or every decision is kept private. A private one is named
-  with the `loom memory apply-everywhere` command that lets it in.
-- 1: nothing is written: no run is linked or found on the branch, a part of the decisions
-  could not be read, the description's block is broken or leaves no room, the block
-  changed since the dry run, it was edited by hand, or `--apply` has no PR on github.com
-  to write.
+  with the `loom memory apply-everywhere` command that lets it in. Also 0, with the line
+  `PR decisions blocks are off for <owner/name> (set by its maintainers).` and no write,
+  when the repository's maintainers turned its decisions blocks off.
+- 1: nothing is written: no run is linked or found on the branch, the repository's
+  decisions blocks switch or a part of the decisions could not be read, the description's
+  block is broken or leaves no room, the block changed since the dry run, it was edited by
+  hand, or `--apply` has no PR on github.com to write.
 - 2: the command could not run: no repository you can read, gh missing or not signed in,
   a failed gh call, no branch to look a PR up by (outside a checkout or on a detached
   HEAD), a PR that gh resolves to another repository, a description that could not be
@@ -843,6 +852,9 @@ python scripts/codegen/docs_reference.py
 | `loom holds list` | the namespace's legal holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all-namespaces`, `--include-released`, `--limit`, `--cursor` |
 | `loom audit` | Check whether and why one document was deleted (`loom audit --help`). |  |
 | `loom audit document` | whether and why one document was deleted | `<ADDRESS_OR_LINK>`, `--namespace`, `--source`, `--day`, `--json`, `--org`, `--server`, `--profile` |
+| `loom erasure` | Preview one person's words in a namespace's meetings and chats, with what could not be checked, names they may appear under and titles that name them (`loom erasure --help`). |  |
+| `loom erasure speaker` | one person's words in meetings and chats |  |
+| `loom erasure speaker preview` | list where the person's words are | `--namespace`, `--all-namespaces`, `--email`, `--slack-user-id`, `--speaker-name`, `--from-preview`, `--skip-document`, `--limit`, `--save`, `--json`, `--org`, `--server`, `--profile` |
 | `loom sources` | Read and change one source's retention, previewed and confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); adding a source or its channels is the server CLI's… |  |
 | `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending` |
 | `loom sources show` | print one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
