@@ -588,6 +588,17 @@ def test_a_member_stop_config_selects_only_its_member() -> None:
     assert select_projects_for_delta(projects, ["libs/core/tools/tsconfig.json"]) == projects
 
 
+def test_a_member_directory_named_like_a_config_stays_conservative() -> None:
+    """A member *directory* named `x.json` is a member, not an explicit file:
+    discovery reads `x.json/tsconfig.json`, which is not that member's stop
+    config, so its change keeps the full set — conservative, and never a
+    missed member."""
+    assert select_projects_for_delta(["x.json", "y"], ["x.json/tsconfig.json"]) == [
+        "x.json",
+        "y",
+    ]
+
+
 def test_a_hub_that_collapsed_to_a_member_change_selects_every_member(tmp_path: Path) -> None:
     """A hub inside a member that collapsed into a leaf since the last pass
     retired the members it used to expand (discovery walked `[app, a, other]`,
