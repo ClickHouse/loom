@@ -16,7 +16,7 @@ import argparse
 import json
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -27,6 +27,7 @@ from server.settings._env import NON_SETTINGS_ENV, NON_SETTINGS_ENV_PREFIXES
 from tests.unit._docs_tables import code_spans, table
 from tests.unit.login_session import empty_home, sign_in
 from tests.unit.test_cli_printed_commands import server_parser
+from tests.unit.test_sdk_cli_declaration import _leaves
 
 PAGE = Path(__file__).resolve().parents[2] / "docs" / "reference" / "environment.md"
 _COLUMNS = ["Variable", "Read by", "Default", "Meaning"]
@@ -168,17 +169,6 @@ def test_the_cli_table_has_a_row_for_each_variable_connect_reads() -> None:
     assert not missing, f"{PAGE.name}, the `loom` CLI table, has no row for: {missing}"
 
 
-def _commands(
-    parser: argparse.ArgumentParser, path: str = ""
-) -> Iterator[tuple[str, argparse.ArgumentParser]]:
-    """Every command under `parser`, with the words that name it."""
-    for action in parser._actions:
-        if isinstance(action, argparse._SubParsersAction):
-            for name, child in action.choices.items():
-                yield path + name, child
-                yield from _commands(child, f"{path}{name} ")
-
-
 def test_the_config_rows_meaning_names_the_commands_whose_server_the_file_never_gives(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -189,8 +179,8 @@ def test_the_config_rows_meaning_names_the_commands_whose_server_the_file_never_
     configured = "https://config.example.test"
     (home / ".loom" / "config.json").write_text(json.dumps({"url": configured}))
     filled: dict[str, bool] = {}
-    for name, command in _commands(server_parser()):
-        options = {o: a for a in command._actions for o in a.option_strings}
+    for name, command in _leaves(server_parser()):
+        options = command._option_string_actions
         if "--token" in options and "--base-url" in options:
             filled[name] = options["--base-url"].default == configured
     assert True in filled.values(), f"the file's url filled no --base-url: {filled}"
