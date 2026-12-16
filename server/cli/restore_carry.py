@@ -142,9 +142,10 @@ _UNHASHED_IDENTITY = ("namespace", "agent", "user_id", "session_id")
 _UNHASHED_KEY = (*_UNHASHED_IDENTITY, "memory_key")
 # A redaction's scrub of a version, which records no refusal: the named version before
 # the copies on its key a redaction scrubs with it. An expiry's anonymized row is no
-# redaction: its marker value under the reason's prefix (`is_anonymized`), which a
-# caller's `memory.redact` reason may also start with. With it, the hash and served
-# value of the live head of the version's key in the store: a redaction leaves the live
+# redaction: its marker's hash under the reason's prefix (`is_anonymized`), which a
+# caller's `memory.redact` reason may also start with, and the marker value it stores: a
+# caller may write the marker text, whose redaction keeps its hash. With it, the hash and
+# served value of the live head of the version's key in the store: a redaction leaves the live
 # head (`redaction_lineage.later_copies`), so a copy whose head the version is keeps a
 # text the store's head still serves (`_head_keeps`). A namespace restored from another
 # keeps the memory id under other keys, and fresh versions: the key names the head. And
@@ -168,7 +169,8 @@ _REDACTIONS = (
     "AND v.memory_id = e.memory_id AND v.redacted_at = e.mark "
     "WHERE v.org = {{org:String}} AND v.redacted_at IS NOT NULL "
     "AND NOT (toStringCutToZero(v.content_sha256) = {{anonymized_sha:String}} "
-    "AND startsWith(v.redaction_reason, {{anonymized:String}})) "
+    "AND startsWith(v.redaction_reason, {{anonymized:String}}) "
+    "AND v.value = {{anonymized_value:String}}) "
     "ORDER BY redacted_at, version LIMIT 1 BY memory_id, version "
     "SETTINGS join_use_nulls = 0"
 )
@@ -543,6 +545,7 @@ async def _entries(
     from server.memory.domain.expire_reasons import (
         ANONYMIZED_REASON,
         ANONYMIZED_SHA,
+        ANONYMIZED_VALUE,
         SWEEP_REASON_PREFIX,
     )
     from server.memory.store.sql import SERVED_VALUE
@@ -558,7 +561,12 @@ async def _entries(
             yield _delete_entry(org, r)
         async for r in _unhashed(ch, org):
             yield _delete_entry(org, r)
-        params = {"org": org, "anonymized": ANONYMIZED_REASON, "anonymized_sha": ANONYMIZED_SHA}
+        params = {
+            "org": org,
+            "anonymized": ANONYMIZED_REASON,
+            "anonymized_sha": ANONYMIZED_SHA,
+            "anonymized_value": json.dumps(ANONYMIZED_VALUE),
+        }
         sql = _REDACTIONS.format(served=SERVED_VALUE, ends=_REDACTION_ENDS)
         async for r in stream_rows(ch, sql, params):
             at, head_sha, head_served = (
