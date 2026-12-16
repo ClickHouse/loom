@@ -510,6 +510,21 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
 
     if named_group(getattr(input_obj, "repo_group", "")):
         return  # `groups.authorize` refuses an unreadable member, then an unpublished one
+    if op.name in ("code.catch_up", "code.why"):
+        # These resolve their repository in the handler (`requested_repository`), by
+        # `repo` or a branch namespace, not from the default namespace the gate checked
+        # before. Check the repository they will read, after its authorization (the
+        # resolution keeps only a repository the caller reads): the default namespace
+        # may belong to another repository and its publication must not decide this one.
+        from server.code.app.repo_scope import requested_repository
+
+        try:
+            org, target = await requested_repository(input_obj)
+        except LoomServerError:
+            return  # the handler refuses a call that names no usable repository
+        if target is not None:
+            await require_published(org, [target.namespace])
+        return
     listed = list(getattr(input_obj, "namespaces", None) or [])
     named = getattr(input_obj, "namespace", "")
     org = getattr(input_obj, "org", "")

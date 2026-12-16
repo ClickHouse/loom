@@ -159,6 +159,53 @@ async def test_a_call_that_names_no_namespace_is_gated_on_the_default(
             )
 
 
+@pytest.mark.parametrize("name", ["code.catch_up", "code.why"])
+async def test_a_call_naming_a_seeding_repository_is_refused_despite_a_published_default(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app import repo_scope
+
+    _world(
+        monkeypatch,
+        by_ns={
+            "code-a": {"seed_doc": {"value": "done"}},
+            "code-b": {"seed_doc": {"value": "heal"}},
+        },
+    )
+
+    async def requested(input_obj: Any) -> Any:
+        return "o", SimpleNamespace(namespace="code-b")
+
+    monkeypatch.setattr(repo_scope, "requested_repository", requested)
+    with pytest.raises(BackendUnavailableError, match="code-b"):
+        await gates.refuse_unpublished(
+            _op(name), SimpleNamespace(org="o", namespace="code-a", namespaces=[], repo="b")
+        )
+
+
+@pytest.mark.parametrize("name", ["code.catch_up", "code.why"])
+async def test_a_call_naming_a_published_repository_is_read_when_the_default_is_seeding(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app import repo_scope
+
+    _world(
+        monkeypatch,
+        by_ns={
+            "code-a": {"seed_doc": {"value": "heal"}},
+            "code-b": {"seed_doc": {"value": "done"}},
+        },
+    )
+
+    async def requested(input_obj: Any) -> Any:
+        return "o", SimpleNamespace(namespace="code-b")
+
+    monkeypatch.setattr(repo_scope, "requested_repository", requested)
+    await gates.refuse_unpublished(
+        _op(name), SimpleNamespace(org="o", namespace="code-a", namespaces=[], repo="b")
+    )
+
+
 async def test_a_removed_and_added_namespace_is_not_read_as_published_from_the_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
