@@ -500,6 +500,12 @@ type CodeDiagramInput = wire.CodeDiagramInput
 // CodeDiagramOutput is the response from code.diagram.
 type CodeDiagramOutput = wire.CodeDiagramOutput
 
+// CodeDraftDocInput is the request to code.draft_doc.
+type CodeDraftDocInput = wire.CodeDraftDocInput
+
+// CodeDraftDocOutput is the response from code.draft_doc.
+type CodeDraftDocOutput = wire.CodeDraftDocOutput
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire = wire.CodeEdgeWire
 
@@ -1525,6 +1531,12 @@ type DocumentRulesOut = wire.DocumentRulesOut
 
 // DocumentTotals is a model used by Loom operations.
 type DocumentTotals = wire.DocumentTotals
+
+// DraftDocRejection is a model used by Loom operations.
+type DraftDocRejection = wire.DraftDocRejection
+
+// DraftDocRow is a model used by Loom operations.
+type DraftDocRow = wire.DraftDocRow
 
 // DraftOut is a model used by Loom operations.
 type DraftOut = wire.DraftOut
@@ -6340,6 +6352,19 @@ func (s CodeService) Diagram(ctx context.Context, kind string, opts ...Option[Co
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeDiagramOutput](s.client, ctx, "code.diagram", in)
+}
+
+// DraftDoc calls code.draft_doc.
+// Use WithInput to supply additional request fields.
+func (s CodeService) DraftDoc(ctx context.Context, opts ...Option[CodeDraftDocInput]) (*CodeDraftDocOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeDraftDocOutput](s.client, ctx, "code.draft_doc", in)
 }
 
 // EditContext calls code.edit_context.
@@ -13137,6 +13162,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.coverage.watch":                    {idempotent: true, readOnly: false},
 	"code.coverage_claim":                    {idempotent: true, readOnly: true},
 	"code.diagram":                           {idempotent: true, readOnly: true},
+	"code.draft_doc":                         {idempotent: false, readOnly: false},
 	"code.edit_context":                      {idempotent: true, readOnly: true},
 	"code.enclosing":                         {idempotent: true, readOnly: true},
 	"code.examples":                          {idempotent: true, readOnly: true},

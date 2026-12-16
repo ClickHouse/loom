@@ -74,6 +74,7 @@ OpName = Literal[
     "code.coverage.watch",
     "code.coverage_claim",
     "code.diagram",
+    "code.draft_doc",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -609,6 +610,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.coverage.watch",
     "code.coverage_claim",
     "code.diagram",
+    "code.draft_doc",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -1473,6 +1475,19 @@ OPS: dict[str, OpSpec] = {
         2500,
         False,
         True,
+    ),
+    "code.draft_doc": OpSpec(
+        "code.draft_doc",
+        "CodeDraftDocInput",
+        "CodeDraftDocBody",
+        "CodeDraftDocOutput",
+        False,
+        "viewer",
+        "experimental",
+        60000,
+        True,
+        False,
+        client_timeout_s=150,
     ),
     "code.edit_context": OpSpec(
         "code.edit_context",
@@ -9536,6 +9551,70 @@ class DiagramNode(TypedDict, total=False):
     line: NotRequired[int]
     symbol_id: NotRequired[str]
     touched: NotRequired[bool]
+
+
+class CodeDraftDocInput(TypedDict, total=False):
+    "Draft a cited document of a directory, a file or a tree of modules."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    repo: NotRequired[str]
+    path: NotRequired[str]
+    tree: NotRequired[bool]
+    max_documents: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    again: NotRequired[bool]
+    replace_edits: NotRequired[bool]
+
+
+class CodeDraftDocBody(TypedDict, total=False):
+    "Draft a cited document of a directory, a file or a tree of modules."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    repo: NotRequired[str]
+    path: NotRequired[str]
+    tree: NotRequired[bool]
+    max_documents: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    again: NotRequired[bool]
+    replace_edits: NotRequired[bool]
+
+
+class CodeDraftDocOutput(TypedDict, total=False):
+    namespace: Required[str]
+    repo: Required[str]
+    documents: NotRequired[list["DraftDocRow"]]
+    as_of: NotRequired[dict[str, Any]]
+    next_cursor: NotRequired[Optional[str]]
+    remaining: NotRequired[int]
+    remaining_lower_bound: NotRequired[bool]
+    stopped: NotRequired[Literal["", "author_drafts_max", "namespace_drafts_max"]]
+    degraded: NotRequired[list[str]]
+    cost_usd: NotRequired[float]
+
+
+class DraftDocRow(TypedDict, total=False):
+    source_uri: Required[str]
+    path: Required[str]
+    outcome: Required[Literal["draft", "unchanged", "skipped", "edited_since_draft"]]
+    skip_reason: NotRequired[Literal["", "rejected"]]
+    rejected: NotRequired[Optional["DraftDocRejection"]]
+    draft_id: NotRequired[str]
+    facts: NotRequired[int]
+    citations_checked: NotRequired[int]
+    citations_dropped: NotRequired[int]
+    purpose_from: NotRequired[Literal["", "docstring", "readme", "model", "none"]]
+    cost_usd: NotRequired[float]
+    review_url: NotRequired[str]
+    command: NotRequired[str]
+    note: Required[str]
+
+
+class DraftDocRejection(TypedDict, total=False):
+    by: Required[str]
+    at: Required[str]
+    note: Required[str]
 
 
 class CodeEditContextInput(TypedDict, total=False):

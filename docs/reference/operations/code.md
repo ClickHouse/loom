@@ -785,6 +785,37 @@ One Mermaid flowchart drawn from index rows.
 | `cached` | `bool` | Served from the per-commit cache; for service, and for change from a diff, from this replica's own cache. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
+## `code.draft_doc`
+
+Draft a cited document of a directory, a file or a tree of modules.
+
+`POST /v1/code.draft_doc` · MCP `loom_code_draft_doc` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
+| `namespace` | `str` | `''` | The namespace written to; '' (default) is the repository's trunk, where a maintainer publishes them; an SDK Agent sends its own namespace unless you send ''. |
+| `repo` | `str` | `''` | The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces; '' takes the MCP connection's code scope (X-Loom-Code-Scope); required otherwise. |
+| `path` | `str` | `''` | A directory (its files and those under it) or a file of the repository; '' or '.' (default) is the root. |
+| `tree` | `bool` | `False` | Draft one document per module under `path`, then an index page, `max_documents` a call; resume with `cursor`. |
+| `max_documents` | `int` | `10` | Documents considered this call (drafted, unchanged, skipped or edited), 1 to 20 (default 10). |
+| `cursor` | `str \| None` | `None` | The next_cursor of the previous call of this tree, to resume after its last module. |
+| `again` | `bool` | `False` | Draft even a document whose last draft a person rejected at these same inputs; acts on every document of the call, so send it for one path. |
+| `replace_edits` | `bool` | `False` | Draft over a published document people edited since its last draft; acts on every document of the call, so send it for one path. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `namespace` | `str` | The namespace written to. |
+| `repo` | `str` | The repository, owner/name. |
+| `documents` | `list[DraftDocRow]` | One row per document considered, in path order; the index page last. |
+| `as_of` | `dict[str, Any]` | The indexed head the drafts describe (branch, commit, indexed_at, stale, ...). |
+| `next_cursor` | `str \| None` | Pass as `cursor` to continue the tree; None when it is done. |
+| `remaining` | `int` | Modules of the tree not considered yet; a lower bound with `remaining_lower_bound`. |
+| `remaining_lower_bound` | `bool` | True when more than 2,000 modules lay past the call's cursor, where the count stops: `remaining` is then a lower bound. |
+| `stopped` | `Literal['', 'author_drafts_max', 'namespace_drafts_max']` | Why the call stopped before its bound: a drafts cap; '' none. |
+| `degraded` | `list[str]` | Parts left out: purpose_model_skipped, files_truncated, called_by_unread, calls_into_unread, tests_unread, decisions_truncated, protected_skipped and paths_refused_skipped. |
+| `cost_usd` | `float` | Model spend of the call, USD. |
+
 ## `code.edit_context`
 
 Before editing, read source, tests and notes.

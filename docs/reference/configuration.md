@@ -1830,6 +1830,7 @@ Models: which model does each job.
 | `LOOM_CODE_SEARCH_PICK_MODEL` | `str` | `''` |  | code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. After a pick it is sure of, a second call of the model reads the report and the text of the first three picks and states the cause in one sentence. The provider's smallest model is the one the pick was measured on. The coding-agent plugins ask for it on every issue-shaped prompt they search. "" = off: such a request keeps the plain ranking. |
 | `LOOM_CODE_BISECT_LLM_RERANK_MODEL` | `str` | `'gpt-6-luna'` |  | code.bisect_candidates' one-call rerank of the fused top 20. |
 | `LOOM_CODE_SUMMARY_MODEL` | `str` | `''` |  | File and module summary cards. |
+| `LOOM_CODE_DRAFT_DOC_MODEL` | `str` | `''` |  | code.draft_doc's Purpose paragraph, when no docstring or README states it. "" = the deployment's llm_model; with the fake provider or a provider without its key, no model writes a purpose and the document says it is not stated in the code. |
 
 ### Tracker
 
