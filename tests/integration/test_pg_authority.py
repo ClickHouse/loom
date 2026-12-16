@@ -1944,7 +1944,7 @@ async def test_a_carried_check_is_finished_by_the_worker(
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     _announced_to(monkeypatch, org, ns)
-    await _deferred_delete(call, monkeypatch, org, ns)
+    await _deferred_delete(call, pg_conn, monkeypatch, org, ns)
     ((job,),) = [await _open_check_jobs(pg_conn, org)]
     payload = await pg_conn.fetchval("SELECT payload FROM loom.jobs WHERE id = $1", job["id"])
     check = pg_delete_checks.check_of(org, ns, payload)
@@ -1960,10 +1960,7 @@ async def test_a_carried_check_is_finished_by_the_worker(
             ).first_row[0]
         )
 
-    async def published() -> bool:
-        return live_vectors() == 1
-
-    await eventually(published, max_wait=30, description="the removed version's vectors")
+    assert live_vectors() == 1  # the deferred delete leaves the vectors to the worker
     await _carry(ch_client, org, check)
     assert len(await _open_check_jobs(pg_conn, org)) == 1
     assert await delete_version_check.run_pass() >= 1
