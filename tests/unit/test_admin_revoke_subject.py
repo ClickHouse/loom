@@ -135,6 +135,8 @@ class _Store:
         ):
             assert p == {"org": "", "limit": settings.knowledge_connected_registry_scan_limit + 1}
             return []
+        if "loom.revoked_tokens" in sql and "SELECT DISTINCT" in sql:
+            return []  # the orgs the rows name: none, so the list below answers every row
         if "loom.revoked_tokens" in sql:  # the refresh, a subject's keys, the list
             keys, since = p.get("keys"), p.get("since")
             rows = [r for k, r in self.revoked().items() if keys is None or k in keys]

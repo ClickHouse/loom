@@ -197,6 +197,7 @@ def test_events_tail_filters_thread_through(
         limit: int,
         *,
         orgs: list[str] | None = None,
+        hidden: Any = (),
         filters: dict[str, Any] | None = None,
         operator: bool = False,
     ) -> list[dict[str, Any]]:

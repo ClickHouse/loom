@@ -152,9 +152,9 @@ def test_build_env_passes_the_jvm_options() -> None:
 
 
 def _module_args(
-    tmp_path: Path, maven_opts: str, *extra: str, mounts: str = "writable", sandboxed: bool = True
+    tmp_path: Path, maven_opts: str, *extra: str, mounts: str = "writable"
 ) -> list[str]:
-    captured = _job(tmp_path, maven_opts, *extra, sandboxed=sandboxed)
+    captured = _job(tmp_path, maven_opts, *extra)
     return [str(p) for p in captured.get(mounts, [])]
 
 
@@ -335,20 +335,11 @@ def test_in_sandbox_runs_jvm_env(tmp_path: Path) -> None:
 
 
 def test_unsandboxed_run_owns_no_home(tmp_path: Path) -> None:
-    """Without the sandbox HOME is the operator's: jvm_env.sh must never write there."""
+    """Without the sandbox HOME is the operator's: the build runs as given, not behind
+    jvm_env.sh, and owns no HOME, so nothing is written there."""
     job = _job(tmp_path, "", sandboxed=False)
     assert job["argv"] == ["true"]
     assert "JVM_OWN_HOME" not in job["env"]
-
-
-def test_only_a_sandboxed_build_is_given_the_relay_settings(tmp_path: Path) -> None:
-    """Outside the sandbox HOME is the operator's: the build runs as given and
-    nothing is written there."""
-    inside, outside = tmp_path / "inside", tmp_path / "outside"
-    inside.mkdir()
-    outside.mkdir()
-    assert _module_args(inside, "", mounts="argv") == _jvm_build.in_sandbox(["true"])
-    assert _module_args(outside, "", mounts="argv", sandboxed=False) == ["true"]
 
 
 @pytest.mark.skipif(

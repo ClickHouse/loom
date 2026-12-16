@@ -1367,8 +1367,8 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
             "app.src.main.kotlin.com.acme.build-utils::helper",
         ),
         ("1util.kt", "_1utilKt#helper().", "root.1util::helper"),
-        # kotlinc upper-cases an ASCII letter alone
-        ("über.kt", "überKt#helper().", "root.über::helper"),
+        # kotlinc upper-cases any first letter
+        ("über.kt", "ÜberKt#helper().", "root.über::helper"),
         # the limits: names the fast tier spells otherwise, kept as the descriptor has them
         (_ITEM_KT, "com/acme/ItemKt#slug().", f"{_ITEM_SCOPE}::slug"),
         (

@@ -182,10 +182,10 @@ async def test_the_boot_carries_each_owed_check_with_a_head_and_a_second_boot_re
         assert statements[0][0] == pg_delete_checks._HEADS
         assert {sql for sql, _ in statements[1:]} <= {jobs._INSERT}
     carried = [c for c in owed if c["memory_key"] != "k4"]
-    assert sorted(args[6] for args in db.jobs()) == sorted(
+    assert sorted(args[9] for args in db.jobs()) == sorted(
         pg_delete_checks.dedup_key(c) for c in carried
     )
-    assert {args[8] for args in db.jobs()} == {0.0}  # due now
+    assert {args[12] for args in db.jobs()} == {0.0}  # due now
     assert db.passed
     # The carry logs its counts, and the step's closing line claims no copy.
     logged = [r.getMessage() for r in caplog.records]
