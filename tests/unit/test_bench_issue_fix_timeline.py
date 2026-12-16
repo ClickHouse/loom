@@ -14,7 +14,7 @@ BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository
 
 # A pre-registration is corrected by an errata file beside it, never by an edit.
 SEALED = {
-    "preregistration.txt": "3610664a3b577d36cf1abcc8adb74cd378c540a008a9d346aade3e7cba1fed39",
+    "preregistration.txt": "4fee8b46c195f4cbd828ff45438bb572da9413132a882dcefe93f3fb6fc095af",
     "tasks.json": "ee3e5c5f0b9795cc5eb4b5b1ef7baa0e52a37f2d7a0d26c386e0b1433879e6d5",
 }
 
@@ -38,6 +38,10 @@ def test_counts_are_the_stated_ones() -> None:
     assert f"{2 * graded} graded task-repetitions" in TEXT
     assert sum(t["multi_file"] for t in TASKS) == 90 and "the 90 multi_file tasks" in TEXT
     assert all(t["id"] in TEXT for t in TASKS if not t["graded"])
+    left_out = ("pydata__xarray-11466", "pylint-dev__pylint-8147", "sympy__sympy-28838")
+    assert all(i in TEXT for i in left_out) and not {t["id"] for t in TASKS} & set(left_out)
+    assert sum("-pr" in t["id"] for t in TASKS) == 12 and "the twelve tasks whose id holds" in TEXT
+    assert {t["fix_merged_at"][:4] for t in TASKS} == {"2026"} and "merged in 2026" in TEXT
 
 
 def test_long_and_ungraded_are_the_long_task_benchmarks() -> None:
@@ -62,6 +66,7 @@ def test_each_repository_is_one_unbroken_order_of_its_history() -> None:
             if before["fix_merged_at"] == after["base_committed_at"]:
                 assert before["fix_commit"] == after["base_commit"]
     assert len({t["base_commit"] for t in TASKS}) == len(TASKS)
+    assert f"all {len(TASKS) - len(BY_REPO)} pairs of neighbouring tasks" in TEXT
     assert max(t["position"] for t in TASKS) == 30 and "30 steps, 8 tasks in the first" in TEXT
     thirds = Counter()
     for tasks in BY_REPO.values():

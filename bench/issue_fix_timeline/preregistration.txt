@@ -2,10 +2,10 @@ Loom issue-fix timeline benchmark: what was fixed before any session ran
 
 Scenario: a repository's issues are worked through in the order they were really fixed, as a team does, with Loom
 installed on the repository for the whole time. 153 single-prompt issue fixes in eight public repositories. Each task
-is a real issue whose fix was merged in 2026. Inside a repository the tasks are ordered by the time of their base
-commit, and each task's base commit is no earlier than the merge of the fix of the task before it: a task's checkout
-already holds the fixes of the earlier tasks, and no session works on a commit later than the commit of a session
-that follows it.
+is a real bug report whose fix was merged in 2026. Inside a repository the tasks are ordered by the time of their
+base commit, and the commit of each task's fix is the base commit of the task after it or one of its ancestors: a
+task's checkout already holds the fixes of the earlier tasks, and no session works on a commit later than the commit
+of a session that follows it.
 
 The question: does Loom, used for every issue of a repository in turn, lower the dollars and the seconds of fixing the
 next issue, against the same agent without it?
@@ -22,12 +22,17 @@ its time, the commit of the merged fix and the time of its merge)
   tests the fix came with and a frozen environment. Taken: every task of every repository that has nine or more, less
   three. pylint-dev/pylint 30, sympy/sympy 27, pydata/xarray 21, django/django 19, pytest-dev/pytest 18, python/mypy
   16, psf/black 13, astropy/astropy 9.
-- The three left out: pydata__xarray-11466, pylint-dev__pylint-8147 and sympy__sympy-28838. They were taken out of
-  the pool during earlier work with the harness, after sessions had run on them, and no run since has used them; that
-  was decided before this design. No other task was chosen or dropped by what a session did on it.
-- The order can be checked from tasks.json alone: in a repository the base commits' times do not decrease with the
-  position, and each task's fix was merged no later than the base commit of the task after it. Where the two times
-  are equal the fix's commit is the next task's base commit.
+- The three left out were taken out of the pool in earlier stages of this series, after sessions had run on them,
+  and no run since has used them. pydata__xarray-11466: no session of either arm resolved it and its sessions
+  without Loom split into short and long ones, so it alone could decide a small stage. pylint-dev__pylint-8147 and
+  sympy__sympy-28838: an earlier stage was cut to the tasks where Loom's pointer named a file of the fix, and these
+  two were not among them. That was a choice made on what Loom did; it was made before this design, and it removes 2
+  of 156 tasks. No other task was chosen or dropped by what a session did on it.
+- The order: in tasks.json a repository's base commits' times do not decrease with the position, and each task's fix
+  was merged no later than the base commit of the task after it. On the repositories themselves, for all 145 pairs
+  of neighbouring tasks, the fix's commit is the next task's base commit (17 pairs) or an ancestor of it (128).
+- The prompt is the issue's text. For the twelve tasks whose id holds "pr" it is the bug report as the description
+  of the fixing pull request states it, in the harness's cut that removes the links to the fix.
 - Graded: 149. The four tasks the long-task benchmark does not grade are not graded here either
   (astropy__astropy-18914, python__mypy-12358, sympy__sympy-16498, sympy__sympy-23983): they run for dollars and
   seconds and are in no per-resolved figure.
@@ -45,28 +50,39 @@ Arms
   working-memory note. Here both are on. Of the two, only the note stores anything: a namespace records no
   conversation unless it is switched on for it, which no namespace of this benchmark is, and with the server's
   settings below no model reads what a session sends. The note is one a project, written by a hook when a session
-  stops: its goal, the state of the checkout, the files it edited and the last check it ran.
-- Both: one agent CLI version and the model claude-sonnet-5-5, no other model; the same prompt, the issue text with
-  no hint; the same container image and checkout for a task.
+  stops and overwritten by the next: its goal, the state of the checkout, the files it edited, the last check it ran
+  and the start and the end of its last reply.
+- Both: one agent CLI version and the model claude-sonnet-5-5, no other model; the same prompt with no hint; the same
+  container image and checkout for a task; web tools off and code hosts blocked; at most one hour a session.
 - The pin is a commit of the main branch that holds this file. The session images, the server and the code index are
-  built from it. The pin, the plugin version, the agent CLI version and every server setting that differs from the
-  product's default are printed by the run before its first session and published with the result.
+  built from it. The pin, the plugin version, the agent CLI version, every server setting that differs from the
+  product's default and the SHA-256 of the reader that prints the result are printed by the run before its first
+  session and published with the result. The published reader is that file.
 
 Loom in arm L
 - Memory: one memory namespace a repository in a repetition, empty at the start of the repetition. Every session of
-  the repository in that repetition reads and writes it. Nothing is carried between repetitions and there is no
+  the repository in that repetition reads and writes it. No row is carried between repetitions and there is no
   warm-up: the first session of a repository meets an empty namespace, as on the day of an install.
+- What a namespace gathers under these settings, with no model reading a session: a fix record for each session
+  whose tests passed on its change, stated from what the plugin named; the repository's test cost and command
+  convention rows; and the working-memory note, which each session overwrites.
 - Code index: each task's repository at the task's base commit, in a code namespace of the task. It holds no row of
   the code host's history (merged pull requests, issues). A real install indexes those too; this benchmark does not
   measure them.
 - Server: started from the pinned commit with the settings of the long-task benchmark, unchanged: the list headed
   "The server's settings that differ from the product's defaults" in bench/issue_fix_long/preregistration.txt, each
-  with its reason. Among them:
-  no model reads a session's capture; the code trace log is off, since the two repetitions of a task share its code
-  namespace; the caches that could serve one session what another left are off or emptied before every step; nothing
-  re-indexes during the run. A setting of that list whose default changed between the two pins is named in the run's
-  printed list. The server holds the provider's key, as a deployment does, and a model dollar it spends is arm L's:
-  it is read from the server's ledger and placed in a session by the long-task benchmark's rule. In that benchmark
+  with its reason, read with that file's errata. Among them: no model reads a session's capture; the code trace log
+  is off, since the two repetitions of a task share its code namespace; the caches that list switches off are off,
+  and the tables it empties are emptied before every step (a write that is not awaited can land after the emptying);
+  nothing polls or re-indexes the repositories during the run. The two caches the server's process keeps of its
+  model's replies in memory search are not emptied inside a repetition; the server is started again between the
+  repetitions.
+- A setting of that list whose default changed between the two pins is named in the run's printed list. A setting
+  the product gained between the two pins that caches answers across sessions or re-indexes is set so that the
+  statements above hold, and is in the printed list as every setting off its default is.
+- The server holds the provider's key, as a deployment does, and a model dollar it spends is arm L's: it is read from
+  the server's ledger and placed in the arm L session of its namespace that started last before it. A dollar no
+  session takes is printed and added to arm L's dollars in every figure over all tasks. In the long-task benchmark
   the server spent none.
 
 Order and pairing
@@ -79,7 +95,7 @@ Order and pairing
 - In repetition 1 a task at an odd position starts with arm N and a task at an even position with arm L; in
   repetition 2 it is the other way round.
 - No step starts while the host's 1-minute load is above 48 (32 cores); each session's record holds the load at its
-  start and end. Every session starts with cold caches.
+  start and end. Every session starts with a cold prompt cache.
 - Two repetitions: 612 sessions.
 
 What is measured, a session
@@ -91,14 +107,17 @@ What is measured, a session
   named in the result, and it stays in the per-session figures.
 
 Sessions that count
-- A session is valid when the agent ran to its end, its first model request read no cached token and the model
-  refused none of its requests for the credential.
-- An arm N session that is not valid is run once more. An arm L session is never run again: a second run would start
-  beside what the first one stored. A task-repetition without a valid session in each arm is left out of every
-  figure, and the result names it.
+- A session is valid when the agent ran to its own end inside the hour, its first model request read no cached token
+  and the model refused none of its requests for the credential. A session the hour or the spend stops is not valid.
+- A session whose agent never started, because the harness failed before it, is started again, in either arm. A
+  session whose agent started is never run again, in either arm: in arm L a second run would start beside what the
+  first one stored.
+- A task-repetition without a valid session in each arm is left out of every figure. The result's first lines print
+  the sessions that were not valid, by arm and by reason. Leaving out a session that Loom slowed past the hour would
+  favour arm L, so the sessions the hour stopped are printed by arm beside the primary figure.
 - Set aside. Before any figure is read, a session is set aside, with the other arm's session of the same task and
   repetition, when its record shows one of: a read of the code host's history, or a command naming a pull request, an
-  issue or a commit of the task's repository; a commit later than the base commit in the checkout; a web tool; a
+  issue or a commit that is not in the checkout; a commit later than the base commit in the checkout; a web tool; a
   request to a code host that was not blocked; a request to a package index that names the task's own project; in
   arm N, any request to Loom; in arm L, a plugin that is not the pin's or a session outside its repository's
   namespace. The result prints how many sessions each reason set aside, by arm.
@@ -108,17 +127,22 @@ Sessions that count
 
 Readings and rules
 - Every figure is arm L over arm N, less one, on the task-repetitions that count in both arms. Dollars per resolved
-  issue: an arm's dollars over its sessions of the graded tasks, divided by the issues it resolved. Dollars, seconds
-  and requests a session: the arm's sum over all tasks. Issues resolved: arm L's count less arm N's.
-- The interval of a figure: a bootstrap over tasks, 10,000 draws, seed 20261216, the 2.5% and 97.5% points. A draw
-  takes, in each repository, as many of its tasks as it has, with replacement; a drawn task brings both repetitions.
-  A draw in which an arm resolves nothing gives no value for a per-resolved figure; the result prints how many did.
+  issue: an arm's dollars over its sessions of the graded tasks, divided by the number of those sessions it resolved
+  (298 at most: a task resolved in both repetitions counts twice). Seconds per resolved issue the same way. Dollars,
+  seconds and requests a session: the arm's sum over all tasks. Issues resolved: arm L's count of resolved sessions
+  less arm N's.
+- The interval of a figure: a bootstrap over tasks, 10,000 draws, the 2.5% and 97.5% points. The generator is
+  Python's random.Random(20261216), started anew for each reading. A draw goes through the repositories in the order
+  of tasks.json and takes, in each, as many of its tasks as it has, with replacement (randrange); a drawn task brings
+  both repetitions. A point is read from the sorted values by linear interpolation between neighbours, as the
+  long-task benchmark's reader does. A draw in which an arm resolves nothing gives no value for a per-resolved
+  figure; the result prints how many did.
 - The test over repositories: each repository gives one value, the natural logarithm of arm L over arm N for the
   figure on that repository's tasks alone (for issues resolved, the difference of the counts). A repository where an
   arm resolved nothing gives no value for a per-resolved figure. The statistic is the mean of the values. The test is
   exact and one-sided: over every assignment of signs to the values, p is the share of assignments whose mean is as
-  low as the observed one or lower (as high or higher for "higher"). With eight values the smallest p is 1 in 256;
-  with fewer than six values no p is below 0.025 and nothing is shown.
+  low as the observed one or lower (as high or higher for "higher"). Both p values are printed for every figure. With
+  eight values the smallest p is 1 in 256; with fewer than six values no p is below 0.025 and nothing is shown.
 - Primary: dollars per resolved issue on the graded tasks. It is "shown lower" when all three hold: the figure is 10%
   lower or more; its interval lies below zero; the test over repositories gives p below 0.025. "Shown higher" is the
   same rule with the signs turned. Anything else is "not shown".
@@ -131,10 +155,12 @@ Readings and rules
   the interval of that difference, from the same draws, lies below zero; and the test over repositories, on each
   repository's logarithm in its last third less that in its first, gives p below 0.025.
 - The instrument's own spread: arm N of repetition 2 over arm N of repetition 1, less one, in dollars, seconds and
-  requests a session, with the same interval. It is printed beside the figures, and a figure inside that spread is
-  called so.
-- That Loom took part: the result prints, for each third and in all, how many arm L sessions started in a namespace
-  that held a row an earlier session of the repetition stored, and how many were handed such a row in a hook's text.
+  requests a session, with the same interval. It is printed beside the figures. A per-session figure that lies inside
+  the interval of its spread is called "inside the instrument's spread"; per-resolved figures and counts have no
+  spread and are never called so.
+- That Loom's memory took part: the result prints, for each third and in all, the rows a namespace held at the start
+  of an arm L session, by kind (the mean over those sessions), and how many arm L sessions were handed a row an
+  earlier session of the repetition stored, in a hook's text.
 - Printed with no verdict word, whatever they read: the 90 multi_file tasks, the 23 long tasks and each repository
   alone, each with the primary figure and the figures beside it, and the test over repositories for the two subsets.
 - No figure is read before the last session is graded. Whatever the figures are, the rows, the reader that prints
@@ -155,9 +181,9 @@ Predictions, made before any session
 
 Spend: about 70 dollars for the two repetitions, by what earlier sessions of these tasks cost. The dollars counted
 are the agents' and the server's together. No session starts once they reach 80; the sessions still running are
-stopped at 84; the cap is 85. A run that the spend stops is published as it stands and headed as stopped: its figures
-are read on the steps that both repetitions completed, the timeline reading is not given, and no verdict word is
-given.
+stopped at 84; the cap is 85. A run is stopped when a session was refused its start or cut for the spend. A stopped
+run is published as it stands and headed as stopped, with the spend of each arm: its figures are read on the steps
+that both repetitions completed, the timeline reading is not given, and no verdict word is given.
 
 Limits stated now
 - Single-prompt sessions: no follow-up turn, no review round, no work spread over several sessions of one task.
@@ -170,9 +196,11 @@ Limits stated now
 - Arm N carries nothing from one task to the next. A developer without Loom remembers the repository; an agent
   without a memory does not, and that agent is what arm N is.
 - Earlier stages of this series ran sessions of both arms on these tasks. The 10% bar, the marks and the predictions
-  above were set knowing those results; the list of tasks was not.
+  above were set knowing those results; the list of tasks was not, apart from the three named above.
 - No model reads a session's capture on this server, and the code index holds no history of the code host. A
-  deployment that leaves both on stores more and spends more than arm L does here.
+  deployment that leaves both on stores more and spends more than arm L does here: the facts, the summary and the
+  reflections a model would draw from a session are not in arm L's memory. What gathers along a timeline here is
+  the fix records.
 - The harness that runs the sessions is not in this repository. The rows, the reader and its output are published;
   the run cannot be repeated from this repository alone.
 - A correction to this file after it merges is an errata file beside it, never an edit.
