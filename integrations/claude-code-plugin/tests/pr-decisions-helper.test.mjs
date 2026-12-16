@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { PLUGIN_ROOT, PR, fill, offerStateFile, offered, readOffers } from "../lib/pr-offer.mjs";
+import { PLUGIN_ROOT, PR_TEXT, filePaths, fill, offerStateFile, offered, readOffers } from "../lib/pr-offer.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
 process.env.LOOM_API_KEY = "test-token";
@@ -18,7 +18,7 @@ process.env.LOOM_BASE_URL = "http://example.invalid";
 process.env.LOOM_NAMESPACE = "coding";
 const { parseArgs, run } = await import("../bin/loom-pr-decisions.mjs");
 
-const L = PR.lines;
+const L = PR_TEXT.lines;
 const REPO = "github.com/acme/shop";
 const RUN = "cc-5d1c2e9a";
 const HASH = "9c1e04b7aa21";
@@ -552,14 +552,20 @@ test("a PR with more than 100 files reads every page, with gh's timeout a page",
     assert.equal(api.opts.timeoutMs, 20_000 * Math.min(Math.ceil(changed / 100), 30));
     assert.deepEqual([post.sent[0].pr_files.length, post.sent[0].pr_files_complete], [count, complete]);
   }
-  // A failed read keeps gh's first 100, marked incomplete.
-  const gh = stubGh({
-    "pr view": { code: 0, stdout: JSON.stringify({ ...VIEW, files: shown, changedFiles: 150 }) },
-    "api --paginate": { code: 1, stdout: "", stderr: "HTTP 502" },
-  });
-  const post = stubPost(answer());
-  await helper(dir, ["42"], { gh, post });
-  assert.deepEqual([post.sent[0].pr_files.length, post.sent[0].pr_files_complete], [100, false]);
+  // A failed read, or one that lists nothing, keeps gh's first 100, marked incomplete.
+  for (const read of [
+    { code: 1, stdout: "", stderr: "HTTP 502" },
+    { code: 0, stdout: "" },
+  ]) {
+    const gh = stubGh({
+      "pr view": { code: 0, stdout: JSON.stringify({ ...VIEW, files: shown, changedFiles: 150 }) },
+      "api --paginate": read,
+    });
+    const post = stubPost(answer());
+    await helper(dir, ["42"], { gh, post });
+    assert.deepEqual(post.sent[0].pr_files, filePaths(shown));
+    assert.equal(post.sent[0].pr_files_complete, false);
+  }
 });
 
 test("the could-not-run rows exit 2: another repository, gh missing, an older server, no repository, no branch, no token", async (t) => {

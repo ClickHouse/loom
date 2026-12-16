@@ -80,6 +80,7 @@
     "offer_command": "  {command}",
     "offer_private": "Run it if the user asked you to open or edit this PR, then tell the user which decisions it added and removed; otherwise ask first.",
     "offer_public": "This repository is public: run this, show the user the preview it prints, and run the apply command it prints only if they agree.",
+    "offer_unknown": "gh did not say whether this repository is public: run this, show the user the preview it prints, and run the apply command it prints only if they agree.",
     "offer_first": "Also tell the user that LOOM_PR_DECISIONS=off stops these offers.",
     "offer_empty": "Loom has no current decisions to show for {repo_name}#{n}; if its description has a Loom decisions block, update it with:",
     "visibility_private": "private repository",

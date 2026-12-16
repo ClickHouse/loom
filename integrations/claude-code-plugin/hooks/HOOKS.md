@@ -2744,8 +2744,8 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   command; Codex starts it after every shell command, and it returns at once
   for any other.
   - **The reads.** `gh pr view <n> --repo <repo> --json
-files,changedFiles,headRefName` and `gh repo view <repo> --json
-visibility`, side by side, with no shell. gh lists a PR's first 100
+files,changedFiles,headRefName,headRepositoryOwner` and `gh repo view <repo>
+--json visibility`, side by side, with no shell. gh lists a PR's first 100
     paths; past them `gh api --paginate --hostname <host>
 repos/<owner>/<name>/pulls/<n>/files?per_page=100` reads the rest, up to
     3,000, within the budget less 1.5 s kept for the op. A list that comes
@@ -2756,9 +2756,12 @@ repos/<owner>/<name>/pulls/<n>/files?per_page=100` reads the rest, up to
     holds the PR, its `run_id`: a `gh pr create`, which loom-capture's report
     carries (**loom-run, commits**), or a `gh pr edit` of the PR whose head is
     the checkout's branch, which this hook reports first (run.progress with
-    `pr_number` and `branch`, waited for). Neither without the session's
-    begun run, `LOOM_RUN_LEDGER=off` included. No description and no branch:
-    the answer reads the runs linked to the PR and the session's run.
+    `pr_number` and `branch`, waited for). gh names a head by the branch name
+    alone, so the head's owner must also own the repository the branch is
+    pushed to (its push remote, else its origin): a fork's PR from a branch of
+    the same name is not the run's. Neither without the session's begun run,
+    `LOOM_RUN_LEDGER=off` included. No description and no branch: the answer
+    reads the runs linked to the PR and the session's run.
   - **The offer.** When the answer is not degraded, is for a github.com
     repository (`forge: "github"`) and its `offer_hash` differs from the one
     stored for the PR in ~/.loom/pr-decisions.json (with none stored, an empty
@@ -2767,9 +2770,10 @@ pr decisions` writes too) and adds the offer as additionalContext: the
     decisions, the helper's command (bin/loom-pr-decisions.mjs through
     bin/loom-node, `node` on Windows) with `--apply` on a private or internal
     repository and as the dry run on a public one or one gh did not tell, and
-    what the agent does with it. The session's first offer ends with
-    `LOOM_PR_DECISIONS=off`, through a marker in the temp folder
-    (`loom-pr-offer-<hash>.json`). Every line is from lib/pr-lines.json.
+    what the agent does with it, a line of its own for each of the three. The
+    session's first offer ends with `LOOM_PR_DECISIONS=off`, through a marker
+    in the temp folder (`loom-pr-offer-<hash>.json`). Every line is from
+    lib/pr-lines.json.
   - **Silence.** Offers off, a session off the record, a PR of another
     repository, a failed `gh pr view` or read of the changed paths, a server
     without the op (404), a degraded answer, another host than github.com and

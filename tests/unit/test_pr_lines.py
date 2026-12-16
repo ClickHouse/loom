@@ -245,6 +245,12 @@ PRODUCT: list[tuple[str, dict[str, Any], str]] = [
         "apply command it prints only if they agree.",
     ),
     (
+        "offer_unknown",
+        {},
+        "gh did not say whether this repository is public: run this, show the user the preview "
+        "it prints, and run the apply command it prints only if they agree.",
+    ),
+    (
         "offer_empty",
         {"repo_name": "acme/shop", "n": 4182},
         "Loom has no current decisions to show for acme/shop#4182; if its description has a "

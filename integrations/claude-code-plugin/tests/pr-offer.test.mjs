@@ -13,7 +13,7 @@ import { hostEnv, withEnv } from "./host-env.mjs";
 import { prDecisionsSetting } from "../lib/plugin-options.mjs";
 import {
   OFFER_BUDGET_MS,
-  PR,
+  PR_TEXT,
   PRUNE_MS,
   helperCommand,
   lineDiff,
@@ -27,7 +27,7 @@ import {
 import { prCallOf } from "../lib/run-code.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
 
-const L = PR.lines;
+const L = PR_TEXT.lines;
 const ROOT = "/opt/loom-plugin";
 const REPO = "github.com/acme/shop";
 const D1 = {
@@ -69,7 +69,7 @@ function box(t, { branch = "feat/upload-retry", origin = "https://github.com/acm
   g("remote", "add", "origin", origin);
   g("commit", "-q", "--allow-empty", "-m", "start");
   fs.rmSync(offerStateFile(), { force: true });
-  return { dir, tmp: tmpDir(t, "loom-pr-offer-tmp-"), sid: `s-${Math.random().toString(16).slice(2)}` };
+  return { dir, g, tmp: tmpDir(t, "loom-pr-offer-tmp-"), sid: `s-${Math.random().toString(16).slice(2)}` };
 }
 
 /** The PostToolUse payload of a shell call running `command` that printed `out`. */
@@ -84,13 +84,17 @@ const shell = (b, command, out, extra = {}) => ({
 const created = (b, n = 4182, host = "github.com/acme/shop") =>
   shell(b, "gh pr create --fill", `https://${host}/pull/${n}\n`);
 
+/** gh's read of PR 4182, opened from the box's branch on acme/shop. */
+const VIEW = {
+  files: [{ path: "src/upload.py" }],
+  changedFiles: 1,
+  headRefName: "feat/upload-retry",
+  headRepositoryOwner: { login: "acme" },
+};
+
 /** A gh that answers `pr view` with `view`, `repo view` with `visibility` and `api`
  *  with `lines`; null for one that fails. It records each call's arguments. */
-function stubGh({
-  view = { files: [{ path: "src/upload.py" }], changedFiles: 1, headRefName: "feat/upload-retry" },
-  visibility = "PRIVATE",
-  lines = [],
-} = {}) {
+function stubGh({ view = VIEW, visibility = "PRIVATE", lines = [] } = {}) {
   const calls = [];
   const gh = async (args, opts) => {
     calls.push({ args, opts });
@@ -202,17 +206,16 @@ test("a private offer has --apply; a public one and one of unknown visibility ar
   const { post } = stubPost(answer());
   const { text } = await offer(b, created(b), { post });
   assert.equal(text, `${PRIVATE_SAMPLE}\n${L.offer_first}`);
-  for (const [visibility, words] of [
-    ["PUBLIC", "public repository"],
-    [null, "visibility unknown"],
+  // gh not saying is no claim that the repository is public.
+  for (const [visibility, words, instruction] of [
+    ["PUBLIC", "public repository", L.offer_public],
+    [null, "visibility unknown", L.offer_unknown],
   ]) {
     fs.rmSync(offerStateFile(), { force: true });
     const { text: other } = await offer(b, created(b), { post, gh: stubGh({ visibility }).gh });
     assert.equal(
       other,
-      PRIVATE_SAMPLE.replace("private repository", words)
-        .replace(" --apply", "")
-        .replace(L.offer_private, L.offer_public),
+      PRIVATE_SAMPLE.replace("private repository", words).replace(" --apply", "").replace(L.offer_private, instruction),
     );
   }
   // INTERNAL is private to its organization; with nothing kept private the head ends at the visibility.
@@ -247,7 +250,16 @@ test("the first offer of a session names LOOM_PR_DECISIONS=off on a line of its 
   assert.deepEqual(third.slice(-2), [L.offer_public, L.offer_first]);
 });
 
-test("an edit from the run's branch reports the PR on the run and sends its run id; from another branch neither", async (t) => {
+test("an answer the offer cannot be built from stores no hash and uses no session's first offer", async (t) => {
+  const b = box(t);
+  const bad = stubPost(answer({ elsewhere: { count: 1, prs: "4181" } }));
+  await assert.rejects(offer(b, created(b), { post: bad.post }), TypeError);
+  assert.deepEqual(readOffers(), {});
+  const { text } = await offer(b, created(b), { post: stubPost(answer()).post });
+  assert.equal(text.split("\n").at(-1), L.offer_first);
+});
+
+test("an edit of the PR from the run's branch reports it on the run and sends its run id; another branch or fork neither", async (t) => {
   const b = box(t, { branch: "feat/upload-retry" });
   writeRunBegun(b.sid, "cc-run-1", { tmp: b.tmp });
   const edit = shell(b, "gh pr edit 4182 --title 'Retry uploads'", "https://github.com/acme/shop/pull/4182\n");
@@ -271,6 +283,24 @@ test("an edit from the run's branch reports the PR on the run and sends its run 
     ["decision.pr_block"],
   );
   assert.equal("run_id" in other.calls[0].body, false);
+  // gh names the head by the branch name alone: the PR is the run's only when its head
+  // owner is the one the branch is pushed to, the origin's until git names a push remote.
+  const sent = async (login) => {
+    fs.rmSync(offerStateFile(), { force: true });
+    const { post, calls } = stubPost(answer());
+    const view = { ...VIEW, headRepositoryOwner: login === null ? undefined : { login } };
+    assert.ok((await offer(b, edit, { post, gh: stubGh({ view }).gh })).text);
+    return calls.map((c) => [c.op, c.body.run_id]);
+  };
+  for (const login of ["contributor", "", null])
+    assert.deepEqual(await sent(login), [["decision.pr_block", undefined]]);
+  b.g("remote", "add", "me", "https://github.com/Me/shop.git");
+  b.g("config", "branch.feat/upload-retry.pushRemote", "me");
+  assert.deepEqual(await sent("acme"), [["decision.pr_block", undefined]]);
+  assert.deepEqual(await sent("me"), [
+    ["run.progress", "cc-run-1"],
+    ["decision.pr_block", "cc-run-1"],
+  ]);
   // A create is the run's own report: the run id goes, with no report here.
   fs.rmSync(offerStateFile(), { force: true });
   const create = stubPost(answer());

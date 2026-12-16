@@ -181,8 +181,8 @@ PR_LINES: Final[dict[str, str]] = {
     # `gh pr edit` (lib/pr-offer.mjs). `{kept}` is "" or offer_kept_one or
     # offer_kept_many, whose `{why}` is a why_* line; `{visibility}` is a visibility_*
     # line; `{proposed}` is "" or offer_proposed. The instruction is offer_private on a
-    # private repository, else offer_public; a session's first offer ends with
-    # offer_first.
+    # private repository, offer_public on a public one and offer_unknown when gh did not
+    # say; a session's first offer ends with offer_first.
     "offer_head": (
         "Loom has {decisions} to show for {repo_name}#{n} from the runs behind it "
         "({visibility}){kept}:"
@@ -203,6 +203,10 @@ PR_LINES: Final[dict[str, str]] = {
     "offer_public": (
         "This repository is public: run this, show the user the preview it prints, and run "
         "the apply command it prints only if they agree."
+    ),
+    "offer_unknown": (
+        "gh did not say whether this repository is public: run this, show the user the "
+        "preview it prints, and run the apply command it prints only if they agree."
     ),
     "offer_first": "Also tell the user that LOOM_PR_DECISIONS=off stops these offers.",
     # In place of offer_head, the items and offer_run when an update empties the block.

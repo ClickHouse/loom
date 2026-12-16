@@ -1,7 +1,8 @@
 // The offer of a pull request's Loom decisions block, which the coding plugins add to
 // the agent's context after a `gh pr create` or `gh pr edit` (hooks/loom-pr-offer.mjs),
 // and what the helper that applies the block (bin/loom-pr-decisions.mjs) shares with it:
-// the lines of lib/pr-lines.json, gh run with no shell, the offer state and a line diff.
+// the lines of lib/pr-lines.json, gh run with no shell, the owner a branch's PR has, the
+// offer state and a line diff.
 //
 // The server renders, splices and hashes the block (decision.pr_block); the plugin never
 // parses it. An offer names the helper's command, with --apply on a private repository
@@ -26,11 +27,11 @@ import { fileURLToPath } from "node:url";
 
 import {
   checkoutAt,
+  git,
   planeEnabled,
   postBoundedResult,
   readConfigFile,
-  resolveServerUrl,
-  resolveToken,
+  repoIdentity,
   writePrivateFile,
 } from "./loom-client.mjs";
 import { prDecisionsSetting } from "./plugin-options.mjs";
@@ -59,7 +60,7 @@ const DIFF_LINES_MAX = 400;
 
 /** The lines `loom pr decisions` prints, and the offer's: `lines`, `found_by`,
  *  `reason_words`, `degraded_words`, `forge_words` (scripts/codegen/pr_lines.py). */
-export const PR = JSON.parse(readFileSync(new URL("./pr-lines.json", import.meta.url), "utf8"));
+export const PR_TEXT = JSON.parse(readFileSync(new URL("./pr-lines.json", import.meta.url), "utf8"));
 export const PLUGIN_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 /** `template` with each `{name}` replaced by `values[name]`; throws for a name it lacks. */
@@ -109,9 +110,8 @@ export function ghJson(done) {
 export const filePaths = (files) =>
   (Array.isArray(files) ? files : []).map((f) => f?.path).filter((p) => typeof p === "string" && p);
 
-/** Every changed path of PR `n` of `repo`, `count` of them, from GitHub's REST list,
- *  which `gh pr view` cuts at 100 and GitHub at 3,000; null when gh does not read it
- *  within `timeoutMs`. */
+/** Every changed path of PR `n` of `repo` from GitHub's REST list, which `gh pr view`
+ *  cuts at 100 and GitHub at 3,000; null when gh does not read it within `timeoutMs`. */
 export async function allFiles(gh, repo, n, timeoutMs) {
   const [host, owner, name] = repo.split("/");
   const page = `repos/${owner}/${name}/pulls/${n}/files?per_page=${FILES_PAGE}`;
@@ -121,6 +121,27 @@ export async function allFiles(gh, repo, n, timeoutMs) {
 
 /** The pages of GitHub's REST list that hold `count` paths. */
 export const filePages = (count) => Math.max(1, Math.min(Math.ceil(count / FILES_PAGE), PR_FILES_MAX / FILES_PAGE));
+
+/** The lowercased owner of a PR's head repository as gh reads it; "" when gh names none. */
+export const headOwner = (pr) => String(pr?.headRepositoryOwner?.login || "").toLowerCase();
+
+/** The origin of the checkout at `dir`, host/owner/name; "" when it has none. */
+export const originOf = (dir) => repoIdentity(git(["config", "--get", "remote.origin.url"], dir))?.canonical ?? "";
+
+/** The repository `branch` is pushed to, host/owner/name, at the push URL of the remote
+ *  git resolves for a push (`branch.<name>.pushRemote`, `remote.pushDefault`, then the
+ *  `branch.<name>.remote` that `git push -u` sets), or at the URL git names there in place
+ *  of a remote, as `gh pr checkout` sets for a fork's PR; "" when git names none. */
+function pushRemote(dir, branch) {
+  const name = git(["for-each-ref", "--format=%(push:remotename)", `refs/heads/${branch}`], dir);
+  return (name && repoIdentity(git(["remote", "get-url", "--push", "--", name], dir) || name)?.canonical) || "";
+}
+
+/** The owner, lowercased, of the repository the checkout at `dir` pushes `branch` to,
+ *  else of its origin, else of `repo`: the head owner of a PR from that branch, as gh's
+ *  own lookup reads it. `gh` names a PR's head by the branch name alone, which a PR from
+ *  any fork may share. */
+export const pushOwner = (dir, branch, repo) => (pushRemote(dir, branch) || originOf(dir) || repo).split("/")[1];
 
 // --- the offer state ----------------------------------------------------------------
 
@@ -165,11 +186,11 @@ export function helperCommand(words, { platform = process.platform, root = PLUGI
  *  "unknown"), or the emptying update when no decision is current; a session's `first`
  *  offer ends with how to stop them. */
 function offerText(a, { repo, n, visibility, first, platform, root }) {
-  const L = PR.lines;
+  const L = PR_TEXT.lines;
   const repoName = repo.slice(repo.indexOf("/") + 1);
   const words = ["--repo", repo, String(n), ...(visibility === "private" ? ["--apply"] : [])];
   const command = fill(L.offer_command, { command: helperCommand(words, { platform, root }) });
-  const instruction = visibility === "private" ? L.offer_private : L.offer_public;
+  const instruction = L[`offer_${visibility}`];
   const decisions = Array.isArray(a.decisions) ? a.decisions : [];
   const out = [];
   if (decisions.length) {
@@ -195,7 +216,7 @@ function offerText(a, { repo, n, visibility, first, platform, root }) {
 /** The offer's first line: how many decisions, whose PR, the repository's visibility and
  *  how many more are kept private, and why. */
 function offerHead(a, decisions, { repoName, n, visibility }) {
-  const L = PR.lines;
+  const L = PR_TEXT.lines;
   const priv = Number(a.withheld?.private) || 0;
   const sensitive = Number(a.withheld?.sensitive) || 0;
   const count = priv + sensitive;
@@ -208,14 +229,6 @@ function offerHead(a, decisions, { repoName, n, visibility }) {
     visibility: L[`visibility_${visibility}`],
     kept,
   });
-}
-
-/** Whether this is the session's first offer, which a marker in $TMPDIR then records. */
-function firstOffer(sessionId) {
-  const marker = sessionStatePath("pr-offer", sessionId);
-  if (existsSync(marker)) return false;
-  writeJsonFile(marker, {});
-  return true;
 }
 
 /** The PR's changed paths, `view` being what `gh pr view` read, with the rest read from
@@ -239,19 +252,22 @@ async function changedPaths(view, { gh, repo, n, deadline }) {
 /** Whether the session's run holds PR `n` (`view`, gh's read of it) in this call, so the
  *  op reads the run's decisions through its `run_id`: a `gh pr create`, which the run's
  *  report after the call carries (lib/run-code.mjs), or a `gh pr edit` of the PR whose
- *  head is the checkout's branch, which is reported here, waited for within what is left
- *  before `deadline` less POST_RESERVE_MS. Neither without the session's begun run. */
-async function reportedRun(call, payload, { env, scope, view, n, post, deadline }) {
+ *  head is the checkout's branch, by its name and the owner of the repository it is
+ *  pushed to (pushOwner), which is reported here, waited for within what is left before
+ *  `deadline` less POST_RESERVE_MS. Neither without the session's begun run. */
+async function reportedRun(call, payload, { env, scope, repo, view, n, post, deadline }) {
   const sid = payload.session_id;
   if (!sid || !planeEnabled("ledger", env) || !runLedgerEnabled(env) || readRunState(sid).begun !== true) {
     return false;
   }
   if (call.kind === "create") return true;
   const head = typeof view.headRefName === "string" ? view.headRefName : "";
+  if (!head || head !== checkoutFacts(call.dir).branch || headOwner(view) !== pushOwner(call.dir, head, repo)) {
+    return false;
+  }
   const timeoutMs = deadline - POST_RESERVE_MS - Date.now();
-  if (!head || head !== checkoutFacts(call.dir).branch || timeoutMs <= 0) return false;
-  const body = progressBody(scope, sid, { pr_number: n, branch: head });
-  const res = await post("run.progress", body, { token: resolveToken(), serverUrl: resolveServerUrl(), timeoutMs });
+  if (timeoutMs <= 0) return false;
+  const res = await post("run.progress", progressBody(scope, sid, { pr_number: n, branch: head }), { timeoutMs });
   return res.status === 200;
 }
 
@@ -278,14 +294,14 @@ export async function offerFor(
   const ask = (args) => gh(args, { timeoutMs: deadline - Date.now() });
   const [view, vis] = (
     await Promise.all([
-      ask(["pr", "view", String(n), "--repo", repo, "--json", "files,changedFiles,headRefName"]),
+      ask(["pr", "view", String(n), "--repo", repo, "--json", "files,changedFiles,headRefName,headRepositoryOwner"]),
       ask(["repo", "view", repo, "--json", "visibility"]),
     ])
   ).map(ghJson);
   if (!view) return { skipped: "gh pr view failed" };
   const paths = await changedPaths(view, { gh, repo, n, deadline });
   if (!paths) return { skipped: "the changed paths were not read whole" };
-  const reported = await reportedRun(call, payload, { env, scope, view, n, post, deadline });
+  const reported = await reportedRun(call, payload, { env, scope, repo, view, n, post, deadline });
   const timeoutMs = deadline - Date.now();
   if (timeoutMs <= 0) return { skipped: "out of time" };
   const body = {
@@ -308,10 +324,15 @@ export async function offerFor(
   const before = offered(readOffers(), repo, n);
   if (before === undefined && hash === "") return { skipped: "nothing to offer" };
   if (hash === before) return { skipped: "offered already" };
-  rememberOffer(repo, n, hash, { now });
+  // The text first: an answer it cannot be built from stores nothing.
+  const marker = sessionStatePath("pr-offer", payload.session_id);
+  const first = !existsSync(marker);
   const visibility = VISIBILITY[vis?.visibility] ?? "unknown";
-  const first = firstOffer(payload.session_id);
-  return { text: offerText(a, { repo, n, visibility, first, platform, root }) };
+  const text = offerText(a, { repo, n, visibility, first, platform, root });
+  rememberOffer(repo, n, hash, { now });
+  // A session's first offer ends with how to stop them: a marker in $TMPDIR records it.
+  if (first) writeJsonFile(marker, {});
+  return { text };
 }
 
 // --- the diff of an edited block ----------------------------------------------------
@@ -330,7 +351,7 @@ function range(start, count) {
 export function lineDiff(before, after) {
   const a = linesOf(String(before).replace(/\r\n/g, "\n"));
   const b = linesOf(String(after).replace(/\r\n/g, "\n"));
-  if (a.length > DIFF_LINES_MAX || b.length > DIFF_LINES_MAX) return [PR.lines.diff_too_long];
+  if (a.length > DIFF_LINES_MAX || b.length > DIFF_LINES_MAX) return [PR_TEXT.lines.diff_too_long];
   // common[i][j]: the longest common subsequence of a[i..] and b[j..].
   const common = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i -= 1) {

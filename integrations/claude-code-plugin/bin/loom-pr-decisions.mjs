@@ -44,8 +44,8 @@ import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
 import {
   GITHUB,
-  PR,
   PR_FILES_MAX,
+  PR_TEXT,
   REPO_WORD,
   allFiles,
   countNoun,
@@ -53,15 +53,18 @@ import {
   filePaths,
   fill,
   ghJson,
+  headOwner,
   helperCommand,
   lineDiff,
   linesOf,
   offerStateFile,
+  originOf,
+  pushOwner,
   rememberOffer,
   runGh,
 } from "../lib/pr-offer.mjs";
 
-const L = PR.lines;
+const L = PR_TEXT.lines;
 const OP = "decision.pr_block";
 const GH_TIMEOUT_S = 20; // one gh call: a hung gh never holds the helper
 const OP_TIMEOUT_MS = 30_000;
@@ -102,8 +105,7 @@ export function parseArgs(argv) {
 function checkoutOf(cwd) {
   const root = gitToplevel(cwd);
   if (!root) return null;
-  const remote = repoIdentity(git(["config", "--get", "remote.origin.url"], root))?.canonical ?? "";
-  return { root, remote, branch: git(["rev-parse", "--abbrev-ref", "HEAD"], root) };
+  return { root, remote: originOf(root), branch: git(["rev-parse", "--abbrev-ref", "HEAD"], root) };
 }
 
 /** The repository to act on, host/owner/name, and how a line names it when there is none:
@@ -119,18 +121,6 @@ async function repository(args, checkout, gh) {
   // gh names a github.com repository by owner/name alone.
   const full = repoIdentity(viewed)?.canonical || repoIdentity(`${GITHUB}/${viewed}`)?.canonical;
   return { repo: full || checkout?.remote || "", named: viewed || L.this_directory };
-}
-
-/** The lowercased owner of a listed PR's head repository; "" when gh names none. */
-const headOwner = (pr) => String(pr?.headRepositoryOwner?.login || "").toLowerCase();
-
-/** The repository `branch` is pushed to, host/owner/name, at the push URL of the remote
- *  git resolves for a push (`branch.<name>.pushRemote`, `remote.pushDefault`, then the
- *  `branch.<name>.remote` that `git push -u` sets), or at the URL git names there in place
- *  of a remote, as `gh pr checkout` sets for a fork's PR; "" when git names none. */
-function pushRemote(root, branch) {
-  const name = git(["for-each-ref", "--format=%(push:remotename)", `refs/heads/${branch}`], root);
-  return (name && repoIdentity(git(["remote", "get-url", "--push", "--", name], root) || name)?.canonical) || "";
 }
 
 /** The PR on github.com: the one named, else the open PR of the checkout's `branch`
@@ -152,11 +142,9 @@ async function githubPr(args, { checkout, branch, repo, gh }) {
   let view = ghJson(done);
   if (view === null) return failed(done.stderr.trim() || done.stdout.trim() || noGh);
   if (Array.isArray(view)) {
-    // `--head` matches the branch name alone, which a PR from any fork may share: the
-    // newest whose head owner owns the remote the branch is pushed to, as gh's own lookup
-    // reads it (else the origin's owner, else the repo's). A list means no number, which
-    // run refused outside a checkout.
-    const owner = (pushRemote(checkout.root, branch) || checkout.remote || repo).split("/")[1];
+    // `--head` matches the branch name alone: the newest PR whose head owner is the
+    // branch's (pushOwner). A list means no number, which run refused outside a checkout.
+    const owner = pushOwner(checkout.root, branch, repo);
     view = view.find((pr) => headOwner(pr) === owner) ?? null;
   }
   if (!view || typeof view !== "object") {
@@ -168,8 +156,12 @@ async function githubPr(args, { checkout, branch, repo, gh }) {
   if (at !== repo) return failed(fill(L.other_repo, { n, found: at, repo }));
   let files = filePaths(view.files);
   const count = Number(view.changedFiles) || 0;
-  // gh's timeout a page: a slow network never cuts the list, which the offer reads whole.
-  if (count > files.length) files = (await allFiles(gh, repo, n, timeoutMs * filePages(count))) ?? files;
+  if (count > files.length) {
+    // gh's timeout a page: a slow network never cuts the list, which the offer reads
+    // whole. A read that fails or lists nothing keeps gh pr view's first 100, as the CLI.
+    const all = await allFiles(gh, repo, n, timeoutMs * filePages(count));
+    if (all?.length) files = all;
+  }
   files = files.slice(0, PR_FILES_MAX);
   const body = String(view.body ?? "");
   return { pr: { number: n, branch: String(view.headRefName || ""), body, files, complete: count <= files.length } };
@@ -192,7 +184,7 @@ function refusal(res, repo) {
 function parts(codes) {
   const words = codes.map((code) => {
     const [name, count] = code.split(":");
-    const known = PR.degraded_words[name];
+    const known = PR_TEXT.degraded_words[name];
     const n = /^\d+$/.test(count ?? "") ? Number(count) : 0;
     return known === undefined ? L.degraded_part_unknown : fill(known, { namespaces: countNoun(n, "namespace") });
   });
@@ -219,12 +211,12 @@ function nothingToShow(answer) {
     return out;
   }
   const gone = answer.not_current ?? {};
-  const counts = Object.keys(PR.reason_words).map((why) => [why, Number(gone[why]) || 0]);
+  const counts = Object.keys(PR_TEXT.reason_words).map((why) => [why, Number(gone[why]) || 0]);
   const total = counts.reduce((sum, [, n]) => sum + n, 0);
   if (total) {
     const reasons = counts
       .filter(([, n]) => n)
-      .map(([why, n]) => `${n} ${PR.reason_words[why]}`)
+      .map(([why, n]) => `${n} ${PR_TEXT.reason_words[why]}`)
       .join(", ");
     return [fill(L.none_current, { decisions: countNoun(total, "decision"), reasons })];
   }
@@ -239,7 +231,7 @@ function paste(args, ask, answer) {
     return result([fill(L.no_open_pr, { branch: ask.pr.branch, repo: ask.repo }), ...block], [], 0);
   }
   const host = ask.repo.split("/")[0];
-  const forge = PR.forge_words[String(answer.forge || "")] ?? host;
+  const forge = PR_TEXT.forge_words[String(answer.forge || "")] ?? host;
   const code = args.apply ? 1 : 0;
   if (ask.pr.number) {
     const pasted = fill(L.paste_forge, { repo_name: ask.repoName, forge, n: ask.pr.number });
@@ -261,7 +253,7 @@ function header(ask, answer) {
     .map(([source, ids]) =>
       fill(L[ids.length === 1 ? "run_group" : "runs_group"], {
         ids: ids.join(", "),
-        found_by: fill(PR.found_by[source] ?? source, { branch: ask.pr.branch }),
+        found_by: fill(PR_TEXT.found_by[source] ?? source, { branch: ask.pr.branch }),
       }),
     )
     .join(" and ");
