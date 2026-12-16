@@ -345,3 +345,42 @@ async def test_object_decision_confirmation_uses_the_read_hash(
         after = await client.post("/v1/memory.get_by_id", json=body)
         assert after.status_code == 200, after.text
         assert after.json()["verification"] == "human" and after.json()["value"] == value
+        revised_value = {**value, "omitted": {}}
+        revised = await client.post(
+            "/v1/memory.update_by_id",
+            json={**body, "value": revised_value, "if_match_sha256": digest},
+        )
+        assert revised.status_code == 200, revised.text
+        assert revised.json()["updated"] is True
+        for decision_text in (value["decision"], "Use another store"):
+            if decision_text != value["decision"]:
+                revised = await client.post(
+                    "/v1/memory.update_by_id",
+                    json={**body, "value": {**revised_value, "decision": decision_text}},
+                )
+                assert revised.status_code == 200, revised.text
+                assert revised.json()["updated"] is True
+            confirmations = []
+            for sort in ({}, {"sort_by": "score"}):
+                listed = await client.post(
+                    "/v1/memory.list",
+                    json={
+                        "org": ORG,
+                        "namespace": ns,
+                        "agent": row.agent,
+                        "memory_type": "decision",
+                        **sort,
+                    },
+                )
+                assert listed.status_code == 200, listed.text
+                entries = listed.json()["entries"]
+                assert len(entries) == 1, listed.text
+                assert entries[0]["memory_id"] == row.memory_id
+                confirmation = entries[0]["confirmation"]
+                stale = not projection_mode or decision_text != value["decision"]
+                assert confirmation["state"] == ("unconfirmed" if stale else "confirmed"), (
+                    listed.text
+                )
+                assert confirmation["stale_review"] is stale, listed.text
+                confirmations.append(confirmation)
+            assert confirmations[0] == confirmations[1]

@@ -5,6 +5,7 @@ note only for the namespace's writers."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -84,6 +85,49 @@ async def test_every_read_confirms_from_the_records_and_lists_them_only_when_ask
         "human:ana@acme.com",
         "checked",
     )
+
+
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize("text_changed", [False, True])
+@pytest.mark.asyncio
+async def test_confirmation_after_value_edit_agrees_for_mapping_and_memory_row(
+    reads, monkeypatch, mode, text_changed
+):
+    from server.core.hashing import sha256_value
+    from server.memory.store.rows import _hydrate
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    before = {"decision": "Use the existing store", "omitted": None}
+    approved = sha256_value({"decision": before["decision"]} if mode == "projection" else before)
+    value = {"decision": "Use another store" if text_changed else before["decision"], "omitted": {}}
+    row = _decision(
+        org=ORG,
+        value=json.dumps(value),
+        confidence=0.9,
+        version=2,
+        created_at=AT,
+        content_sha256=sha256_value(value),
+        verified_by="human:ana@acme.com",
+        verified_sha256=approved,
+        verified_at=AT,
+    )
+    reads.records[row["memory_id"]] = [_record(row["memory_id"], "confirm", sha256_after=approved)]
+    point = _hydrate({**row, "projected_value": json.dumps({"decision": value["decision"]})})
+    confirmations = [
+        (await trust_fields(ORG, [r]))[row["memory_id"]].confirmation for r in (row, point)
+    ]
+    stale = text_changed or mode == "complete"
+    for confirmation in confirmations:
+        assert confirmation.state == ("unconfirmed" if stale else "confirmed")
+        assert confirmation.stale_review is stale
+    assert confirmations[0] == confirmations[1]
+
+
+@pytest.mark.parametrize("value_fields", [{}, {"value": '{"cut":', "value_truncated": True}])
+def test_review_hash_does_not_hash_a_missing_or_truncated_value(value_fields):
+    row = _decision(**value_fields)
+    assert decision_trust.row_facts(row).current_sha256 == SHA
 
 
 @pytest.mark.asyncio

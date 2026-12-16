@@ -378,13 +378,18 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
     `current_sha256` names the live hash when the caller computed it."""
     sha = current_sha256
     if sha is None:
-        sha = (
-            trust.selected_row_sha256(row)
-            if isinstance(row, Mapping)
-            else trust.row_content_sha256(row)
-            if row.value_truncated
-            else trust.row_content_hash(row)
-        )
+        if isinstance(row, Mapping):
+            sha = (
+                trust.selected_row_sha256(row)
+                if row.get("value") is None or row.get("value_truncated")
+                else trust.row_content_hash(row)
+            )
+        else:
+            sha = (
+                trust.row_content_sha256(row)
+                if row.value_truncated
+                else trust.row_content_hash(row)
+            )
     verified_at = _field(row, "verified_at")
     updated_at = _field(row, "updated_at")
     return RowFacts(
