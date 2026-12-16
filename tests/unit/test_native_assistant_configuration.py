@@ -1,7 +1,10 @@
-"""Configuration refuses before spend reads; routed aliases retain explicit prices."""
+"""Configuration refuses before spend reads; routed aliases retain explicit prices; the
+architecture page names every assistant provider and streaming model module."""
 
 import asyncio
 import importlib.util
+import re
+from typing import get_args
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +14,9 @@ from server.core.errors import AssistantUnavailableError, AssistantUpstreamError
 from server.llm import agent as models
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
+from tests.unit._docs_tables import ROOT, code_spans, section
+
+ARCHITECTURE = ROOT / "docs/architecture/assistant.md"
 
 
 @pytest.fixture
@@ -158,6 +164,18 @@ def test_vertex_assistant_requires_a_direct_route(configured, monkeypatch, polic
     monkeypatch.setattr(type(settings), "gateway_required", lambda _: policy == "required")
     monkeypatch.setattr(service.gateway, "keyless", lambda: policy == "keyless")
     assert service.assistant_state() == (False, "vertex_requires_direct_route")
+
+
+def test_the_architecture_page_describes_every_assistant_provider():
+    routes = section(ARCHITECTURE, "## Model and cost").lower()
+    providers = get_args(Settings.model_fields["assistant_provider"].annotation)
+    assert [p for p in providers if p and not re.search(rf"\b{p}\b", routes)] == []
+
+
+def test_the_architecture_page_lists_every_streaming_model_module():
+    spans = set(code_spans(section(ARCHITECTURE, "## Source entry points")))
+    modules = sorted(m.name for m in (ROOT / "server/llm").glob("agent*.py"))
+    assert [m for m in modules if not {m, f"server/llm/{m}"} & spans] == []
 
 
 @pytest.mark.parametrize(

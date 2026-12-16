@@ -257,7 +257,6 @@ async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> N
     assert seen == pg_memory.Barrier({"n": 4})
     sql, args = fake.only()
     assert args == ("o", pg_memory.SEARCHED, ["n"]) and "g.scope = ANY($3::text[])" in sql
-    assert "namespace_write_stamps" not in sql  # no search reads a write stamp
     fake.calls.clear()
     await pg_memory.barrier("o", None, pg_memory.SEARCHED)
     sql, args = fake.only()

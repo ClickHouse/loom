@@ -290,7 +290,7 @@ Find past-session user and assistant turns by words, phrase or meaning.
 | `role` | `Literal['user', 'assistant', 'system', 'tool'] \| None` | `None` | Only this speaker's turns; system and tool turns are never searched. |
 | `user_id` | `str \| None` | `None` | Optional owner filter; None or "-" = every user. |
 | `top_k` | `int` | `20` | At most this many hits (1-200). |
-| `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "all_mine" also reads the caller's own namespaces, up to `memory_search_fanout_max_namespaces`, as knowledge.search does. |
+| `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "all_mine" also reads the caller's own namespaces, up to `memory_search_fanout_max_namespaces`. |
 | `lexical_weight` | `float` | `1.0` | Weight of the words ranking in hybrid fusion (0-1); the meaning ranking weighs 1. |
 
 | Output field | Type | Meaning |

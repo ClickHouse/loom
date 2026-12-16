@@ -1134,28 +1134,43 @@ local embedding model in `~/.loom/models` does not: a start fetches it again.
 
 ### Backing up Lite
 
-1. Stop Lite: Ctrl-C in the terminal that runs `loom lite`, or, for a Lite an
-   application started with `loom.lite.start`, SIGTERM to the `pid` in
-   `<dir>/lite.json`. Wait for `lite.json` to go: Lite removes it once its server and
-   extractor have exited.
-2. Check that no process holds the directory: `lsof +D ~/.loom/lite` prints nothing. The
+1. Press Ctrl-C in the terminal that runs `loom lite`. If an application started Lite
+   with `loom.lite.start`, send SIGTERM to the `pid` in `<dir>/lite.json` on Linux or
+   macOS. On Windows create an empty `lite.stop` beside `lite.json`. For the default
+   directory, run `New-Item -ItemType File "$HOME/.loom/lite/lite.stop"` in PowerShell.
+   Wait for `lite.json` to disappear. Lite removes it after the server and extractor exit.
+2. Check that no process holds the directory. On Linux and macOS, `lsof +D ~/.loom/lite`
+   prints nothing. On Windows search for the directory path under Associated Handles
+   in the CPU tab of Resource Monitor. The
    engine keeps its files open while it runs, so this also finds a server still
    starting, which has no `lite.json` yet, and one that a killed `loom lite` left
    running. Stop any process it lists and check again. `loom lite --path <dir>` is not
    that check: it waits for a start in progress, and on a free directory it starts Lite,
    which writes to it.
-3. Copy the directory with its modes, and the settings with it, to storage off the
-   machine, naming the copy with the UTC time it was taken at:
+3. Copy the whole directory and its settings to private storage off the machine,
+   naming the copy with the UTC time it was taken at. Preserve links to the table
+   directories under `store/`. On Linux and macOS use
 
    ```bash
    cp -a ~/.loom/lite ~/loom-lite-backup-$(date -u +%Y-%m-%dT%H-%M-%SZ)
    ```
 
+   On Windows, prepare an empty destination that only your account, administrators
+   and the system can access. Copy the links themselves with
+   [Robocopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/robocopy).
+   In PowerShell, with `$backup` set to that directory, run
+
+   ```powershell
+   robocopy "$HOME/.loom/lite" $backup /E /SL /SJ /R:1 /W:1
+   if ($LASTEXITCODE -ne 1) { throw "Check the backup before using it" }
+   ```
+
    That time is the copy's point for a restore (`loom restore-carry apply --point`,
-   [below](#restoring-lite)), with colons in its time: `T09-15-00Z` is `T09:15:00Z`. Lite
-   writes nothing from its stop to the end of the copy, so any instant in between is
-   exact. For a copy named by its date alone, the newest modification time of its files
-   is exact too: `cp -a` keeps them, and Lite wrote nothing after it.
+   [below](#restoring-lite)), with colons in its time: `T09-15-00Z` is `T09:15:00Z`. Name
+   the Windows copy the same way. Lite writes nothing from its stop to the end of the
+   copy, so any instant in between is exact. For a copy named by its date alone, the
+   newest modification time of its files is exact too: `cp -a` and Robocopy keep them,
+   and Lite wrote nothing after it.
 
    `lite.json`, `lite.lock`, the logs and `tmp/` may come along: a start ignores a
    `lite.json` that names no running server and empties `tmp/`. `var/code_repos` is a
@@ -1199,8 +1214,11 @@ removed since. The restore ends both before any client reaches it:
    ([above](#a-backup-from-before-a-delete)). When the current directory is lost, nothing
    records what was removed since the backup.
 
-2. Move the directory aside, copy the backup to its path with `cp -a`, and put its
-   settings back.
+2. Move the directory aside. On Linux and macOS, copy the backup to its path with
+   `cp -a`. On Windows create a private destination with access limited to your account,
+   administrators and the system. Use the same Robocopy command with the backup as
+   the source and the empty directory as the destination. Include the key and
+   coordination directory. Put the settings back.
 
 3. With Lite still stopped, run the restore cleanup, then the same with `--apply`. The
    `loom lite` command takes the same flags:

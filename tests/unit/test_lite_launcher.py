@@ -781,3 +781,104 @@ def test_apply_without_the_restore_cleanup_is_refused(
 
     monkeypatch.setattr(lite, "run", lambda args: 0)
     assert app.main(["lite", "--path", str(tmp_path / "lite"), "--apply"]) == 2
+
+
+def test_the_directory_lock_is_exclusive_until_close(tmp_path: Path) -> None:
+    for _ in range(2):
+        held = lite._lock(tmp_path)
+        assert held is not None
+        try:
+            assert lite._lock(tmp_path) is None
+        finally:
+            os.close(held)
+
+
+def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from unittest.mock import Mock
+
+    server = Mock(pid=501)
+    server.poll.return_value = None
+    start = Mock(return_value=server)
+    monkeypatch.setattr(lite, "_WINDOWS", True)
+    monkeypatch.setattr(lite.subprocess, "Popen", start)
+    assert lite._child("server.cli", ["serve"], {}) is server
+    assert start.call_args.kwargs["stdin"] == subprocess.PIPE
+    assert start.call_args.args[0][-3:] == ["server.cli._lite_child", "server.cli", "serve"]
+    (tmp_path / "lite.pid").write_text("502")
+    replies = iter([{"instance": "host:501"}, {"instance": "host:502"}, None])
+    monkeypatch.setattr(lite, "_running", lambda url: next(replies))
+    monkeypatch.setattr(lite, "_readiness", lambda url: (True, []))
+    monkeypatch.setattr(lite.time, "sleep", lambda seconds: None)
+    assert lite._wait_until_serving(server, "http://localhost", tmp_path) == {
+        "instance": "host:502"
+    }
+    monkeypatch.setattr(lite.signal, "signal", lambda *args: None)
+    lite._stop([server])
+    server.stdin.close.assert_called_once()
+    server.wait.assert_called_once()
+    server.terminate.assert_not_called()
+    server.kill.assert_not_called()
+
+
+def test_windows_stops_both_children_while_readiness_still_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "store"
+
+    class Child(_Proc):
+        def __init__(self, argv: list[str], env: dict[str, str], polls: int):
+            super().__init__(argv, env, polls)
+            self.stdin = self
+            self.closed = False
+            if "server.cli" in argv:
+                (data / "lite.pid").write_text(str(self.pid))
+
+        def close(self) -> None:
+            self.closed = True
+            self.polls = 0
+
+    def stop_after_readiness(body: dict[str, Any], pid: int) -> bool:
+        (data / "lite.stop").touch()
+        return True
+
+    monkeypatch.setattr(lite, "_WINDOWS", True)
+    monkeypatch.setattr(lite, "_is_process", stop_after_readiness)
+    children, shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], ready=[(False, ["sandbox"])], proc=Child
+    )
+    assert code == 0 and not shown
+    assert len(children) == 2
+    assert all(isinstance(p, Child) and p.closed and not p.killed for p in children)
+    assert not any((data / f"lite.{suffix}").exists() for suffix in ("pid", "json", "stop"))
+
+
+def test_windows_serving_and_restore_share_utf8_migrations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(lite, "_WINDOWS", True)
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    env = lite._server_env(Settings(_env_file=None), tmp_path, 7777)
+    assert env["PYTHONUTF8"] == "1"
+    assert env["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_windows_supervisor_uses_server_encoding_for_redirected_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "lite.log"
+    monkeypatch.setattr(lite, "_WINDOWS", True)
+    monkeypatch.setattr(lite, "_settings", lambda _: None)
+    with (
+        log.open("a", encoding="cp1252") as out,
+        log.open("a", encoding="cp1252") as err,
+        monkeypatch.context() as patch,
+    ):
+        patch.setattr(lite.sys, "stdout", out)
+        patch.setattr(lite.sys, "stderr", err)
+        assert lite.run(argparse.Namespace()) == 2
+        print("✓", file=out, flush=True)
+        print("Stopping Loom Lite…", file=err)
+    assert log.read_text(encoding="utf-8").splitlines() == ["✓", "Stopping Loom Lite…"]

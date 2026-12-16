@@ -537,7 +537,7 @@
  ],
  "loom reextract": [
   "usage: loom reextract [-h] --org ORG --namespace NAMESPACE --into INTO [--base-url BASE_URL] [--token TOKEN] [--dates {auto,none}] [--concurrency CONCURRENCY] [--limit-sessions LIMIT_SESSIONS] [--dry-run]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE Source namespace (read only) --into INTO Target namespace (must differ) --base-url BASE_URL --token TOKEN Writer token for --into (else $LOOM_API_KEY, else ~/.loom/token) --dates {auto,none} auto: send each session's day from its evidence (skipped for rows that carry the ingest minute); none: never send observation_date --concurrency CONCURRENCY --limit-sessions LIMIT_SESSIONS Replay only the first N sessions --dry-run List the sessions and dates; post nothing"
+  "options: -h, --help show this help message and exit --org ORG Organization ID --namespace NAMESPACE Source namespace (read only) --into INTO Target namespace (must differ) --base-url BASE_URL Loom server base URL (defaults to LOOM_BASE_URL or http://127.0.0.1:7777) --token TOKEN Writer token for --into (else $LOOM_API_KEY, else ~/.loom/token) --dates {auto,none} auto: send each session's day from its evidence (skipped for rows that carry the ingest minute); none: never send observation_date --concurrency CONCURRENCY Maximum number of concurrent replay requests --limit-sessions LIMIT_SESSIONS Replay only the first N sessions --dry-run List the sessions and dates; post nothing"
  ],
  "loom deploy-delta": [
   "usage: loom deploy-delta [-h] [--swap-at SWAP_AT] [--window-min WINDOW_MIN] [--ch-os-user CH_OS_USER] [--cluster CLUSTER] [--top TOP] [--json JSON]",
@@ -569,15 +569,15 @@
  ],
  "loom reconcile-status": [
   "usage: loom reconcile-status [-h] --org ORG [--namespace NAMESPACE] [--all-namespaces] [--since-days SINCE_DAYS] [--exclude GLOB] [--limit LIMIT] [--apply | --dry-run]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE one namespace (or --all-namespaces) --all-namespaces every namespace of the org with divergent rows, largest first --since-days SINCE_DAYS with --all-namespaces: only rows created in the last N days (0 = all) --exclude GLOB with --all-namespaces: skip namespaces matching this glob (repeatable), e.g. --exclude 'bench-*' for data another team owns --limit LIMIT --apply re-emit the diverged rows (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
+  "options: -h, --help show this help message and exit --org ORG Organization ID --namespace NAMESPACE one namespace (or --all-namespaces) --all-namespaces every namespace of the org with divergent rows, largest first --since-days SINCE_DAYS with --all-namespaces: only rows created in the last N days (0 = all) --exclude GLOB with --all-namespaces: skip namespaces matching this glob (repeatable), e.g. --exclude 'bench-*' for data another team owns --limit LIMIT Max divergent identity rows per namespace (and max namespaces selected with --all-namespaces) --apply re-emit the diverged rows (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
  ],
  "loom period-digest": [
   "usage: loom period-digest [-h] --org ORG --namespace NAMESPACE [--sessions SESSIONS] [--max-identities MAX_IDENTITIES] [--max-periods MAX_PERIODS] [--apply | --dry-run] [--rewrite]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --sessions SESSIONS digests per period (K) --max-identities MAX_IDENTITIES --max-periods MAX_PERIODS --apply write the period digests (default: dry run) --dry-run report what --apply would write, write nothing (the default) --rewrite rewrite live windows already written; one deleted, redacted or no longer active stays out"
+  "options: -h, --help show this help message and exit --org ORG Organization ID --namespace NAMESPACE Target namespace --sessions SESSIONS digests per period (K) --max-identities MAX_IDENTITIES Maximum number of identities to process --max-periods MAX_PERIODS Maximum number of periods per identity --apply write the period digests (default: dry run) --dry-run report what --apply would write, write nothing (the default) --rewrite rewrite live windows already written; one deleted, redacted or no longer active stays out"
  ],
  "loom demote-activity-narration": [
   "usage: loom demote-activity-narration [-h] --org ORG --namespace NAMESPACE [--action {demote,label}] [--classifier {narration,fact_quality}] [--days DAYS] [--limit LIMIT] [--apply | --dry-run]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --action {demote,label} --classifier {narration,fact_quality} fact_quality: every junk class plus word-for-word restatements --days DAYS read-by-name protection window --limit LIMIT live rows scanned --apply write the demotions or labels (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
+  "options: -h, --help show this help message and exit --org ORG Organization ID --namespace NAMESPACE Target namespace --action {demote,label} Action to apply to matched rows (demote or label) --classifier {narration,fact_quality} fact_quality: every junk class plus word-for-word restatements --days DAYS read-by-name protection window --limit LIMIT live rows scanned --apply write the demotions or labels (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
  ],
  "loom recalibrate": [
   "usage: loom recalibrate [-h]",

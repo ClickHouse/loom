@@ -60,6 +60,8 @@ def repo_dir_mode(gid: int) -> int:
 
 def lock_file_mode(path: str) -> int:
     """Grant group access only when the new file will belong to the shared group."""
+    if os.name == "nt":
+        return PRIVATE_LOCK_MODE
     parent = os.stat(os.path.dirname(os.path.abspath(path)))
     inherits_group = bool(parent.st_mode & stat.S_ISGID) or parent.st_gid == os.getegid()
     return SHARED_LOCK_MODE if _shared(parent.st_gid) and inherits_group else PRIVATE_LOCK_MODE

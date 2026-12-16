@@ -39,8 +39,8 @@ from server.core import (
     request_work,
     retirement,
     tenant_pool,
+    unconfirmed,
     write_deadline,
-    write_stamps,
 )
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError, ValidationError
@@ -1521,11 +1521,12 @@ async def transaction() -> AsyncIterator[Any]:
                 # Not rolled back here: the release rolls back a BEGIN whose answer was lost.
                 _raise_if_unavailable(e)
                 raise
-            with write_stamps.collecting() as noted:
+            with unconfirmed.collecting() as noted:
                 try:
                     yield conn
-                    # The last statement before the commit (`server.core.write_stamps`).
-                    await write_stamps.raise_noted(conn, noted)
+                    # The last statement before the commit: the markers of the block's
+                    # direct writes (`unconfirmed.mark_direct`).
+                    await unconfirmed.insert_noted(conn, noted)
                     write_deadline.check("a Postgres commit")
                 except BaseException as e:
                     lost = _lost(conn)
@@ -1809,6 +1810,32 @@ async def fence_lock(conn: Any, org: str) -> None:
     """The org's idempotency lock alone, to the end of the transaction: no claim is made
     while the step holding it fences the org's claims."""
     await conn.execute(f"SELECT pg_advisory_xact_lock({_IDEMPOTENCY_LOCK_KEY})", org)
+
+
+# The advisory locks of the schema-check definitions. A set tries its namespace's alone
+# (`$1` the org, `$2` the namespace), so one set of a namespace decides at a time, and its
+# org's shared (`$1`); their erasure step holds the org's alone, so a set commits wholly
+# before the step or reads the registered erasure after it.
+_SCHEMA_CHECK_SETS_LOCK_KEY = (
+    "hashtextextended('loom.schema_check_sets/' || $1::text || '/' || $2::text, 0)"
+)
+_SCHEMA_CHECKS_LOCK_KEY = "hashtextextended('loom.schema_checks/' || $1::text, 0)"
+
+
+async def try_schema_check_set_locks(conn: Any, org: str, namespace: str) -> bool:
+    """The namespace's set lock and the org's schema-check lock shared, to the end of the
+    transaction; False while another set of the namespace or an erasure holds either."""
+    sql = (
+        f"SELECT pg_try_advisory_xact_lock({_SCHEMA_CHECK_SETS_LOCK_KEY}) "
+        f"AND pg_try_advisory_xact_lock_shared({_SCHEMA_CHECKS_LOCK_KEY})"
+    )
+    return bool(await conn.fetchval(sql, org, namespace))
+
+
+async def fence_schema_checks(conn: Any, org: str) -> None:
+    """The org's schema-check lock alone, to the end of the transaction: no set commits
+    while the erasure step holding it changes the rows."""
+    await conn.execute(f"SELECT pg_advisory_xact_lock({_SCHEMA_CHECKS_LOCK_KEY})", org)
 
 
 # The advisory lock of a namespace's knowledge documents (`$1` the org, `$2` the

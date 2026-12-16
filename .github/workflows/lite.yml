@@ -107,11 +107,11 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -eu
-          all='{"runner":["macos-15","ubuntu-24.04","ubuntu-24.04-arm"],"python":["3.12","3.13"]}'
+          all='{"runner":["macos-15","ubuntu-24.04","ubuntu-24.04-arm","windows-latest"],"python":["3.12","3.13"]}'
           one='{"runner":["ubuntu-24.04"],"python":["3.12"]}'
           matrix=$all
           if [ "$EVENT" = pull_request ]; then
-            lite='^(\.github/workflows/lite\.yml|lite/|hatch_build\.py|pyproject\.toml|uv\.lock|server/cli/lite\.py|server/core/chdb\.py|server/core/paths\.py|extractor/|sdk/python/loom/lite\.py|scripts/gates/lite_)'
+            lite='^(\.github/workflows/lite\.yml|lite/|hatch_build\.py|pyproject\.toml|uv\.lock|server/cli/(lite|_lite_child)\.py|server/core/(chdb|paths|file_lock)\.py|extractor/|sdk/python/loom/lite\.py|scripts/gates/lite_)'
             git diff --name-only "origin/$BASE_REF...HEAD" | grep -Eq "$lite" || matrix=$one
           fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -151,14 +151,15 @@ jobs:
           wheel=$(ls dist/clickhouse_loom_server-*.whl)
           names=$(unzip -Z1 "$wheel")
           for need in server/_shipped/schemas/schema.sql server/_shipped/frontend/dist/index.html \
-              server/_shipped/docs/index.md loom_extractor/child.py \
+              server/_shipped/docs/index.md loom_extractor/child.py loom_extractor/windows_job.py \
+              loom_extractor/windows_runtime.py server/cli/_lite_child.py \
               server/_shipped/bench/fixtures/code_calibration_probes.jsonl \
               server/_shipped/integrations/code-hook/hooks/loom-code-shunt.mjs \
               server/_shipped/integrations/code-hook/code-hook.json; do
             printf '%s\n' "$names" | grep -qx "$need" || { echo "missing $need"; exit 1; }
           done
           migrations=$(printf '%s\n' "$names" | grep -c '^server/_shipped/schemas/migrations/.*\.sql$')
-          [ "$migrations" = "$(ls schemas/migrations/*.sql | wc -l)" ] || { echo "migrations: $migrations"; exit 1; }
+          [ "$migrations" = "$(find schemas/migrations -maxdepth 1 -name '*.sql' -type f | wc -l)" ] || { echo "migrations: $migrations"; exit 1; }
           if printf '%s\n' "$names" | grep -E '__pycache__|\.pyc$|node_modules|/\.env'; then exit 1; fi
       - name: The pinned set the Lite wheel installs
         run: |
@@ -194,6 +195,7 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+          cache: false
       - name: Write the SBOM
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -201,6 +203,7 @@ jobs:
           scan-ref: scan
           format: cyclonedx
           output: lite-sbom.cdx.json
+          cache: false
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lite-sbom
@@ -219,6 +222,9 @@ jobs:
       matrix: ${{ fromJSON(needs.engine.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -238,17 +244,26 @@ jobs:
           PYTHON: ${{ matrix.python }}
         run: |
           uv venv "$RUNNER_TEMP/lite" --python "$PYTHON"
-          uv pip install --python "$RUNNER_TEMP/lite/bin/python" --only-binary :all: \
+          bin="$RUNNER_TEMP/lite/bin"
+          interpreter="$bin/python"
+          if [ "$RUNNER_OS" = Windows ]; then
+            bin="$RUNNER_TEMP/lite/Scripts"
+            interpreter="$bin/python.exe"
+          fi
+          uv pip install --python "$interpreter" --only-binary :all: \
             --find-links dist clickhouse-loom-lite
-          echo "$RUNNER_TEMP/lite/bin" >> "$GITHUB_PATH"
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Start it through the SDK, write, search, ingest, stop
+        # The supervisor runs python -m server.cli. From the checkout that would
+        # load the source package and look for a dashboard outside the wheel.
+        working-directory: ${{ runner.temp }}
         env:
           PYTHON: ${{ matrix.python }}
           LOOM_ADOPTION_TELEMETRY_ENABLED: "false"
           LOOM_LLM_PROVIDER: fake
         run: |
-          uv run --no-project --python "$PYTHON" --with ./sdk/python \
-            python scripts/gates/lite_smoke.py "$RUNNER_TEMP/lite-data"
+          uv run --no-project --python "$PYTHON" --with "$GITHUB_WORKSPACE/sdk/python" \
+            python -X utf8 "$GITHUB_WORKSPACE/scripts/gates/lite_smoke.py" "$RUNNER_TEMP/lite-data"
       - name: Loom Lite's log
         if: ${{ failure() }}
         run: tail -n 200 "$RUNNER_TEMP/lite-data/lite.log" "$RUNNER_TEMP/lite-data/extractor.log" || true

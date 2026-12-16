@@ -99,12 +99,13 @@ async def unfinished_reaching(
     margin_s: int,
     *,
     skip_abandoned: bool = False,
+    conn: Any = None,
 ) -> list[dict[str, Any]]:
     """The org's unfinished erasures that may reach `namespace` (`ledger.unfinished_reaching`,
-    `pg_ledger.unfinished_reaching`)."""
+    `pg_ledger.unfinished_reaching`, on `conn` when a Postgres transaction passes one)."""
     if pg.enabled():
         return await pg_ledger.unfinished_reaching(
-            org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned
+            org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned, conn=conn
         )
     return await ledger.unfinished_reaching(
         org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned

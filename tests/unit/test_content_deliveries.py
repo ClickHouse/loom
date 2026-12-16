@@ -8,6 +8,7 @@ over a fake connection that keeps the table."""
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -16,10 +17,21 @@ from typing import Any
 
 import pytest
 
-from server.core import content_deliveries, lease_writes, pg, pg_lease, write_deadline
+from server.core import content_deliveries, lease_writes, pg, pg_lease, rmt_carry, write_deadline
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, ValidationError
-from server.memory.store import refusals
+from server.core.hashing import served_row_value, sha256_value
+from server.memory.store import (
+    embeddings,
+    entities,
+    inserts,
+    pg_memory,
+    refusals,
+    shared,
+    vector_index,
+)
+from server.memory.store.rows import build_memory_version_row, identity_key, search_document_row
 from server.settings import settings
+from tests.unit.test_memory_verify import _row as _memory_row
 
 _TABLES = ("loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections")
 # `_PG_PROBE`'s $3 to $14: the candidate fingerprints of its three legs.
@@ -295,7 +307,7 @@ async def test_checks_that_outlast_the_lease_send_nothing(
         await asyncio.sleep(0.1)
 
     world.on_lock = slow
-    with pytest.raises(BackendUnavailableError, match="nothing was sent") as e:
+    with pytest.raises(BackendUnavailableError, match="no statement starts past it") as e:
         await _send(world)
     assert e.value.extra["outcome_unknown"] is False
     assert "insert" not in world.log and world.rows == {}
@@ -408,7 +420,7 @@ async def test_under_clickhouse_alone_a_content_send_keeps_its_fence(
         fences.append({"names": names, **kwargs})
         yield lambda _v: None
 
-    async def no_pg() -> Any:
+    def no_pg() -> Any:
         raise AssertionError("ClickHouse alone opens no Postgres connection")
 
     monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
@@ -549,3 +561,327 @@ async def test_an_erasure_reads_the_rows_once_and_waits_for_those_it_read(
     markers = ["markers"] if user_id is None else []
     assert log == [("in_scope", "o", read), "pages", *markers]
     assert 0.2 <= time.monotonic() - started < 2  # ended by the row it read, not the later one
+
+
+# A vector send no memory delivery owes: a search document, a fence, a retirement
+
+
+class _Vectors:
+    """What a vector send reads besides `_World`: the authority's heads, the live search
+    documents ClickHouse holds, and the inserts and orphan deletes it sent, each with
+    whether it ran under a lease."""
+
+    def __init__(self, world: _World) -> None:
+        self.world = world
+        self.heads: dict[Any, dict[str, Any]] = {}
+        self.live: list[dict[str, Any]] = []
+        self.sent: list[tuple[str, bool]] = []
+        self.delete_fails: BaseException | None = None
+        self.shared: list[dict[str, Any]] = []
+
+
+class _VectorCH:
+    """ClickHouse holding `live` search documents: each insert lands, and an orphan delete
+    is logged as `retire`."""
+
+    def __init__(self, vectors: _Vectors) -> None:
+        self.vectors, self.world = vectors, vectors.world
+
+    async def insert(self, table: str, rows: Any, **_: Any) -> None:
+        self.world.log.append("insert")
+        self.vectors.sent.append((table, rmt_carry.sent_under_lease()))
+        self.world.landed.extend(dict(r) for r in rows)
+
+    async def query_one(self, *_: Any, **__: Any) -> Any:
+        return None
+
+    async def query_all(self, sql: str, *_: Any, **__: Any) -> list[Any]:
+        if "FROM loom.memory_embeddings" in sql and "JOIN" not in sql:
+            return [dict(r) for r in self.vectors.live]
+        return []
+
+    async def execute(self, sql: str, *_: Any, **__: Any) -> None:
+        if sql.startswith("DELETE FROM loom.memory_embeddings"):
+            self.world.log.append("retire")
+            self.vectors.sent.append(("retire", rmt_carry.sent_under_lease()))
+            if self.vectors.delete_fails is not None:
+                raise self.vectors.delete_fails
+
+
+@pytest.fixture
+def vectors(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Vectors:
+    v = _Vectors(world)
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
+        return {k: v.heads[k] for k in keys if k in v.heads}
+
+    async def heads_on_connection(conn: Any, keys: Any, *, lock: bool = False) -> Any:
+        world.log.append("heads" if lock else "unlocked heads")
+        return await heads(keys)
+
+    async def no_targets(rows: Any) -> dict[str, Any]:
+        return {}
+
+    async def index_rows(rows: Any, targets: Any, **_: Any) -> None:
+        world.log.append("index")
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def repair(rows: Any, **_: Any) -> list[dict[str, Any]]:
+        v.shared.extend(rows)
+        return list(rows)
+
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+    monkeypatch.setattr(pg_memory, "heads_on_connection", heads_on_connection)
+    monkeypatch.setattr(vector_index, "read_targets", no_targets)
+    monkeypatch.setattr(vector_index, "write_index_rows", index_rows)
+    monkeypatch.setattr(refusals.index_state, "request_purge", nothing)
+    monkeypatch.setattr(shared, "repair_shared_embeddings", repair)
+    monkeypatch.setattr(inserts, "_default_client", lambda: _VectorCH(v))
+    return v
+
+
+def _head(
+    vectors: _Vectors, namespace: str = "ns", key: str = "k", session_id: str = "-"
+) -> dict[str, Any]:
+    """A live memory row the authority holds as its key's head, at version 200."""
+    row = build_memory_version_row(
+        _memory_row(namespace=namespace, memory_key=key, session_id=session_id, version=200)
+    )
+    row["content_sha256"] = sha256_value(served_row_value(row))
+    vectors.heads[identity_key(row)] = row
+    return row
+
+
+def _document(head: dict[str, Any], **over: Any) -> dict[str, Any]:
+    doc = search_document_row(
+        head, embedding_model="m", embedding=[0.5], key_embedding=[], key_text="", excerpt="x"
+    )
+    return {**doc, **over}
+
+
+def _gone(vectors: _Vectors, namespace: str) -> dict[str, Any]:
+    """A live search document at version 100 whose key has no head any more."""
+    head = _head(vectors, namespace, key="gone")
+    del vectors.heads[identity_key(head)]
+    return _document(head, version=100)
+
+
+async def test_a_vector_send_commits_its_row_first_and_closes_it_last(vectors: _Vectors) -> None:
+    """Under the row's lease: the index rows and the search documents, sent in the
+    transaction that took the refusal locks and the head locks and checked them."""
+    world = vectors.world
+    await inserts.insert_embedding_rows([_document(_head(vectors))], ch=_VectorCH(vectors))
+    assert world.log == [
+        "open",
+        "BEGIN",
+        "lock",
+        "heads",
+        "check",
+        "index",
+        "insert",
+        "close",
+        "COMMIT",
+    ]
+    assert vectors.sent == [("loom.memory_embeddings", True)]
+    assert len(world.landed) == 1 and world.rows == {}
+
+
+async def test_a_vector_send_over_two_orgs_opens_a_row_per_pair(vectors: _Vectors) -> None:
+    heads = [_head(vectors), {**_head(vectors, namespace="b"), "org": "p"}]
+    vectors.heads = {identity_key(h): h for h in heads}
+    opened: list[set[tuple[str, str]]] = []
+
+    async def index_rows(rows: Any, targets: Any, **_: Any) -> None:
+        opened.append({(o, n) for o, n, _ in vectors.world.rows})
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(vector_index, "write_index_rows", index_rows)
+        docs = [_document(h) for h in vectors.heads.values()]
+        await inserts.insert_embedding_rows(docs, ch=_VectorCH(vectors))
+    assert opened == [{("o", "ns"), ("p", "b")}]
+    assert vectors.world.log.count("open") == 1 and vectors.world.rows == {}
+
+
+def _held(namespace: str = "ns") -> dict[str, Any]:
+    return {**_ERASURE, "erasure_value": namespace}
+
+
+@pytest.mark.parametrize("refused_at", ["the next tombstone", "the check", "a forgotten value"])
+async def test_a_refused_retirement_discards_the_rows_once_its_delete_answered(
+    vectors: _Vectors, refused_at: str
+) -> None:
+    """The orphan delete of a tombstone whose head is gone answered, then a later check
+    of the same send refuses it: nothing it sent can still land, so both pairs' rows go."""
+    world = vectors.world
+    tombstone = {**_gone(vectors, "a"), "tombstoned_at": _memory_row().created_at, "version": 300}
+    if refused_at == "the next tombstone":
+        held = _head(vectors)
+        second = {**_document(held), "tombstoned_at": held["created_at"]}
+        world.policy = [_held()]
+    elif refused_at == "the check":
+        second = _document(_head(vectors))
+        world.policy = [_held()]
+    else:
+        second = _document(_head(vectors))
+        world.policy = [{"held_kind": "namespace", "holder": "", "kind": "value", "units": 0}]
+    with pytest.raises((refusals.ErasureUnfinished, ValidationError)) as e:
+        await inserts.insert_embedding_rows([tombstone, second], ch=_VectorCH(vectors))
+    if refused_at == "a forgotten value":
+        assert isinstance(e.value, ValidationError)
+    else:
+        assert isinstance(e.value, refusals.ErasureUnfinished)
+    assert world.log.count("retire") == 1 and "insert" not in world.log
+    assert world.log[-2:] == ["ROLLBACK", "discard"] and world.rows == {}
+    assert vectors.sent == [("retire", True)]
+
+
+async def test_a_retirement_whose_delete_may_still_run_leaves_the_rows(vectors: _Vectors) -> None:
+    vectors.delete_fails = BackendTimeoutError("write")
+    tombstone = {**_gone(vectors, "a"), "tombstoned_at": _memory_row().created_at, "version": 300}
+    second = _document(_head(vectors))
+    with pytest.raises(BackendTimeoutError):
+        await inserts.insert_embedding_rows([tombstone, second], ch=_VectorCH(vectors))
+    assert vectors.world.log[-1] == "ROLLBACK"
+    assert {(o, n) for o, n, _ in vectors.world.rows} == {("o", "a"), ("o", "ns")}
+
+
+async def test_the_embedding_workers_resends_of_a_refused_retirement_leave_no_row(
+    vectors: _Vectors,
+) -> None:
+    from server.memory.workers import embedding
+
+    world = vectors.world
+    world.policy = [_held()]
+    tombstone = {**_gone(vectors, "a"), "tombstoned_at": _memory_row().created_at, "version": 300}
+    held = _head(vectors)
+    second = {**_document(held), "tombstoned_at": held["created_at"]}
+    assert await embedding._insert([tombstone, second]) == [tombstone]
+    assert world.log.count("open") == 3 and world.log.count("discard") == 2
+    assert world.rows == {}
+
+
+async def test_the_embedding_worker_lands_the_namespace_an_erasure_does_not_hold(
+    vectors: _Vectors,
+) -> None:
+    """Refused together, then a namespace at a time: the held namespace's row is
+    discarded with nothing sent, and the other's documents land."""
+    from server.memory.workers import embedding
+
+    world = vectors.world
+    world.policy = [_held()]
+    free, held = _document(_head(vectors, "a")), _document(_head(vectors))
+    assert await embedding._insert([free, held]) == [free]
+    assert [r["namespace"] for r in world.landed] == ["a"]
+    assert world.log.count("open") == 3 and world.log.count("discard") == 2
+    assert world.rows == {}
+
+
+async def test_the_embedding_worker_lands_the_sessions_an_erasure_does_not_hold(
+    vectors: _Vectors,
+) -> None:
+    from server.memory.workers import embedding
+
+    world = vectors.world
+    world.policy = [
+        {**_ERASURE, "erasure_type": "session", "erasure_value": _session_scope("ns", "s1")}
+    ]
+    docs = [_document(_head(vectors, key=s, session_id=s)) for s in ("s1", "s2")]
+    assert await embedding._insert(docs) == [docs[1]]
+    assert [r["session_id"] for r in world.landed] == ["s2"]
+    # together, the namespace, then each session; the session erasure refuses three
+    assert world.log.count("open") == 4 and world.log.count("discard") == 3
+    assert world.rows == {}
+
+
+def _session_scope(namespace: str, session_id: str) -> str:
+    return json.dumps({"namespace": namespace, "session_id": session_id})
+
+
+async def _reject_hash(vectors: _Vectors, ch: Any) -> int:
+    head = _head(vectors)
+    head["status"] = "rejected"
+    vectors.live = [_document(head, version=100, status="active")]
+    item = (identity_key(head), 300, head["content_sha256"])
+    return await embeddings.reject_embedding_rows([item], ch=ch)
+
+
+async def _copy_mirrors(vectors: _Vectors, ch: Any) -> int:
+    head = _head(vectors)
+    vectors.live = [_document(head)]
+    key, sha = identity_key(head), head["content_sha256"]
+    wanted = {key: entities.Extracted(200, sha, ["Lark"])}
+    existing = {key: _memory_row(version=200, content_sha256=sha)}
+    return await entities._copy_mirrors(wanted, existing, ch)
+
+
+async def _heal(vectors: _Vectors, ch: Any) -> int:
+    head = _head(vectors)
+    vectors.live = [_document(head)]
+    pair = {**{c: head[c] for c in ("org", "namespace", "agent", "user_id", "session_id")}}
+    pair |= {"memory_key": head["memory_key"], "entities": ["Lark"]}
+
+    class _Pairs(_VectorCH):
+        async def query_all(self, sql: str, *a: Any, **kw: Any) -> list[Any]:
+            return [pair] if "JOIN" in sql else await super().query_all(sql, *a, **kw)
+
+    return await entities.heal_divergent_entities(ch=_Pairs(vectors))
+
+
+# The vector senders test_delivery_sends_unfenced.py does not cover.
+_SENDERS = {
+    "reject_embedding_rows, a hash": _reject_hash,
+    "entities._copy_mirrors": _copy_mirrors,
+    "heal_divergent_entities": _heal,
+}
+
+
+@pytest.mark.parametrize("sender", list(_SENDERS))
+async def test_each_vector_sender_commits_a_content_row_and_takes_no_fence(
+    vectors: _Vectors, sender: str
+) -> None:
+    world = vectors.world
+    assert await _SENDERS[sender](vectors, _VectorCH(vectors)) == 1
+    assert ("loom.memory_embeddings", True) in vectors.sent
+    assert world.log[0] == "open" and world.log.count("open") == world.log.count("close")
+    assert world.rows == {}
+
+
+@pytest.mark.parametrize("sender", list(_SENDERS))
+async def test_under_clickhouse_alone_each_vector_sender_keeps_its_fence(
+    vectors: _Vectors, monkeypatch: pytest.MonkeyPatch, sender: str
+) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    fences: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def fenced_many(names: list[str], **kwargs: Any) -> AsyncIterator[Any]:
+        fences.append({"names": names, **kwargs})
+        yield lambda _v: None
+
+    def no_pg() -> Any:
+        raise AssertionError("ClickHouse alone opens no Postgres connection")
+
+    monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
+    monkeypatch.setattr(pg, "connection", no_pg)
+    await _SENDERS[sender](vectors, _VectorCH(vectors))
+    assert len(fences) == 1 and fences[0]["slots"]
+    assert vectors.world.rows == {} and "open" not in vectors.world.log
+
+
+async def test_a_delivered_vector_send_writes_no_content_row(vectors: _Vectors) -> None:
+    with pg_lease.leased(time.monotonic() + 30):
+        await inserts.insert_embedding_rows(
+            [_document(_head(vectors))], ch=_VectorCH(vectors), delivered=True
+        )
+    assert vectors.world.log == ["BEGIN", "lock", "heads", "check", "index", "insert", "COMMIT"]
+
+
+async def test_a_shared_row_still_goes_to_its_repair(vectors: _Vectors) -> None:
+    mine = _document(_head(vectors))
+    promoted = {**_document(_head(vectors, key="s")), "scope": "shared"}
+    await inserts.insert_embedding_rows([mine, promoted], ch=_VectorCH(vectors))
+    assert vectors.shared == [promoted]
+    assert [r["memory_key"] for r in vectors.world.landed] == [mine["memory_key"]]
+    assert vectors.world.log.count("open") == 1 and vectors.world.rows == {}

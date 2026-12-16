@@ -1233,6 +1233,17 @@ async def test_an_import_whose_index_write_failed_is_named_and_ended_by_the_work
     assert ("t", bundle) not in ledger.orgs  # ended unapplied: nothing of it landed in t
 
 
+async def test_a_windows_transfer_is_refused_on_the_first_attempt(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    monkeypatch.setattr(instance_jobs, "os", SimpleNamespace(name="nt"))
+    await _pass()
+    row = ledger.rows[t.id]
+    assert (row["status"], row["attempts"]) == ("failed", 1)
+    assert "POSIX scratch" in row["error"]
+
+
 async def test_a_transfer_that_keeps_stopping_fails_after_three_runs(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
