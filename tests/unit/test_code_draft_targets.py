@@ -44,7 +44,7 @@ class World:
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
 
-    async def readable(org: str, *, repo: str, namespace: str) -> Any:
+    async def readable(org: str, *, repo: str, namespace: str, files_row: bool = False) -> Any:
         if repo not in ("acme/shop", TRUNK):
             return None
         repository = repo_scope.Repository(RID, "acme/shop", TRUNK)

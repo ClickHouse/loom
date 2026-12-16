@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 import subprocess
 import tempfile
 import urllib.parse
@@ -406,6 +408,90 @@ def test_each_entry_gets_its_own_module_cache(monkeypatch, tmp_path):
     ]
     assert Path(mine["GOMODCACHE"]).is_dir()
     assert Path(mine["GOMODCACHE"]).is_relative_to(tmp_path / "modcache")
+
+
+def test_cache_entry_is_private_and_marked(monkeypatch, tmp_path):
+    """The entry and its org directory are 0700, and the marker names the go tier, so
+    the cache sweep removes the entry once no entry names it."""
+    from server.code.app.index import tier_caches
+
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(tmp_path / "modcache"))
+    (tmp_path / "modcache").mkdir()
+    (tmp_path / "modcache").chmod(0o755)
+    w._make_cache_dirs(_Cfg())
+    entry = tmp_path / "modcache" / "org" / "code-go"
+    assert stat.S_IMODE(os.stat(entry).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(entry.parent).st_mode) == 0o700
+    assert tier_caches.marker_tier(entry) == "go"
+    assert stat.S_IMODE(os.stat(tmp_path / "modcache").st_mode) == 0o755  # the root's own
+
+
+def test_unmarked_go_entry_adopted(monkeypatch, tmp_path):
+    """An entry a Go pass made before entries were marked holds mod/ and no marker: it
+    is marked and kept, its downloads with it."""
+    from server.code.app.index import tier_caches
+
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(tmp_path / "modcache"))
+    entry = tmp_path / "modcache" / "org" / "code-go"
+    (entry / "mod" / "cache").mkdir(parents=True)
+    (entry / "mod" / "cache" / "x.zip").write_text("zip")
+    w._make_cache_dirs(_Cfg())
+    assert tier_caches.marker_tier(entry) == "go"
+    assert (entry / "mod" / "cache" / "x.zip").read_text() == "zip"
+
+
+def test_jvm_marked_go_entry_refused(monkeypatch, tmp_path):
+    """An entry another tier marked is not the Go tier's: refused with kind permission,
+    and nothing is written into it."""
+    from server.code.app.index import tier_caches
+    from server.code.app.index.tier_health import ToolOutputError
+
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(tmp_path / "modcache"))
+    entry = tmp_path / "modcache" / "org" / "code-go"
+    entry.mkdir(parents=True)
+    tier_caches.write_marker(entry, tier_caches.MARKER, "jvm", "another tier's cache")
+    (entry / "m2").mkdir()
+    with pytest.raises(ToolOutputError) as refused:
+        w._make_cache_dirs(_Cfg())
+    assert refused.value.kind == "permission"
+    assert sorted(os.listdir(entry)) == [tier_caches.MARKER, "m2"]
+    assert tier_caches.marker_tier(entry) == "jvm"
+
+
+def test_planted_link_at_a_cache_dir_replaced(monkeypatch, tmp_path):
+    """A link left at mod/ (an earlier build without the sandbox could plant one) is
+    unlinked, never followed: GOMODCACHE is a real directory of the entry's own."""
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(tmp_path / "modcache"))
+    entry = tmp_path / "modcache" / "org" / "code-go"
+    entry.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    (entry / "mod").symlink_to(outside)
+    modcache, gopath = w._make_cache_dirs(_Cfg())
+    for d in (modcache, gopath):
+        assert stat.S_ISDIR(os.lstat(d).st_mode) and stat.S_IMODE(os.lstat(d).st_mode) == 0o700
+    assert os.listdir(modcache) == []
+    assert os.listdir(outside) == ["keep.txt"]
+
+
+@pytest.mark.asyncio
+async def test_unsafe_cache_root_skips(monkeypatch, tmp_path: Path):
+    """A module cache root tier_caches.unsafe_root refuses (here HOME) skips the entry
+    with the reason, and nothing is written under it."""
+    _host(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))  # Path.home() reads HOME
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(home))
+    p1, p2 = _patched(_repo("a" * 40, ""), [_Cfg()])
+    with p1, p2, patch.object(w, "_run_harness", new=AsyncMock()) as harness:
+        res = await w.run_pass()
+    [skip] = res.skipped
+    assert skip.startswith(f"code-go: code_scip_go_modcache {home}: ")
+    assert "HOME" in skip
+    harness.assert_not_awaited()
+    assert list(home.iterdir()) == []
 
 
 def test_registry_gives_the_go_worker_its_own_deadline(monkeypatch):

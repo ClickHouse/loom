@@ -6383,28 +6383,45 @@ full stop covers it.
      keys unread: Slack edits, deletions and stopped channels are followed again once N
      serves. The mixed-version gate does not check this rule.
 
-329. **The JVM worker** (`code_scip_jvm_delta`, off by default; no migration). The JVM
-     worker writes `scip_commit_jvm` and `tier_health:jvm`, as JVM uploads do, and
-     `scip_commit_jvm_refused`, which only N's worker reads (`refusal_held`). Its delta
-     files stay in the entry's work directory, which N-1 never reads. N-1 runs no JVM
-     worker, and its upload harness does not yield to N's worker: the worker is off by
-     default, and an operator stops host runs of the upload harness before turning it
-     on. Under the Postgres authority an N-1 workers pod runs its own shard's entries
-     and never hands them over (rule 6), so an entry in that shard gets no JVM pass
-     until an N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere
-     no JVM pass runs while N-1 leads the workers. N-1's checkout sweep may remove a
-     `.jvm` checkout of an entry that names no producer; N's worker clones it again. N-1
-     shows the `jvm_not_built` note with an unknown kind. A build before the JVM failure
-     kinds shows N's `jvm_build`, `jvm_dependency` and `jvm_partly_built` records with an
+329. **The JVM worker** (`code_scip_jvm_delta`, on by default, off under Loom Lite; no
+     migration). The JVM worker writes `scip_commit_jvm` and `tier_health:jvm`, as JVM
+     uploads do, and `scip_commit_jvm_refused`, which only N's worker reads
+     (`refusal_held`). Its delta files stay in the entry's work directory, which N-1
+     never reads. N-1 runs no JVM worker, and its upload harness does not yield to N's
+     worker, which is on by default, so an operator stops host runs of the upload harness
+     before the upgrade. N's harness yields where N's worker runs the entry, and N's
+     `loom code entry-lock --tier` records nothing for a yielding run; N-1's records it
+     as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and
+     its note's inputs in `scip_commit_jvm_note`, which N-1 neither reads, writes nor
+     clears: a note N-1 left without a key gets one full pass from N, and a key of N's
+     that N-1 leaves in place, after a pass of it that left nothing out, costs at most
+     one full pass more. Builds from this release on rebuild every root of an entry only
+     for a key written under lower root rules, or without a build tool they find,
+     whatever record stands, so a roll between two such builds that moves an entry (its
+     shard between pods, or the workers lease) rebuilds it only when the older build
+     wrote the key and the newer one builds more. N's mirror round sweeps the compiler
+     tiers' cache roots and removes only directories whose marker names the root's tier;
+     N-1 sweeps none, so a removed repository's caches stay on a host that runs N-1 until
+     N runs there. N's Go worker marks its module cache entries `tier=go`, adopting one
+     an earlier build left unmarked, and N-1's Go worker uses a marked entry as before.
+     N's Go worker skips each entry under a module cache root that is not a directory of
+     its own (the JVM cache root's rule, `tier_caches.unsafe_root`), where N-1's ran it.
+     Under the Postgres authority an N-1 workers pod runs its own shard's entries and
+     never hands them over (rule 6), so an entry in that shard gets no JVM pass until an
+     N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere no JVM
+     pass runs while N-1 leads the workers. N-1's checkout sweep may remove a `.jvm`
+     checkout of an entry that names no producer; N's worker clones it again. N-1 shows
+     the `jvm_not_built` note with an unknown kind. A build before the JVM failure kinds
+     shows N's `jvm_build`, `jvm_dependency` and `jvm_partly_built` records with an
      unknown kind, counted as `unknown` (shared) in its fleet gauges; a build failure it
      records reads kind `harness`, with no cause in its fixed line; and a pass of it that
      finds the tier current writes ok over a `jvm_partly_built` note, which N's next pass
      that builds writes again. Its `code.index_status` and `code.repos` carry no
      `error_line`, and the dashboard renders such a row without one. N-1 neither reads
      nor writes the checkout marker in `.git`, and runs no JVM worker that would clean
-     the checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
-     create is refused by N's worker with kind `permission`, where N-1's upload harness
-     read it through a worktree. A rollback to a build without the worker leaves
+     the checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did
+     not create is refused by N's worker with kind `permission`, where N-1's upload
+     harness read it through a worktree. A rollback to a build without the worker leaves
      `code_scip_jvm_cache` on disk; the operator removes it. The mixed-version gate does
      not check this rule.
 
@@ -7056,14 +7073,45 @@ full stop covers it.
      `tests/unit/test_arg_feedback.py` checks N's answers. The mixed-version gate does
      not check this rule.
 
-366. **A Go module the tier moved past without building** (no migration): N's
+366. **The read-back queue is written by N's PR history pass only**
+     (`loom.code_pr_decision_reads`, migration `259_code_pr_decision_reads.sql`): N-1
+     neither reads nor writes it. Only N's `code_pr_history` pass queues merged PR
+     descriptions: under ClickHouse alone once an N replica holds the worker lease
+     (rule 6), and under the Postgres authority each N-1 workers pod keeps syncing the
+     entries it owns until it is replaced (rule 6). A PR an N-1 pass synced is not queued
+     until an N pass reads it again, which the tail does when the PR's `updated_at`
+     moves; the history walk never reads a PR the ledger holds. No PR is lost that way:
+     N stores read-back off and no call turns it on (rule 364), so N queues nothing
+     either. N-1's `code_index.purge` reads the `loom.code_*` tables from
+     `system.columns`, so a namespace erasure N-1 runs erases this table too. A rollback
+     leaves the rows, which N-1 neither reads nor writes. The mixed-version gate does not
+     check this rule.
+
+367. **The ledger row and the rate buckets of a call whose namespace the gate does not
+     check follow N's rules on N only** (no migration, no stored form, no statement):
+     N files the ledger row of a call to an op that skips the gate's namespace check and
+     names a namespace in one of its input fields, or to a code op that skips that check,
+     under no namespace until a handler's check has admitted the caller on one, and draws
+     no namespace or actor bucket for the call: the early charge bounds it, with the
+     target org's bucket where that charge could not draw one: for a token of every org,
+     and for a call with no token that names a namespace. Until a check has placed
+     it, that row, and the row of an op addressed by a row's id, keeps of the call's
+     arguments the measurements, counts, flags, modes and fixed words alone
+     (`event_args.UNPLACED_ROW_KEYS`), with an empty `memory_key` column and, for a call
+     that failed after the gate admitted it, the error's code and class without its
+     message. Each build files its own rows and draws its own buckets, so a namespace's
+     view of the ledger holds the rows of both builds for the window. A rollback leaves
+     the rows where they are. `tests/unit/test_ledger_row_unchecked_namespace.py` checks
+     N's rows and buckets. The mixed-version gate does not check this rule.
+
+368. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 367), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 369), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -7072,7 +7120,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 367)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 369)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -7127,7 +7175,7 @@ full stop covers it.
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
      deletions; the mixed-version gate does not check this rule.
 
-367. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+369. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -7142,7 +7190,7 @@ full stop covers it.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 366). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 368). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM one, which reads no row, takes and gives up that fence after it
@@ -7166,12 +7214,12 @@ full stop covers it.
      forward when every row newer than it was indexed at its target and no uploaded batch
      of the tier waits to move, keeping the entry's detail; N-1 has no such pass. That
      write, every N native pass's move after its build, and its clear of the watermark
-     for a base it cannot diff or a Go module failure no retry key names land one version
-     past the watermark row the pass read (`set_state`'s `past`), and every other N write
-     of the key lands one past the key's next version, two past its newest row when
-     ClickHouse's clock is not past that row: a batch N publishes after that read takes a
-     later version and keeps the watermark, its batch id with it, so the next pass builds
-     from it. An N-1 batch takes the key's next version, as before: past the pass's write
+     for a base it cannot diff, a Go module failure no retry key names or a JVM note whose
+     inputs changed land one version past the watermark row the pass read (`set_state`'s
+     `past`), and every other N write of the key lands one past the key's next version,
+     two past its newest row when ClickHouse's clock is not past that row: a batch N
+     publishes after that read takes a later version and keeps the watermark, its batch
+     id with it, so the next pass builds from it. An N-1 batch takes the key's next version, as before: past the pass's write
      while ClickHouse's clock is past the row the pass read, and the same version when it
      is not (a replica whose clock runs ahead wrote that row), and then whichever of the
      two inserts lands last is the key's row. N-1's apply worker records a batch applied
@@ -7202,7 +7250,8 @@ full stop covers it.
      times `LOOM_CH_TIMEOUT_WRITE_S`, 180 s at least). Under its claim, a pass reads the
      watermark again and applies, marks, moves and clears nothing when a
      batch of any process moved it since the pass read it before it built; a Go pass that
-     clears it for a module failure before it builds reads it the same way first. N-1
+     clears it for a module failure, and a JVM pass that clears it for a note, before it
+     builds read it the same way first. N-1
      takes no such lease, so while N-1's workers run beside N's (a handover) an N-1
      native pass and an N batch, or an N pass and an N-1 batch, can still overlap from
      the pass's first apply to its move, as N-1's always can: a native pass that applies
