@@ -30,6 +30,7 @@ cat >"$WORK/loom" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$FAKE_DIR/argv"
 [[ -n "${LOOM_API_KEY:-}" ]] && echo yes >"$FAKE_DIR/token_in_env"
+[[ -n "${LOOM_BASE_URL:-}" ]] && echo yes >"$FAKE_DIR/url_in_env"
 exit "${FAKE_EXIT:-0}"
 SH
 chmod +x "$WORK/loom"
@@ -172,11 +173,13 @@ pass
 
 CASE="a dry run does not name a LOOM_API_KEY of a space, a tab and a line feed"
 KEY=$' \t\n' run --dry-run "$WORK/t.json"
+[[ -f "$WORK/fake/token_in_env" ]] || fail "the white space did not reach the CLI's environment"
 grep -qx "token:     $CHOSEN" "$WORK/out" || fail "token line: $OUT"
 pass
 
 CASE="a dry run does not name a LOOM_BASE_URL of white space"
 URL="  " run --dry-run "$WORK/t.json"
+[[ -f "$WORK/fake/url_in_env" ]] || fail "the white space did not reach the CLI's environment"
 grep -qx "server:    $CHOSEN" "$WORK/out" || fail "server line: $OUT"
 pass
 
