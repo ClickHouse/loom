@@ -402,3 +402,23 @@ test("a brief window whose post timed out is not sent again", async () => {
   assert.ok(events.includes("Second:"));
   assert.equal(f.jobs[1].posts[0].body.trigger, "precompact");
 });
+
+test("a hand-off that throws before its flusher starts releases the lease and keeps the cursor", async () => {
+  // Under Claude Code an origin-only server_url is no MCP endpoint: resolveServerUrl throws.
+  process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL = process.env.LOOM_BASE_URL;
+  try {
+    const s = session();
+    say(s, 2);
+    ask(s, "Rename the parser's header field.");
+    const view = offView(s.payload);
+    const f = flusher();
+    await assert.rejects(memoryHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch }));
+    await assert.rejects(briefHandOff("save", s.payload, { view, dispatch: f.dispatch }));
+    assert.deepEqual(f.jobs, []);
+    for (const kind of ["memory", "brief"]) assert.equal(fs.existsSync(leasePath(kind, s.sid)), false, kind);
+    assert.equal(fs.existsSync(memoryCursorPath(s.sid)), false);
+    assert.equal(fs.existsSync(briefCursorPath(s.sid)), false);
+  } finally {
+    delete process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL;
+  }
+});

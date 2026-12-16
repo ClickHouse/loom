@@ -402,7 +402,7 @@ record: the run, the code it changes and its usage counters.
 | loom-prompt-rows       | memory                                                                                                                                                                                                                                     |
 | loom-record            | ledger (the run's begin, turn, wait, store writes); memory (a late run's cost, shell command runs); each script it starts checks its own plane                                                                                             |
 | loom-run               | ledger                                                                                                                                                                                                                                     |
-| loom-session-brief     | memory (the brief, which names the session's run)                                                                                                                                                                                          |
+| loom-session-brief     | memory (the brief; it names the session's run when runs are recorded)                                                                                                                                                                      |
 | loom-session-memory    | memory                                                                                                                                                                                                                                     |
 | loom-session-start     | memory (pack, tag, task, brief, collections, recording and attention lines, the question and capture notices, command conventions state); code (scope, map); ledger (store writes, the run flags, the presence notice and the run id line) |
 | loom-session-switch    | ledger: applies a switch to the session record and sends nothing                                                                                                                                                                           |
@@ -3243,8 +3243,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   whose flusher died is taken over 10 seconds past its request bound. The
   flusher restores the cursor when the server refused the post (a 3xx, which
   is never followed, a 4xx, or a 5xx with a Loom error code) or was never
-  reached (a refused connection, a failed name lookup or TLS handshake, no
-  token, a server URL or header that Node refused before connecting). A post
+  reached (a refused connection, a host or network that is unreachable or
+  down, a failed name lookup or TLS handshake, no token, a server URL or
+  header that Node refused before connecting). A post
   whose outcome is unknown (no answer in time, a reset, a 5xx without a Loom
   error body, `EXTRACTION_QUEUE_UNAVAILABLE` or `outcome_unknown`) keeps the
   moved cursor and is not sent again, since a resend could extract the window

@@ -119,17 +119,20 @@ export async function appendInOrder(appends, post, startBy = Infinity) {
 /** @typedef {"ok"|"refused"|"unreached"|"unknown"} Outcome
  *  @typedef {{status: number, body: any, error?: string, code?: string}} WireResult */
 
-/** Failure codes of a request that never reached the server: a connect or
- *  name lookup that failed, a send the off-record gate held, no token, a post
- *  that threw before sending (an invalid endpoint), or a server URL or header
- *  Node refused before opening a connection (a base URL with no scheme, a
- *  header value with a newline or none). */
+/** Failure codes of a request that never reached the server: a connect that
+ *  failed (refused, or a host or network unreachable or down), a failed name
+ *  lookup, a send the off-record gate held, no token, a post that threw
+ *  before sending (an invalid endpoint), or a server URL or header Node
+ *  refused before opening a connection (a base URL with no scheme, a header
+ *  value with a newline or none). */
 export const UNREACHED_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
   "EAI_AGAIN",
   "ENETUNREACH",
   "EHOSTUNREACH",
+  "ENETDOWN",
+  "EHOSTDOWN",
   "OFF_RECORD",
   "NO_TOKEN",
   "CLIENT_ERROR",

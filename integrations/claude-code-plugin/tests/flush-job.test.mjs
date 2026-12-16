@@ -190,9 +190,17 @@ test("outcomeOf classes every row of the table", () => {
     [answer(502), "unknown"],
     [answer(500, { ok: true }), "unknown"], // no Loom error body: a proxy may have forwarded it
     [answer(504, { detail: "gateway" }), "unknown"],
-    ...["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "OFF_RECORD", "NO_TOKEN"].map(
-      (code) => [answer(0, null, code), "unreached"],
-    ),
+    ...[
+      "ECONNREFUSED",
+      "ENOTFOUND",
+      "EAI_AGAIN",
+      "ENETUNREACH",
+      "EHOSTUNREACH",
+      "ENETDOWN",
+      "EHOSTDOWN",
+      "OFF_RECORD",
+      "NO_TOKEN",
+    ].map((code) => [answer(0, null, code), "unreached"]),
     [answer(0, null, "CLIENT_ERROR"), "unreached"],
     // Node refused the server URL or a header before it opened a connection.
     ...[

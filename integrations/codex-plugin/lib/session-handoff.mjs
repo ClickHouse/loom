@@ -238,7 +238,7 @@ async function handOffLease(kind, sid, trigger, opts, timeoutMs) {
 
 /** Move the cursor past the window and hand `post` to the flusher, which
  *  settles the cursor by the post's outcome and then releases `held`. When no
- *  flusher starts, the cursor goes back and the lease is released here.
+ *  flusher starts, the cursor goes back before the caller releases the lease.
  *  True when one started. */
 function dispatchWindow(post, { cursorFile, from, next, held, dispatch, timeoutMs }) {
   writeCursor(cursorFile, next);
@@ -251,7 +251,6 @@ function dispatchWindow(post, { cursorFile, from, next, held, dispatch, timeoutM
   };
   if (dispatch(job, { timeoutMs })) return true;
   writeCursor(cursorFile, from);
-  if (held) releaseLease(held.path, held.id);
   return false;
 }
 
@@ -316,65 +315,67 @@ export async function memoryHandOff(trigger, payload, opts) {
   if (trigger === "Stop" && !EVERY_TURNS && !IDLE_MINUTES) return handOffResult("nothing", null);
   const lease = await handOffLease("memory", sid, trigger, opts, timeoutMs);
   if (!lease.ok) return handOffResult("busy", null, { busySince: lease.busySince });
-  const cursorFile = memoryCursorPath(sid);
-  const from = readCursor(cursorFile);
-  const lastAt = handedOffAt(sid);
-  if (ends) removeFile(cursorFile);
-  const window = memoryWindowSince(payload.transcript_path || "", sid, from, opts.view);
-  // A switch line the prompt hook did not see holds for later windows too.
-  const noted = noteLineSpans(sid, window.all, opts.view);
-  const body = await memoryBody(trigger, payload, window, lastAt, opts.view);
-  if (!body) {
-    if (lease.held) releaseLease(lease.held.path, lease.held.id);
-    // A spawn failure loses nothing the next session cannot say again.
-    if (ends && opts.extraPosts?.length) dispatch({ posts: opts.extraPosts });
-    return handOffResult("nothing", lastAt);
+  // The flusher releases the lease once it started; a return or throw before that releases it here.
+  let dispatched = false;
+  try {
+    const cursorFile = memoryCursorPath(sid);
+    const from = readCursor(cursorFile);
+    const lastAt = handedOffAt(sid);
+    if (ends) removeFile(cursorFile);
+    const window = memoryWindowSince(payload.transcript_path || "", sid, from, opts.view);
+    // A switch line the prompt hook did not see holds for later windows too.
+    const noted = noteLineSpans(sid, window.all, opts.view);
+    const body = await memoryBody(trigger, payload, window, lastAt, opts.view);
+    if (!body) {
+      // A spawn failure loses nothing the next session cannot say again.
+      if (ends && opts.extraPosts?.length) dispatch({ posts: opts.extraPosts });
+      return handOffResult("nothing", lastAt);
+    }
+    body.extra_tags.push(...(opts.extraTags ?? []));
+    if (opts.defer === false) body.defer = false;
+    const post = { op: "memory.set_from_messages", body, ...(opts.headers && { headers: opts.headers }) };
+    const sent = { turns: body.messages.length, offLeftOut: window.offLeftOut(noted), id: opts.id ?? newId() };
+    dispatched = ends
+      ? dispatch({ posts: [post, ...(opts.extraPosts ?? [])] }, { timeoutMs })
+      : dispatchWindow(post, { cursorFile, from, next: window.next, held: lease.held, dispatch, timeoutMs });
+    return handOffResult(dispatched ? "sent" : "failed", lastAt, sent);
+  } finally {
+    if (lease.held && !dispatched) releaseLease(lease.held.path, lease.held.id);
   }
-  body.extra_tags.push(...(opts.extraTags ?? []));
-  if (opts.defer === false) body.defer = false;
-  const post = { op: "memory.set_from_messages", body, ...(opts.headers && { headers: opts.headers }) };
-  const sent = { turns: body.messages.length, offLeftOut: window.offLeftOut(noted), id: opts.id ?? newId() };
-  const ok = ends
-    ? dispatch({ posts: [post, ...(opts.extraPosts ?? [])] }, { timeoutMs })
-    : dispatchWindow(post, { cursorFile, from, next: window.next, held: lease.held, dispatch, timeoutMs });
-  return handOffResult(ok ? "sent" : "failed", lastAt, sent);
 }
 
-/** The session.brief_save body for `window`, or null when none goes. Below
- *  the save bar the cursor stays, so the window grows until it is worth a
- *  brief; a window that touches an off-the-record span, or comes while
- *  recording is off, is passed over: the cursor moves past it and it is never
- *  sent. */
-function briefWindowBody(trigger, payload, sid, window, from, cursorFile, view) {
+const PASS_OVER = { passOver: true };
+
+/** What goes for the brief `window` after the cursor `from`: `{body}`, the
+ *  session.brief_save body; `{passOver: true}` for a window that touches an
+ *  off-the-record span or comes while recording is off, which the cursor
+ *  moves past and is never sent; `{}` when none goes and the cursor stays (no
+ *  window, or one below the save bar), so the window grows until it is worth
+ *  a brief. */
+function briefWindowBody({ trigger, payload, sid, window, from, view }) {
   const { objs, rows, next } = window;
-  if (next <= from) return null;
+  if (next <= from) return {};
   // An `off-record` line the prompt hook did not see becomes a span of the
   // record. One that cannot be kept holds the cursor: the next save finds the
   // line again, so no later window sends what followed it.
   const prompts = objs ? personTurns(objs) : rows;
   const noted = noteLineSpans(sid, prompts, view);
-  if (unrecordedLines(prompts, noted).length) return null;
+  if (unrecordedLines(prompts, noted).length) return {};
   // A brief condenses its whole window: one that touches an off span is passed over.
-  if (touchesOff(objs ?? rows, noted)) {
-    writeCursor(cursorFile, next);
-    return null;
-  }
+  if (touchesOff(objs ?? rows, noted)) return PASS_OVER;
   // Switch lines are left out (`keptObjs`, `keptTurns`), as from every send.
   const events = objs ? transcriptEvents(keptObjs(objs, noted)) : journalEvents(keptTurns(rows, noted));
   // A save asked for now needs only the bar of a later save.
-  if (!events.length || !worthSaving(events, { firstSave: trigger !== "save" && from === 0 })) return null;
+  if (!events.length || !worthSaving(events, { firstSave: trigger !== "save" && from === 0 })) return {};
   const cwd = String(payload.cwd || process.cwd());
   const scope = resolveScope(cwd);
   // An automatic brief follows the owner's Record conversations switch. With
   // recording off (the server said so on a recent call) the window is not
   // sent, so turning recording back on never sends what happened while it was
   // off. The server refuses the save too; this only spares the round trip.
-  if (readRecording(resolveServerUrl(), scope.org, scope.namespace) === false) {
-    writeCursor(cursorFile, next);
-    return null;
-  }
+  if (readRecording(resolveServerUrl(), scope.org, scope.namespace) === false) return PASS_OVER;
   const head = git(["rev-parse", "--verify", "HEAD"], cwd);
-  return briefBody(scope, {
+  const body = briefBody(scope, {
     sessionId: sid,
     // The run the session works under, unless the run ledger is off.
     runId: planeEnabled("ledger") && runLedgerEnabled() ? sessionRunId(sid) : "",
@@ -385,6 +386,7 @@ function briefWindowBody(trigger, payload, sid, window, from, cursorFile, view) 
     events,
     cursor: next,
   });
+  return { body };
 }
 
 /**
@@ -402,17 +404,21 @@ export async function briefHandOff(trigger, payload, opts) {
   if (!sid || opts.view.off) return handOffResult("nothing", null);
   const lease = await handOffLease("brief", sid, trigger, opts, timeoutMs);
   if (!lease.ok) return handOffResult("busy", null, { busySince: lease.busySince });
-  const cursorFile = briefCursorPath(sid);
-  const from = readCursor(cursorFile);
-  const lastAt = writtenAt(cursorFile);
-  const window = briefWindowSince(String(payload.transcript_path || ""), sid, from);
-  const body = briefWindowBody(trigger, payload, sid, window, from, cursorFile, opts.view);
-  if (!body) {
-    if (lease.held) releaseLease(lease.held.path, lease.held.id);
-    return handOffResult("nothing", lastAt);
+  // The flusher releases the lease once it started; a return or throw before that releases it here.
+  let dispatched = false;
+  try {
+    const cursorFile = briefCursorPath(sid);
+    const from = readCursor(cursorFile);
+    const lastAt = writtenAt(cursorFile);
+    const window = briefWindowSince(String(payload.transcript_path || ""), sid, from);
+    const { body, passOver } = briefWindowBody({ trigger, payload, sid, window, from, view: opts.view });
+    if (passOver) writeCursor(cursorFile, window.next);
+    if (!body) return handOffResult("nothing", lastAt);
+    const post = { op: "session.brief_save", body, ...(opts.headers && { headers: opts.headers }) };
+    const dispatch = opts.dispatch ?? dispatchFlush;
+    dispatched = dispatchWindow(post, { cursorFile, from, next: window.next, held: lease.held, dispatch, timeoutMs });
+    return handOffResult(dispatched ? "sent" : "failed", lastAt);
+  } finally {
+    if (lease.held && !dispatched) releaseLease(lease.held.path, lease.held.id);
   }
-  const post = { op: "session.brief_save", body, ...(opts.headers && { headers: opts.headers }) };
-  const dispatch = opts.dispatch ?? dispatchFlush;
-  const ok = dispatchWindow(post, { cursorFile, from, next: window.next, held: lease.held, dispatch, timeoutMs });
-  return handOffResult(ok ? "sent" : "failed", lastAt);
 }
