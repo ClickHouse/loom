@@ -2329,7 +2329,8 @@ mirrored copy is never a target, so the mirror leg is unchanged.
   `server/memory/app/for_file.py`: `_documents`, `_request_trunks`;
   `server/core/invisible_chars.py`: `escape_invisible`, `json_literal`.
 - `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`, `enable`,
-  `CLI_TEXT`, `resolve_document`; `sdk/python/loom/cli_docs_marks.py`:
+  `CLI_TEXT`, `resolve_document`; `sdk/python/loom/cli_docs_search.py`: `loom docs search`;
+  `sdk/python/loom/cli_docs_marks.py`:
   `loom docs stale | confirm`, `StaleListingRow`; `sdk/python/loom/_checkout.py`:
   `origin_repo`, `trunk_ref`, `checkout_verdict`, `CheckoutCopies`;
   `sdk/python/loom/cli_docs_covering.py`: `loom docs covering`.

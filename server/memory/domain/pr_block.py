@@ -74,7 +74,7 @@ class Found:
     start: int  # offset in the sent body of the start marker line
     end: int  # offset just past the closing "-->" (its newline stays outside)
     version: int
-    keys: tuple[str, ...]  # the marker's keys=
+    keys: tuple[str, ...]  # the marker's keys=, each once
     sha: str  # the marker's sha256=
     below: str  # LF text after the start line through the closing "-->"
     entries: tuple[SentEntry, ...]
@@ -231,7 +231,7 @@ def find_block(body: str) -> Found | Broken | None:
         start=_offset(body, s.start()),
         end=_offset(body, close.end()),
         version=int(m["v"]),
-        keys=tuple(k for k in m["keys"].split(",") if k),
+        keys=tuple(dict.fromkeys(k for k in m["keys"].split(",") if k)),
         sha=m["sha"],
         below=lf[s.end() + 1 : close.end()],
         entries=_entries(lf[s.end() : e.start()]),
@@ -410,14 +410,19 @@ def render(
     return _framed(lines, keys, run_ids, redacted)
 
 
-def render_empty(run_ids: Sequence[str]) -> Rendered:
-    """The markers around the line that says no decision is current, which replaces a
-    block whose decisions all left."""
+def empty_line(run_ids: Sequence[str]) -> str:
+    """The line that says no decision is current: an emptied block's last line."""
     runs = _runs_text(run_ids)
     line = "No current decisions to show here." + (
         f" Recorded with ClickHouse Loom: {runs}." if runs else ""
     )
-    return _framed([HEADING, "", escape_folded(inert(line))], (), run_ids, 0)
+    return escape_folded(inert(line))
+
+
+def render_empty(run_ids: Sequence[str], last: str = "") -> Rendered:
+    """The markers around `last`, by default `empty_line`, which replace a block that shows
+    no decision."""
+    return _framed([HEADING, "", last or empty_line(run_ids)], (), run_ids, 0)
 
 
 def splice(body: str, rendered: Rendered, found: Found | Broken | None) -> Spliced:

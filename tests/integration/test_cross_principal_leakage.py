@@ -2355,6 +2355,73 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     )
 
 
+def test_a_decision_of_another_namespace_is_reviewed_as_a_missing_one(
+    control_plane_url, seed, tokens
+) -> None:
+    """decision.review takes (org, memory_id) only. Every role of namespace B and a
+    caller of another org confirm or withdraw A's decision and are answered as for a
+    missing row, never a 403 that confirms the id: the answer B gets for A's id is the
+    one it gets for an id nobody holds. Nothing names its text, and A's decision stays
+    unconfirmed with no review recorded."""
+    n = _canary()
+    ident = {"org": seed.org, "namespace": seed.ns_a, "agent": "a"}
+    r = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "decision.record",
+        {
+            **ident,
+            "category": "canary",
+            "scenario": f"review {n}",
+            "reasoning": f"kept {n} private",
+            "outcome": "held",
+        },
+    )
+    assert r.status_code == 200, r.text
+    got = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "memory.get",
+        {**ident, "memory_key": r.json()["memory_key"]},
+    ).json()
+    mid, sha = got["memory_id"], got["content_sha256"]
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        for ns in (seed.ns_b, seed.ns_a):
+            for action in ("confirm", "withdraw"):
+                body = {"org": seed.org, "namespace": ns, "memory_id": mid, "action": action}
+                if action == "confirm":
+                    body["if_match_sha256"] = sha
+                r = _post(control_plane_url, tokens[who], "decision.review", body)
+                # Another org's token is refused on the org before any row is read.
+                expected = {403, 404} if who == "other_org" else {404}
+                assert r.status_code in expected, (who, ns, action, r.status_code, r.text[:300])
+                assert n not in r.text and sha not in r.text, (who, ns, action)
+                unknown = str(uuid.uuid4())
+                nobodys = _post(
+                    control_plane_url,
+                    tokens[who],
+                    "decision.review",
+                    {**body, "memory_id": unknown},
+                )
+                assert _missing(nobodys, unknown) == _missing(r, mid), (who, ns, action)
+    after = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "memory.get_by_id",
+        {"org": seed.org, "memory_id": mid, "include_reviews": True},
+    ).json()
+    assert after["confirmation"]["state"] == "unconfirmed" and after["reviews"] == [], after
+    assert after["verified_by"] == ""
+
+
+def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:
+    """A refusal's status and body with the id it names and its request id blanked: what
+    two answers for two ids must share when neither confirms the id exists."""
+    body = r.text.replace(memory_id, "<id>")
+    rid = r.headers.get("X-Request-Id")
+    return r.status_code, body.replace(rid, "<request>") if rid else body
+
+
 _NO_TASK = {"found": False, "task": None}
 
 
@@ -2905,6 +2972,84 @@ async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_i
             assert both[name]["origin"] == "meeting", both[name]
             assert both[name]["quote"]["link"] == lineage.RECORDING_LINK, both[name]["quote"]
         assert f"link={lineage.RECORDING_LINK}" in both["pack"]["rendered"], both["pack"]
+
+
+async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learning_nothing_of_x(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A decision in Y mined from a meeting in X: X's attendee list decides whether a
+    viewer of Y alone took part, and serves nothing else of X. Ana, on the list, is
+    offered confirm and confirms as a participant; Cy, not on it, is refused
+    `not_participant` in words naming only his own email. Neither read nor answer holds
+    X's title, topic, recording link, the meeting's other turns, or the email of Dan, an
+    attendee who never calls; the event row of Cy's refused call holds no email."""
+    from server.core.ch import get_client
+    from server.knowledge.domain.discussion import Participant
+    from tests.integration import _lineage as lineage
+
+    await get_client().connect()
+    org = unique_org("leak-attendee")
+    ns_x, ns_y = f"x-{uuid.uuid4().hex[:6]}", f"y-{uuid.uuid4().hex[:6]}"
+    ana, cy, dan = "ana@acme.com", "cy@acme.com", "dan@acme.com"
+    topic = "Export launch, board only"
+    attendees = [Participant("Ana Ruiz", ana, "zoom-1"), Participant("Dan", dan, "zoom-2")]
+    uri = await lineage.add_meeting(org, ns_x, attendees, topic=topic)
+    section = "12:34–12:43: We ship the export on Friday."
+    key = await lineage.record_as_extractor(
+        org, ns_y, f"knowledge:{ns_x}/{uri}#{section}", "export ship date", lineage.MEETING_OUTCOME
+    )
+    transcript = {"ingested_format": "transcript"}
+    await lineage.record_mined(
+        org, ns_y, key, ns_x, uri, section, lineage.MEETING_QUOTE, transcript
+    )
+    memory_id = (await lineage.rows(org, ns_y))[key]["memory_id"]
+    of_x = (lineage.MEETING_TITLE, topic, lineage.RECORDING_LINK, "customer demo", dan)
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+
+        async def post(who: str, op: str, body: dict[str, Any]) -> httpx.Response:
+            token = mint_test_token(
+                org=org, namespaces=[ns_y], roles=["viewer"], subject=who, is_service_account=False
+            )
+            r = await c.post(
+                f"/v1/{op}",
+                json={"org": org, "namespace": ns_y, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            leaked = [fact for fact in of_x if fact in r.text]
+            assert not leaked, (who, op, leaked, r.text[:500])
+            return r
+
+        seen = (await post(ana, "memory.get_by_id", {"memory_id": memory_id})).json()
+        assert (seen["origin"], seen["caller_participant"]) == ("meeting", True), seen
+        assert seen["review_actions"] == ["confirm"] and seen["review_refusals"] == {}, seen
+        assert (seen["quote"]["link"], seen["quote"]["permalink"]) == ("", ""), seen["quote"]
+        confirm = {"memory_id": memory_id, "action": "confirm"}
+        confirm["if_match_sha256"] = seen["content_sha256"]
+        out = await post(ana, "decision.review", confirm)
+        assert out.status_code == 200, out.text
+        assert (out.json()["participant"], out.json()["namespace"]) == (True, ns_y), out.text
+
+        other = (await post(cy, "memory.get_by_id", {"memory_id": memory_id})).json()
+        assert other["review_refusals"] == {"confirm": "not_participant"}, other
+        said = other["review_refusal_text"]["confirm"]
+        assert cy in said and ana not in said, said  # Ana is named as the confirmer only
+        refused = await post(cy, "decision.review", confirm)
+        assert refused.status_code == 403, refused.text
+        detail = refused.json()["detail"]
+        assert detail["reason"] == "not_participant" and "@" not in refused.text, detail
+
+    def event_args() -> dict[str, str] | None:
+        rows = ch_client.query(
+            "SELECT args FROM loom.agent_events WHERE org = {org:String}"
+            " AND operation = 'decision.review' AND request_id = {rid:String}",
+            parameters={"org": org, "rid": refused.headers["X-Request-Id"]},
+        ).result_rows
+        return dict(rows[0][0]) if rows else None
+
+    args = wait_until(event_args, max_wait=30, description="the refused review's event row")
+    assert "attendee list" in args.get("error", ""), args  # the message is kept here
+    assert not [v for v in args.values() if "@" in str(v)], args
 
 
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
@@ -6201,6 +6346,116 @@ def test_check_texts_answer_an_unreadable_repository_and_namespace_as_unknown_on
         ("Guide", f"knowledge:{hidden}/runbook.md"),
         ("Guide", f"knowledge:{hidden}/gone.md"),
     ]
+
+
+def test_pr_block_answers_an_unreadable_repository_as_unindexed(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """`decision.pr_block` answers a caller who cannot read a repository's trunk what it
+    answers for a repository Loom does not index: the decisions of the runs that linked
+    themselves to the PR, in the namespaces the caller reads, and no trunk decision, shown
+    or counted. A `Loom-Run:` trailer that the repository's PR history recorded on another
+    PR moves no decision there and names no PR. A reference that names no repository is
+    a 404, alike for a reader of the trunk and for a caller who cannot read it, to whom the
+    indexed repository's `owner/name` names none. A reader of the trunk is served its
+    decision, and the trailer's PR (the positive controls)."""
+    from types import SimpleNamespace
+
+    from server.clients.github import MergedPR
+    from server.code.app import run_links
+    from server.code.app.index import repo_registry
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app.decision import handle_decision_record
+
+    r, base = anchored_repo, control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    ns = f"coding-{tag}"
+    reader = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns], roles=["writer"], subject="reader"
+    )
+    stranger = mint_test_token(org=r.org, namespaces=[ns], roles=["writer"], subject="stranger")
+    at = {"org": r.org, "namespace": ns}
+
+    def decided(namespace: str, run_id: str, scenario: str) -> str:
+        record = DecisionRecordInput(
+            org=r.org,
+            namespace=namespace,
+            agent="a",
+            run_id=run_id,
+            category="design",
+            scenario=f"{scenario} {tag}",
+            reasoning="Retries absorb a flaky store.",
+            outcome=f"{scenario}: settled {tag}",
+            files=["src/uploads/retry.py"],
+        )
+        return _in_process.run(lambda: handle_decision_record(record)).memory_key
+
+    def linked_run(remote: str, scenario: str) -> tuple[str, str]:
+        """A run of `remote` that linked itself to PR 41, with one decision in `ns`."""
+        begun = _post(base, reader, "run.begin", {**at, "agent": "a", "goal": "g", "repo": remote})
+        assert begun.status_code == 200, begun.text[:300]
+        run_id = begun.json()["run_id"]
+        linked = _post(base, reader, "run.progress", {**at, "run_id": run_id, "pr_number": 41})
+        assert linked.status_code == 200 and linked.json()["skipped"] == [], linked.text[:300]
+        return run_id, decided(ns, run_id, scenario)
+
+    def block(token: str, repo: str) -> httpx.Response:
+        """PR 41's block, its whole path list missing every decision's files: a decision
+        then belongs to another PR of its run, when the run has one."""
+        args = {**at, "repo": repo, "pr_number": 41, "pr_files": ["docs/uploads.md"]}
+        return _post(base, token, "decision.pr_block", args)
+
+    indexed, unindexed = repo_registry.remote_for(r.name), f"github.com/acme/none-{tag}"
+    run_x, key_x = linked_run(indexed, "Where uploads retry")
+    trunk_key = decided(r.code_ns, run_x, "Which store the trunk reads")
+    run_y, key_y = linked_run(unindexed, "How long a retry waits")
+
+    shown = block(reader, r.name)
+    assert shown.status_code == 200, shown.text[:300]
+    assert {(d["key"], d["namespace"]) for d in shown.json()["decisions"]} == {
+        (trunk_key, r.code_ns),
+        (key_x, ns),
+    }
+
+    # PR history records run X's trailer on merged PR 40, which a reader of the trunk then
+    # reads as run X's other PR: its decisions belong there.
+    merged = datetime.now(UTC)
+    trailer = MergedPR(
+        number=40,
+        title="Retry uploads",
+        author="eve",
+        labels=[],
+        merge_commit_sha=uuid.uuid4().hex + uuid.uuid4().hex[:8],
+        merged_at=merged,
+        updated_at=merged,
+        body=f"Retries uploads.\n\nLoom-Run: {run_x}\n",
+    )
+    cfg = SimpleNamespace(org=r.org, git_remote=indexed, repo=r.name)
+    assert _in_process.run(lambda: run_links.record_trailers(cfg, [trailer])) == (1, 0)
+    moved = block(reader, r.name).json()
+    assert moved["decisions"] == [] and moved["elsewhere"] == {"count": 2, "prs": [40]}
+
+    unreadable, unknown = block(stranger, indexed), block(stranger, unindexed)
+    for answer, run_id, key in ((unreadable, run_x, key_x), (unknown, run_y, key_y)):
+        assert answer.status_code == 200, answer.text[:300]
+        body = answer.json()
+        assert [(d["key"], d["namespace"]) for d in body["decisions"]] == [(key, ns)]
+        assert body["runs"] == [run_id] and not body.get("degraded"), body
+    assert trunk_key not in unreadable.text and r.code_ns not in unreadable.text
+    # `elsewhere` and `not_current` are compared whole: no PR number or count of the
+    # repository's history reaches the caller.
+    varying = {"block", "hash", "offer_hash", "preview", "decisions", "added", "runs"}
+    assert {k: v for k, v in unreadable.json().items() if k not in varying} == {
+        k: v for k, v in unknown.json().items() if k not in varying
+    }
+
+    nothing = [
+        block(token, ref)
+        for token, ref in ((reader, "acme/nothing"), (stranger, "acme/nothing"), (stranger, r.name))
+    ]
+    assert [n.status_code for n in nothing] == [404, 404, 404]
+    assert len({json.dumps(n.json()["detail"], sort_keys=True) for n in nothing}) == 1
+    assert r.name not in nothing[2].text
 
 
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----

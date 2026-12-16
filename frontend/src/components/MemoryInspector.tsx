@@ -68,7 +68,8 @@ import { SkillsLink } from "./SkillsLink";
 import { MemoryDraftStart } from "../views/skills/StartDraft";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
-import { ConfirmationLabel, OriginBadge, ReviewHistory, SaidBy, SourceGoneBanner } from "./DecisionTrust";
+import { DecisionReviewActions } from "./DecisionReviewActions";
+import { ConfirmationLabel, OriginBadge, ReviewHistory, reviewNotice, SaidBy, SourceGoneBanner } from "./DecisionTrust";
 import { RevisionCompare } from "./RevisionCompare";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
@@ -799,6 +800,14 @@ export function MemoryInspector({
   const setReason = ownRow ? null : why("memory.set");
   const deleteReason = ownRow ? null : why("memory.delete");
   const verifyReason = why("memory.verify");
+  // A decision whose read serves its review actions is confirmed through them: Confirm takes
+  // Verify's place, writing the same record, and Still true goes where Confirm is offered or
+  // where the reviews went unread. A server a release behind serves none: Verify stays. A
+  // trunk offers neither, as it offers no Verify: its confirmation label says unread reviews.
+  const reviewed = !repository && detail?.memory_type === "decision" && Array.isArray(detail.review_actions);
+  const reviewState = reviewed ? reviewNotice(detail?.degraded) : null;
+  const reviewsUnreadHere = reviewState !== null && !reviewState.labelKept;
+  const stillTrueHidden = reviewsUnreadHere || (reviewed && !!detail?.review_actions?.includes("confirm"));
   // Still true is a person's attestation, sent with no actor: a person signed in, or with
   // sign-in off the single user of a server only this machine reaches. Anywhere else with
   // sign-in off the server would refuse it, and the coding agent's keep marks it instead.
@@ -1045,7 +1054,7 @@ export function MemoryInspector({
   // it: what settles a memory that may be out of date.
   const checkedActions = (what: StillTrueFor) => (
     <>
-      {!repository && (
+      {!repository && !stillTrueHidden && (
         <Unavailable reason={stillTrueReason}>
           <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue(what)}>
             Still true
@@ -1615,12 +1624,13 @@ export function MemoryInspector({
           onSelect: onPin,
         },
         // A trunk offers its review alone: the rest of the menu is not drawn there.
-        !repository && {
-          label: detail.verification === "stale" ? "Re-verify" : verified ? "Remove verification" : "Verify",
-          icon: detail.verification === "stale" ? "warning" : verified ? "check-in-circle" : "secure",
-          reason: verifyReason,
-          onSelect: onVerify,
-        },
+        !repository &&
+          !reviewed && {
+            label: detail.verification === "stale" ? "Re-verify" : verified ? "Remove verification" : "Verify",
+            icon: detail.verification === "stale" ? "warning" : verified ? "check-in-circle" : "secure",
+            reason: verifyReason,
+            onSelect: onVerify,
+          },
         !repository && {
           label: "Stewardship…",
           icon: "user",
@@ -1818,11 +1828,13 @@ export function MemoryInspector({
                     repointBoxes={repoints.boxes}
                     readOnly={!!repository}
                     stillTrue={
-                      <Unavailable reason={stillTrueReason}>
-                        <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue()}>
-                          Still true
-                        </Button>
-                      </Unavailable>
+                      stillTrueHidden ? null : (
+                        <Unavailable reason={stillTrueReason}>
+                          <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue()}>
+                            Still true
+                          </Button>
+                        </Unavailable>
+                      )
                     }
                     onOpen={openRow}
                     onSettled={reloadLinks}
@@ -1904,6 +1916,18 @@ export function MemoryInspector({
                   {!editing && detail.memory_type === "decision" && detail.quote && detail.origin && (
                     <SaidBy quote={detail.quote} origin={detail.origin} />
                   )}
+                  {!editing && reviewed && detail.memory_id && (
+                    <DecisionReviewActions
+                      key={detail.memory_id}
+                      org={identity.org}
+                      namespace={identity.namespace}
+                      memoryId={detail.memory_id}
+                      origin={detail.origin ?? "recorded"}
+                      contentSha256={detail.content_sha256 ?? ""}
+                      fields={detail}
+                      onReviewed={() => void reread()}
+                    />
+                  )}
                   {!editing && detail.memory_type === "decision" && detail.memory_id && (
                     <ReviewHistory key={detail.memory_id} org={identity.org} memoryId={detail.memory_id} />
                   )}
@@ -1918,12 +1942,15 @@ export function MemoryInspector({
                     {detail.memory_type === "decision" && detail.origin && (
                       <dd className="col-start-2 flex flex-wrap gap-1">
                         <OriginBadge origin={detail.origin} />
-                        <ConfirmationLabel
-                          origin={detail.origin}
-                          confirmation={detail.confirmation}
-                          status={detail.status}
-                          degraded={detail.degraded}
-                        />
+                        {/* A read whose reviews went unread says so where the actions sit. */}
+                        {!reviewsUnreadHere && (
+                          <ConfirmationLabel
+                            origin={detail.origin}
+                            confirmation={detail.confirmation}
+                            status={detail.status}
+                            degraded={detail.degraded}
+                          />
+                        )}
                       </dd>
                     )}
                     {/* A procedure an agent saved is a memory; the ones packaged as folders

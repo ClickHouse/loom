@@ -163,20 +163,21 @@ full stop covers it.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
-6. **Workers:** one leader runs them, elected by a ClickHouse lease. Workers stay
-   idempotent under one overlapping in-flight statement, since there are no fencing
-   tokens. An older build leaves the lease to a newer one only when their schema
-   versions differ (each build's last migration number): a code-only release never
-   hands over, and the old leader keeps the workers until it stops. Either way the
-   order replicas are replaced in does not matter. Under the Postgres authority every
-   workers pod also runs the code workers that read an entry's mirror over the entries it
-   owns ([entry shards](../operations/code-index-operations.md#entry-shards)), and those
-   never hand over: a pod of the older build runs its entries beside the newer schema until
-   it is replaced. That is safe for the same reason an older leader may keep its workers:
-   each run holds its entry's or repository's lease or writes what a second run repeats
-   harmlessly, as a `code.refresh` on a web pod of either build already runs one entry's
-   ingest, link recheck and anchor follow, and rule 4 covers the code index rows and cursors
-   two builds write.
+6. **Workers:** one leader runs them, elected by a lease: a KeeperMap key under
+   ClickHouse-only, a `loom.leases` row under the Postgres authority. Workers stay
+   idempotent under one overlapping in-flight statement, since no write checks a fencing
+   token. An older build leaves the lease to a newer one only when their schema versions
+   differ (each build's last migration number): a code-only release never hands over, and
+   the old leader keeps the workers until it stops. Either way the order replicas are
+   replaced in does not matter. Under the Postgres authority every workers pod also runs the
+   code workers that read an entry's mirror over the entries it owns
+   ([entry shards](../operations/code-index-operations.md#entry-shards)), and those never
+   hand over: a pod of the older build runs its entries beside the newer schema until it is
+   replaced. That is safe for the same reason an older leader may keep its workers: each run
+   holds its entry's or repository's lease or writes what a second run repeats harmlessly,
+   as a `code.refresh` on a web pod of either build already runs one entry's ingest, link
+   recheck and anchor follow, and rule 4 covers the code index rows and cursors two builds
+   write.
 7. **Settings:** a removed setting warns at boot rather than refusing to start. A new
    setting's default accepts what N-1 is configured with.
 8. **Retiring a column or table:** stop using it in N, drop it in N+1 or later.
@@ -6293,7 +6294,26 @@ full stop covers it.
      the other way round; both run either through `loom_op`. Nothing is stored that
      N-1 does not read, and the mixed-version gate does not check this rule.
 
-325. **A recheck time on a memory** (migration `253_memory_recheck.sql`: `recheck_at` and
+325. **Decision review op, confirm and withdraw** (`decision.review`; no migration): N
+     serves `decision.review` and, on `memory.get` and `memory.get_by_id` of a decision,
+     `review_actions`, `review_refusals`, `review_refusal_text`, `caller_participant` and
+     `caller_review`; N-1 serves none of them and answers the op as unknown. The op
+     refuses with 503 `OVERLOADED` (`retry_after_s` 30) until every replica runs migration
+     251 (rule 318's gate), so no record is written that an N-1 replica would not fold. A
+     `withdraw` record N writes is read by N-1's fold, which knows the action: the
+     withdrawn confirmation stops standing on either build. The dashboard shows Confirm in
+     place of Verify only on an answer that carries `review_actions`, so a page an N-1
+     replica answers keeps Verify, and the CLI's `loom review confirm` against N-1 exits
+     2 naming the op the server does not serve. **Rollback** leaves the records; N-1
+     folds them as above. The mixed-version gate does not check this rule.
+
+326. **`decision.pr_block` is served by N only** (no migration): N-1 answers the op 404,
+     as for any op it does not know, and a caller reads that as a server older than the
+     op. The op reads existing tables and columns and writes nothing, so both builds
+     answer every other read alike, a rollback leaves nothing behind and no erasure is
+     affected. The mixed-version gate does not check this rule.
+
+327. **A recheck time on a memory** (migration `253_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -6369,7 +6389,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 325);
+  recheck columns (rule 327);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

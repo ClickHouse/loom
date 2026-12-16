@@ -240,7 +240,7 @@ P_KEPT: tuple[Kept, ...] = (
     *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent_by="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
     *_kept((*_DELETE, "memory.demote", *_REDACT), ["final:memory_embeddings"], _REWRITE),
-    *_kept(_REDACT, ["final:memory", "final:memory_chunks"], _REWRITE),
+    *_kept(_REDACT, ["final:memory_chunks"], _REWRITE),
     *_kept(_DELETE, _seq("memory.app.set_chunks._key_chunks", "memory_chunks"), _REWRITE),
     # A delete_version's check reads the key's history above the version it removed.
     *_kept(

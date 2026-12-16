@@ -259,6 +259,9 @@ def test_empty_state() -> None:
     assert (found.keys, found.entries, found.run_ids, empty.hash) == ((), (), ("cc-1",), found.sha)
     assert empty.text.startswith(f"<!-- loom:decisions-start v1 keys= sha256={empty.hash} -->\n")
     assert "\nNo current decisions to show here.\n" in pb.render_empty([]).text
+    assert (
+        "\nNot shown here: 1 more decision.\n" in pb.render_empty([], pb.footer_line(1, 0, [])).text
+    )
 
 
 def test_footer_texts() -> None:

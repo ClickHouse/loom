@@ -165,8 +165,10 @@ OpName = Literal[
     "curator.status",
     "decision.chain",
     "decision.outcome",
+    "decision.pr_block",
     "decision.precedents",
     "decision.record",
+    "decision.review",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -695,8 +697,10 @@ OP_NAMES: tuple[str, ...] = (
     "curator.status",
     "decision.chain",
     "decision.outcome",
+    "decision.pr_block",
     "decision.precedents",
     "decision.record",
+    "decision.review",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -2558,6 +2562,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "decision.pr_block": OpSpec(
+        "decision.pr_block",
+        "DecisionPrBlockInput",
+        "DecisionPrBlockBody",
+        "DecisionPrBlockOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        False,
+        True,
+    ),
     "decision.precedents": OpSpec(
         "decision.precedents",
         "DecisionPrecedentsInput",
@@ -2579,6 +2595,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         1500,
+        True,
+        False,
+    ),
+    "decision.review": OpSpec(
+        "decision.review",
+        "DecisionReviewInput",
+        "DecisionReviewBody",
+        "DecisionReviewOutput",
+        True,
+        "viewer",
+        "experimental",
+        2000,
         True,
         False,
     ),
@@ -14115,6 +14143,96 @@ class DecisionOutcomeOutput(TypedDict, total=False):
     memories_credited: NotRequired[int]
 
 
+class DecisionPrBlockInput(TypedDict, total=False):
+    "Render the Loom decisions block of a pull request's description: the current"
+
+    org: Required[str]
+    namespace: Required[str]
+    repo: NotRequired[str]
+    pr_number: NotRequired[int]
+    run_id: NotRequired[str]
+    branch: NotRequired[str]
+    pr_files: NotRequired[list[str]]
+    pr_files_complete: NotRequired[bool]
+    body: NotRequired[Optional[str]]
+    namespaces: NotRequired[list[str]]
+
+
+class DecisionPrBlockBody(TypedDict, total=False):
+    "Render the Loom decisions block of a pull request's description: the current"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    repo: NotRequired[str]
+    pr_number: NotRequired[int]
+    run_id: NotRequired[str]
+    branch: NotRequired[str]
+    pr_files: NotRequired[list[str]]
+    pr_files_complete: NotRequired[bool]
+    body: NotRequired[Optional[str]]
+    namespaces: NotRequired[list[str]]
+
+
+class DecisionPrBlockOutput(TypedDict, total=False):
+    block: NotRequired[str]
+    hash: NotRequired[str]
+    offer_hash: NotRequired[str]
+    preview: NotRequired[str]
+    body: NotRequired[Optional[str]]
+    changed: NotRequired[bool]
+    body_chars: NotRequired[int]
+    decisions: NotRequired[list["PrBlockDecision"]]
+    added: NotRequired[list["PrBlockDecision"]]
+    removed: NotRequired[list["PrBlockRemoved"]]
+    more: NotRequired[int]
+    elsewhere: NotRequired["PrBlockElsewhere"]
+    withheld: NotRequired["PrBlockWithheld"]
+    not_current: NotRequired["PrBlockNotCurrent"]
+    redacted: NotRequired[int]
+    runs: NotRequired[list[str]]
+    runs_from: NotRequired[list[Literal["linked", "run", "block", "branch"]]]
+    edited: NotRequired[bool]
+    forge: NotRequired[Literal["github", "forgejo", ""]]
+    degraded: NotRequired[list[str]]
+    ignored_args: NotRequired[list[str]]
+
+
+class PrBlockDecision(TypedDict, total=False):
+    key: Required[str]
+    namespace: Required[str]
+    stage: Required[Literal["decided", "proposed"]]
+    line: Required[str]
+
+
+class PrBlockRemoved(TypedDict, total=False):
+    key: Required[str]
+    line: Required[str]
+    why: Required[Literal["superseded", "retired", "expired", "private"]]
+    successor_line: NotRequired[str]
+
+
+class PrBlockElsewhere(TypedDict, total=False):
+    count: NotRequired[int]
+    prs: NotRequired[list[int]]
+
+
+class PrBlockWithheld(TypedDict, total=False):
+    private: NotRequired[int]
+    sensitive: NotRequired[int]
+    private_keys: NotRequired[list["PrBlockKey"]]
+
+
+class PrBlockKey(TypedDict, total=False):
+    key: Required[str]
+    namespace: Required[str]
+
+
+class PrBlockNotCurrent(TypedDict, total=False):
+    superseded: NotRequired[int]
+    retired: NotRequired[int]
+    expired: NotRequired[int]
+
+
 class DecisionPrecedentsInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -14234,6 +14352,39 @@ class SettledRow(TypedDict, total=False):
     agent: Required[str]
     user_id: Required[str]
     session_id: Required[str]
+
+
+class DecisionReviewInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    memory_id: Required[str]
+    action: Required[Literal["confirm", "withdraw"]]
+    if_match_sha256: NotRequired[str]
+    note: NotRequired[str]
+
+
+class DecisionReviewBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_id: Required[str]
+    action: Required[Literal["confirm", "withdraw"]]
+    if_match_sha256: NotRequired[str]
+    note: NotRequired[str]
+
+
+class DecisionReviewOutput(TypedDict, total=False):
+    changed: Required[bool]
+    memory_id: Required[str]
+    namespace: Required[str]
+    version: Required[int]
+    content_sha256: Required[str]
+    status: Required[str]
+    confirmation: Required["Confirmation"]
+    review_id: NotRequired[str]
+    actor: NotRequired[str]
+    check_flags_reviewed: NotRequired[int]
+    sha256_before: NotRequired[str]
+    participant: NotRequired[bool]
 
 
 class EntityDecideInput(TypedDict, total=False):
@@ -22437,6 +22588,11 @@ class MemoryGetOutput(TypedDict, total=False):
     quote: NotRequired[Optional["QuoteOut"]]
     source_gone: NotRequired[bool]
     reviews: NotRequired[Optional[list["ReviewEntry"]]]
+    review_actions: NotRequired[Optional[list[str]]]
+    review_refusals: NotRequired[Optional[dict[str, str]]]
+    review_refusal_text: NotRequired[Optional[dict[str, str]]]
+    caller_participant: NotRequired[Optional[bool]]
+    caller_review: NotRequired[Optional[Literal["", "confirm", "correct"]]]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
     conflict_verdict: NotRequired[str]
@@ -24074,6 +24230,11 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     quote: NotRequired[Optional["QuoteOut"]]
     source_gone: NotRequired[bool]
     reviews: NotRequired[Optional[list["ReviewEntry"]]]
+    review_actions: NotRequired[Optional[list[str]]]
+    review_refusals: NotRequired[Optional[dict[str, str]]]
+    review_refusal_text: NotRequired[Optional[dict[str, str]]]
+    caller_participant: NotRequired[Optional[bool]]
+    caller_review: NotRequired[Optional[Literal["", "confirm", "correct"]]]
 
 
 class MemoryHealthInput(TypedDict, total=False):
