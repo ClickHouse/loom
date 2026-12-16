@@ -247,31 +247,53 @@ its revision `seq` under its row lock; that generation bounds the published wate
 that `pg_memory.capture` computes from `memory_deliveries`. `*` is the org's policy
 scope, and `('', '*')` the global one.
 
-The change counters that process caches poll get their own table,
-`cache_generations (org, kind, generation)`. Its kinds:
+The change counters that process caches listen for have their own table,
+`cache_generations (org, kind, generation)`, with its statements in
+`server/core/pg_generations.py`. Its kinds:
 
-- `grants`, `groups` and `collections`, which today's `acl_versions` counts apart
-  (`server/core/grant_cache.py`);
+- `grants`, `groups` and `collections`, which `acl_versions` counts apart under
+  ClickHouse-only (`server/core/grant_cache.py`);
 - `blacklist`, `revocation` and `config`;
 - `namespaces`, the registry, whose narrowing changes answer only once their bump has
-  committed, as a grant change does;
+  committed, as a grant change does, and whose notices name the namespace they wrote;
 - the `table_moves` records (requirement 3's re-read).
 
-Requirements:
+How a change reaches the caches:
 
-- a change bumps its row in its own commit and sends `NOTIFY loom_generation`; a memory
-  commit never notifies (a `NOTIFY` takes a database-wide lock at commit);
-- a cache listens on a session connection to the primary that bypasses any transaction
-  pooler, re-reads on a short TTL when the listener is down, and fails closed past it;
-- a cache compares `(restore generation, generation)`, so a counter that climbs back to
-  a cached value after a restore still reads as a change;
-- the restore generation is a column of the singleton `authority` row, kept apart from
-  the paired authority epoch that boot checks (`server/core/pg.py`) and that a restore
-  must not change;
-- every restore of the cell's Postgres raises it above every value an earlier restore
-  set, taken from outside the restored database (the restore's clock in microseconds,
-  never the restored value plus one);
-- every reader on this page that orders by a restore generation reads this one.
+- a change bumps its rows in its own transaction, after its head rows and sorted by kind,
+  then takes the policy lock last (`grant_cache.writing`; a change whose rows are still in
+  ClickHouse bumps in a transaction of its own after its write, `grant_cache.changed`);
+- once that commits, the writer sends `NOTIFY loom_generation` in a transaction of its own
+  with `synchronous_commit` off, and awaits it in every process: a CLI command cancels a
+  task left behind when it returns. No transaction that writes a head, a generation or the
+  policy notifies: a notifying commit holds the notify queue lock through its standby wait,
+  so a head write would hold its org's policy lock while it queued behind every notifying
+  commit of the cell. A memory commit never bumps or notifies;
+- a notice is `kind:generation:org[:namespace]`, the namespace last so a reserved name
+  holding `:` still parses;
+- each web process listens on one session of its own (the `listen` class,
+  `server/core/pg_listen.py`) to the primary, never through a transaction pooler: LISTEN,
+  then a read of every row, then a probe it sends itself from the pool, in a notice's
+  statement. Once the probe arrives the session is verified and pings after
+  `acl_watermark_poll_seconds` without a notice; while no verified session listens, the
+  process reads every row that often on the pool, and past `acl_watermark_max_stale_seconds`
+  with nothing heard it serves no cached entry. A lost session opens again after a jittered
+  delay that doubles while sessions end unverified. A notice moves a cache's mark only for a
+  generation above the one last seen; a `namespaces` notice that names a namespace goes to
+  the registry caches' hooks instead, and one that skips a generation drops the org's
+  registry snapshots whole;
+- a notice lost to a crash between the two commits, or to a notify that failed twice, is
+  bounded by the caches' TTL, and a session that opens again reads every row;
+- org deletion keeps an org's rows, so a generation never climbs back to a value a process
+  has seen, and a restore stops every process, so no cache outlives it.
+
+The restore generation, which the mirrors and the journal cursors below order by, is a
+column of the singleton `authority` row, kept apart from the paired authority epoch that
+boot checks (`server/core/pg.py`) and that a restore must not change. Every restore of
+the cell's Postgres raises it above every value an earlier restore set, taken from
+outside the restored database (the restore's clock in microseconds, never the restored
+value plus one), and every reader on this page that orders by a restore generation reads
+this one.
 
 Unauthenticated writes to Postgres are bounded per window, as the KeeperMap key limit
 bounds sign-in state today:
@@ -1122,7 +1144,7 @@ copies of tables listed here, owned and removed by that run, and erasure reaches
 | `namespace_invites`  | RMT(version) `(org, namespace, invite_id)`, TTL         | Postgres `namespace_invites`                                                      | SoR                                      | step `grants.revoke`                                    | 1    | an invitation read by `(org, namespace, invite_id)` when its link is accepted or cancelled, the open ones when a namespace's members are shown, and the ones a user made by that user's erasure; named in `server/identity/store/invites.py`                                                                                                                                                                                                                                       |
 | `namespaces`         | RMT(updated_at) `(org, namespace)`, by `org`            | Postgres `namespaces` + ClickHouse mirror                                         | SoR (head)                               | step `personal.retire`; step `collections.forget_owner` | 1    | the registry with its per-namespace settings, read by grants, sign-in and request paths through a cache; `conversation_logging_set_at` is when the Record conversations switch last changed, or was sent false where no change time was stored, in epoch milliseconds, 0 when no build that records it did; the mirror serves ClickHouse worker scans and the SQL surface views; named in `server/auth/self_signup.py`, `server/cli/hygiene.py`                                    |
 | `collections`        | RMT(version) `(org, namespace)`                         | Postgres `collections`                                                            | SoR                                      | step `collections.forget_owner`                         | 1    | the collection tree grants inherit through; named in `server/identity/store/collections.py`, `server/identity/store/namespace_census.py`                                                                                                                                                                                                                                                                                                                                           |
-| `acl_versions`       | SMT(changes) `(org, kind)`                              | merge into Postgres `cache_generations` (kinds `grants`, `groups`, `collections`) | Coord                                    | no content                                              | 1    | a change counter caches poll; a generation row plus `NOTIFY` replaces it; named in `server/core/grant_cache.py`                                                                                                                                                                                                                                                                                                                                                                    |
+| `acl_versions`       | SMT(changes) `(org, kind)`                              | merge into Postgres `cache_generations` (kinds `grants`, `groups`, `collections`) | Coord                                    | no content                                              | 1    | a change counter caches read; under Postgres a generation row bumped in the change's transaction, a notice after its commit and each web process's listener replace it (`server/core/pg_listen.py`); nothing is copied, since at the full stop every process starts at generation 0, and the ClickHouse table stays, unwritten under Postgres; named in `server/core/grant_cache.py`                                                                                               |
 | `auth_attempts`      | MT `(kind, key_sha256, at)`, TTL                        | Postgres `auth_attempts`                                                          | Coord                                    | no content                                              | 1    | attempt counts per kind and hashed key (sign-in, sign-up, OIDC start, workload-token exchange; `server/auth/attempts.py`), read before any org is known, so one count per cell, not per org; it admits no more per key than today's sliding window and keeps the releases of successful attempts; named in `server/auth/attempts.py`, `server/cli/doctor.py`                                                                                                                       |
 | `org_model_calls`    | RMT(version) `org`                                      | Postgres `org_model_calls`                                                        | SoR                                      | no content                                              | 1    | the org's switch for every model call, read at model-call time; one per org; named in `server/identity/store/model_calls.py`, `server/llm/customer.py`                                                                                                                                                                                                                                                                                                                             |
 | `org_retention`      | RMT(version) `org`                                      | Postgres `org_retention` + ClickHouse mirror                                      | SoR (head)                               | no content                                              | 1    | an org's default retention, one row per org, read by key by the row stamper (into each row's `org_retention_days`), `namespace.register`, `namespace.get`, the ledger TTL and past-time's directory leg, every one but the stamper beside the namespace's own row; it moves with `namespaces`, and its mirror serves the directory leg, which reads it inside ClickHouse; named in `server/identity/store/retention.py`, `server/identity/app/namespace.py`                        |

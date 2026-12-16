@@ -1909,3 +1909,32 @@ def test_a_pinned_tokens_pack_holds_nothing_of_the_mentors_profile_of_an_agent(
     out = r.json()
     assert "mentor" not in out["sections"] and "mentor" not in out["section_meta"], out
     assert seed.nonce_v not in r.text
+
+
+def _handshake(base: str, token: str) -> httpx.Response:
+    """The answer to an MCP `initialize` sent with `token`."""
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {}},
+    }
+    headers = {"Authorization": f"Bearer {token}"}
+    with httpx.Client(base_url=base, timeout=60.0) as c:
+        return past_rate_limit_sync(lambda: c.post("/mcp", json=request, headers=headers))
+
+
+def test_the_mcp_handshake_hands_a_pinned_token_its_own_users_profile_section(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str]
+) -> None:
+    """The `initialize` instructions hold the profile sections the token reads: U's
+    for a token pinned to U, and nothing in that answer carries V's nonce."""
+    # Control: a namespace-wide token's handshake reaches the namespace's sections, so an
+    # empty answer cannot pass by accident.
+    whole = _handshake(control_plane_url, tokens["namespace"])
+    assert whole.status_code == 200, whole.text
+    assert f"likes {seed.nonce_v}" in whole.json()["result"]["instructions"]
+    pinned = _handshake(control_plane_url, tokens["pinned_u"])
+    assert pinned.status_code == 200, pinned.text
+    assert f"likes {seed.nonce_u}" in pinned.json()["result"]["instructions"]
+    assert seed.nonce_v not in pinned.text
