@@ -3175,7 +3175,7 @@ full stop covers it.
      gate does not check this rule.
 
 164. **A search's read-your-writes under Postgres** (migration
-     `065_drop_namespace_write_stamps.sql` drops `loom.namespace_write_stamps`, a table no
+     `067_drop_namespace_write_stamps.sql` drops `loom.namespace_write_stamps`, a table no
      release carried): under the Postgres authority a search of N decides read-your-writes
      from its barrier's one statement over the deliveries still owed and the unconfirmed
      markers. N sets and reads no KeeperMap write key, runs no fresh-hit re-read, keeps the
