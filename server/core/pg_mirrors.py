@@ -28,7 +28,6 @@ from server.core import ch_errors, ch_names, org_registry, pg, pg_lease
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
-from server.core.sql_comments import LEADING_COMMENTS
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -131,57 +130,33 @@ def named(sql: str) -> list[str]:
     ]
 
 
-_IDENT = r'[\w`"]+(?:\s*\.\s*[\w`"]+)?'
-_ON_CLUSTER = r"(?:\s+ON\s+CLUSTER\s+\S+)?"
-# The table a statement writes or removes rows of: INSERT, DELETE, a lightweight UPDATE
-# or TRUNCATE. ALTER is matched apart (`_ALTER`); other DDL (CREATE, EXCHANGE) is not a write.
-_WRITE_TARGET = re.compile(
-    LEADING_COMMENTS + rf"(?:INSERT\s+INTO(?:\s+TABLE)?\s+(?P<insert>{_IDENT})"
-    rf"|DELETE\s+FROM\s+(?P<delete>{_IDENT})"
-    rf"|UPDATE\s+(?P<update>{_IDENT}){_ON_CLUSTER}\s+SET\b"
-    rf"|TRUNCATE(?:\s+TEMPORARY)?(?:\s+TABLE)?(?:\s+IF\s+EXISTS)?\s+(?P<truncate>{_IDENT}))",
+# A statement's leading whitespace and comments. ClickHouse nests `/* */`, so a comment
+# holding `/*` is not skipped: the statement then starts with none of the keywords below.
+_LEAD = r"^\s*(?:--[^\n]*\n\s*|/\*(?:[^*/]|\*(?!/)|/(?!\*))*\*/\s*)*"
+_QUERY = re.compile(_LEAD + r"(?:\(\s*)*(?:SELECT|WITH)\b", re.IGNORECASE)
+_INSERT = re.compile(r"\bINSERT\b", re.IGNORECASE)
+# The table an INSERT writes; no match for INSERT INTO FUNCTION, whose table function can
+# write a mirror.
+_INSERT_INTO = re.compile(
+    _LEAD + r"INSERT\s+INTO\s+(?!(?:TABLE\s+)?FUNCTION\b)(?:TABLE\s+)?"
+    r'([\w`"]+(?:\s*\.\s*[\w`"]+)?)',
     re.IGNORECASE,
 )
-_ALTER = re.compile(
-    LEADING_COMMENTS + rf"ALTER\s+TABLE\s+(?P<table>{_IDENT}){_ON_CLUSTER}\s+(?P<commands>.*)",
-    re.IGNORECASE | re.DOTALL,
-)
-# An ALTER command, first or after a comma, that changes or removes the table's rows.
-_ALTER_WRITE = re.compile(
-    r"(?:^|,)\s*\(?\s*(?:UPDATE|DELETE|CLEAR\s+COLUMN"
-    r"|(?:DROP|DETACH|ATTACH|REPLACE|MOVE)\s+PART(?:ITION)?)\b",
-    re.IGNORECASE,
-)
-# The table `MOVE PARTITION ... TO TABLE` moves rows into.
-_TO_TABLE = re.compile(rf"\bTO\s+TABLE\s+({_IDENT})", re.IGNORECASE)
-# Statements that read no table rows, unless they fill a table from the rows they name
-# (`_COPIES_ROWS`). Any other statement naming a mirror reads its rows, whatever it starts
-# with (a parenthesised SELECT included).
+# Statements that neither read nor change the rows of the tables they name. Not OPTIMIZE:
+# its DEDUPLICATE BY removes rows.
 _NO_ROWS = re.compile(
-    LEADING_COMMENTS + r"(?:ALTER|ATTACH|CHECK|CREATE|DESC|DESCRIBE|DETACH|DROP|EXCHANGE"
-    r"|EXISTS|EXPLAIN|GRANT|KILL|OPTIMIZE|RENAME|REVOKE|SHOW|SYSTEM)\b",
-    re.IGNORECASE,
-)
-_COPIES_ROWS = re.compile(
-    r"\bPOPULATE\b|\bCLONE\s+AS\b|\bAS\s*[(\s]*(?:SELECT|WITH)\b", re.IGNORECASE
+    _LEAD + r"(?:CHECK|DESC|DESCRIBE|EXISTS|EXPLAIN|SHOW|SYSTEM)\b", re.IGNORECASE
 )
 
 
-def _write_targets(sql: str) -> list[str]:
-    """The tables `sql` writes or removes rows of."""
-    m = _WRITE_TARGET.match(sql)
-    if m is not None:
-        return [next(g for g in m.groups() if g)]
-    m = _ALTER.match(sql)
-    if m is None:
-        return []
-    commands = m["commands"]
-    altered = [m["table"]] if _ALTER_WRITE.search(commands) else []
-    return altered + _TO_TABLE.findall(commands)
-
-
-def _reads_no_rows(sql: str) -> bool:
-    return _NO_ROWS.match(sql) is not None and _COPIES_ROWS.search(sql) is None
+def _reads(sql: str) -> bool:
+    """Whether `sql` reads the mirrors it names and changes none: a query, or an INSERT
+    into a table that is not a mirror. A WITH clause may lead an INSERT, so a statement
+    holding the word INSERT reads only as `INSERT INTO <a table that is not a mirror>`."""
+    if _INSERT.search(sql) is None:
+        return _QUERY.match(sql) is not None
+    m = _INSERT_INTO.match(sql)
+    return m is not None and not named(m[1])
 
 
 # -- scopes -----------------------------------------------------------------------------
@@ -260,9 +235,10 @@ def publishing() -> Iterator[None]:
 
 
 async def guard(sql: str, table: str | None, extra: dict[str, Any] | None) -> dict[str, Any] | None:
-    """The ClickHouse client's statement guard in Postgres mode: refuses a write to a
-    mirror outside `publishing()`, and runs a statement that reads one behind its
-    scope's barrier with sequential consistency. Others pass unchanged."""
+    """The ClickHouse client's statement guard in Postgres mode. A statement naming a
+    mirror that reads it (`_reads`) runs behind its scope's barrier with sequential
+    consistency; one that touches no rows (`_NO_ROWS`) passes unchanged; any other is a
+    write, refused outside `publishing()`."""
     if not _mirrors:
         return extra
     if table is not None:  # `CHClient.insert`
@@ -272,16 +248,12 @@ async def guard(sql: str, table: str | None, extra: dict[str, Any] | None) -> di
     found = named(sql)
     if not found:
         return extra
-    targets = _write_targets(sql)
-    written = [t for t in targets if named(t)]
-    if written:
-        if not _publishing.get():
-            raise MirrorWriteRefused(f"{written[0]} is written by its mirror sender alone")
-        return extra
-    if not targets and _reads_no_rows(sql):
-        return extra
-    await _barrier(found)
-    return {**(extra or {}), "select_sequential_consistency": 1}
+    if _reads(sql):
+        await _barrier(found)
+        return {**(extra or {}), "select_sequential_consistency": 1}
+    if _NO_ROWS.match(sql) is None and not _publishing.get():
+        raise MirrorWriteRefused(f"{found[0]} is written by its mirror sender alone")
+    return extra
 
 
 async def _barrier(found: list[str]) -> None:

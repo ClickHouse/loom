@@ -591,9 +591,10 @@ is an open grant (`server/core/pg_mirrors.py`).
   each other.
 - Each mirror is `ReplacingMergeTree` on a version its head assigns under the row lock on
   the Postgres clock, so the order rows arrive in does not matter. Only the sender, org
-  deletion and a restore's rebuild from the heads write a mirror; any other write (an
-  insert, a mutation in any command of an `ALTER`, `TRUNCATE`, a partition dropped, or
-  moved out of or into a mirror) raises.
+  deletion and a restore's rebuild from the heads write a mirror. Outside them, a
+  statement naming a mirror raises unless it is a query, an `INSERT` into another table,
+  or one that touches no rows (`DESCRIBE`, `SHOW`, `EXISTS`, `EXPLAIN`, `CHECK`,
+  `SYSTEM`): a statement the guard does not recognise is refused, never run as a read.
 - Every ClickHouse statement that reads a mirror runs with
   `select_sequential_consistency = 1` behind a barrier whose scope its call site
   declares: `orgs(...)` waits up to `LOOM_PG_MIRROR_WAIT_S` while one of those orgs owes
@@ -601,12 +602,10 @@ is an open grant (`server/core/pg_mirrors.py`).
   cell-wide scans whose deferral keeps and records nothing for good, leaves the owing
   orgs out; `patch` leaves them out and takes their rows from the head. A read whose
   answer a stale row cannot make wrong (the boot copy's read of its source, the held-bytes
-  meter's row count) declares `source_read` and waits on nothing. Any statement naming a
-  mirror reads it unless it starts with a keyword that reads no rows (DDL, `DESCRIBE`,
-  `SHOW`, `EXPLAIN`) and fills no table from it (`CREATE ... AS SELECT`, `CLONE AS`,
-  `POPULATE`). An undeclared statement waits on every org and is counted
-  (`loom.mirror.undeclared`). A parked delivery is owed in every scope. A declared scope
-  looks only at the orgs it reads, so one org's backlog never delays another org's reads.
+  meter's row count) declares `source_read` and waits on nothing. An undeclared read
+  waits on every org and is counted (`loom.mirror.undeclared`). A parked delivery is
+  owed in every scope. A declared scope looks only at the orgs it reads, so one org's
+  backlog never delays another org's reads.
 
 The wave that moves each head builds its mirror before any view reads it (wave 1 for
 `namespaces`, `org_retention` and `sql_access`, wave 3 for `code_repos`). Two kinds of

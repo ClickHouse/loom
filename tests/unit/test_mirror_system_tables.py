@@ -48,13 +48,13 @@ SITES = {
     "server/insights/store/admin.py::fleet_cost": "the agent events views",
     "server/insights/store/analysis.py::count_rows": "the analyst user's own client",
     "server/insights/store/analysis.py::read_unsigned": "the analyst user's own client",
-    "server/insights/store/provider_publish.py::publish_prepared_table": "RENAME reads no rows",
+    "server/insights/store/provider_publish.py::publish_prepared_table": "embedding tables",
     "server/insights/store/provider_verify.py::verify_reembedded_target": "embedding tables",
-    "server/storage/retention_overrides.py::compute_alters": "DDL",
-    "server/storage/retention_overrides.py::installed_ttl": "DDL",
-    "server/storage/retention_overrides.py::apply": "DDL",
+    "server/storage/retention_overrides.py::compute_alters": "retention targets, no mirror",
+    "server/storage/retention_overrides.py::installed_ttl": "retention targets, no mirror",
+    "server/storage/retention_overrides.py::apply": "retention targets, no mirror",
     "server/tracker/app/onboarding.py::_read_one_row_each_mapped": "a team's mapped tables",
-    "server/tracker/store/github_feed.py::item_view": "DDL",
+    "server/tracker/store/github_feed.py::item_view": "the GitHub feed tables",
 }
 
 # The cell-wide scans that may leave out the orgs owing a mirror delivery: their work for

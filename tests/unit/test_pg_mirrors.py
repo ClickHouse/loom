@@ -286,25 +286,38 @@ async def test_a_statement_that_names_no_mirror_is_not_guarded(
     [
         "INSERT INTO loom.test_grants (org) VALUES ('a')",
         "/* tag */ INSERT INTO TABLE `loom_cell7`.`test_grants` SELECT * FROM loom.memory",
+        "INSERT /* c */ INTO loom.test_grants VALUES ('a')",
         "ALTER TABLE loom.test_grants DELETE WHERE org = 'a'",
-        "ALTER TABLE loom_cell7.test_grants ON CLUSTER c UPDATE active = 0 WHERE 1",
-        "DELETE FROM loom.test_grants WHERE org = 'a'",
+        "WITH 1 AS x INSERT INTO loom.test_grants SELECT x",
+        "INSERT INTO TABLE FUNCTION remote('h', loom.test_grants) SELECT * FROM loom.memory",
         "DELETE FROM loom.test_grants ON CLUSTER c WHERE org = 'a'",
-        "UPDATE loom.test_grants SET active = 0 WHERE org = 'a'",
         "UPDATE loom.test_grants ON CLUSTER default SET active = 0 WHERE org = 'a'",
-        "TRUNCATE TABLE loom.test_grants",
         "truncate table if exists `loom_cell7`.`test_grants` on cluster c",
+        "ALTER TABLE loom_cell7.test_grants ON CLUSTER c UPDATE active = 0 WHERE 1",
         "ALTER TABLE loom.test_grants DROP PARTITION 'a'",
-        "ALTER TABLE loom.test_grants ON CLUSTER c DETACH PART 'a_1_1_0'",
-        "ALTER TABLE loom.test_grants REPLACE PARTITION 'a' FROM loom.test_roles",
-        "ALTER TABLE loom.test_grants MOVE PARTITION 'a' TO TABLE loom.test_roles",
         "ALTER TABLE loom.test_grants CLEAR COLUMN active IN PARTITION 'a'",
-        "ALTER TABLE loom.test_grants MODIFY SETTING x = 1, DELETE WHERE org = 'a'",
-        "ALTER TABLE loom.test_grants ON CLUSTER c MODIFY COMMENT 'c', (DROP PARTITION 'a')",
+        "ALTER TABLE loom.test_grants MODIFY COMMENT 'c', DELETE WHERE org = 'a'",
+        "ALTER TABLE loom.test_grants ON CLUSTER c (MODIFY COMMENT 'c'), (DROP PARTITION 'a')",
+        "ALTER TABLE loom.test_grants MODIFY COMMENT 'x', /* c */ DELETE WHERE org = 'a'",
+        "ALTER TABLE loom.test_grants MODIFY COMMENT 'x', -- c\nDELETE WHERE org = 'a'",
+        "ALTER TABLE loom.test_grants MODIFY TTL toDateTime(at) + INTERVAL 1 DAY",
         "ALTER TABLE loom.test_staging MOVE PARTITION 'a' TO TABLE `loom`.`test_grants`",
+        "ALTER TABLE loom.test_staging ATTACH PARTITION 'a' FROM loom.test_grants",
+        "/* /* */ SELECT 1 */ ALTER TABLE loom.test_grants DELETE WHERE 1",
+        "EXCHANGE TABLES loom.test_staging AND loom.test_grants",
+        "RENAME TABLE loom.test_grants TO loom.test_old",
+        "DROP TABLE IF EXISTS loom.test_grants SYNC",
+        "CREATE MATERIALIZED VIEW loom.test_view TO loom.test_grants AS SELECT * FROM loom.memory",
+        "CREATE TABLE loom.test_copy ENGINE = Memory AS SELECT * FROM loom.test_grants",
+        "OPTIMIZE TABLE loom.test_grants FINAL DEDUPLICATE BY org",
     ],
 )
-async def test_a_write_to_a_mirror_outside_its_sender_raises(table: _Deliveries, sql: str) -> None:
+async def test_any_other_statement_naming_a_mirror_raises_outside_publishing(
+    table: _Deliveries, sql: str
+) -> None:
+    """Any statement naming a mirror is a write unless it is a query, an INSERT into
+    another table or a statement that touches no rows, so a shape the guard does not
+    recognise is refused rather than let through."""
     with pytest.raises(pg_mirrors.MirrorWriteRefused):
         await pg_mirrors.guard(sql, None, None)
     with pg_mirrors.publishing():
@@ -326,23 +339,19 @@ async def test_an_insert_through_the_client_into_a_mirror_raises_outside_publish
 @pytest.mark.parametrize(
     "sql",
     [
-        "ALTER TABLE loom.test_grants MODIFY TTL toDateTime(at) + INTERVAL 1 DAY",
-        "ALTER TABLE loom.test_grants MODIFY SETTING a = 1, b = 2",
-        "ALTER TABLE loom.test_grants ADD COLUMN x UInt8 DEFAULT f(a, deleted)",
-        "CREATE TABLE IF NOT EXISTS loom.test_grants (org String) ENGINE = MergeTree ORDER BY org",
-        "CREATE TABLE loom.test_copy AS loom.test_grants",
         "DESCRIBE TABLE `loom_cell7`.`test_grants`",
         "desc loom.test_grants",
         "SHOW CREATE TABLE loom.test_grants",
+        "EXISTS TABLE loom.test_grants",
         "EXPLAIN SELECT * FROM loom.test_grants",
-        "OPTIMIZE TABLE loom.test_grants FINAL",
-        "DROP TABLE IF EXISTS loom.test_grants SYNC",
-        "EXCHANGE TABLES loom.test_grants AND loom.test_grants_new",
-        "SYSTEM SYNC REPLICA loom.test_grants",
+        "CHECK TABLE loom.test_grants",
+        "/* tag */ SYSTEM SYNC REPLICA loom.test_grants LIGHTWEIGHT",
         "INSERT INTO loom.test_grants_staging SELECT * FROM loom.memory",
     ],
 )
-async def test_ddl_and_writes_to_other_tables_pass_unchanged(table: _Deliveries, sql: str) -> None:
+async def test_statements_touching_no_rows_and_writes_to_other_tables_pass_unchanged(
+    table: _Deliveries, sql: str
+) -> None:
     table.owe("a", TABLE, ("u1",))
     assert await pg_mirrors.guard(sql, None, None) is None
 
@@ -350,16 +359,12 @@ async def test_ddl_and_writes_to_other_tables_pass_unchanged(table: _Deliveries,
 @pytest.mark.parametrize(
     "sql",
     [
+        "WITH g AS (SELECT org FROM loom.test_grants) SELECT * FROM g",
         "INSERT INTO loom.memory SELECT * FROM loom.test_grants WHERE org = 'a'",
-        "CREATE TABLE loom.test_copy ENGINE = MergeTree ORDER BY org AS SELECT * FROM loom.test_grants",
-        "CREATE TABLE loom.test_copy ENGINE = Memory AS (WITH g AS (SELECT 1) SELECT * FROM loom.test_grants)",
-        "CREATE MATERIALIZED VIEW loom.test_view ENGINE = Memory POPULATE AS SELECT * FROM loom.test_grants",
-        "CREATE TABLE loom.test_copy CLONE AS loom.test_grants",
-        "ALTER TABLE loom.test_staging ATTACH PARTITION 'a' FROM loom.test_grants",
-        "ALTER TABLE loom.test_staging REPLACE PARTITION 'a' FROM loom.test_grants",
+        "INSERT INTO TABLE loom.memory WITH g AS (SELECT 1) SELECT * FROM loom.test_grants",
     ],
 )
-async def test_a_statement_copying_a_mirror_s_rows_elsewhere_waits_on_the_barrier(
+async def test_a_query_or_an_insert_into_another_table_waits_on_the_barrier(
     table: _Deliveries, sql: str
 ) -> None:
     table.owe("a", TABLE, ("u1",))
