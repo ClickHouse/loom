@@ -359,15 +359,17 @@ def test_the_block_ends_where_html_ends_its_end_comment(end: str, runs: tuple[st
     assert pb.splice(body, rendered, found).body == f"a\n{rendered.text}{after}"
 
 
-def test_an_end_comment_that_lost_its_close_runs_to_the_next_one() -> None:
-    """HTML hides the text up to the next `-->`, another comment's close included, so the
-    block runs to it and reads as edited."""
-    end = "<!-- loom:decisions-end\nLoom-Run: cc-1\n\nMore text\n<!-- note -->"
-    body = f"a\n{_start()}\nx\n{end}\nAfter\n"
+def test_an_end_comment_that_runs_into_another_comment_is_broken() -> None:
+    """With its `-->` lost, the end comment runs, for HTML too, to another comment's close.
+    The forge hides the text up to it, so the strip drops it, but the block is not taken
+    whole: a splice would delete the other comment's opener."""
+    end = "<!-- loom:decisions-end\nLoom-Run: cc-1\n\nMy notes\n<!-- TOOL_SUMMARY -->"
+    body = f"a\n{_start()}\nx\n{end}\nsummary\n<!-- /TOOL_SUMMARY -->\n"
     found = pb.find_block(body)
-    assert isinstance(found, pb.Found) and found.edited
-    assert (body[found.end :], found.run_ids) == ("\nAfter\n", ("cc-1",))
-    assert pb.strip_block(body) == "a\n\nAfter\n"
+    assert found == pb.Broken("bad_start")
+    rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"])
+    assert pb.splice(body, rendered, found) == pb.Spliced(body, False, "block_markers_broken")
+    assert pb.strip_block(body) == "a\n\nsummary\n<!-- /TOOL_SUMMARY -->\n"
 
 
 def test_a_block_closed_by_hand_with_a_bang_reads_as_edited() -> None:
@@ -376,9 +378,14 @@ def test_a_block_closed_by_hand_with_a_bang_reads_as_edited() -> None:
     sent, bang = pb.find_block(rendered), pb.find_block(rendered[:-3] + "--!>")
     assert isinstance(sent, pb.Found) and isinstance(bang, pb.Found)
     assert (sent.edited, bang.edited) == (False, True)
-    # Spaces after the close are outside the comment, so outside the block.
-    spaced = pb.find_block(f"{rendered}  \n")
-    assert isinstance(spaced, pb.Found) and not spaced.edited
+
+
+def test_spaces_after_the_close_are_outside_the_block() -> None:
+    rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"]).text
+    body = f"{rendered}  \nAfter\n"
+    found = pb.find_block(body)
+    assert isinstance(found, pb.Found) and not found.edited
+    assert body[found.end :] == "  \nAfter\n"
 
 
 def test_block_claims() -> None:

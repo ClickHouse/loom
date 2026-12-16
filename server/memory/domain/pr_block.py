@@ -116,10 +116,10 @@ START_RE = re.compile(
     r" sha256=(?P<sha>[0-9a-f]{12}) -->[ \t]*$"
 )
 _END_LOOSE = re.compile(r"<!-- loom:decisions-end\b[^\n]*")
-# What closes the end comment. Loom writes `-->` on a line of its own. HTML ends a comment at
-# the first `-->` or `--!>` on any line, with any dashes before it, and GitHub shows the text
-# after it, so that text is not the block's.
+# HTML ends a comment at the first `-->` or `--!>`, and GitHub shows the text after it.
+# Loom writes `-->` alone on a line, so a block it rendered parses as before.
 _CLOSE = re.compile(r"--!?>")
+_OPEN_CHARS: Final = len("<!--")
 # One fold. Its lines between the summary and the key line never start a fold, so a fold
 # with no key line is no entry and never swallows the next one.
 _FOLD = re.compile(
@@ -198,7 +198,7 @@ def _markers(lf: str) -> tuple[list[re.Match[str]], list[re.Match[str]]]:
 
 def _close(lf: str, end: re.Match[str]) -> re.Match[str] | None:
     """The close of the comment the end line `end` opens, in the LF text `lf`."""
-    return _CLOSE.search(lf, end.start() + len("<!--"))
+    return _CLOSE.search(lf, end.start() + _OPEN_CHARS)
 
 
 def _plain(text: str) -> str:
@@ -233,7 +233,9 @@ def find_block(body: str) -> Found | Broken | None:
         return Broken("end_first")
     m = START_RE.match(s.group(0))
     close = _close(lf, e)
-    if m is None or close is None:
+    # Loom writes no `<!--` inside the end comment: one there is another comment's opener,
+    # reached because the end comment lost its own close, and a splice would delete it.
+    if m is None or close is None or "<!--" in lf[e.start() + _OPEN_CHARS : close.start()]:
         return Broken("bad_start")
     return Found(
         start=_offset(body, s.start()),
