@@ -213,6 +213,15 @@ SWITCH_MARKERS = (
     "Loom: the save failed (",
     "Loom could not confirm what your save kept",
     "Loom, from your last",
+    "Loom: saving this session's",
+    "Loom: nothing to save",
+    "Loom: session memory is off here",
+    "Loom: save is not available in this client",
+    'Loom kept: "',
+    "Loom could not reach the server; nothing was kept",
+    "Loom: a verbatim save holds at most",
+    "Loom: that text looks like it holds a secret",
+    "Loom: not kept: ",
 )
 
 
@@ -246,6 +255,8 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "tracker record (",
         "has no likely duplicate in the tracker index",
         *SWITCH_MARKERS,
+        "Loom already holds this as ",
+        "; nothing new was kept.",
         "Claude Code auto memory note for this project sits beside Loom;",
         "Claude Code auto memory notes for this project sit beside Loom;",
         "Codex memory summary (all projects) sits beside Loom;",
@@ -278,6 +289,12 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         ("[user] the job ran although settings say off; check the loader", False),
         ("[user] load the memory from your save file before the test", False),
         ("[user] drop the memories from your save slot when it resets", False),
+        ("[user] Loom could not reach the server from the CI runner", False),
+        (
+            "[assistant] Loom already holds this as said_use_final_1a2b3c4d; nothing new was kept.",
+            True,
+        ),
+        ("[user] Loom already holds this as a decision, skip it", False),
     ],
 )
 def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is_not(

@@ -3,8 +3,9 @@ reached `git_head`; a first run is a full index that retires the JVM documents i
 longer emits; the toolchain is checked before anything is written; the tier takes and
 cleans only a checkout it may own, and the entry's directory under `code_scip_jvm_cache`
 only when it is the tier's; nothing a pass wrote in `work/` stays; a tree no build root
-built is a note, not a failure, and a pass that finds the tier current keeps it; the
-harness gets the list of the target's paths the entry's prefixes and denylist keep."""
+built, or one with sources left out, is a note, not a failure, and a pass that finds
+the tier current keeps it; a failed build records its own kind; the harness gets the
+list of the target's paths the entry's prefixes and denylist keep."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import os
 import stat
 import subprocess
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from server.code.app.index import compiler_tier, gitrepo, tier_caches, tier_checkout
+from server.code.app.index import tier_health as tier_health_app
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
 from server.code.app.index.tier_checkout import CHECKOUT_MARKER
@@ -199,6 +201,7 @@ async def _pass(repo: _Repo, cfg: Any = None) -> w.CodeScipJvmDeltaResult:
 _REAL_RUN_HARNESS = w._run_harness
 _REAL_TOOLS = w._tools
 _REAL_LS_TREE = gitrepo.ls_tree
+_REAL_GIT = compiler_tier.git
 
 
 async def _exit_with(monkeypatch: pytest.MonkeyPatch, host: _Host, code: int, out: str) -> None:
@@ -339,13 +342,30 @@ async def test_base_unknown_clears_watermark(host: _Host, monkeypatch: pytest.Mo
 
 @pytest.mark.asyncio
 async def test_build_failure_records_failing(host: _Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    await _exit_with(monkeypatch, host, 1, "[ERROR] BUILD FAILURE\n")
+    fixed = ">> jvm build failed: app: [ERROR] app/src/main/java/App.java:[3,1] cannot find symbol"
+    closing = "jvm harness: a build failed — nothing written, the window retries"
+    await _exit_with(monkeypatch, host, 1, f"[ERROR] BUILD FAILURE\n{fixed}\n{closing}\n")
     repo = _Repo(git_head=HEAD, scip_commit_jvm=BASE)
     res = await _pass(repo)
     assert res.errors and repo.state["scip_commit_jvm"] == BASE
     record = repo.record()
-    assert (record.state, record.kind) == ("failing", "harness")
+    assert (record.state, record.kind) == ("failing", "jvm_build")
+    assert tier_health.owner(record.kind) == "tenant"
     assert "BUILD FAILURE" in record.error
+    assert tier_health.error_line(record.kind, record.error) == fixed.removeprefix(
+        ">> jvm build failed: "
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_harness_crash_stays_the_harness(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Output with no fixed line, a harness that stopped before any root built, keeps
+    the shared kind."""
+    await _exit_with(monkeypatch, host, 1, "jvm_roots: cannot read x: No such file\n")
+    await _pass(repo := _Repo(git_head=HEAD, scip_commit_jvm=BASE))
+    assert repo.record().kind == "harness"
 
 
 @pytest.mark.asyncio
@@ -1123,17 +1143,65 @@ async def test_nothing_built_records_a_note(host: _Host) -> None:
     assert not res.errors and repo.record().state == "ok"
 
 
+LEFT_OUT = "g (gradle: not built by this Loom version)"
+
+
 @pytest.mark.asyncio
-async def test_left_out_line_is_logged_only(host: _Host, caplog: pytest.LogCaptureFixture) -> None:
-    left_out = "3 sources in no build root (tools/Gen.java, ...)"
-    host.out = f"{w.LEFT_OUT}{left_out}\n"
+async def test_left_out_line_records_a_partly_built_note(host: _Host) -> None:
+    host.out = f"{w.LEFT_OUT}{LEFT_OUT}\n"
     _delta_out(host, ["src/main/java/App.java"])
     repo = _Repo(git_head=HEAD, scip_commit_jvm=BASE)
-    with caplog.at_level(logging.INFO, logger=w.logger.name):
-        res = await _pass(repo)
+    res = await _pass(repo)
     assert not res.errors and res.deltas_applied == 1
-    assert repo.state["scip_commit_jvm"] == HEAD and repo.record().state == "ok"
-    assert f"code_scip_jvm_delta: code-jvm sources left out: {left_out}" in caplog.messages
+    assert repo.state["scip_commit_jvm"] == HEAD
+    note = repo.record()
+    assert (note.state, note.kind, note.error) == ("unavailable", "jvm_partly_built", LEFT_OUT)
+    assert note.fix == tier_health.fix_for("jvm_partly_built", LEFT_OUT)
+    assert repo.keys_written().count("tier_health:jvm") == 1  # no ok record over it
+
+
+@pytest.mark.asyncio
+async def test_current_pass_keeps_the_partly_built_note(host: _Host) -> None:
+    host.out = f"{w.LEFT_OUT}{LEFT_OUT}\n"
+    repo = _Repo(git_head=HEAD)
+    await _pass(repo)
+    note = repo.record()
+    assert note.kind == "jvm_partly_built"
+    writes = len(repo.writes)
+    res = await _pass(repo)  # git_head still at the target: the tier is current
+    assert not res.errors and host.harness == [("--full", HEAD)]
+    assert repo.writes[writes:] == []
+    assert repo.record() == note
+
+
+@pytest.mark.asyncio
+async def test_note_kind_follows_the_line(host: _Host) -> None:
+    """A nothing-built pass, a left-out pass, a nothing-built pass: each note has its
+    pass's kind and a since of its own; a pass with neither line records ok."""
+    repo = _Repo(git_head=HEAD)
+    seen = []
+    for n, (line, kind) in enumerate(
+        [
+            (w.NOTHING_BUILT, "jvm_not_built"),
+            (w.LEFT_OUT, "jvm_partly_built"),
+            (w.NOTHING_BUILT, "jvm_not_built"),
+        ]
+    ):
+        host.out = f"{line}{NOT_BUILT}\n"
+        repo.state["git_head"] = f"{n + 1:x}" * 40
+        with patch.object(
+            tier_health_app, "utc_now", return_value=datetime(2026, 1, 1, 12 + n, tzinfo=UTC)
+        ):
+            res = await _pass(repo)
+        assert not res.errors
+        note = repo.record()
+        assert (note.state, note.kind) == ("unavailable", kind)
+        seen.append(note.failing_since)
+    assert len(set(seen)) == 3
+    host.out = "done\n"
+    repo.state["git_head"] = NEXT
+    res = await _pass(repo)
+    assert not res.errors and repo.record().state == "ok"
 
 
 @pytest.mark.asyncio
@@ -1157,4 +1225,85 @@ async def test_current_pass_keeps_the_note(host: _Host) -> None:
 def test_only_the_last_note_line_counts() -> None:
     out = f"{w.NOTHING_BUILT}first\nbuilding\n{w.NOTHING_BUILT}second\n"
     assert w._note(out) == ("jvm_not_built", "second")
-    assert w._note(f"{w.LEFT_OUT}x\n") is None
+    assert w._note(f"{w.NOTHING_BUILT}x\n{w.LEFT_OUT}y\n") == ("jvm_partly_built", "y")
+    assert w._note(f"{w.LEFT_OUT}x\nbuilding\n") == ("jvm_partly_built", "x")
+    assert w._note("building\n") is None
+
+
+# ---------------------------------------------------------------------------
+# the keep rule end to end
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_entry_never_builds_a_root_its_prefixes_exclude(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real harness in job mode, without the sandbox, over a checkout the real git
+    steps move to the head and the kept list the real ls_tree gives: an entry whose
+    prefixes keep `app/` builds the root `app` alone; the Maven root `tools` is never
+    built, the skipped Gradle root `tools2` shows on its skip line alone, and no note
+    stands for sources it does not keep."""
+    from server.code.app.index import sandbox
+    from tests.unit.test_run_jvm_delta_upload_mode import (
+        _FAKE_MVN,
+        _FAKE_PYTHON,
+        _FAKE_SCIP_JAVA,
+        _POM,
+    )
+
+    work = host.root / "work"
+    files = {
+        "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
+        "app/src/main/java/App.java": "class App {}\n",
+        "tools/pom.xml": _POM.replace("__ARTIFACT__", "tools"),
+        "tools/src/main/java/Tools.java": "class Tools {}\n",
+        "tools2/build.gradle": "plugins { id 'java' }\n",
+        "tools2/src/main/java/T2.java": "class T2 {}\n",
+    }
+    for rel, text in files.items():
+        (work / rel).parent.mkdir(parents=True, exist_ok=True)
+        (work / rel).write_text(text)
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c1")
+    head = _git(work, "rev-parse", "HEAD")
+    _mirror(work, host.bare)
+
+    _exe(host.tools.scip_java, _FAKE_SCIP_JAVA)
+    _exe(host.tools.java_home / "bin" / "mvn", _FAKE_MVN)
+    python = host.tools.scip_java.with_name("python")
+    _exe(python, _FAKE_PYTHON)
+    real_env = w._harness_env
+    monkeypatch.setattr(w, "_harness_env", lambda *a: {**real_env(*a), "PYTHON": str(python)})
+    outs: list[str] = []
+
+    async def run(*a: Any, **kw: Any) -> str:
+        outs.append(await _REAL_RUN_HARNESS(*a, **kw))
+        return outs[-1]
+
+    monkeypatch.setattr(w, "_run_harness", run)
+    monkeypatch.setattr(w, "_apply", AsyncMock(return_value=None))
+    monkeypatch.setattr(gitrepo, "ls_tree", _REAL_LS_TREE)
+    monkeypatch.setattr(w, "git", _REAL_GIT)  # the fetch and the forced checkout
+    monkeypatch.setattr(compiler_tier, "git", _REAL_GIT)
+    monkeypatch.setattr(sandbox, "_available", False)
+    monkeypatch.setattr(settings, "code_sandbox_required", False)
+
+    repo = _Repo(git_head=head)
+    res = await _pass(repo, _cfg(path_prefixes=("app/",)))
+    assert not res.errors, res.errors
+    calls = (host.root / "calls").read_text().splitlines()
+    assert [c for c in calls if c.startswith("scip-java in ")] == [
+        f"scip-java in {host.checkout}/app"
+    ]
+    (out,) = outs
+    lines = out.splitlines()
+    assert [line for line in lines if line.startswith(">> jvm build:")] == [
+        ">> jvm build: app (maven)"
+    ]
+    assert [line for line in lines if "tools2" in line] == [
+        ">> jvm root skipped: tools2 (gradle: not built by this Loom version)"
+    ]
+    assert w._note(out) is None
+    assert repo.record().state == "ok"

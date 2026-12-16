@@ -1,6 +1,7 @@
 """The code drafter's writes and reads of the knowledge plane: a document drafted from
 code is stored only through `write_code_draft`, which holds it as a draft for any caller
-(route `internal:code_draft`), and what to write is decided from `code_draft_states`."""
+(route `internal:code_draft`), and what to write is decided from `code_draft_states`
+and `refuse_protected`."""
 
 from __future__ import annotations
 
@@ -14,17 +15,24 @@ from typing import Any, Final, Literal
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+from server.knowledge.app import document_rules, writes
 from server.knowledge.app import drafts as drafts_app
-from server.knowledge.app import writes
-from server.knowledge.domain import code_doc_meta, drafts
+from server.knowledge.domain import code_doc_meta, document_review, drafts
 from server.knowledge.domain.code_doc_meta import CodeDocMeta
 from server.knowledge.domain.drafts import DraftRow, Live
+from server.knowledge.domain.sources import json_object
 from server.knowledge.store import document_drafts as draft_store
+from server.knowledge.store import documents as documents_repo
 
 # The first migration merged after this reader: a replica whose build holds it reads a
 # code draft of a new address as open (rolling upgrades, "Drafts from code"). The highest
 # migration on origin/main at merge, plus one; tests/unit/test_code_draft_reader_migration.py.
 CODE_DRAFT_READER_MIGRATION: Final = 252
+
+ROUTE: Final = "internal:code_draft"
+
+# The most addresses `purpose_lines` reads a call: an index page's modules.
+PURPOSE_LINES_MAX: Final = 500
 
 CodeDraftOutcome = Literal["draft", "unchanged", "conflict"]
 
@@ -87,14 +95,14 @@ async def write_code_draft(
             source_class="derived",
             expected_draft_sha256=expected_draft_sha256,
         ),
-        review_route="internal:code_draft",
+        review_route=ROUTE,
         drafted_by=drafts.CODE_DRAFT_AGENT,
         duplicate_hints=False,
     )
     # The route never publishes (tests/unit/test_document_review_routes.py). A broken
     # `decide` is reported here, after the revision it published is live.
     if out.outcome not in ("draft", "unchanged", "conflict"):
-        raise AssertionError(f"internal:code_draft answered {out.outcome} for {source_uri}")
+        raise AssertionError(f"{ROUTE} answered {out.outcome} for {source_uri}")
     return CodeDraftResult(
         outcome=out.outcome,
         draft_id=out.draft_id,
@@ -103,6 +111,19 @@ async def write_code_draft(
         review_url=(
             drafts_app.review_link(namespace, source_uri, out.draft_id) if out.draft_id else ""
         ),
+    )
+
+
+async def refuse_protected(org: str, namespace: str, source_uri: str) -> None:
+    """Raise the 423 `write_code_draft` would answer the caller at `source_uri`, an agent on
+    a protected document or under a protected prefix, before any text is made for it: the
+    protection does not depend on the text. A person passes with no read."""
+    actor = document_rules.review_actor()
+    if document_review.is_person(actor):
+        return
+    prior = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
+    await document_rules.judge(
+        ROUTE, org=org, namespace=namespace, uri=source_uri, actor=actor, prior=prior
     )
 
 
@@ -125,6 +146,41 @@ async def code_draft_states(
         if drafts.drafted_from(r) == "code":
             by_uri.setdefault(r.source_uri, []).append(r)
     return {uri: _state(uri, by_uri.get(uri, []), heads.get(uri), requester) for uri in source_uris}
+
+
+async def purpose_lines(
+    org: str, namespace: str, source_uris: Sequence[str]
+) -> dict[str, str | None]:
+    """Each address's purpose line for an index page: the newest effective-open code
+    draft's, else the live document's ('' when it states none); None when the address has
+    neither (not drafted yet). Two reads without text, at most PURPOSE_LINES_MAX
+    addresses, each seeing the caller's own writes: a tree writes its index page in the
+    call that drafted its last modules."""
+    uris = list(dict.fromkeys(source_uris))[:PURPOSE_LINES_MAX]
+    if not uris:
+        return {}
+    since = naive_utc_now_ms() - timedelta(days=drafts.DRAFT_KEEP_DAYS)
+    with own_write_reads():
+        rows, heads = await asyncio.gather(
+            draft_store.of_documents(org, namespace, uris, since=since),
+            documents_repo.head_labels(org, namespace, uris),
+        )
+    lines: dict[str, str | None] = {}
+    for r in rows:  # newest first, as read
+        if r.source_uri in lines or drafts.drafted_from(r) != "code":
+            continue
+        head = heads.get(r.source_uri)
+        live = Live(True, int(head.get("revision") or 0)) if head is not None else Live(False, 0)
+        if drafts.effective_state(r, live) == "open" and (meta := _draft_meta(r)) is not None:
+            lines[r.source_uri] = meta.purpose
+    for uri, head in heads.items():
+        if uri not in lines:
+            raw = head.get("metadata")
+            meta = code_doc_meta.meta_of(
+                raw if isinstance(raw, dict) else json_object(str(raw or ""))
+            )
+            lines[uri] = meta.purpose if meta is not None else ""
+    return {uri: lines.get(uri) for uri in uris}
 
 
 def _state(

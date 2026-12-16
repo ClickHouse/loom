@@ -30,6 +30,7 @@ class CodeIndexStatusInput(_CodeIdentity):
         default_factory=list,
         description="With `commit`: the PR's changed paths; the answer lists those a later "
         "merge changed.",
+        fail_fast=True,
     )
     # A compact answer (identity, watermarks, lags, tiers, commit_coverage) without
     # `state`, the op catalogue and the workers — ~116 KB → ~2 KB on a large repository.
@@ -122,14 +123,17 @@ class CodeTierHealth(BaseModel):
     # fetch | ingest | clang | typescript | go | python | jvm | clang_full (the weekly C++ full run)
     tier: str
     # ok | failing | unavailable (a note: left out for a dependency it cannot fetch, or no
-    # build root built)
+    # build root built, or some sources left out)
     state: str = "ok"
     # credential | pin_missing | submodule_url | egress | network | timeout | file_refused |
     # disk | git_lock | permission | harness | module | dependency_unavailable | cmake |
-    # jvm_not_built | unknown
+    # jvm_build | jvm_dependency | jvm_not_built | jvm_partly_built | unknown
     kind: str = ""
     error: str = ""  # the end of the error output, credentials redacted
     fix: str = ""
+    # for a failing record, the line of error that says why (the compiler's first error, a
+    # fetch's refusal); "" otherwise
+    error_line: str = ""
     failing_since: str = ""  # ISO-8601 UTC of the first failed pass in the current run
     last_failed_at: str = ""
     failed_passes: int = 0  # failed passes in a row

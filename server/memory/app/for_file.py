@@ -42,6 +42,7 @@ from server.memory.domain import (
     fact_scope,
     fix_record,
     memory_stage,
+    record_kinds,
     served_label,
     session_change,
 )
@@ -50,6 +51,7 @@ from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
     FAILURE_TAG,
+    PR_SOURCE_TAG,
     SCHEMA_NAME,
     is_decision,
     is_whole_row,
@@ -127,8 +129,8 @@ _READ_BYTES = f"if({_WHOLE_ROW}, {{whole_bytes:UInt32}}, {_VALUE_BYTES})"
 
 def _select(scope: str, columns: str = "") -> str:
     """The rows read for a file, of the namespaces `scope` names, on the line
-    `fact_scope.in_line_params` binds: a row off it leaves before the LIMIT, so it takes
-    no served row's place."""
+    `fact_scope.in_line_params` binds: a row off it, and with `standing_only` an undecided,
+    refuted or set-aside row, leaves before the LIMIT, so it takes no served row's place."""
     return f"""
 SELECT
     memory_key, memory_type,
@@ -151,6 +153,8 @@ WHERE org = {{org:String}} AND {scope}
   AND status IN {{statuses:Array(String)}}
   AND (length({{tags:Array(String)}}) = 0 OR hasAny(tags, {{tags:Array(String)}}))
   AND ({{whole_only:UInt8}} = 0 OR {_WHOLE_ROW})
+  AND ({{standing_only:UInt8}} = 0
+       OR NOT ({memory_stage.UNDECIDED_SQL} OR {record_kinds.NOT_CURRENT_SQL}))
   AND {fact_scope.in_line_sql()}
 """
 
@@ -266,9 +270,16 @@ def _is_decision(hit: dict[str, Any]) -> bool:
     return is_decision(str(hit.get("memory_type") or ""), hit.get("tags") or [])
 
 
+def _standing(hit: dict[str, Any]) -> bool:
+    """Whether the row states what holds now: neither refuted nor set aside
+    (`record_kinds.state_value`)."""
+    return not record_kinds.state_value(str(hit.get("memory_type") or ""), hit.get("tags") or ())
+
+
 def _is_whole(hit: dict[str, Any]) -> bool:
-    """A decision or a constraint: printed whole, outside the token budget."""
-    return is_whole_row(str(hit.get("memory_type") or ""), hit.get("tags") or [])
+    """A decision or a constraint that holds now: printed whole, outside the token budget.
+    A refuted or set-aside one is held to the budget on one capped line, as other rows are."""
+    return _standing(hit) and is_whole_row(str(hit.get("memory_type") or ""), hit.get("tags") or [])
 
 
 def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, str]]:
@@ -336,9 +347,10 @@ class _Stage(NamedTuple):
     and the one parenthetical its line prints (`printed`), each "" for none: read once per
     row (`_stage_of`), where the row is first laid out, and handed to what prints its line
     and its legend. The out-of-date label, when the row carries an event, else the day a
-    user contradicted it, else its scope label is the one printed; the stage's label still
-    says what the row is (the `[decision]` marker, a team line's head), since an
-    out-of-date, contradicted or scoped rule or decision is still one."""
+    user contradicted it, else its kind label when it is refuted or set aside
+    (`served_label.kind_label`), else its upstream or scope label is the one printed; the
+    stage's label still says what the row is (the `[decision]` marker, a team line's
+    head), since an out-of-date, contradicted or scoped rule or decision is still one."""
 
     stage: str
     label: str
@@ -347,21 +359,33 @@ class _Stage(NamedTuple):
 
 def _stage_of(hit: dict[str, Any]) -> _Stage:
     """The row's `_Stage`. A served row holds its `verification`, which stands for its
-    attestation columns."""
+    attestation columns. A refuted or set-aside row's stage label is its kind label
+    (`served_label.kind_label`), as an undecided row's is its own: neither is headed as a
+    current rule or decision."""
     stage = memory_stage.row_stage(hit)
     said_by = memory_stage.said_by_of(hit.get("tags") or ())
+    unverified = _unverified_pr(hit)
+    not_current = served_label.not_current_of(hit)
     return _Stage(
         stage,
-        served_label.label(stage, said_by),
+        served_label.label(stage, said_by, not_current=not_current, unverified_pr=unverified),
         served_label.line_label(
             stage,
             said_by,
             _event(hit),
+            not_current=not_current,
             contradicted_on=str(hit.get("contradicted_by_user") or ""),
             upstream=hit.get("upstream_change"),
             scope=printed_scope_label(hit),
+            unverified_pr=unverified,
         ),
     )
+
+
+def _unverified_pr(hit: Mapping[str, Any]) -> bool:
+    """A row read back from a merged PR description whose author the forge does not show
+    as trusted: `external`, with the PR source tag. `_select` reads both columns."""
+    return hit.get("source_class") == "external" and PR_SOURCE_TAG in (hit.get("tags") or ())
 
 
 def _event(hit: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -905,6 +929,7 @@ async def _rows_for(
     *,
     line: ServeLine,
     whole_only: bool = False,
+    standing_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
 ) -> list[dict[str, Any]]:
@@ -912,7 +937,8 @@ async def _rows_for(
     (`linked`: memory_id -> its links here, read alongside the files match; None when that
     read failed), each stamped with its namespace, those links (`links`), their worst
     state and the commit that put it there.
-    `whole_only` keeps decisions and constraints only (the rows printed whole)."""
+    `whole_only` keeps decisions and constraints only (the rows printed whole);
+    `standing_only` leaves out undecided, refuted and set-aside rows."""
     statuses = ["active", "conflicted"] if input.include_conflicted else ["active"]
     params = {
         "org": input.org,
@@ -923,6 +949,7 @@ async def _rows_for(
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
         "whole_only": int(whole_only),
+        "standing_only": int(standing_only),
         "full_values": int(full_values),
         "include_source_links": int(include_source_links),
         **fact_scope.in_line_params(line),
@@ -1111,6 +1138,7 @@ async def _merged_rows(
     *,
     line: ServeLine,
     whole_only: bool = False,
+    standing_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
 ) -> tuple[list[dict[str, Any]], bool, int]:
@@ -1132,6 +1160,7 @@ async def _merged_rows(
             linked,
             line=line,
             whole_only=whole_only,
+            standing_only=standing_only,
             full_values=full_values,
             include_source_links=include_source_links,
         )
@@ -1149,6 +1178,7 @@ async def _merged_rows(
                     linked,
                     line=line,
                     whole_only=whole_only,
+                    standing_only=standing_only,
                     full_values=full_values,
                     include_source_links=include_source_links,
                 )
@@ -1238,6 +1268,7 @@ async def _read_own(
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
         "whole_only": 0,
+        "standing_only": 0,
         "full_values": 0,
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
@@ -1362,6 +1393,7 @@ async def _read_taken_up(
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
         "whole_only": 0,
+        "standing_only": 0,
         "full_values": 0,
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
@@ -1499,6 +1531,9 @@ async def guided_file_rows(
             stage=memory_stage.row_stage(row),
             event_state="closed" if flag else "not_applicable",
             upstream_state=upstream_state,
+            pursuit=record_kinds.state_value(
+                str(row.get("memory_type") or ""), row.get("tags") or ()
+            ),
         )
 
 
@@ -1514,11 +1549,11 @@ async def listing_rows(
     """(rows, links skipped) for a reader that lists several files' rows itself: each row the
     hit memory.for_file serves with its `memory_id` and `supersedes_ids` (the older rows it
     is placed above), and whether the code-links read failed (a row reached only by a link
-    is then missing). No undecided row is listed, nor a row kept for one session, branch
-    or person. Values are complete so the reader can apply its own output budget.
-    `whole_only` keeps decisions and constraints (typed `decision`, or tagged `decision`
-    or `constraint`). `include_source_links` carries private checked link metadata for
-    callers that match the listing to retained source windows."""
+    is then missing). No undecided, refuted or set-aside row is listed, nor a row kept for
+    one session, branch or person. Values are complete so the reader can apply its own
+    output budget. `whole_only` keeps decisions and constraints (typed `decision`, or
+    tagged `decision` or `constraint`). `include_source_links` carries private checked link
+    metadata for callers that match the listing to retained source windows."""
     path = repo_relative(input.path)
     rows, skipped, _dropped = await _merged_rows(
         input,
@@ -1526,12 +1561,15 @@ async def listing_rows(
         # The listing serves several sessions alike: the line that names none.
         line=ServeLine(),
         whole_only=whole_only,
+        # A review brief or a lesson is standing guidance, and its header has no place for
+        # a label legend: an undecided, refuted or set-aside row is left out before the
+        # LIMIT, so it takes no standing row's place, and again after the head filter,
+        # whose Postgres head may carry newer tags or pin.
+        standing_only=True,
         full_values=True,
         include_source_links=include_source_links,
     )
-    # A review brief or a lesson is standing guidance, and its header has no place for a
-    # label legend: an undecided row is left out.
-    rows = [r for r in rows if memory_stage.row_stage(r) != "undecided"]
+    rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
     await guided_file_rows(input.org, rows)
     return [
         _with_ids(_hit(r, input), r)
@@ -1657,7 +1695,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
                 namespace=str(h["namespace"]),
                 memory_key=str(h["memory_key"]),
                 line=h["line"],
-                binding=_is_whole(h) or _is_team(h, input.namespace),
+                binding=_is_whole(h) or (_is_team(h, input.namespace) and _standing(h)),
             )
             for h in shown
         ],

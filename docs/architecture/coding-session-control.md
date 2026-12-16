@@ -113,7 +113,8 @@ session's controls.
 
 A person types `loom: off-record` as the first line of a prompt, and the rest of the
 session is kept out of Loom until `loom: on-record`. `loom: no-recall` answers one prompt
-without recall. The user-facing behaviour is in
+without recall, and `loom: save` hands the session's recent turns to Loom at once
+([saving now](#saving-now)). The user-facing behaviour is in
 [the Claude Code plugin page](../features/integrations/claude-code.md#off-the-record);
 this section is how the plugin holds it.
 
@@ -157,9 +158,13 @@ then removes it once the transcript it names is gone, and always after 90 days.
 words in any case and spacing, then any punctuation and the prompt's text
 (`loom: off the record, fix it`), the skill form `/…:loom-switch <word>` or
 `$loom-switch <word>`, and a near miss (`loom: offrecrd`, within two edits of a multi-word
-form or one edit of `off` or `help`), which is refused rather than passed to the model as
-text. A one-word form (`off`, `on`, `help`) with text after it on its line is refused too,
-since the line may be ordinary text, and its refusal quotes the word alone (`"off …"`). Past
+form or one edit of `off`, `help` or `save`), which is refused rather than passed to the
+model as text. A one-word form (`off`, `on`, `help`, `save`) with text after it on its line
+is refused too, since the line may be ordinary text, and its refusal quotes the word alone
+(`"off …"`); the refusal of `save …` says to type `loom: save` alone, or
+`loom: save "<sentence>"`. `save` followed only by punctuation is the save form, and `save`
+followed by a quoted text (`"` or `“` to `"` or `”`, the first quote to the last) of 1 to
+2,000 code points is the verbatim form; an empty or longer quote is refused. Past
 a whole-argument near miss, text after the first one to three words before any punctuation
 refuses the line only when running it would keep or search what the person meant to hide: a
 mistyped off-record form whose first word is `off` or one edit from it and that is no nearer
@@ -174,7 +179,11 @@ block a prompt, and in Claude Code when more lines follow. A `loom:` line that n
 switch passes through. Claude Code's launcher (`hooks/loom-record.mjs`), the Codex and
 generic prompt hook (`hooks/loom-session-switch.mjs`) and Cline's prompt hook
 (`integrations/cline/loom-cline.mjs`) call `applyPromptSwitch`, which writes the record and
-returns one line for the person and one for the agent. An `off-record` that neither the
+returns one line for the person and one for the agent, or, for a switch that sends
+something, an `action` the hook runs before it answers ([saving now](#saving-now)).
+`applyPromptSwitch` stays synchronous and makes no request: `lib/session-switches.mjs` is
+in the code hook's bundle through `lib/off-record-gate.mjs`, so it imports nothing that
+sends. An `off-record` that neither the
 record nor an offhold file can hold leaves the session on, so the hooks of the prompt's
 later events, such as its tool calls, would read it on: the prompt is not run. Claude Code
 blocks it, and Codex tells the agent not to carry out the prompt and to reply with Loom's
@@ -357,6 +366,170 @@ with a prompt after it that leaves the session on the record (`no-recall`, `on-r
 refused switch), always under Codex and in the skill form under Claude Code: the reply
 starts with the switch's answer, the plugin sends it as written, and search drops it, the
 answer to the prompt included.
+
+## Saving now
+
+`loom: save` hands the session's turns since its memory cursor to extraction from the
+prompt hook, instead of waiting for the next compaction, Stop rule or session end.
+`loom: save "<sentence>"` writes the quoted text as one memory ([the verbatim
+form](#the-verbatim-form)). The user-facing behaviour is in
+[the Claude Code plugin page](../features/integrations/claude-code.md#off-the-record).
+
+### The action
+
+`applyPromptSwitch` answers a save itself where it cannot run: an off session gets "still
+off the record; nothing was saved", and a client whose prompt hook hands nothing off
+(Cline and the generic wiring; only `claude-code` and `codex` hand off) gets "save is not
+available in this client" for the window form, as Cline, whose prompt hook runs no action
+(`promptSwitchAnswer`), does for the verbatim form. Otherwise it returns
+`action: {kind: "save"}`, and the hook imports `lib/switch-actions.mjs`, which no other
+prompt loads, and runs `runSwitchAction`
+within `SWITCH_ACTION_MS` (12 seconds). `saveWindow` answers that session memory is off
+when the memory plane, `LOOM_SESSION_MEMORY` or a token is missing. Else it calls
+`memoryHandOff("save")` with a new window id, the tag `save:<id>`, `defer: false`, a
+120-second request bound and the header `x-loom-hook-name: loom-save`. A save has no due
+rule: any window a hand-off would send goes. Then `briefHandOff("save")`
+moves the brief, sent as trigger `stop` (an automatic trigger, so the recording switch
+applies) with the bar of a later save, so a session of discussion alone still saves one.
+Each call is raced against the action's deadline; the flusher that each starts outlives
+the hook.
+
+The hook places the action where it cannot hold the prompt past the host's limit:
+
+- Claude Code (`hooks/loom-record.mjs`): a prompt that is only the switch is blocked, and
+  the action runs alone before the block's reason is printed. A prompt with more text
+  runs the action beside the waited scripts (`runHooksTogether`'s `alongside`), whose
+  waits are capped so the hook answers within `PROMPT_HOOK_ANSWER_MS` (28 seconds) of its
+  start, under Claude Code's 30-second default for UserPromptSubmit. The closing exit
+  waits for the action too.
+- Codex and the generic wiring (`hooks/loom-session-switch.mjs`): the hook's exit timer
+  moves to `SWITCH_ACTION_MS` plus 1 second once it has parsed a save, and the Codex
+  `hooks.json` gives the hook 15 seconds.
+
+The action's answer is one of these:
+
+| Hand-off result                                     | Answer                                                                              |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| sent                                                | saving the last N turns now, and whether off-the-record turns were left out         |
+| another hand-off holds the lease                    | nothing to save: Loom took the turns when that hand-off started                     |
+| nothing after the cursor, after an earlier hand-off | nothing to save, with that hand-off's age and, under 10 minutes, a findability note |
+| nothing, and no hand-off ever ran                   | nothing to save yet: fewer than 2 turns                                             |
+| no answer by the deadline, a failed spawn, a throw  | the save failed, with the reason                                                    |
+
+### The verbatim form
+
+`saveVerbatim` in `lib/switch-actions.mjs` posts one `memory.set` within the action's
+deadline and the hook's request bound, and answers from its reply; no flusher runs and
+no model is called on the client. The body:
+
+- `memory_key` is `said_<slug>_<8 hex>` (`verbatimKey`): the slug is the text's
+  lowercased `[a-z0-9]+` words joined by `_` and cut to 50 characters, the hex the start
+  of sha1 of `org|namespace|text`, so a resend of the same text restates the same row;
+- `value` is the text, `memory_type` is `semantic`, and `session_id` and
+  `run_id` are the session's, so the row lands in the session's run (both are left out
+  without a session id);
+- `tags` are a capture's (`captureTags` in `lib/session-memory.mjs`: `source:<client>`,
+  the scope's and the line of work's), `work:<name>` when the session is bound,
+  `source_role:user`, so the server reads the row as said by the person, and `save:<id>`;
+- no `proposed`, `pinned` or `sensitivity`: the server's blacklist, sensitivity check and
+  the namespace's review rule decide.
+
+A text that `redactSecrets` would change is not sent. The memory plane off or no token
+answers that session memory is off; `LOOM_SESSION_MEMORY=off` does not, since the person
+writes the memory and it is no capture. The reply is classed by `outcomeOf`:
+
+| Reply                                                                    | Answer                                                          |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| a write                                                                  | kept, with the first 60 characters, the key and the delete hint |
+| a write stored as a proposal (`status`, or a `review_required` advisory) | the same, and that it waits for review                          |
+| `noop`: the store held the content (`merged_into_key`)                   | already held under that key; nothing new kept, no delete hint   |
+| refused                                                                  | not kept, with the reason                                       |
+| unreached or unknown                                                     | could not reach the server; send it again                       |
+
+The merge answer offers no delete because the row that holds the text may be another
+writer's. The quoted text is in no `rest`, so beyond its `memory.set` it reaches no send
+(the run's prompt, a conversation turn, a recall lookup), no `stripSwitch` result and no
+import, and `isSwitchRow` drops the switch line from every capture, so the text is never
+extracted. Claude Code can erase a prompt but not rewrite it, so a verbatim save
+line blocks its prompt even with lines after it, kept or refused as too long, and the
+answer ends "Your other lines were not run; send them again without the save line.";
+Codex gets the lead that tells the agent not to carry out the prompt. Under Cline, which
+answers that save is not available or that the quote is too long, the lines after it run:
+its model has read the whole prompt, and nothing was kept.
+
+### The lease
+
+The save takes the session's memory cursor lease like any hand-off
+(`lib/cursor-lease.mjs`), waiting at most 2 seconds for one another hand-off holds. Its
+flusher holds it for the post's bound plus one status request (the order check below),
+plus the takeover margin, and releases it once the post's outcome is known. A Stop or
+PreCompact that finds it held sends nothing; its turns join the next window.
+
+From the take to the spawn or the release a hand-off yields to no timer or I/O: it takes
+the lease, then spawns the flusher, which holds it, or releases it when no flusher starts.
+It awaits git only for SessionEnd, which takes no lease. The action's deadline can
+therefore cut only the 2-second wait, before the lease is taken, so a hook that gives up
+at its deadline leaves no lease behind. A process that dies while it holds the lease (a
+hook the host kills in that span, or a flusher) leaves it until its `until`: about 145
+seconds for a save (the 120-second bound, one 15-second status request and the 10-second
+margin). Until then a Stop or PreCompact sends nothing and a save answers nothing to
+save, aged from the lease's start. The first hand-off after that takes the stale lease
+over and sends the turns still after the cursor.
+
+### The order check
+
+A save must not overtake a window of the same session that still waits for extraction:
+a later window's facts are compared against the earlier ones, so they must land after
+them. Before the save posts, its flusher (`savePending` in `lib/flush-job.mjs`) reads the
+`queued` events of the notices file from the last 30 minutes (`ORDER_WINDOW_MS`) and asks
+memory.extraction_status_mine once for their queue ids. When one is pending, running or
+held, the save posts with `defer: true`, joins the queue behind them in the session's
+order, and reports through the deferred path. A session with no queued window makes no
+extra request. The check runs on the client, so it also holds against an earlier server.
+
+### Outcomes
+
+The flusher classes the post's answer as it does for any hand-off (`outcomeOf` in
+`lib/flush-job.mjs`) and writes the outcome to the notices file (`runReport`). It polls
+for at most 10 minutes from the post's answer (`SAVE_POLL_MS`), each request bounded at
+15 seconds:
+
+- **Refused or unreached** (a 3xx or 4xx, a 5xx with a Loom error code, or no request
+  reached the server): the cursor rolls back, so the turns go again at the session's next
+  capture, and the line says the save failed, with the reason, and offers `loom: save` to
+  retry now. After a 401 or 403 it says this token cannot save here, so nothing was kept,
+  and promises no retry, since the same token fails again.
+- **Unknown** (no answer in time, a reset, a 5xx without a Loom error body,
+  `EXTRACTION_QUEUE_UNAVAILABLE` or `outcome_unknown`): the cursor stays moved and the
+  window is never resent, since a resend could extract it twice. The flusher lists the
+  rows tagged `save:<id>` every 30 seconds (`LIST_POLL_MS`) and reports the first list
+  that finds any; with none by the deadline, the line says Loom could not confirm what
+  the save kept.
+- **Deferred** (a reply with a queue id, as after the order check): the flusher asks
+  memory.extraction_status_mine every 15 seconds (`STATUS_POLL_MS`) and lists the rows
+  once the batch is done. A batch that failed, that the server does not know for the
+  token, or that is not done by the deadline reads as could not confirm.
+- **Inline** (an answer with no queue id): the flusher lists the rows at once, and the line names
+  what was kept, what waits for review, or that nothing was new; a list that fails reads
+  as could not confirm.
+- **Pending**: a save with no outcome yet is said to be still being processed, once,
+  and its outcome comes with a later prompt. A flusher that died writes no outcome, so
+  its save reads as could not confirm 60 seconds (`UNCONFIRMED_GRACE_MS`) past the
+  latest the flusher runs, or at once when a later hand-off of the session was sent
+  while the save held no queue id.
+
+### Delivery
+
+The save's flusher writes what the save kept to the session's notices file
+(`lib/save-report.mjs`): the counts kept and held, the first titles and keys, or why it
+failed. The next prompt that reaches the model reports it: the prompt hook calls
+`withDueNotices` with the started save's id skipped, so a save is never reported as pending
+in its own answer, and puts the due lines after the switch's own. A prompt Claude Code
+blocks delivers none; they wait for the next one. Under Codex the lines reach the agent
+in its context with the lead that asks it to relay them. A `loom: save` line that reaches
+the agent with no Loom answer was not applied, and the `loom-memory` skill tells the agent
+never to say Loom saved it. The save's own answers start with a prefix
+`server/memory/domain/loom_output.py` lists, so search never serves one as evidence.
 
 ## Line of work
 

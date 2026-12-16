@@ -424,12 +424,12 @@ def test_mcp_refuses_the_identity_field_of_a_loom_op_call_before_routing(
 def test_an_mcp_notification_with_such_an_identity_field_gets_no_answer(
     world: dict[str, Any],
 ) -> None:
-    """Fails when a call sent without an id is answered, or is not ledgered as refused."""
+    """Fails when a call sent without an id is answered, run or ledgered."""
     call = {"jsonrpc": "2.0", "method": "tools/call", "params": _tool({"org": ORG, "agent": LONE})}
     r = _post_bytes(world, "alice", "/mcp", call)
     assert (r.status_code, r.content) == (202, b"")
     assert world["seen"]["ran"] == []
-    assert world["seen"]["ledger"] == [("mcp", "VALIDATION_FAILED", {})]
+    assert world["seen"]["ledger"] == []
     _no_slots_left()
 
 

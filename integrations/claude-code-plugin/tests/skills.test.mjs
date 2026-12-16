@@ -103,7 +103,7 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   const caps = {
     "loom-code": 5550,
     "loom-mentor": 4800,
-    "loom-memory": 6550,
+    "loom-memory": 6650,
     "loom-status": 4400,
     "improve-loom-for-my-repo": 4200,
     "loom-optimize": 9000,
@@ -141,7 +141,10 @@ test("loom-switch is user only, and its body carries the marker the capture filt
   const text = fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
   const frontmatter = text.split("\n---\n")[0];
   assert.match(frontmatter, /^disable-model-invocation: true$/m);
-  assert.match(frontmatter, /^argument-hint: off-record \| on-record \| no-recall <prompt> \| help$/m);
+  assert.match(
+    frontmatter,
+    /^argument-hint: off-record \| on-record \| no-recall <prompt> \| save \["<sentence>"\] \| help$/m,
+  );
   assert.ok(text.split("\n---\n")[1].startsWith("<!-- loom-switch skill body -->\n"));
   assert.equal(
     fs.readFileSync(path.join(dir, "agents", "openai.yaml"), "utf8"),
@@ -178,9 +181,13 @@ test("loom-runs is user only and reads: its script, the places to answer, and no
 
 test("loom-switch answers the prompt after the switch only when Loom's line does not say it was not run", () => {
   // Codex cannot block the prompt of an off-record kept nowhere, and it loads
-  // this body beside the hook's "do not carry out the user's prompt".
+  // this body beside the hook's "do not carry out the user's prompt". A verbatim
+  // save's sentence is kept, never carried out, even with no lines after it.
   const text = fs.readFileSync(path.join(here, "..", "skills", "loom-switch", "SKILL.md"), "utf8");
-  assert.match(text, /unless Loom says this prompt was not run, if text follows the switch word/);
+  assert.match(
+    text,
+    /unless Loom says this prompt was not run, if text other than a save's quoted sentence follows the switch word/,
+  );
   assert.match(confirmationText("T-DOUBLE"), /this prompt was not run/);
 });
 

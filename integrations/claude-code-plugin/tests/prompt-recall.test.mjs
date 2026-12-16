@@ -808,6 +808,29 @@ test("the upstream part stays only while a kept line carries the upstream label"
   assert.deepEqual(recalled(renderRecall(pack, ["memory:app/idea"]).text), [legend(UPSTREAM_OTHERS), rests]);
 });
 
+// The refuted and set-aside parts, as the server's legend prints them.
+const REFUTED_PART =
+  "refuted: an experiment showed this hypothesis wrong: don't build on it, and read memory.chain before reviving it";
+const SET_ASIDE_PART =
+  "set aside: the team stopped pursuing this for the reason shown, though it may still be right: " +
+  "don't treat it as current, and ask the user before reviving it";
+
+test("the refuted and set-aside parts stay only while a kept line carries the label", () => {
+  const refuted = `- [memory:app/hyp by=human:ana] (refuted by exp:latency-run, 14 Dec) ${JSON.stringify("FINAL reads are slow")}`;
+  const aside = `- [memory:app/kafka by=human:ana] (set aside: a constraint, "infra budget cut", 15 Dec) ${JSON.stringify("Ingest through Kafka")}`;
+  const pack = memories([
+    ["", legend(REFUTED_PART, SET_ASIDE_PART)],
+    ["memory:app/hyp", refuted],
+    ["memory:app/kafka", aside],
+  ]);
+  const out = renderRecall(pack, [], { maxChars: 4000 });
+  assert.deepEqual(recalled(out.text), [legend(REFUTED_PART, SET_ASIDE_PART), refuted, aside]);
+  // The label opens the text, so each line still holds its stored text to the end.
+  assert.deepEqual(out.whole, ["memory:app/hyp", "memory:app/kafka"]);
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/hyp"]).text), [legend(SET_ASIDE_PART), aside]);
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/kafka"]).text), [legend(REFUTED_PART), refuted]);
+});
+
 test("the words upstream changed in a record's own text are no upstream label", () => {
   // The server's label opens with a parenthesis and ends its words with a colon; the
   // record's text follows it as a JSON string.

@@ -422,6 +422,11 @@ settings:
   # File and module summary cards. [restart]
   # code_summary_model: ""
 
+  # code.draft_doc's Purpose paragraph, when no docstring or README states it. "" = the
+  # deployment's llm_model; with the fake provider or a provider without its key, no
+  # model writes a purpose and the document says it is not stated in the code. [restart]
+  # code_draft_doc_model: ""
+
   # --- tracker ---
 
   # tracker.duplicate_check's rerank call. [restart]
@@ -1975,6 +1980,11 @@ settings:
   # Seconds between PR-history sync passes. [restart]
   # code_pr_history_interval_seconds: 900
 
+  # Characters of a merged PR's title and description, stripped of the Loom block, HTML
+  # comments, checkbox lines and CI blocks, below which read-back calls no model.
+  # [restart]
+  # code_pr_decisions_min_chars: 280
+
   # --- the set-wide backport report ---
 
   # Nightly pass: runs `code.backport_gap(exact, history)` for every trunk PR of the
@@ -3196,6 +3206,15 @@ settings:
 
   # Most transition events written per distilled session. [live]
   # observe_extract_max_events_per_session: 12
+
+  # Seconds a failed or empty ready session waits before a pass retakes it, doubled per
+  # further failure up to the cap; the default outlasts a pass and its interval. Above
+  # 0. [live]
+  # observe_extract_backoff_base_seconds: 1800
+
+  # Longest wait, in seconds, of a ready session whose distillation keeps failing. Above
+  # 0. [live]
+  # observe_extract_backoff_cap_seconds: 21600
 
   # Tool names (case-insensitive globs, comma-separated) whose observations are stored
   # content-less and already distilled: loom's own MCP tools (observing one copies a
@@ -4724,7 +4743,8 @@ settings:
   # --- decision extraction (loom decisions extract) ---
 
   # Decisions already recorded from a document that a re-run lists and judges against
-  # the text; one past this many is never flagged or retired. 0 = none. [live]
+  # the text (one past this many is never flagged or retired), and the decisions a
+  # person deleted that it lists. 0 = none. [live]
   # memory_decision_extract_known_max: 30
 
   # Characters one extraction read takes: a shorter document is read whole, a longer one
@@ -5248,7 +5268,8 @@ settings:
   # Places a memory or knowledge search hit moves down within the served results when
   # its linked code (or a knowledge hit's section's described code) changed, was not
   # found again or is gone, and a memory hit when a memory it rests on changed after it
-  # was written or last confirmed (0 moves nothing). [live]
+  # was written or last confirmed, or when it is a refuted hypothesis or a row set aside
+  # (0 moves nothing). [live]
   # memory_search_code_changed_places: 3
 
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and

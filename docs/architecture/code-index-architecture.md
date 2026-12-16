@@ -296,7 +296,9 @@ flowchart LR
 2. **Re-indexes exactly the changed files** of each commit (`ingest_file` in
    `code/app/index/ingest.py`): parse, chunk, symbols, edges, call guards, the file
    row, and a context pack and review brief for the merged PR the commit names. A brief
-   not done in 60 seconds, or by the pass deadline, is cut and built on its first read.
+   not done in 60 seconds, or by the pass deadline (95% of
+   `LOOM_CODE_INGEST_MAX_PASS_SECONDS` from the pass start), is cut, ClickHouse stops its
+   reads, and it is built on its first read.
    Then it advances `git_head`. A crash re-runs from the last complete commit. Across entries
    the pass takes one commit per entry per round, so a long backlog never holds another
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
@@ -659,16 +661,26 @@ repository, the build's `HOME`) lives in the entry's directory under
 The harness builds each Maven root that owns a changed source (each root that owns a
 source, on a first run) once and whole, its default reactor, each in a directory of its
 own under the pass's work directory that holds its targetroot, its index and, in the
-worker's job mode, its JVMs' temporary files. In upload and offline runs each build is a
-sandboxed job of its own, and that directory is the only path it writes beside the tree
-and the Maven repository, so no build reaches the pass's lists or another root's index;
-the index is taken out of it only as a regular file, never through a link. In the worker's
-job mode the whole pass is one repository job, and the sandbox around the pass is the
-boundary. A failed root does not stop the next one, so a pass names every failed root; it
-then publishes nothing, and the fixed line of each failed root, followed only by the
-closing line, ends the output, inside the tail the worker classifies. A root whose nearest
-`.mvn/jvm.config` (the one the mvn launcher reads, at or above the root's directory) sets
-`-Xmx` keeps the repository's heap for Maven's JVM.
+worker's job mode or a run given `JVM_HEAP_MB`, its JVMs' temporary files. In upload and
+offline runs each build is a sandboxed job of its own, and that directory is the only
+path it writes beside the tree and the Maven repository, so no build reaches the pass's
+lists or another root's index; the index is taken out of it only as a regular file, never
+through a link. In the worker's job mode the whole pass is one repository job, and the
+sandbox around the pass is the boundary. A failed root does not stop the next one, so a
+pass names every failed root; it then publishes nothing, and the fixed line of each failed
+root, followed only by the closing line, ends the output, inside the tail the worker
+classifies. The harness picks each failed root's cause from the root's log
+(`jvm_roots.py failure`), whole in job mode and the last MiB of the build's output in
+upload and offline runs, where the build's repository job keeps only that: the class (a
+build that failed, or a download that did, kinds `jvm_build` and `jvm_dependency`), a why
+for the causes with words of their own (a sandbox limit, the heap, a JDK the tier does not
+have, an artifact the repository builds outside the root's default build) and the log line
+that says it, with the tree's path dropped, in a fixed line of at most 450 characters. The
+download lines print last, so the last fixed line has the record's kind. The record keeps
+the last 600 characters of the output, which hold that line, and it is the record's
+`error_line` and the source of its fix. A root whose nearest `.mvn/jvm.config` (the one
+the mvn launcher reads, at or above the root's directory) sets `-Xmx` keeps the
+repository's heap for Maven's JVM.
 
 `scip_to_delta.py` writes `delta_version` 3 for any JVM producer (`scip-jvm`,
 `scip-java`, `jvm`), which a build that applies versions 1 and 2 only refuses instead of
@@ -683,7 +695,9 @@ ran is stale for compiler reads. A JVM batch without `indexed_at` therefore fail
 the apply, with no row written and no watermark moved, and the converter refuses to
 upload one. When the harness reports that no build root builds the tree (its
 `>> jvm: no build root builds this tree:` line), the entry's `jvm` record gets a note
-(kind `jvm_not_built`), not a failure, and the watermark moves.
+(kind `jvm_not_built`), not a failure, and the watermark moves; when roots built and it
+left other sources out (`>> jvm: sources left out of the build:`), the note's kind is
+`jvm_partly_built`.
 
 An external producer such as a CI job can upload a delta in parts with
 `code.scip_ingest`; parts are staged in `code_scip_batches` / `code_scip_parts` and

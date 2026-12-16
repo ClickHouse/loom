@@ -20,6 +20,7 @@ import {
   readNotices,
   reportExitMs,
   takeNotices,
+  withDueNotices,
 } from "../lib/save-report.mjs";
 
 const T0 = 1_700_000_000_000;
@@ -272,6 +273,26 @@ test("the agent line adds at most 20 keys and none when agentKeys is false", () 
   assert.equal(dueNotices(events, T0 + 1000, { agentKeys: false }).agent, "");
   // A line with no kept keys reaches the agent as the person reads it.
   assert.equal(dueNotices([save("c")], T0 + 1000).agent, PENDING);
+});
+
+test("withDueNotices puts the due lines after the prompt's own and skips the save it started", () => {
+  const dir = tmp();
+  const file = noticesPath("s2", { tmp: dir });
+  for (const ev of [save("a"), done("a", 1), save("b", T0 + 5)]) appendNotice(file, ev);
+  const started = { person: "Loom: saving.", agent: "", startedId: "b" };
+  const opts = { now: T0 + 1000, tmp: dir };
+  // Codex relays the person's line, so the agent gets only lines of its own.
+  assert.deepEqual(withDueNotices("s2", started, opts), {
+    person: `Loom: saving. ${KEPT_A}`,
+    agent: `${KEPT_A} Memory keys: a-k1.`,
+  });
+  assert.deepEqual(withDueNotices("s2", started, opts), { person: "Loom: saving.", agent: "" });
+  // Claude Code shows the person's line to the person alone; off the record, no keys.
+  const claude = { ...opts, agentKeys: false, personToAgent: true };
+  appendNotice(file, done("b", 0));
+  assert.deepEqual(withDueNotices("s2", started, claude), { person: "Loom: saving.", agent: "Loom: saving." });
+  const none = "Loom: nothing new to keep from your save.";
+  assert.deepEqual(withDueNotices("s2", { person: "", agent: "" }, claude), { person: none, agent: none });
 });
 
 test("appendNotice cuts titles before dropping an oversized line, measured in UTF-8 bytes", () => {

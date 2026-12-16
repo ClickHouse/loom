@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Link } from "@clickhouse/click-ui/Link";
 import { inspectKnowledgeSource, listKnowledgeSources, updateKnowledgeSource } from "../api/knowledgeSources";
 import type { LegalHold } from "../api/legalHolds";
 import { LegalHoldBadge } from "../components/LegalHoldBadge";
@@ -8,12 +9,14 @@ import {
   absentHeldLine,
   accessRuleWords,
   ASSIGNED_ROWS,
+  BLOCKED_LINE,
   canReadAgain,
   channelLabel,
   channelName,
   channelStatusWords,
   copiesWithheld,
   detailsHidden,
+  effectiveRetentionLine,
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
   EXCLUDE,
@@ -34,7 +37,12 @@ import {
   NO_DOCUMENT_LIMIT,
   NONE_EXCLUDED,
   participantsUnavailableLine,
+  pendingChangeLine,
+  PRIVACY_AND_RETENTION,
+  PRIVACY_WORDS,
+  turnTimesLine,
   RECORDING_LINKS_LABEL,
+  retentionSummary,
   RETIREMENT_HELD,
   SHOW_ITS_DOCUMENTS,
   SIGN_IN_TO_EXCLUDE,
@@ -44,6 +52,7 @@ import {
   sourceConfigText,
   sourceItemText,
   syncBadge,
+  takesControls,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type PlaceNoun,
@@ -68,6 +77,46 @@ import { heldWords } from "../views/admin/ProposalChecksCell";
 import { SlackNotice } from "./SlackNotice";
 
 const ReadAgainDialog = lazy(() => import("./ReadAgainDialog").then((m) => ({ default: m.ReadAgainDialog })));
+const SourcePrivacyDialog = lazy(() =>
+  import("./SourcePrivacyDialog").then((m) => ({ default: m.SourcePrivacyDialog })),
+);
+
+/** A served source's retention, read-only: what keeps or deletes its copies, the deletions
+ *  that wait, what removals did to the decisions mined from them, and who changes it. */
+function PrivacySummary({
+  detail,
+  admin,
+  onEdit,
+}: {
+  detail: KnowledgeSourceDetail;
+  admin: boolean;
+  onEdit: () => void;
+}) {
+  const pending = detail.pending_changes ?? [];
+  const summary = retentionSummary(detail);
+  const effective = effectiveRetentionLine(detail.effective_retention);
+  const cascade = cascadeLine(detail.cascade);
+  return (
+    <section>
+      <SectionHeading label={PRIVACY_WORDS.title} level={3} />
+      <div className="space-y-1 text-sm">
+        {detail.retention_unreadable ? <p>{BLOCKED_LINE.retention_unreadable}</p> : summary && <p>{summary}</p>}
+        {effective && <p className="text-text-muted">{effective}</p>}
+        {pending.map((c) => (
+          <p key={c.id}>{pendingChangeLine(c)}</p>
+        ))}
+        {cascade && <p className="text-text-muted">{cascade}</p>}
+        {admin ? (
+          <Link component="button" type="button" size="sm" onClick={onEdit}>
+            {PRIVACY_AND_RETENTION}
+          </Link>
+        ) : (
+          <p className="text-text-muted">{PRIVACY_WORDS.adminOnly}</p>
+        )}
+      </div>
+    </section>
+  );
+}
 
 /** Under a Slack source's channels: what leaves Loom when Slack deletes it, and up to when
  *  Slack's deletions and edits are reflected. */
@@ -244,7 +293,8 @@ export function SourceDetailsDialog({
   caller: SourceCaller;
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
-  /** The server took a change of the exclusion list. */
+  /** The server took a change of the source: its exclusion list, its channels, its
+   *  retention or its recording links. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
@@ -253,13 +303,16 @@ export function SourceDetailsDialog({
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // Bumped when Privacy and retention… changed the source: the details are read again.
+  const [nonce, setNonce] = useState(0);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   useAbortableEffect(
     (signal, live) => {
       inspectKnowledgeSource({ org, namespace }, name, { signal })
         .then((d) => live() && setDetail(d))
         .catch((e) => live() && setError(e));
     },
-    [org, namespace, name],
+    [org, namespace, name, nonce],
   );
   const expired = useStore((s) => s.sessionExpired);
   // The exclusion button whose call is in flight; every other one waits for it.
@@ -344,6 +397,7 @@ export function SourceDetailsDialog({
   const ownerLive =
     !hidden && detail?.credential_mode === "connected" && detail.owned_by_caller === true && rule.token !== "";
   const copies = [rule.copy, rule.later].filter(Boolean);
+  const turnTimes = detail ? turnTimesLine(detail.kind, detail.time_precision_counts) : "";
   // The files a required regression suite holds, as the server listed them to this caller;
   // a source whose copies are in a mirror, and an older server, answer none.
   const held = detail?.sync.checks_held ?? [];
@@ -447,6 +501,9 @@ export function SourceDetailsDialog({
             {detail.kind === "recording" && detail.recording_links !== undefined && (
               <MetaRow label={RECORDING_LINKS_LABEL}>{detail.recording_links ? "On" : "Off"}</MetaRow>
             )}
+            {/* How many of its transcripts place each turn in time; a mirrored source's are
+                counted for nobody, so it answers none. */}
+            {!!turnTimes && <MetaRow label="Turn times">{turnTimes}</MetaRow>}
             {/* Answered to a namespace admin alone: the holds that name the source, and its
                 documents any hold preserves. */}
             {detail.on_hold || detail.documents_on_hold || waiting.total ? (
@@ -591,7 +648,11 @@ export function SourceDetailsDialog({
               </MetaRow>
             )}
           </MetaList>
-          {cascadeLine(detail.cascade) && <p className="text-sm text-text-muted">{cascadeLine(detail.cascade)}</p>}
+          {takesControls(detail) ? (
+            <PrivacySummary detail={detail} admin={caller.admin} onEdit={() => setPrivacyOpen(true)} />
+          ) : (
+            cascadeLine(detail.cascade) && <p className="text-sm text-text-muted">{cascadeLine(detail.cascade)}</p>
+          )}
           {detail.kind === "slack" && !hidden && (
             <SlackChannelsSection
               detail={detail}
@@ -739,6 +800,21 @@ export function SourceDetailsDialog({
           Close
         </Button>
       </ModalFooter>
+      {privacyOpen && detail && (
+        <Suspense fallback={null}>
+          <SourcePrivacyDialog
+            org={org}
+            namespace={namespace}
+            source={detail}
+            layer="confirm"
+            onChanged={() => {
+              setNonce((n) => n + 1);
+              onChanged();
+            }}
+            onClose={() => setPrivacyOpen(false)}
+          />
+        </Suspense>
+      )}
       {readAgain && detail && (
         <Suspense fallback={null}>
           <ReadAgainDialog

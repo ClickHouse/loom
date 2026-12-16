@@ -42,6 +42,15 @@ LOOM_OUTPUT_RE = re.compile(
     r"wait for your review; other sessions see them|waits for your review; other sessions see it|"
     r"Loom: your save is still being processed|Loom: the save failed \(|"
     r"Loom could not confirm what your save kept|Loom, from your last|"
+    # A save's own answers when typed
+    r"Loom: saving this session's|Loom: nothing to save|Loom: session memory is off here|"
+    r"Loom: save is not available in this client|"
+    # The merge answer matches with its clause, so a person's "Loom already holds this
+    # as a decision" stays evidence.
+    r"Loom kept: \"|Loom already holds this as .+?; nothing new was kept|"
+    r"Loom could not reach the server; nothing was kept|"
+    r"Loom: a verbatim save holds at most|Loom: that text looks like it holds a secret|"
+    r"Loom: not kept: |"
     # The session-start attention section's header
     r"## Loom: needs attention|"
     # The native memory line and notice session start prints

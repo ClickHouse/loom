@@ -1412,6 +1412,39 @@ async def write_state(
     )
 
 
+async def read_backfill_state(
+    org: str, namespace: str, key: str, *, ch: _CHClient | None = None
+) -> dict[str, Any]:
+    """The turn backfill's state of one source (`domain.backfill_state_at`); {} when it
+    has none. A ClickHouse row under either storage authority."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT detail FROM {STATE_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",
+        params={"org": org, "ns": namespace, "key": key},
+    )
+    return json_object(str((row or {}).get("detail") or ""))
+
+
+async def write_backfill_state(
+    org: str, namespace: str, key: str, detail: dict[str, Any], *, ch: _CHClient | None = None
+) -> None:
+    """A new full version of a source's turn backfill state; its one writer holds the
+    source's turn lease."""
+    await (ch or _default_client()).insert(
+        STATE_TABLE,
+        [
+            {
+                "org": org,
+                "namespace": namespace,
+                "state_key": key,
+                "state_value": "",
+                "detail": json.dumps(detail, sort_keys=True),
+                "updated_at": naive_utc_now_seconds(),
+            }
+        ],
+    )
+
+
 async def sources_changed_since(
     after: datetime, *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
@@ -1451,7 +1484,8 @@ async def source_documents(
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri, title, tags, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
-        "JSONExtractString(metadata, 'source_document_id') AS document_id, ingested_at "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
+        "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, ingested_at "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
@@ -1958,6 +1992,7 @@ __all__ = [
     "list_sources",
     "member_entry",
     "pending_delete_sources",
+    "read_backfill_state",
     "read_states",
     "read_states_across",
     "read_states_by_id",
@@ -1971,6 +2006,7 @@ __all__ = [
     "state_row",
     "trust_made",
     "worker_history_owners",
+    "write_backfill_state",
     "write_state",
 ]
 

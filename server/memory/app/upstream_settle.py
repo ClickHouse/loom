@@ -10,7 +10,9 @@ upstream keys' rows say whether an edge points at a key with no live row
 (`upstream_unknown`).
 
 A re-affirm writes the stored edge again with a new write time and nothing else changed,
-so the edge keeps naming who declared the dependency. A re-point (`successor_key`) first
+so the edge keeps naming who declared the dependency and when (`declared_at`). A plain
+re-link of a live edge writes the caller's fields and keeps the stored `declared_at`, so
+its new write time settles as a re-affirm's does. A re-point (`successor_key`) first
 writes the edge to the replacement the caller named, then removes the edge to the old key
 only when no live row remains there and the dependent rests on every replacement; else it
 re-affirms the old edge. The plan lists the edge rows in that order, and the handler
@@ -230,9 +232,9 @@ def _copied(
     stored: dict[str, Any], row: dict[str, Any], to_key: str, *, tombstone: bool = False
 ) -> dict[str, Any]:
     """The stored edge written again to `to_key` with a new write time, as a tombstone when
-    `tombstone`, its other fields and its declaring author kept."""
+    `tombstone`, its other fields, its declaring author and its declaration time kept."""
     now = naive_utc_now()
-    # In the column order `ops.edge_row` writes: the stored columns are read in it.
+    # `stored` holds every column `ops.edge_row` writes (`watched_edge_rows`).
     return {
         "org": row["org"],
         "namespace": row["namespace"],
@@ -245,8 +247,9 @@ def _copied(
 
 async def plan_link(row: dict[str, Any], *, reaffirm: bool, successor_key: str | None) -> LinkPlan:
     """What a `memory.link` of a watched relation, or a re-affirm, writes and answers: the
-    caller's edge `row` as it stands, or under `reaffirm` the stored edge copied. Raises
-    the refusals that need the stored edges."""
+    caller's edge `row`, which keeps a live stored edge's `declared_at` (set in place), or
+    under `reaffirm` the stored edge copied. Raises the refusals that need the stored
+    edges."""
     org, namespace = row["org"], row["namespace"]
     from_key, to_key, relation = row["from_key"], row["to_key"], row["relation"]
     if reaffirm and relation not in WATCHED:
@@ -266,6 +269,8 @@ async def plan_link(row: dict[str, Any], *, reaffirm: bool, successor_key: str |
         return _missing_edge(stored, row, successor_key)
     if reaffirm and current and not watches_upstream(relation, from_key, str(current["run_id"])):
         raise _no_note([])
+    if not reaffirm and current is not None:
+        row["declared_at"] = current["declared_at"]
     notes = await _open_notes(
         org, namespace, from_key, [current] if current else [], read, scope=scope, op="memory.link"
     )
@@ -418,14 +423,16 @@ async def _upstream_state(
 class DependsOnCheck:
     """What `decision.record` reads before it writes: the notes its `depends_on` edges
     settle when written again (every row at the decision's key), the notes on the
-    writer's own row that new decision text settles, whether the text is new, and the
-    depends_on keys with no history or no live row."""
+    writer's own row that new decision text settles, whether the text is new, the
+    depends_on keys with no history or no live row, and the live watched edges out of the
+    decision by `(to_key, relation)`, whose declaration an edge written again keeps."""
 
     edge_notes: tuple[Note, ...] = ()
     row_notes: tuple[Note, ...] = ()
     restated: bool = True
     unknown: tuple[str, ...] = ()
     not_live: tuple[NotLive, ...] = ()
+    live: Mapping[EdgeKey, dict[str, Any]] = field(default_factory=dict)
 
     def settled(self) -> list[SettledNote]:
         """What the record cleared once written: the row's notes only when its text is
@@ -470,6 +477,7 @@ async def check_depends_on(
         restated=not mine or not mine.notes or await _restates(org, namespace, mine, statement),
         unknown=tuple(k for k, r in rows.items() if not r.written),
         not_live=tuple(g for g in gone if g is not None),
+        live=_by_edge(live),
     )
 
 

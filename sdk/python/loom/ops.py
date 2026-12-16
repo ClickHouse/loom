@@ -74,6 +74,8 @@ OpName = Literal[
     "code.coverage.watch",
     "code.coverage_claim",
     "code.diagram",
+    "code.draft_doc",
+    "code.draft_targets",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -609,6 +611,8 @@ OP_NAMES: tuple[str, ...] = (
     "code.coverage.watch",
     "code.coverage_claim",
     "code.diagram",
+    "code.draft_doc",
+    "code.draft_targets",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -1471,6 +1475,31 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         2500,
+        False,
+        True,
+    ),
+    "code.draft_doc": OpSpec(
+        "code.draft_doc",
+        "CodeDraftDocInput",
+        "CodeDraftDocBody",
+        "CodeDraftDocOutput",
+        False,
+        "viewer",
+        "experimental",
+        60000,
+        True,
+        False,
+        client_timeout_s=150,
+    ),
+    "code.draft_targets": OpSpec(
+        "code.draft_targets",
+        "CodeDraftTargetsInput",
+        "CodeDraftTargetsBody",
+        "CodeDraftTargetsOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
         False,
         True,
     ),
@@ -7700,6 +7729,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {"include_turns": "", "since": "", "until": ""},
+    "session.brief_list": {
+        "branch": "",
+        "key_prefixes": "",
+        "repo": "",
+        "saved_within_days": "",
+        "state": "",
+    },
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
 }
@@ -8689,6 +8725,8 @@ class UseGuidance(TypedDict, total=False):
         list[
             Literal[
                 "diagnostic_only",
+                "evidence_refuted",
+                "not_pursued",
                 "dispute_unresolved",
                 "source_recheck_needed",
                 "code_recheck_needed",
@@ -9538,6 +9576,105 @@ class DiagramNode(TypedDict, total=False):
     touched: NotRequired[bool]
 
 
+class CodeDraftDocInput(TypedDict, total=False):
+    "Draft a cited document of a directory, a file or a tree of modules."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    repo: NotRequired[str]
+    path: NotRequired[str]
+    tree: NotRequired[bool]
+    max_documents: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    again: NotRequired[bool]
+    replace_edits: NotRequired[bool]
+
+
+class CodeDraftDocBody(TypedDict, total=False):
+    "Draft a cited document of a directory, a file or a tree of modules."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    repo: NotRequired[str]
+    path: NotRequired[str]
+    tree: NotRequired[bool]
+    max_documents: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    again: NotRequired[bool]
+    replace_edits: NotRequired[bool]
+
+
+class CodeDraftDocOutput(TypedDict, total=False):
+    namespace: Required[str]
+    repo: Required[str]
+    documents: NotRequired[list["DraftDocRow"]]
+    as_of: NotRequired[dict[str, Any]]
+    next_cursor: NotRequired[Optional[str]]
+    remaining: NotRequired[int]
+    remaining_lower_bound: NotRequired[bool]
+    stopped: NotRequired[Literal["", "author_drafts_max", "namespace_drafts_max"]]
+    degraded: NotRequired[list[str]]
+    cost_usd: NotRequired[float]
+
+
+class DraftDocRow(TypedDict, total=False):
+    source_uri: Required[str]
+    path: Required[str]
+    outcome: Required[Literal["draft", "unchanged", "skipped", "edited_since_draft"]]
+    skip_reason: NotRequired[Literal["", "rejected"]]
+    rejected: NotRequired[Optional["DraftDocRejection"]]
+    draft_id: NotRequired[str]
+    facts: NotRequired[int]
+    citations_checked: NotRequired[int]
+    citations_dropped: NotRequired[int]
+    purpose_from: NotRequired[Literal["", "docstring", "readme", "model", "none"]]
+    cost_usd: NotRequired[float]
+    review_url: NotRequired[str]
+    command: NotRequired[str]
+    note: Required[str]
+
+
+class DraftDocRejection(TypedDict, total=False):
+    by: Required[str]
+    at: Required[str]
+    note: Required[str]
+
+
+class CodeDraftTargetsInput(TypedDict, total=False):
+    "The scopes Explore offers to draft for the file a person views."
+
+    org: NotRequired[str]
+    repo: Required[str]
+    path: Required[str]
+
+
+class CodeDraftTargetsBody(TypedDict, total=False):
+    "The scopes Explore offers to draft for the file a person views."
+
+    org: NotRequired[str]
+    repo: Required[str]
+    path: Required[str]
+
+
+class CodeDraftTargetsOutput(TypedDict, total=False):
+    repo: Required[str]
+    namespace: Required[str]
+    may_draft: Required[bool]
+    targets: NotRequired[list["DraftTarget"]]
+    degraded: NotRequired[list[str]]
+
+
+class DraftTarget(TypedDict, total=False):
+    path: Required[str]
+    kind: Required[Literal["directory", "module"]]
+    files: Required[int]
+    source_uri: Required[str]
+    state: Required[Literal["none", "waiting", "unknown"]]
+    draft_id: NotRequired[str]
+    review_url: NotRequired[str]
+    command: Required[str]
+
+
 class CodeEditContextInput(TypedDict, total=False):
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
@@ -10250,6 +10387,7 @@ class CodeTierHealth(TypedDict, total=False):
     kind: NotRequired[str]
     error: NotRequired[str]
     fix: NotRequired[str]
+    error_line: NotRequired[str]
     failing_since: NotRequired[str]
     last_failed_at: NotRequired[str]
     failed_passes: NotRequired[int]
@@ -16937,6 +17075,7 @@ class TextOwner(TypedDict, total=False):
     link: NotRequired[str]
     source_name: NotRequired[str]
     source_link: NotRequired[str]
+    redraft: NotRequired[str]
 
 
 class CoveringAnchor(TypedDict, total=False):
@@ -20101,6 +20240,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     recording_links: NotRequired[bool]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    time_precision_counts: NotRequired[dict[str, int]]
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
 
@@ -20153,6 +20293,8 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     document_id: NotRequired[str]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
+    item_time: NotRequired[str]
+    time_precision: NotRequired[str]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
@@ -32605,6 +32747,11 @@ class SessionBriefListInput(TypedDict, total=False):
     mine_only: NotRequired[bool]
     from_session: NotRequired[str]
     limit: NotRequired[int]
+    key_prefixes: NotRequired[list[str]]
+    state: NotRequired[Literal["any", "open", "closed"]]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    saved_within_days: NotRequired[int]
 
 
 class SessionBriefListBody(TypedDict, total=False):
@@ -32618,6 +32765,11 @@ class SessionBriefListBody(TypedDict, total=False):
     mine_only: NotRequired[bool]
     from_session: NotRequired[str]
     limit: NotRequired[int]
+    key_prefixes: NotRequired[list[str]]
+    state: NotRequired[Literal["any", "open", "closed"]]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    saved_within_days: NotRequired[int]
 
 
 class SessionBriefListOutput(TypedDict, total=False):
@@ -32638,6 +32790,14 @@ class SessionBriefSummary(TypedDict, total=False):
     updated_at: NotRequired[Optional[str]]
     age_seconds: NotRequired[int]
     brief_chars: NotRequired[int]
+    repo: NotRequired[str]
+    branches_count: NotRequired[int]
+    branches: NotRequired[list[str]]
+    repos: NotRequired[list[str]]
+    closed_at: NotRequired[Optional[str]]
+    closed_by: NotRequired[str]
+    branch_saved_at: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
 
 
 class SessionBriefSaveInput(TypedDict, total=False):

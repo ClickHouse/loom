@@ -351,12 +351,14 @@ Type a switch as the first line of a prompt, alone or with the prompt after it, 
 line (`loom: off the record, fix the login bug`) or on the next. Plugin 1.2.274 and later
 read them, in Claude Code and in Codex:
 
-| Switch             | What it does                                                                              |
-| ------------------ | ----------------------------------------------------------------------------------------- |
-| `loom: off-record` | keeps the rest of this session out of Loom, from this prompt on                           |
-| `loom: on-record`  | puts the session back on the record from this prompt                                      |
-| `loom: no-recall`  | answers this prompt, or the next one when typed alone, with no recall and no file context |
-| `loom: help`       | says what the switches do and where this session stands                                   |
+| Switch                    | What it does                                                                              |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| `loom: off-record`        | keeps the rest of this session out of Loom, from this prompt on                           |
+| `loom: on-record`         | puts the session back on the record from this prompt                                      |
+| `loom: no-recall`         | answers this prompt, or the next one when typed alone, with no recall and no file context |
+| `loom: save`              | hands this session's recent turns to Loom now; the next prompt says what was kept         |
+| `loom: save "<sentence>"` | keeps that sentence as you wrote it, as a memory you said, and answers with its key       |
+| `loom: help`              | says what the switches do and where this session stands                                   |
 
 `/clickhouse-loom:loom-switch <switch>` in Claude Code and `$loom-switch <switch>` in
 Codex do the same. Only the person sets a switch: no op and no tool sets it, and the agent
@@ -377,6 +379,39 @@ Claude Code blocks a refused line typed alone; Codex cannot block a prompt, so t
 agent sees the line and replies with the refusal. With more lines after it, the agent sees
 the whole prompt in both. A `loom:` line that names no switch is passed to the agent as
 typed.
+
+`loom: save` (plugin 1.2.512 and later) hands Loom the turns since its last hand-off
+at once, instead of at the next compaction, a later Stop or the end of the session, and
+moves the session's brief with them. Type it alone on its line: `save` with more text
+after it that is not one quoted sentence is refused with how to save, and a one-edit typo
+of it typed alone, such as `loom: sve`, is refused like any near miss. The answer says
+how many turns went, and the next prompt that reaches the agent carries what the save
+kept: how many memories and their first titles, how many wait for your review, or why the
+save failed. Where Loom
+took the session's turns a moment ago, or the session has fewer than two, the answer says
+there is nothing to save; off the record, it says nothing was saved. Cline, and a client
+on the generic wiring, answer that save is not available. A save that starts while an
+earlier window of the session still waits for extraction is queued behind it, so the
+session's facts land in the order they were said. A `loom: save` line that
+reaches the agent with no Loom answer was not applied, and the `loom-memory` skill tells
+the agent never to say Loom saved it.
+
+`loom: save "<sentence>"` (plugin 1.2.523 and later) keeps the quoted text, up to 2,000
+characters, as one memory you said, at once and with no model call: the answer names its
+key and first words, and how to delete it. The text goes from the first quote to the
+last, in straight or curly quotes, on the switch's line. It is tagged as the session's
+captures are (repository, branch and workstream), and capture review does not hold it,
+though a namespace that reviews every write does; the blacklist, the sensitivity check and
+a secret check on the client still apply, and a refusal says why. Sending the same text
+again restates the same key, so after "Loom could not reach the server; nothing was kept.
+Send it again." a resend is safe; text the store already holds under another key keeps
+nothing new and names that key. The quoted text never reaches the agent in Claude Code,
+nor any capture, so it is not extracted a second time. In Claude Code a prompt that starts
+with a verbatim save does not run the lines after it, and in Codex the agent is told not
+to carry them out: send them again without the save line. `LOOM_SESSION_MEMORY=off` does
+not stop this form, since you write the memory yourself; off the record, no token or the
+memory plane off do. It works on the generic wiring too; Cline answers that save is not
+available.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory

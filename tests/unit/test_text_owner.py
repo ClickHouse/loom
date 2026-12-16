@@ -102,3 +102,83 @@ def test_any_other_document_is_loom_text() -> None:
 def test_a_tagged_writer_page_is_not_a_source_copy() -> None:
     """A page tagged `source:<name>` by a writer, not the sync, is that writer's text."""
     assert _owner(tags=["source:wiki"], metadata={"source_name": "wiki"}) == LOOM_OWNER
+
+
+# ---- A document drafted from code names its redraft while its text is the drafted one
+
+_SHA = "c" * 64
+_TRUNK = "code-shop"
+
+
+def _drafted(**over: Any) -> TextOwner:
+    """The trunk's drafted, unedited document of src/pkg/storage."""
+    meta = {"digest": "d" * 64, "commit": "4be1c2d0a9f3", "drafted_sha256": _SHA}
+    args: dict[str, Any] = {
+        "source_uri": "code-doc:src/pkg/storage",
+        "tags": ["source-kind:code_doc", f"repo:{_RID}"],
+        "metadata": {"loom_code_doc": meta | {"paths": ["src/pkg/storage"]}},
+        "actor": "human:dana",
+        "repo_names": {_RID: _TRUNK},
+        "namespace": _TRUNK,
+        "content_sha256": _SHA,
+    }
+    return _owner(**(args | over))
+
+
+def test_a_drafted_code_document_names_its_redraft() -> None:
+    owner = _drafted()
+    assert (owner.kind, owner.redraft) == (
+        "loom",
+        "loom docs from-code src/pkg/storage --repo code-shop",
+    )
+
+
+def test_outside_the_trunk_names_the_namespace() -> None:
+    owner = _drafted(
+        source_uri="code-doc:github.com/acme/shop/src/pkg/storage", namespace="team-arch"
+    )
+    assert owner.redraft == (
+        "loom docs from-code src/pkg/storage --repo code-shop --namespace team-arch"
+    )
+
+
+def test_index_page_adds_tree() -> None:
+    from server.code.domain import draft_doc as dd
+
+    uri = dd.index_address(scope=dd.Scope("src", is_dir=True), in_trunk=True, repo_ref="")
+    meta = {"digest": "d" * 64, "commit": "4be1c2d0a9f3", "drafted_sha256": _SHA, "paths": ["src"]}
+    owner = _drafted(source_uri=uri, metadata={"loom_code_doc": meta})
+    assert owner.redraft == "loom docs from-code src --repo code-shop --tree"
+
+
+def test_root_drafts_dot() -> None:
+    meta = {"digest": "d" * 64, "commit": "4be1c2d0a9f3", "drafted_sha256": _SHA, "paths": ["/"]}
+    owner = _drafted(source_uri="code-doc:/", metadata={"loom_code_doc": meta})
+    assert owner.redraft == "loom docs from-code . --repo code-shop"
+
+
+def test_a_path_is_quoted() -> None:
+    meta = {
+        "digest": "d" * 64,
+        "commit": "4be1c2d0a9f3",
+        "drafted_sha256": _SHA,
+        "paths": ["docs and specs"],
+    }
+    owner = _drafted(metadata={"loom_code_doc": meta})
+    assert owner.redraft == "loom docs from-code 'docs and specs' --repo code-shop"
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"content_sha256": "e" * 64},  # people edited the text since it was drafted
+        {"metadata": {"loom_code_doc": {"digest": "short", "drafted_sha256": _SHA}}},
+        {"tags": [f"repo:{_RID}"]},  # not a document drafted from code
+        {"repo_names": {}},  # its repository left the registry
+        {"namespace": ""},  # a caller that sent no namespace
+        {"content_sha256": ""},  # or no hash
+    ],
+    ids=["edited", "malformed", "untagged", "unregistered", "no-namespace", "no-hash"],
+)
+def test_no_redraft_when(over: dict[str, Any]) -> None:
+    assert _drafted(**over) == LOOM_OWNER

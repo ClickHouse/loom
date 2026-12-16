@@ -17,8 +17,10 @@
 //       cursor is settled. `notice` ({path, id}) names the session's notices
 //       file (lib/save-report.mjs) and the window, whose deferred reply's
 //       queue id goes there. `report` (reportFor) makes the window a save:
-//       once the cursor is settled, the flusher learns what the save kept and
-//       writes that there too (runReport).
+//       one that would overtake this session's window still in the queue is
+//       posted deferred, behind it (savePending), and once the cursor is
+//       settled, the flusher learns what the save kept and writes that there
+//       too (runReport).
 //
 // hooks/loom-record.mjs hands a whole hook payload to a detached copy of
 // itself the same way (spawnDetached). That file is not a flusher job: the
@@ -38,11 +40,14 @@ import { releaseLease } from "./cursor-lease.mjs";
 import { redactSecrets } from "./loom-client.mjs";
 import {
   LIST_POLL_MS,
+  ORDER_WINDOW_MS,
   QUEUE_IDS_MAX,
   REPORT_REQUEST_MS,
   STATUS_POLL_MS,
   appendNotice,
   keptOf,
+  queuedSince,
+  readNoticeFile,
 } from "./save-report.mjs";
 import { writePrivateFile } from "./tmp-state.mjs";
 
@@ -232,6 +237,9 @@ export async function runFlushJob(
   const job = input && typeof input === "object" ? input : {};
   const appends = Array.isArray(job.appends) ? job.appends : [];
   const posts = (Array.isArray(job.posts) ? job.posts : []).filter((p) => p && typeof p.op === "string" && p.body);
+  // Extracted inline, a save would land before this session's earlier window
+  // still in the queue, whose facts it may restate or update.
+  if (posts.length && (await savePending(job, post))) posts[0].body.defer = true;
   const results = (await Promise.allSettled(posts.map((p) => post(p.op, p.body, p.headers)))).map((r) =>
     r.status === "fulfilled" ? r.value : CLIENT_ERROR,
   );
@@ -280,6 +288,16 @@ export function reportFor(id, body) {
 }
 
 const NOT_EXTRACTED = new Set(["pending", "running", "held"]);
+
+/** Whether save `job`'s session has a deferred window from the last
+ *  ORDER_WINDOW_MS not extracted yet, by one status call of the queue ids its
+ *  notices file holds; false for a job that is no save, and when the call
+ *  failed. */
+async function savePending(job, post) {
+  if (!isPathId(job.notice) || typeof job.report?.id !== "string") return false;
+  const ids = queuedSince(readNoticeFile(job.notice.path), Date.now() - ORDER_WINDOW_MS);
+  return ids.length > 0 && Boolean((await queueStatus(post, job.report, ids, job.posts[0]?.headers))?.pending);
+}
 
 /** One memory.extraction_status_mine of `queueIds`: whether any is not
  *  extracted yet (a held batch included), the done and failed ids, and the

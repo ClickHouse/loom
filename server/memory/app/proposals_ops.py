@@ -324,7 +324,8 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             expiring=int(r.get("updated") or 0) < expiring_cut,
             said_by=said_by,
             stage=stage,
-            label=served_label.label(stage, said_by),
+            # A proposal is served as one, never as a current row.
+            label=served_label.label(stage, said_by, not_current=""),
         )
         kept.append((proposal, int(r["version"])))
     # The text is read for the rows this answer returns; a high value is readable by key

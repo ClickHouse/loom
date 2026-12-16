@@ -242,7 +242,7 @@ class SchemaCheckListInput(BaseModel):
     org: str
     namespace: str
     # Only checks in one of these states; empty lists every state.
-    state: list[State] = Field(default_factory=list)
+    state: list[State] = Field(default_factory=list, fail_fast=True)
 
 
 class SchemaCheckCounts(BaseModel):

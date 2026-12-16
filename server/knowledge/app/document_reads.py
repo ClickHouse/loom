@@ -905,7 +905,7 @@ async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
     served = marks_read.served(page)[key]
     if not served.marks:
         return []
-    owner = text_owner_of(doc, uri=doc.source_uri)
+    owner = text_owner_of(doc, uri=doc.source_uri, repo_names=page.names)
     verdicts = await document_rules.read_verdicts(
         doc.org,
         [ReaderDoc(doc.namespace, doc.source_uri, owner.kind, doc.protected_by)],
@@ -1212,6 +1212,8 @@ def _living(
         ingestion_id=row.ingestion_id,
         source_link=output.source_link or "",
         repo_names=page.names if page is not None else repo_display_names(row.org),
+        namespace=row.namespace,
+        content_sha256=row.content_sha256,
     )
     covering = document_review.covering_prefix(row.source_uri, rules.protected_prefixes)
     output.protected = bool(row.protected_by) or covering is not None

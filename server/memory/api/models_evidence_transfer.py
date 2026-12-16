@@ -19,7 +19,7 @@ class EvidenceChunk(BaseModel):
     user_id: str = "-"
     parent_memory_key: str = ""
     # memory_chunk_sources links: the memory keys this chunk is evidence for.
-    memory_keys: list[str] = Field(default_factory=list)
+    memory_keys: list[str] = Field(default_factory=list, fail_fast=True)
     line_start: int = 0
     line_end: int = 0
     created_at: str = ""
@@ -31,8 +31,8 @@ class EvidenceDigest(BaseModel):
     summary_text: str
     agent: str = "-"
     user_id: str = "-"
-    key_facts: list[str] = Field(default_factory=list)
-    derived_from: list[str] = Field(default_factory=list)
+    key_facts: list[str] = Field(default_factory=list, fail_fast=True)
+    derived_from: list[str] = Field(default_factory=list, fail_fast=True)
     valid_at: str = ""
     created_at: str = ""
 

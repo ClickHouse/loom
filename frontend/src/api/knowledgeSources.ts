@@ -49,6 +49,12 @@ export interface KnowledgeSourceUpdateChanges {
   /** A slack source: channels to read again from now, once public again or with the app
    *  back in them; needs `members_notified` as an added channel does. */
   read_again?: string[];
+  /** A recording source: whether citations carry the Zoom share link. Turning them on
+   *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
+   *  that would carry one. */
+  recording_links?: boolean;
+  /** The source's name, confirming a change that exposes content. */
+  confirm?: string;
 }
 
 export interface KnowledgeSourceUpdateResult {
@@ -62,6 +68,8 @@ export interface KnowledgeSourceUpdateResult {
   /** A slack source: its channels and the notice to post. */
   channels?: KnowledgeSourceChannel[];
   notice?: string;
+  /** A recording source: its recording links as now in force. */
+  recording_links?: boolean;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
