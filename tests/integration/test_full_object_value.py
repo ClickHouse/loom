@@ -240,6 +240,8 @@ async def test_object_decision_confirmation_uses_the_read_hash(
         namespace=ns,
         agent="writer",
         memory_key="decision",
+        user_id="-",
+        session_id="-",
         memory_type="decision",
         value=value,
         confidence=0.9,
