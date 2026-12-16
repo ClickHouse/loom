@@ -6481,16 +6481,32 @@ full stop covers it.
      the release leg's `("*", "retention")` evaluator is N's, and an N-1 leader leaves a
      deferral of that cause waiting. A rollback leaves the tables, which N-1 never reads:
      documents past a retention set by N stay until N runs again
-     ([source governance](source-governance.md)). The mixed-version gate does not check this
-     rule.
+     ([source governance](source-governance.md)). A recording source's `recording_links`
+     is a column of the same controls row: an add with `recording_links` and an update of
+     it wait on the same gate, and N-1 names `recording_links` of an add in
+     `ignored_args` and refuses a links-only update of a recording source with 422
+     `BAD_KIND` (its item plan), which the SDK CLI reports as not changed. The gate
+     opens once every replica runs migration 254, and a build that runs
+     the migration but predates the switch passes it: such a replica serves a stored
+     recording link without reading the switch, and a sync turn it runs neither blanks
+     the links of a source turned off nor adds any, so a link turned off stays readable
+     from it until it is upgraded and the next pass of N blanks the stored links. A
+     reindex or `loom rechunk` such a replica runs over a transcript titled by its topic
+     judges its sections' noise by that title, which can read as dated meeting notes,
+     since it does not judge a recording source's transcript by its sections alone; the
+     next re-chunk by N corrects them.
+     Before a rollback to such a build, turn every source's recording links off and let
+     one sync pass of N run, so no stored link is left for a build that does not check
+     the switch. The mixed-version gate does not check this rule.
 
 335. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names one step,
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names two steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
-     into Postgres jobs. A step may be added only by a release whose upgrade is a full
+     into Postgres jobs (rule 323), and `run_claims_copied`, which copies the run id
+     claims (rule 343). A step may be added only by a release whose upgrade is a full
      stop: a process of the build before it would run sagas while the step copies. N is
      the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
      beside N's first boot.
@@ -6650,8 +6666,48 @@ full stop covers it.
      `test_get_if_removed_takes_a_link_to_a_target`) checks N's side; the mixed-version
      gate does not check this rule.
 
-343. **A session erasure's audit rows around its ledger rows** (migration
-     `256_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+343. **Run id claims in Postgres** (`loom.run_claims`, Postgres migration
+     `058_run_claims.sql`; the one-time step `run_claims_copied`): under the Postgres
+     authority, a `run.begin` that supplies its run id claims it with one
+     `INSERT … ON CONFLICT` into `loom.run_claims`, which returns the holder, and deletes
+     the row once its run row is written; no begin sends a KeeperMap statement, and a
+     Postgres failure answers 503 `POSTGRES_UNAVAILABLE`. Before a process of N serves under
+     the Postgres authority, its boot copies the claims the KeeperMap
+     `loom.agent_run_claims` holds into `loom.run_claims` once, then empties the KeeperMap
+     with `TRUNCATE TABLE IF EXISTS` before it records the step
+     (`server/tasks/app/run_claims_boot.py`); a ClickHouse with no such table copies
+     nothing. N-1 claims in the KeeperMap alone, so the two builds could each give one id to
+     a different user: N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process serves beside it. N's erasure deletes the claims of a user or a namespace
+     with the step `pg_run_claims.delete`. Under the ClickHouse authority N claims in the
+     KeeperMap, as N-1 does, and runs no step. A rollback is the full stop's restore; N-1
+     ignores the table. `tests/unit/test_run_claims_pg.py`,
+     `tests/unit/test_run_claims_boot.py` and `tests/unit/test_run_claims_model.py` check
+     the claims, the copy and its order, and `tests/integration/test_run_claims_pg.py` and
+     `tests/integration/test_run_begin_claims.py` check them on a live Postgres; the
+     mixed-version gate does not check this rule.
+
+344. **Workstream marks and branch history** (`loom.session_brief_marks`, migration
+     `256_session_brief_workstreams.sql`): the migration adds `repo` and `branch` to
+     `loom.session_brief_revisions`, which `session_brief_revisions_mv` fills from the head
+     row every build writes, so N-1's saves fill them too; a revision written before it
+     reads `''`, and N's `session.brief_get` adds the head's own branch and repository. N
+     serves `branches`, `repos`, `closed_at` and `closed_by` on `session.brief_get`, and a
+     first line on a workstream brief; N-1 serves none of them. N writes a mark with
+     `session.brief_close` only once every server is at `BRIEF_MARKS_MIGRATION`
+     (`machines.fleet_at`), since N-1's erasure has no step for the table and would leave a
+     mark behind: before, the op answers 503 `OVERLOADED` `retry_after_s` 30, and N-1
+     answers it 404. N-1 neither reads nor writes marks, so a workstream closed through N
+     reads as open on an N-1 replica. A rollback to N-1 after marks exist leaves them in
+     place, and an erasure N-1 runs then leaves a user's or namespace's marks too, since N-1
+     has no step or census row for the table: run that erasure again once N serves. The
+     revision columns stay unread. The file follows rule 295's numbers rule.
+     `tests/unit/test_brief_marks_migration_constant.py` ties the gate to the file, and the
+     mixed-version gate checks that a save by either build records its branch and that N
+     refuses a close while N-1 serves.
+
+345. **A session erasure's audit rows around its ledger rows** (migration
+     `257_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, and its
@@ -6674,7 +6730,7 @@ full stop covers it.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 255: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 256: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window and the shutdown drain (`receipts_from`), and

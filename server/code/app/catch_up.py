@@ -382,7 +382,9 @@ def _pr(
         "title": str(row.get("title") or ""),
         "author": str(row.get("author") or ""),
         "merged_at": iso_z(row["merged_at"]),
-        "url": pr_web_url(str(cfg.repo or ""), number, git_remote=cfg.git_remote, forge=cfg.forge),
+        "url": pr_web_url(
+            str(cfg.repo or ""), number, git_remote=cfg.git_remote, pr_source=cfg.pr_source
+        ),
         "headline": str(head.get("symbols_note") or "") if head else "",
         "brief_stored": head is not None,
         "callers_changed": _callers(head.get("symbol_rows") if head else ""),

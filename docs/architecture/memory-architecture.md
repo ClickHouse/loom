@@ -1989,8 +1989,9 @@ Coverage says whether those checks run for a repository, and if not why and who 
 fix named cures the cause: the repository indexed here; a forge Loom reads PR history
 from; PR history and the link worker on; the entry's first index done; then, for closed
 issues, a GitHub token (a self-service entry has only the one given when it was added) and
-issue sync. A Forgejo host gives merged PRs only. `code.index_status` carries the entry's
-coverage as `event_coverage`, and each process re-reads on the code_repos refresh timer
+issue sync. A Forgejo host, and an entry read from its git history (`forge: git`), give
+merged PRs only. `code.index_status` carries the entry's coverage as `event_coverage`,
+and each process re-reads on the code_repos refresh timer
 which causes hold for the repositories whose memories name a PR or issue, for the
 `out_of_date_checks_<cause>` health problems
 ([monitoring](../operations/monitoring.md)).

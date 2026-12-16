@@ -18,10 +18,18 @@ at the commit, which a deleted path never is), and build files stay, so roots ar
 from every tracked path. Without `--kept` every source is kept. The commit is read through
 git, never a worktree, so roots and the window are known before any tree exists.
 
+A Maven root builds its default reactor: the poms its own pom reaches through `<modules>`
+and Maven 4's `<subprojects>`, never through a profile. One whose reactor holds no Java or
+Scala source outside `src/<set>/resources/` is skipped, since no build of it would write a
+document. `langs` says which of the two a root's reactor holds, so the harness picks
+scip-java or a plain Maven build; `touched` names the roots a pass builds.
+
     jvm_roots.py roots --repo DIR --commit SHA --paths FILE [--kept FILE] --out FILE
     jvm_roots.py expand --roots FILE --paths FILE [--kept FILE] --changed FILE --deleted FILE
     jvm_roots.py sources --paths FILE [--kept FILE] --out FILE
-    jvm_roots.py modules --roots FILE --paths FILE [--kept FILE] --out FILE
+    jvm_roots.py modules --roots FILE --paths FILE [--kept FILE] --out FILE [--only FILE]
+    jvm_roots.py touched --roots FILE --list FILE --out FILE
+    jvm_roots.py langs --repo DIR --commit SHA --paths FILE [--kept FILE] --root DIR
     jvm_roots.py shown --list FILE
 
 Exit 0, or 2 for a usage error or an unreadable list (`jvm_roots: <message>` on stderr).
@@ -32,8 +40,10 @@ from __future__ import annotations
 
 import argparse
 import io
+import posixpath
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from types import TracebackType
 from typing import IO, NamedTuple
@@ -61,6 +71,14 @@ def is_source(path: str) -> bool:
     return path.lower().endswith(SUFFIXES)
 
 
+def is_resource(path: str) -> bool:
+    """Whether `path` sits under a `src/<set>/resources/` directory, whose files Maven and
+    Gradle copy and never compile: a root's languages leave it out, while it is still a
+    source for the window and the retirement."""
+    parts = path.split("/")[:-1]
+    return any(parts[i] == "src" and parts[i + 2] == "resources" for i in range(len(parts) - 2))
+
+
 def owner(roots: Mapping[str, Root], path: str) -> Root | None:
     """The deepest root whose dir holds `path` ("." holds every path); `roots` by dir."""
     d = path
@@ -83,10 +101,10 @@ def _under(path: str, dirs: Container[str]) -> bool:
     return "." in dirs or any("/".join(parts[:i]) in dirs for i in range(1, len(parts)))
 
 
-def find_roots(paths: Iterable[str], read: Callable[[str], str | None]) -> list[Root]:
+def find_roots(paths: Sequence[str], read: Callable[[str], str | None]) -> list[Root]:
     """Top-most roots across tools, sorted by dir. A directory holding root files of
-    several tools takes the first of TOOLS. `read(path)` gives a tracked file's text
-    at the commit, or None, for a rule that reads a build file; these rules read none."""
+    several tools takes the first of TOOLS. `read(path)` gives a tracked file's text at
+    the commit, or None: the maven skip reads the poms of a root's default reactor."""
     candidates: dict[str, set[str]] = {}
     for path in paths:
         d, _, base = path.rpartition("/")
@@ -99,7 +117,97 @@ def find_roots(paths: Iterable[str], read: Callable[[str], str | None]) -> list[
             continue
         tool = next(t for t in TOOLS if t in tools)
         found.append(Root(tool, d, "" if tool in BUILT else NOT_BUILT))
-    return sorted(found, key=lambda root: _bytes(root.dir))
+    found.sort(key=lambda root: _bytes(root.dir))
+    # each root's own paths, read once: roots are top-most, so a path has one owner
+    owned: dict[str, list[str]] = {root.dir: [] for root in found}
+    dirs = {root.dir: root for root in found}
+    for path in paths:
+        if (root := owner(dirs, path)) is not None:
+            owned[root.dir].append(path)
+    return [
+        root._replace(skip=maven_skip(root, owned[root.dir], read))
+        if root.tool == "maven" and not root.skip
+        else root
+        for root in found
+    ]
+
+
+def reactor_dirs(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> set[str]:
+    """The pom directories of `root`'s default reactor: its own, and each one its poms
+    reach through `modules/module` or Maven 4's `subprojects/subproject`, never through
+    `profiles`. An entry names a directory, or a pom file whose directory counts, relative
+    to the pom that lists it; one outside the root or without a tracked pom.xml is left
+    out, and a pom that does not parse, or cannot be read, lists nothing."""
+    return _reactor(root, paths, read)[1]
+
+
+def _reactor(
+    root: Root, paths: Sequence[str], read: Callable[[str], str | None]
+) -> tuple[set[str], set[str]]:
+    """The directories under `root` that hold a tracked pom.xml, and those of its default
+    reactor (`reactor_dirs`)."""
+    top = "" if root.dir == "." else root.dir + "/"
+    poms = {
+        d or "."
+        for d, _, base in (path.rpartition("/") for path in paths if path.startswith(top))
+        if base == "pom.xml"
+    }
+    reactor, todo = {root.dir}, [root.dir]
+    while todo:
+        d = todo.pop()
+        text = read("pom.xml" if d == "." else f"{d}/pom.xml")
+        try:
+            project = ET.fromstring(text) if text is not None else None
+        except ET.ParseError:
+            project = None
+        if project is None:
+            continue
+        for entry in (
+            *project.iterfind("{*}modules/{*}module"),
+            *project.iterfind("{*}subprojects/{*}subproject"),
+        ):
+            name = posixpath.normpath(
+                posixpath.join("" if d == "." else d, (entry.text or "").strip())
+            )
+            if name.endswith(".xml"):
+                name = posixpath.dirname(name) or "."
+            if name in poms and name not in reactor:
+                reactor.add(name)
+                todo.append(name)
+    return poms, reactor
+
+
+def reactor_langs(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> set[str]:
+    """The languages ("java", "scala") of the sources outside resources whose deepest pom
+    directory under the root is in its default reactor (`reactor_dirs`): `langs` prints
+    them, and `maven_skip` skips a root where they are empty. A path outside the root
+    walks up to the top and so never reaches a directory of its reactor."""
+    poms, reactor = _reactor(root, paths, read)
+    langs: set[str] = set()
+    for path in paths:
+        if not is_source(path):
+            continue
+        lang = path.rpartition(".")[2].lower()  # "java" or "scala", as SUFFIXES has it
+        if lang in langs or is_resource(path):
+            continue
+        d = path.rpartition("/")[0] or "."
+        while d not in poms and d not in (root.dir, "."):
+            d = d.rpartition("/")[0] or "."
+        if d in reactor:
+            langs.add(lang)
+            if len(langs) == 2:
+                break
+    return langs
+
+
+def maven_skip(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> str:
+    """Why the maven `root`, given its own paths, is skipped, or "": its default reactor
+    holds no Java or Scala source outside resources while it owns a source (Kotlin under
+    Maven, Java only in modules a profile adds, Java only as resources), so no build of it
+    would write a document."""
+    if any(is_source(path) for path in paths) and not reactor_langs(root, paths, read):
+        return "no Java or Scala source in its default reactor"
+    return ""
 
 
 # The note lines run_jvm_delta.sh prints, which the worker reads (scip_jvm_delta.NOTES).
@@ -257,18 +365,37 @@ def sources(paths: Iterable[str]) -> list[str]:
     return sorted((p for p in paths if is_source(p)), key=_bytes)
 
 
-def modules(roots: Mapping[str, Root], paths: Iterable[str]) -> list[str]:
-    """The directories of the pom.xml files under a maven root that builds, sorted by
-    bytes; a directory with a `src` segment is left out."""
+def modules(
+    roots: Mapping[str, Root], paths: Iterable[str], only: frozenset[str] | None = None
+) -> list[str]:
+    """The directories of the pom.xml files under a maven root that builds, and is in
+    `only` when given (the dirs of the roots a pass built), sorted by bytes; a directory
+    with a `src` segment is left out."""
     dirs: set[str] = set()
     for path in paths:
         d, _, base = path.rpartition("/")
         if base != "pom.xml" or "src" in d.split("/"):
             continue
         root = owner(roots, path)
-        if root is not None and root.tool == "maven" and not root.skip:
+        if (
+            root is not None
+            and root.tool == "maven"
+            and not root.skip
+            and (only is None or root.dir in only)
+        ):
             dirs.add(d or ".")
     return sorted(dirs, key=_bytes)
+
+
+def touched(roots: Mapping[str, Root], names: Iterable[str]) -> list[Root]:
+    """The roots that build and own a path of `names`, sorted by dir: those a window's
+    changed sources touch, or in a full run every root that owns a source."""
+    hit = {
+        root.dir: root
+        for name in names
+        if (root := owner(roots, name)) is not None and not root.skip
+    }
+    return [hit[d] for d in sorted(hit, key=_bytes)]
 
 
 def _count(n: int, one: str, many: str) -> str:
@@ -387,8 +514,29 @@ def _sources(args: argparse.Namespace) -> None:
     _write_list(args.out, sources(_tracked(args)))
 
 
+def _read_built(file: str) -> frozenset[str]:
+    """`touched`'s records, `tool\\0dir\\0`: the dirs of the roots a pass built."""
+    fields = _read_list(file)
+    if len(fields) % 2 or any(tool not in TOOLS for tool in fields[::2]):
+        raise ListError(f"{file}: not a list of built roots")
+    return frozenset(fields[1::2])
+
+
 def _modules(args: argparse.Namespace) -> None:
-    _write_list(args.out, modules(_read_roots(args.roots), _tracked(args)))
+    only = _read_built(args.only) if args.only is not None else None
+    _write_list(args.out, modules(_read_roots(args.roots), _tracked(args), only))
+
+
+def _touched(args: argparse.Namespace) -> None:
+    built = touched(_read_roots(args.roots), _read_list(args.list))
+    _write_list(args.out, (field for root in built for field in (root.tool, root.dir)))
+
+
+def _langs(args: argparse.Namespace) -> None:
+    with CommitReader(args.repo, args.commit) as reader:
+        langs = reactor_langs(Root("maven", args.root, ""), _tracked(args), reader.read)
+    if langs:
+        print(" ".join(sorted(langs)))
 
 
 def _shown(args: argparse.Namespace) -> None:
@@ -419,9 +567,20 @@ def _parser() -> argparse.ArgumentParser:
     command = commands.add_parser("modules", parents=[tracked])
     command.add_argument("--roots", required=True)
     command.add_argument("--out", required=True)
+    command.add_argument("--only", help="the roots a pass built, as `touched` writes them")
     command.set_defaults(run=_modules)
+    command = commands.add_parser("touched")
+    command.add_argument("--roots", required=True)
+    command.add_argument("--list", required=True, help="the sources the pass builds for")
+    command.add_argument("--out", required=True)
+    command.set_defaults(run=_touched)
+    command = commands.add_parser("langs", parents=[tracked])
+    command.add_argument("--repo", required=True)
+    command.add_argument("--commit", required=True)
+    command.add_argument("--root", required=True, help="a maven root's dir, . for the top")
+    command.set_defaults(run=_langs)
     command = commands.add_parser("shown")
-    command.add_argument("--list", required=True, help="directories, as modules writes them")
+    command.add_argument("--list", required=True, help="directories, NUL-separated")
     command.set_defaults(run=_shown)
     return parser
 

@@ -213,6 +213,7 @@ _DATA_TABLES = frozenset(
         "loom.search_misses",
         "loom.search_trace_log",
         "loom.service_accounts",
+        "loom.session_brief_marks",
         "loom.session_brief_revisions",
         "loom.session_briefs",
         "loom.session_outcomes_by_user",

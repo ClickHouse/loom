@@ -311,7 +311,8 @@ def test_the_journal_files() -> None:
         "253_erasure_hold_waits.sql",
         "254_knowledge_source_controls.sql",
         "255_decision_mark_cause.sql",
-        "256_session_erasure_receipts.sql",
+        "256_session_brief_workstreams.sql",
+        "257_session_erasure_receipts.sql",
     ]
 
 
