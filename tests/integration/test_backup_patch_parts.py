@@ -36,8 +36,9 @@ pytestmark = [
     pytest.mark.oldest_clickhouse,
 ]
 
-# The page's steps 2, 3, 4 and 6, and step 6 on replicated tables.
-_LIST, _FOLD, _CHECK, _WRITTEN, _WRITTEN_ON_CLUSTER = statements(
+# The page's steps 2, 3, 4 and 6; tests/unit/test_pages_match_code.py checks step 6 on
+# replicated tables.
+_LIST, _FOLD, _CHECK, _WRITTEN, _ = statements(
     "operations/backup-and-recovery.md", "Patch parts and a native backup", level=3
 )
 
@@ -160,14 +161,3 @@ async def test_a_backup_after_the_fold_restores_the_restamped_stamps(ch: Any, sc
     await _restamp(ch, table, org, 120)
     await _merge_patches_away(ch, scratch)
     assert scratch in await _patched_since(ch, since)
-
-
-def test_step_six_on_replicated_tables_reads_every_replica_past_the_clock_margin() -> None:
-    """The page's step 6 for replicated tables is step 6 read from every replica, from step
-    1's time less the clock difference between replicas the retention workers allow for."""
-    assert _WRITTEN_ON_CLUSTER == _WRITTEN.replace(
-        "system.part_log", "clusterAllReplicas('loom', system.part_log)"
-    ).replace(
-        "'<the time from step 1>'",
-        f"toDateTime('<the time from step 1>') - INTERVAL {retention_state.CLOCK_MARGIN_S} SECOND",
-    )

@@ -425,10 +425,10 @@ error.
 
 5. Take the backup.
 6. Run `SYSTEM FLUSH LOGS`, then list the patch parts written since step 1. Each row is a
-   patch part that a restamp wrote during these steps, and the backup may lack it: start
-   again from step 1. `system.part_log` keeps the row of a patch part that a merge has
-   applied during the backup, which `system.parts` no longer lists once the server removes
-   that part.
+   patch part that a restamp wrote during these steps, and the backup may lack it: delete
+   that backup and start again from step 1. `system.part_log` keeps the row of a patch
+   part that a merge has applied during the backup, which `system.parts` no longer lists
+   once the server removes that part.
 
    ```sql
    SELECT table, part_name FROM system.part_log
@@ -447,10 +447,10 @@ when they fetch it, so step 2 reads `clusterAllReplicas('loom', system.parts)` i
 Only the replica that wrote a patch part logs its `NewPart` row, and `BACKUP … ON CLUSTER`
 can copy a table's parts from any replica, so step 6 runs `SYSTEM FLUSH LOGS ON CLUSTER
 'loom'` and reads every replica's `system.part_log`. That replica stamps `event_time` by
-its own clock, which can run behind the server step 1 read, so step 6 compares it with
-step 1's time less 5 seconds, the clock difference between replicas that Loom's retention
-workers allow for. This needs `SELECT` on `system.part_log` and the `SYSTEM FLUSH LOGS`
-privilege on every replica:
+its own clock, which can run behind the clock of the server that answered step 1, so
+step 6 compares it with step 1's time less 5 seconds, the clock difference between
+replicas that Loom's retention workers allow for. This needs `SELECT` on `system.part_log`
+and the `SYSTEM FLUSH LOGS` privilege on every replica:
 
 ```sql
 SELECT table, part_name FROM clusterAllReplicas('loom', system.part_log)
