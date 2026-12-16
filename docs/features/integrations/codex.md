@@ -208,9 +208,10 @@ A `loom:` switch typed as a prompt's first line steers one session: `loom: off-r
 keeps the rest of it out of Loom until `loom: on-record`, `loom: no-recall` answers one
 prompt without recall, `loom: save` hands the session's recent turns to Loom now,
 `loom: save "<sentence>"` keeps one sentence as written, `loom: work <name>` binds the
-session to a named [workstream](../plans-and-handoffs.md#workstreams), and `loom: help`
-says where the session stands. Codex cannot block a prompt, so the plugin tells the agent
-to reply with the switch's answer; a save's hand-off and a work switch's requests run
+session to a named [workstream](../plans-and-handoffs.md#workstreams), `loom: work` alone
+lists the open workstreams (plugin 1.2.527 and later), and `loom: help` says where the
+session stands, its workstream included. Codex cannot block a prompt, so the plugin tells
+the agent to reply with the switch's answer, every line of it for the list; a save's hand-off and a work switch's requests run
 first, within the hook's 15-second timeout, and what a save kept arrives with the next
 prompt. Codex shows the agent a verbatim save's line, quoted text included, and tells it
 not to carry out the lines after it. A workstream's brief reaches the agent with the

@@ -526,25 +526,28 @@ test("switches notice shows once per version", (t) => {
   const run = composer(where);
   const shown = (notice, scopeKey = SCOPE) => run({ notices: [notice], systemMessage: true, scopeKey }).notice;
   assert.equal(SWITCHES_NOTICE.priority, 4);
+  // A machine that showed version 1 shows version 2 once.
+  assert.equal(shown({ ...SWITCHES_NOTICE, version: 1 }), SWITCHES_NOTICE.text);
   assert.equal(
     shown(SWITCHES_NOTICE),
-    "Keep the rest of a session out of Loom: `loom: off-record`. Skip recall once: `loom: no-recall`.",
+    "Keep what was just agreed: loom: save. Name the work a session belongs to: loom: work <name>. Keep the rest of a session out of Loom: loom: off-record.",
   );
   assert.equal(shown(SWITCHES_NOTICE), "");
+  assert.equal(shown({ ...SWITCHES_NOTICE, version: 1 }), "", "an older version never shows again");
   // One notice for the machine: another server, org or namespace does not show it again.
   assert.equal(shown(SWITCHES_NOTICE, "https://other.example|o|n"), "");
-  assert.equal(shown({ ...SWITCHES_NOTICE, version: 2 }), SWITCHES_NOTICE.text);
-  assert.equal(shown({ ...SWITCHES_NOTICE, version: 2 }), "");
+  assert.equal(shown({ ...SWITCHES_NOTICE, version: 3 }), SWITCHES_NOTICE.text);
+  assert.equal(shown({ ...SWITCHES_NOTICE, version: 3 }), "");
   // Any notice due before it goes first; it waits for a start with none.
   const first = run({
     notices: [
       { priority: 2, key: "token", text: "Token.", once: true },
-      { ...SWITCHES_NOTICE, version: 3 },
+      { ...SWITCHES_NOTICE, version: 4 },
     ],
   });
   assert.equal(first.noticeKey, "token");
   assert.equal(
-    run({ notices: [{ ...SWITCHES_NOTICE, version: 3 }], systemMessage: true }).notice,
+    run({ notices: [{ ...SWITCHES_NOTICE, version: 4 }], systemMessage: true }).notice,
     SWITCHES_NOTICE.text,
   );
 });

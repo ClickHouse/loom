@@ -2,7 +2,8 @@
 // name the directory the command runs in, as the policy's call; Claude Code's
 // output shapes for the verdict; the entry, started with `codex` after the
 // event as the Codex plugin's hooks.json starts it; the start hook of a
-// Codex fork; and a `loom: save` and a `loom: work` through the Codex switch hook.
+// Codex fork; and a `loom: save`, a `loom: work` and its list through the
+// Codex switch hook.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -36,6 +37,8 @@ import { DENYING_POLICY, payload, pluginCopy, runEntry } from "./code-hook-entry
 import { hostEnv, withEnv } from "./host-env.mjs";
 
 const CWD = path.resolve("/work/repo");
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const TOKEN = `${b64({ alg: "none" })}.${b64({ org: "acme", namespaces: ["coding"], sub: "tester" })}.sig`;
 
 test("a Codex shell call is the policy's call, run in its workdir, with the turn as its prompt", () => {
   const src = path.join(CWD, "src");
@@ -200,11 +203,11 @@ test("a Codex adapter that fails to load gives Codex's allow output and exit 0",
   }
 });
 
-test("a Codex fork start carries the parent's workstream", async (t) => {
+test("a Codex fork start carries the parent's workstream and tells the user once that the fork continues it", async (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-codex-fork-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const env = { HOME: dir };
-  const work = { name: "ledger-move", org: "o", namespace: "coding", at_ms: 1 };
+  const work = { name: "ledger-move", org: "acme", namespace: "coding", at_ms: 1 };
   writeDurable(durablePath("sessions", "parent-cx", { env }), {
     ...newRecord({ session_id: "parent-cx" }, 1, "codex"),
     work,
@@ -214,7 +217,7 @@ test("a Codex fork start carries the parent's workstream", async (t) => {
   const meta = (id) => JSON.stringify({ type: "session_meta", payload: { id } });
   fs.writeFileSync(transcript, `${meta("child-cx")}\n${meta("parent-cx")}\n`);
   const start = fileURLToPath(new URL("../../codex-plugin/hooks/loom-session-start.mjs", import.meta.url));
-  await new Promise((resolve) => {
+  const out = await new Promise((resolve) => {
     const child = spawn(process.execPath, [start, "SessionStart", "codex"], {
       cwd: dir,
       env: hostEnv({
@@ -222,11 +225,14 @@ test("a Codex fork start carries the parent's workstream", async (t) => {
         HOME: dir,
         TMPDIR: dir,
         LOOM_BASE_URL: "http://127.0.0.1:9",
+        LOOM_API_KEY: TOKEN,
         LOOM_AUTO_SIGNUP: "off",
       }),
-      stdio: ["pipe", "ignore", "ignore"],
+      stdio: ["pipe", "pipe", "ignore"],
     });
-    child.on("close", resolve);
+    let text = "";
+    child.stdout.on("data", (c) => (text += c));
+    child.on("close", () => resolve(text));
     child.stdin.end(
       JSON.stringify({
         hook_event_name: "SessionStart",
@@ -238,6 +244,12 @@ test("a Codex fork start carries the parent's workstream", async (t) => {
     );
   });
   assert.deepEqual(sessionView("child-cx", { env }).work, work);
+  assert.ok(
+    out.includes(
+      "Tell the user once: This fork continues workstream ledger-move; for separate work type loom: work new <name>.",
+    ),
+    out,
+  );
 });
 
 // --- loom: save and loom: work through the Codex switch hook -----------------
@@ -246,8 +258,6 @@ const SWITCH = fileURLToPath(new URL("../../codex-plugin/hooks/loom-session-swit
 const ONLY = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
 const FIRST = "Start your reply with this line, word for word, then answer the rest of the prompt: ";
 const HELD = "Do not carry out the user's prompt. Reply with this line, word for word, and nothing else: ";
-const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const TOKEN = `${b64({ alg: "none" })}.${b64({ org: "acme", namespaces: ["coding"], sub: "tester" })}.sig`;
 const SID = "cx-save";
 const started = (n) =>
   `Loom: saving this session's last ${n} turns now. Loom reports what was kept at your next prompt.`;
@@ -416,4 +426,47 @@ test("Codex relays a continued workstream's line with the switch-only lead and i
   );
   assert.match(notice, /\nGoal: Move the ledger to the new store\.\n<\/loom-recalled-data id="[^"]+">$/);
   assert.equal(await codexSwitch(dir, loom.url, "fix the bug"), "", "told once");
+});
+
+test("Codex relays every line of a workstream list with the lead for these lines, and a due notice on its own line", async (t) => {
+  const dir = codexSession(t);
+  const at = (hours) => new Date(Date.now() - hours * 3600_000).toISOString().slice(0, 19);
+  const item = (name, hours, goal) => ({
+    brief_key: `work/${name}`,
+    branch: "",
+    branches_count: 0,
+    repo: "",
+    actor: "human:tester",
+    mine: true,
+    updated_at: at(hours),
+    goal,
+  });
+  const briefs = [item("ledger-move", 2, "Move the ledger to the new store."), item("parser", 5, "")];
+  const loom = await fakeLoom(t, { "session.brief_list": { body: { briefs } } });
+  const list = [
+    "Loom: open workstreams, most recently saved first. Type loom: work <name> to continue one.",
+    "ledger-move · 2 hours ago · Move the ledger to the new store.",
+    "parser · 5 hours ago",
+  ].join("\n");
+  const these = ONLY.replace("this line", "these lines");
+  assert.equal(await codexSwitch(dir, loom.url, "loom: work"), `${these}${list}`);
+  const [asked] = loom.requests.filter((r) => r.op === "session.brief_list").map((r) => JSON.parse(r.raw));
+  assert.deepEqual([asked.key_prefixes, asked.state, asked.limit], [["work/"], "open", 11]);
+  // A due save outcome follows the list on its own line, not glued to its last line.
+  const ts = Date.now() - 60_000;
+  for (const ev of [
+    { e: "sent", id: "cccccccccccc", trigger: "save", n: 3, at: ts, exit_at: ts + 600_000 },
+    {
+      e: "done",
+      id: "cccccccccccc",
+      n: 1,
+      proposed: 0,
+      titles: [{ t: "Use one header a line", scope: "" }],
+      keys: ["k1"],
+      at: ts,
+    },
+  ]) {
+    fs.appendFileSync(noticesPath(SID, { tmp: dir }), `${JSON.stringify(ev)}\n`, { mode: 0o600 });
+  }
+  assert.equal(await codexSwitch(dir, loom.url, "loom: work"), `${KEPT} Memory keys: k1.\n${these}${list}\n${KEPT}`);
 });

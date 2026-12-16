@@ -5,6 +5,7 @@
 //   loom: no-recall     this prompt (or the next, typed alone) gets no recall
 //   loom: save          this session's turns go to Loom now, with its brief
 //   loom: save "<text>" that text is kept as written, said by the person
+//   loom: work          lists the open workstreams
 //   loom: work <name>   this session continues the named workstream
 //   loom: work new <name>, loom: work close
 //                       starts one and binds the session; closes the bound one
@@ -14,9 +15,9 @@
 // Codex `$loom-switch off-record`). The prompt hook applies a switch to the
 // session record (lib/session-lineage.mjs) and answers with one line for the
 // person and one for the agent; no op and no tool sets it. A switch that
-// sends something (`save`, `work`) is settled here only where it sends
-// nothing: the hook runs its action (lib/switch-actions.mjs), which answers
-// the lines.
+// sends something (`save`, `work`, and `help` in a session bound to a
+// workstream) is settled here only where it sends nothing: the hook runs its
+// action (lib/switch-actions.mjs), which answers the lines.
 //
 // The filters here keep what an off span covers out of every send: a turn
 // whose time falls in a span, a turn after an `off-record` line in the same
@@ -204,7 +205,7 @@ const TEXTS = {
   "T-REFUSE": (ctx) => `Loom: "${ctx.typed || ""}" is not a switch; nothing changed. ${SWITCH_LIST}`,
   "T-HELP": (ctx) =>
     "Loom switches: `loom: off-record` keeps the rest of this session out of Loom; `loom: on-record` resumes; `loom: no-recall` answers one prompt without recall. " +
-    `Keep what was just agreed: loom: save. ${SWITCH_LIST} ` +
+    `Keep what was just agreed: loom: save. Name the work a session belongs to: loom: work <name>. ${SWITCH_LIST} ` +
     `In Claude Code also /clickhouse-loom:loom-switch <switch>; in Codex $loom-switch <switch>. This session: ${ctx.state || "on the record"}.`,
   "T-UNREAD": () => `Loom: still off the record: ${UNREAD}`,
   "T-UNREAD-OFF": () =>
@@ -234,15 +235,21 @@ const AGENT_LINES = {
  *  back, since the host cannot keep the quoted text from the model otherwise. */
 export const REST_HELD = " Your other lines were not run; send them again without the save line.";
 
-/** The line for an action that threw or whose library did not load: a work
- *  switch changed nothing, a verbatim save kept nothing, and a window save's
- *  turns are tried again. */
-export const actionFailedLine = (sw) =>
-  sw.kind === "work"
-    ? WORK_UNREACHABLE
-    : sw.mode === "verbatim"
-      ? `Loom: not kept: plugin error.${sw.rest ? REST_HELD : ""}`
-      : failedLine("plugin error");
+/** HELP-STATE: the session's record, then the workstream it is bound to. */
+export const workState = (record, name) => (name ? `${record}, workstream ${name}` : record);
+
+/** The line for an action (applyPromptSwitch's) that threw or whose library
+ *  did not load: help names the workstream without asking whether it is
+ *  closed, a work switch changed nothing, a verbatim save kept nothing, and a
+ *  window save's turns are tried again. */
+export const actionFailedLine = ({ kind, sw, name }) =>
+  kind === "help"
+    ? confirmationText("T-HELP", { state: workState("on the record", name) })
+    : kind === "work"
+      ? WORK_UNREACHABLE
+      : sw.mode === "verbatim"
+        ? `Loom: not kept: plugin error.${sw.rest ? REST_HELD : ""}`
+        : failedLine("plugin error");
 
 /** The person's line for a switch's `outcome` (a T- id). `ctx`: {client,
  *  serverUrl, namespace, sessionId, runId, priorPrompt, recording, shared,
@@ -272,9 +279,9 @@ export const SWITCHES_NOTICE = {
   priority: 4,
   key: "switches",
   once: true,
-  version: 1,
+  version: 2,
   machine: true,
-  text: "Keep the rest of a session out of Loom: `loom: off-record`. Skip recall once: `loom: no-recall`.",
+  text: "Keep what was just agreed: loom: save. Name the work a session belongs to: loom: work <name>. Keep the rest of a session out of Loom: loom: off-record.",
 };
 
 /** The primer's line at every start where the client applies switches: the
@@ -757,8 +764,9 @@ const USAGE_OUTCOMES = { save: "T-REFUSE-SAVE", "save-long": "T-TOO-LONG", work:
  * the switch line removed, and the session as it now stands, read as
  * `offView` reads it: the prompt that carries an `off-record` is off whatever
  * could be written, as the hooks beside a Codex writer read it. A save or work
- * form that can run is `action` ({kind: "save" | "work", sw}), with both lines
- * "" for the caller's runSwitchAction to answer; this makes no request. A held
+ * form that can run, and help in an on-record session bound to a workstream,
+ * is `action` ({kind: "save" | "work" | "help", sw}), with both lines "" for
+ * the caller's runSwitchAction to answer; this makes no request. A held
  * verbatim save's line with more lines after it ends with REST_HELD.
  * Without a switch, a pending no-recall is bound to this prompt or cleared,
  * and an off session's agent line is A-OFF on every host but Claude Code,
@@ -844,17 +852,16 @@ export function applyPromptSwitch(
   } else if (sw.kind === "work") {
     if (view.off) outcome = "T-STILL-WORK";
     else if (!runsActions) outcome = "T-NO-WORK";
-    // `loom: work` alone lists the open workstreams, which no action serves yet.
-    else if (sw.op === "list") outcome = "T-REFUSE-WORK";
     // The client names a session record the binding starts, where there is none.
     else action = { kind: "work", sw, client };
+  } else if (sw.kind === "help" && runsActions && view.work && !view.off) {
+    // Whether the bound workstream is closed is the server's to say: the action asks.
+    action = { kind: "help", sw, name: view.work.name };
   } else outcome = sw.kind === "help" ? "T-HELP" : (USAGE_OUTCOMES[sw.usage] ?? "T-REFUSE");
   if (noRecall && !wrote && !view.unreadable) write(() => ({}));
   const state = view.unreadable
     ? "off the record because ~/.loom/state cannot be read"
-    : view.off
-      ? "off the record"
-      : "on the record";
+    : workState(view.off ? "off the record" : "on the record", view.work?.name);
   const ctx = {
     client,
     durableFail,

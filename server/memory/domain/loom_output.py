@@ -59,6 +59,10 @@ LOOM_OUTPUT_RE = re.compile(
     r"Loom: workstreams need a newer|Loom: still saving |"
     r"Loom could not reach the server, so this session's workstream|"
     r"Loom workstream brief|exists and is closed \(last saved|For separate work, pick another name|"
+    # The workstream list (a relayed list goes by its head line; its lines carry no
+    # marker), the start pointer and the start line of a bound session
+    r"Loom: open workstreams|Loom: no open workstreams|was saved from this branch|"
+    r"continues workstream |"
     # The session-start attention section's header
     r"## Loom: needs attention|"
     # The native memory line and notice session start prints

@@ -265,3 +265,24 @@ test("relayContext puts a workstream brief after the person's line, or after the
   assert.equal(relayContext({ sw: {}, person: "", agent: "", briefs: [brief] }, "codex"), brief);
   assert.equal(relayContext({ sw: {}, person: "", agent: "" }, "codex"), "");
 });
+
+test("relayContext asks for every line of a person's line of several, under each lead", () => {
+  const list = "Loom: open workstreams, most recently saved first.\nledger-move · 2 hours ago\nparser · 5 hours ago";
+  const these = (lead) => `${lead.replace("this line", "these lines")}${list}`;
+  assert.equal(
+    relayContext({ sw: { kind: "work" }, person: list, agent: "" }, "codex"),
+    these("The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: "),
+  );
+  assert.equal(
+    relayContext({ sw: { kind: "work", rest: "fix it" }, person: list, agent: "" }, "codex"),
+    these("Start your reply with this line, word for word, then answer the rest of the prompt: "),
+  );
+  assert.equal(
+    relayContext({ sw: { kind: "work", rest: "fix it" }, person: list, agent: "" }, "cline"),
+    these("Tell the user this line, word for word: "),
+  );
+  assert.equal(
+    relayContext({ sw: { kind: "work", rest: "fix it" }, block: true, person: list, agent: "" }, "codex"),
+    these("Do not carry out the user's prompt. Reply with this line, word for word, and nothing else: "),
+  );
+});

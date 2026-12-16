@@ -1,23 +1,27 @@
 // A switch's action: `loom: save` hands off the session's window and its
 // brief at once and answers the person's line, within the action's budget;
 // `loom: save "<text>"` writes the text as one memory and answers its key;
-// `loom: work` binds, creates, reopens or closes a workstream. The hand-offs
-// and the server are injected; lib/session-handoff.mjs has their own tests.
+// `loom: work` binds, creates, reopens, closes or lists workstreams; and
+// `loom: help` asks whether the bound workstream is closed. The hand-offs and
+// the server are injected; lib/session-handoff.mjs has their own tests.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
 import { releaseLease, takeLease } from "../lib/cursor-lease.mjs";
 import { runFlushJob } from "../lib/flush-job.mjs";
-import { resolveScope } from "../lib/loom-client.mjs";
+import { postBoundedResult, resolveScope } from "../lib/loom-client.mjs";
 import { NOTICE_LINE_MAX, noticeBytes, readNotices, takeNotices } from "../lib/save-report.mjs";
 import { autoBriefKey } from "../lib/session-brief.mjs";
 import { briefCursorPath, briefHandOff } from "../lib/session-handoff.mjs";
 import { sessionView, setSessionWork } from "../lib/session-lineage.mjs";
+import { confirmationText } from "../lib/session-switches.mjs";
 import {
   BRIEF_NOTICE_MAX,
   SAVE_HEADERS,
@@ -434,6 +438,32 @@ const work = (op, name, f, { view, env = {}, p = payload(), budgetMs } = {}) =>
   runSwitchAction(workSwitch(op, name, view), p, { env, now: NOW, deps: f.deps, ...(budgetMs && { budgetMs }) });
 const kinds = (f) => f.log.map(([kind, op]) => (kind === "post" ? op : kind));
 
+/** A checkout whose origin is acme/loom: a session there names its repository. */
+const LOOM_CHECKOUT = path.join(TMP, "loom-checkout");
+fs.mkdirSync(LOOM_CHECKOUT);
+execFileSync("git", ["init", "-q"], { cwd: LOOM_CHECKOUT });
+execFileSync("git", ["remote", "add", "origin", "git@github.com:acme/loom.git"], { cwd: LOOM_CHECKOUT });
+const inLoom = () => ({ ...payload(), cwd: LOOM_CHECKOUT });
+
+/** A session.brief_list item for `work/<name>`: open, last saved on main of acme/loom
+ *  2 days ago by alice, from 2 branches. */
+const listed = (name, extra = {}) => ({
+  brief_key: `work/${name}`,
+  revision: 2,
+  branch: "main",
+  branches_count: 2,
+  branches: ["release/1.4", "main"],
+  repo: "acme/loom",
+  actor: "human:alice",
+  mine: false,
+  updated_at: iso(NOW - 2 * 24 * HOUR),
+  goal: "Move ledger rows to the new table\nthen drop the old one",
+  closed_at: null,
+  ...extra,
+});
+const listOf = (items) => ok({ briefs: items });
+const LIST_HEAD = "Loom: open workstreams, most recently saved first. Type loom: work <name> to continue one.";
+
 test("work new saves revision 1 with no sections under trigger manual and binds after success", async () => {
   const f = fake({ "session.brief_save": ok({ brief_key: "work/eng-123", revision: 1, changed: true }) });
   const p = payload();
@@ -589,6 +619,20 @@ test("a workstream with no branch or repository renders no empty field", async (
       "Loom: ledger-move already exists (last saved 2 hours ago). To continue it, type: loom: work ledger-move. For separate work, pick another name.",
     );
   }
+  // A listed one: no repository names none, from a session whose repository is named, and
+  // no branch (or a detached HEAD's) leaves out the branch part with its count.
+  const f = fake({
+    "session.brief_list": listOf([
+      listed("ledger-move", { repo: "" }),
+      listed("eng-123", { branch: "", repo: "acme/billing" }),
+      listed("eng-124", { branch: "HEAD" }),
+    ]),
+  });
+  assert.deepEqual((await work("list", undefined, f, { p: inLoom() })).person.split("\n").slice(1), [
+    "ledger-move · main (2 branches) · alice · 2 days ago · Move ledger rows to the new table",
+    "eng-123 · alice · 2 days ago · Move ledger rows to the new table",
+    "eng-124 · alice · 2 days ago · Move ledger rows to the new table",
+  ]);
 });
 
 test("moving names the workstream left and saves its turns there first", async () => {
@@ -995,4 +1039,180 @@ test("a work action that throws answers WS-UNREACHABLE", async () => {
     (await work("continue", "x", f)).person,
     "Loom could not reach the server, so this session's workstream did not change. Try again.",
   );
+});
+
+// --- loom: work alone, and loom: help -------------------------------------------
+
+test("the list shows up to 10 open workstreams with branch, count, person and age", async () => {
+  const items = [
+    listed("ledger-move"),
+    listed("billing-fix", {
+      branch: "release/1.4",
+      branches_count: 1,
+      repo: "acme/billing",
+      actor: "human:bob",
+      updated_at: iso(NOW - 3 * HOUR),
+      goal: "Fix invoice rounding",
+    }),
+    listed("pricing", { mine: true, updated_at: iso(NOW - 3 * 7 * 24 * HOUR) }),
+    ...Array.from({ length: 8 }, (_, i) => listed(`w${i}`)),
+  ];
+  const f = fake({ "session.brief_list": listOf(items) });
+  const lines = (await work("list", undefined, f, { p: inLoom() })).person.split("\n");
+  assert.deepEqual(lines.slice(0, 4), [
+    LIST_HEAD,
+    "ledger-move · main (2 branches) · alice · 2 days ago · Move ledger rows to the new table",
+    // Another repository than the session's is named; one branch has no count.
+    "billing-fix · release/1.4 in billing · bob · 3 hours ago · Fix invoice rounding",
+    // The caller's own save names no person.
+    "pricing · main (2 branches) · 3 weeks ago · Move ledger rows to the new table",
+  ]);
+  // The 11th says more exist and is not shown.
+  assert.deepEqual([lines.length, lines.at(-2).startsWith("w6 · "), lines.at(-1)], [12, true, "(more not shown)"]);
+  assert.deepEqual(kinds(f), ["session.brief_list"]);
+  const [, , body] = f.log[0];
+  assert.deepEqual(
+    [body.key_prefixes, body.state, body.limit, body.org, body.namespace],
+    [["work/"], "open", 11, "o", "coding"],
+  );
+  // Ten or fewer: no closing line.
+  const ten = fake({ "session.brief_list": listOf(items.slice(0, 10)) });
+  const shown = (await work("list", undefined, ten, { p: inLoom() })).person.split("\n");
+  assert.deepEqual([shown.length, shown.includes("(more not shown)")], [11, false]);
+});
+
+test("the list line of a just-started workstream has no trailing separator", async () => {
+  const f = fake({
+    "session.brief_list": listOf([
+      listed("pricing-question", { branches_count: 1, mine: true, goal: "", updated_at: iso(NOW - 30_000) }),
+    ]),
+  });
+  assert.equal(
+    (await work("list", undefined, f, { p: inLoom() })).person,
+    `${LIST_HEAD}\npricing-question · main · 1 minute ago`,
+  );
+});
+
+test("the bound workstream is marked, closed or not", async () => {
+  // Listed: marked, and no other request.
+  const open = fake({ "session.brief_list": listOf([listed("eng-123"), listed("ledger-move")]) });
+  const lines = (await work("list", undefined, open, { p: inLoom(), view: viewOf("ledger-move") })).person.split("\n");
+  assert.equal(
+    lines[2],
+    "ledger-move (this session) · main (2 branches) · alice · 2 days ago · Move ledger rows to the new table",
+  );
+  assert.deepEqual(kinds(open), ["session.brief_list"]);
+  // Closed, so not listed: one brief_get reads it, and its line comes last.
+  const closed = fake({
+    "session.brief_list": listOf([listed("eng-123")]),
+    "session.brief_get": ok(got("ledger-move", CLOSED)),
+  });
+  const after = (await work("list", undefined, closed, { p: inLoom(), view: viewOf("ledger-move") })).person;
+  assert.equal(
+    after.split("\n").at(-1),
+    "ledger-move (this session, closed) · fix/ledger-tests (2 branches) · alice · 2 hours ago · Move the ledger to the new store.",
+  );
+  assert.deepEqual(kinds(closed), ["session.brief_list", "session.brief_get"]);
+  assert.deepEqual([closed.log[1][2].brief_key, closed.log[1][2].include_sections], ["work/ledger-move", true]);
+  // Gone: nothing to show for it.
+  const gone = fake({
+    "session.brief_list": listOf([]),
+    "session.brief_get": ok({ found: false, brief_key: "work/ledger-move" }),
+  });
+  assert.equal(
+    (await work("list", undefined, gone, { view: viewOf("ledger-move") })).person,
+    "Loom: no open workstreams. To start one, type: loom: work new <name>",
+  );
+});
+
+test("none open answers the empty line", async () => {
+  const f = fake({ "session.brief_list": listOf([]) });
+  assert.equal(
+    (await work("list", undefined, f)).person,
+    "Loom: no open workstreams. To start one, type: loom: work new <name>",
+  );
+  assert.deepEqual(kinds(f), ["session.brief_list"]);
+});
+
+test("a refused list answers WS-REFUSED, an unreached one WS-UNREACHABLE", async () => {
+  const list = (answer) => work("list", undefined, fake({ "session.brief_list": answer }));
+  assert.equal(
+    (await list(refusal(403, "FORBIDDEN", "role viewer cannot read here"))).person,
+    "Loom couldn't look up or change workstreams (role viewer cannot read here). Nothing changed.",
+  );
+  assert.equal(
+    (await list(UNREACHED)).person,
+    "Loom could not reach the server, so this session's workstream did not change. Try again.",
+  );
+  // An older server reads neither filter and names them.
+  const older = "Loom: workstreams need a newer Loom server; nothing changed.";
+  for (const field of ["key_prefixes", "state"]) {
+    assert.equal((await list(ok({ briefs: [listed("x")], ignored_args: [field] }))).person, older, field);
+  }
+  assert.equal((await list(OLDER)).person, older);
+});
+
+const helpSwitch = (view) => ({
+  view,
+  action: { kind: "help", sw: { kind: "help", typed: "help", rest: "", skill: false }, name: view.work?.name },
+});
+const help = (f, { view = viewOf("ledger-move"), env = {} } = {}) =>
+  runSwitchAction(helpSwitch(view), payload(), { env, now: NOW, deps: f.deps });
+const helpText = (state) => confirmationText("T-HELP", { state });
+
+test("help names the workstream and closed", async () => {
+  const closed = fake({ "session.brief_get": ok(got("ledger-move", CLOSED)) });
+  assert.deepEqual(await help(closed), {
+    person: helpText("on the record, workstream ledger-move (closed)"),
+    agent: "",
+    startedId: "",
+  });
+  const [, op, body, opts] = closed.log[0];
+  assert.deepEqual(
+    [op, body.brief_key, body.include_sections, opts.timeoutMs <= 1500],
+    ["session.brief_get", "work/ledger-move", undefined, true],
+  );
+  const open = fake({ "session.brief_get": ok(got("ledger-move")) });
+  assert.equal((await help(open)).person, helpText("on the record, workstream ledger-move"));
+  // A failed get, no token or the memory plane off leave "(closed)" out.
+  assert.equal(
+    (await help(fake({ "session.brief_get": UNREACHED }))).person,
+    helpText("on the record, workstream ledger-move"),
+  );
+  const none = fake();
+  none.deps.resolveToken = () => "";
+  assert.equal((await help(none)).person, helpText("on the record, workstream ledger-move"));
+  assert.equal(
+    (await help(none, { env: { LOOM_MODE: "code" } })).person,
+    helpText("on the record, workstream ledger-move"),
+  );
+  assert.deepEqual(none.log, []);
+  // A binding of another namespace does not apply here: none is named or asked about.
+  const other = fake();
+  const elsewhere = { ...VIEW, work: { ...bound("ledger-move"), namespace: "other" } };
+  assert.equal((await help(other, { view: elsewhere })).person, helpText("on the record"));
+  assert.deepEqual(other.log, []);
+});
+
+test("help answers within 2 s when the server holds the request", async (t) => {
+  // The server reads the request and never answers.
+  const held = http.createServer(() => {});
+  await new Promise((r) => held.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    held.closeAllConnections();
+    held.close();
+  });
+  const url = `http://127.0.0.1:${held.address().port}`;
+  // A request bound of 10 s: help's own bound is the one that holds.
+  const bound = process.env.LOOM_HOOK_TIMEOUT_MS;
+  process.env.LOOM_HOOK_TIMEOUT_MS = "10000";
+  t.after(() => {
+    process.env.LOOM_HOOK_TIMEOUT_MS = bound;
+  });
+  const f = fake();
+  f.deps.post = (op, body, opts) => postBoundedResult(op, body, { ...opts, token: "tok", serverUrl: url });
+  const started = Date.now();
+  const a = await help(f);
+  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+  assert.equal(a.person, helpText("on the record, workstream ledger-move"));
 });

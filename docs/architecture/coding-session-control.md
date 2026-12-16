@@ -183,7 +183,8 @@ returns one line for the person and one for the agent, or, for a switch that sen
 something, an `action` the hook runs before it answers ([saving now](#saving-now)).
 `applyPromptSwitch` stays synchronous and makes no request: `lib/session-switches.mjs` is
 in the code hook's bundle through `lib/off-record-gate.mjs`, so it imports nothing that
-sends. An `off-record` that neither the
+sends. A switch that needs the server, `loom: help` in a session bound to a workstream
+among them, is an action. An `off-record` that neither the
 record nor an offhold file can hold leaves the session on, so the hooks of the prompt's
 later events, such as its tool calls, would read it on: the prompt is not run. Claude Code
 blocks it, and Codex tells the agent not to carry out the prompt and to reply with Loom's
@@ -620,11 +621,11 @@ writes it with every other field kept.
 
 ### The switch
 
-`loom: work <name>`, `loom: work new <name>` and `loom: work close` change the binding.
-`parseSwitch` reads `work` not run into another word, then one word, or `new` and one
-word, which `normalizeWorkName` must accept; any other `work` line is refused with the
-forms and the name rule, and `loom: work` alone answers the same way. `applyPromptSwitch`
-answers an off session itself, and a prompt hook that runs no action (Cline's,
+`loom: work <name>`, `loom: work new <name>` and `loom: work close` change the binding,
+and `loom: work` alone lists the open workstreams. `parseSwitch` reads `work` not run
+into another word, then one word, or `new` and one word, which `normalizeWorkName` must
+accept; any other `work` line is refused with the forms and the name rule.
+`applyPromptSwitch` answers an off session itself, and a prompt hook that runs no action (Cline's,
 `runsActions: false`) with "not available in this client". Otherwise it returns
 `action: {kind: "work"}`, which `runSwitchAction` runs within `SWITCH_ACTION_MS`, as for
 a save ([the action](#the-action)). The twin in `server/cli/client_state.py` reads the
@@ -656,6 +657,19 @@ deadline:
   first four characters. The bound workstream, open, changes nothing. A closed one is
   reopened with `session.brief_close` (`state: "open"`) before the binding. The answer and
   the brief notice are built before any write.
+- **List.** `session.brief_list` with `key_prefixes: ["work/"]`, `state: "open"` and a
+  limit of 11, most recently saved first; the answer shows 10, one line each, and says
+  more exist when the eleventh came back. A line names the workstream, marked when it is
+  the bound one; its last branch, with the repository when it is not the session's and
+  the branch count when there are several; who saved it last, unless the caller did; its
+  age; and its goal's first line. The bound workstream, when the list leaves it out
+  (closed, or saved earlier), comes from one `session.brief_get` with its sections.
+  Since that answer does not say who is calling, its line always names who saved it. An
+  older server names `key_prefixes` or `state` in `ignored_args` and would list every
+  brief, so the answer says workstreams need a newer server. The list binds nothing and
+  runs no `leave`. Each line is a line of the person's answer; Codex's lead then asks for
+  "these lines", since an agent told "this line" relays the first alone, and a due save
+  report follows the list on a line of its own.
 - **Close.** `session.brief_close` (`state: "closed"`), then the binding is cleared; a
   coded 404 (the brief is gone) clears it too. The close does not wait for `leave`'s
   save, whose bound (90 seconds by default) outlasts the action's 12 seconds, so the
@@ -690,6 +704,32 @@ inline, and Claude Code shows a hook's text whole only up to 10,000 characters
 `hooks/loom-record.mjs` drops whole script contexts from the last until the answer fits,
 never the switch line or the brief. Under Codex, `relayContext` puts it after the
 person's line.
+
+### Help and the session start
+
+`loom: help` names the session's workstream in its state line. In an on-record session
+bound to one it is an action (`helpLine` in `lib/switch-actions.mjs`): one
+`session.brief_get`, bounded at 1.5 seconds, adds "(closed)" when the brief is closed,
+and a get that fails or comes late leaves it out. Help is the switch people type when
+Loom misbehaves, so the bound is shorter than other actions', and a library failure
+still answers the help text with the workstream's name. An off session's help names the
+binding with no request, and an unbound session's help sends nothing.
+
+The start hook (`lib/workstream-start.mjs`) adds two things:
+
+- **The pointer.** A new or cleared session on the record and bound to none, in a
+  checkout with a remote and on a branch other than the default, sends one
+  `session.brief_list` with key prefixes `work/` and the branch brief's key, the
+  repository, the branch, `saved_within_days: 30`, `state: "open"` and a limit of 3. When
+  exactly one workstream comes back and the branch brief was not saved after the
+  workstream's last save from this branch (`branch_saved_at`), a last-slot item of the
+  needs-attention section points the agent at it and the person's notice gives the line
+  to type. The hook never binds: only the person does. No answer, or one that names a
+  filter in `ignored_args` (an older server), points at none.
+- **The continued workstream.** A resumed, compacted or forked start of a session bound
+  to a workstream in the hook's scope shows a priority-3 notice naming it at each such
+  start; a fork's also says that `loom: work new <name>` starts separate work, since a
+  fork shares its parent's brief.
 
 ## User corrections
 

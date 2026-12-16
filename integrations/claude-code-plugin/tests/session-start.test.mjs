@@ -74,6 +74,10 @@ import { askedStatePath, checkoutDir, repoIdentity, tokenId, writePrivateFile } 
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
+import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
+import { autoBriefKey } from "../lib/session-brief.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
+import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: [] };
 
@@ -3229,4 +3233,202 @@ test("no question notice from a server that marks no row for the person, nor wit
   const off = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(marked.url), LOOM_TASK_INBOX_LINE: "off" };
   assert.doesNotMatch(await startSession(marked.url, other.dir, other.home, { env: off }), /agent question/);
   assert.ok(!marked.ops.includes("task.counts"));
+});
+
+// ---- workstreams at the start ----
+
+const DAY = 24 * 3600 * 1000;
+const isoAt = (ms) => new Date(ms).toISOString().slice(0, 19);
+const AUTO = autoBriefKey("y", "feat/ledger");
+const SCOPE_XY = { org: "o", namespace: "code-x", agent: "claude-code", project: "y", repo: { id: "1", slug: "x/y" } };
+const POINTER_LINE =
+  "Loom: workstream ledger-move was saved from this branch; the user may type loom: work ledger-move to continue it.";
+const POINTER =
+  "Workstream ledger-move was saved from this branch 2 days ago. Type loom: work ledger-move to continue it.";
+
+/** A checkout of x/y with one commit, on `branch` (main is its default), and a home. */
+function branchCheckout(t, branch = "feat/ledger") {
+  const { home, dir } = checkout(t);
+  const git = (...args) => execFileSync("git", args, { cwd: dir });
+  git("checkout", "-q", "-b", "main");
+  git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "start");
+  if (branch !== "main") git("checkout", "-q", "-b", branch);
+  return { home, dir, git };
+}
+
+/** A brief_list item of the workstream `name` saved from the branch `ageMs` ago. */
+const workItem = (name, ageMs, now) => ({
+  brief_key: `work/${name}`,
+  updated_at: isoAt(now - ageMs),
+  branch_saved_at: isoAt(now - ageMs),
+});
+
+/** Write session s1's record under `home` with `fields` over a fresh one. */
+function sessionRecord(home, fields) {
+  writeDurable(durablePath("sessions", "s1", { env: { HOME: home } }), {
+    ...newRecord({ session_id: "s1" }, 1, "claude-code"),
+    ...fields,
+  });
+}
+
+/** The pointer provider for session s1 in `dir`, with the server answering `answer`. */
+async function pointer(
+  dir,
+  home,
+  { answer = null, source = "startup", scope = SCOPE_XY, token = "tok", env = {} } = {},
+) {
+  const sent = [];
+  const now = Date.UTC(2026, 11, 16, 9, 0);
+  const items = await workPointerProvider({
+    scope,
+    token,
+    serverUrl: "http://127.0.0.1:9",
+    payload: { session_id: "s1", cwd: dir, source },
+    post: async (op, body) => {
+      sent.push([op, body]);
+      return typeof answer === "function" ? answer(now) : answer;
+    },
+    env: { HOME: home, ...env },
+    now,
+  });
+  return { items, sent };
+}
+
+test("a new session on a branch with exactly one workstream gets the pointer", async (t) => {
+  const { home, dir } = branchCheckout(t);
+  for (const source of ["startup", "clear"]) {
+    const { items, sent } = await pointer(dir, home, {
+      source,
+      answer: (now) => ({ briefs: [workItem("ledger-move", 2 * DAY, now)] }),
+    });
+    assert.deepEqual(items, [
+      { slot: 6, key: "work-pointer", noun: "workstream", line: POINTER_LINE, person: POINTER },
+    ]);
+    assert.deepEqual(sent, [
+      [
+        "session.brief_list",
+        {
+          org: "o",
+          namespace: "code-x",
+          agent: "claude-code",
+          key_prefixes: ["work/", AUTO],
+          repo: "x/y",
+          branch: "feat/ledger",
+          saved_within_days: 30,
+          state: "open",
+          limit: 3,
+        },
+      ],
+    ]);
+  }
+  // A branch brief saved no later than the workstream's save from the branch still points.
+  for (const ageMs of [3 * DAY, 2 * DAY]) {
+    const { items } = await pointer(dir, home, {
+      answer: (now) => ({
+        briefs: [workItem("ledger-move", 2 * DAY, now), { brief_key: AUTO, updated_at: isoAt(now - ageMs) }],
+      }),
+    });
+    assert.equal(items[0]?.person, POINTER, String(ageMs));
+  }
+  // So does a newer brief whose key only starts with the branch brief's.
+  const prefixed = await pointer(dir, home, {
+    answer: (now) => ({
+      briefs: [workItem("ledger-move", 2 * DAY, now), { brief_key: `${AUTO}-x`, updated_at: isoAt(now) }],
+    }),
+  });
+  assert.equal(prefixed.items[0]?.person, POINTER);
+
+  // The hook as the host runs it: the agent's line in the attention section, the person's notice.
+  const loom = await fakeLoom({
+    answers: { "session.brief_list": () => ({ briefs: [workItem("ledger-move", 2 * DAY, Date.now())] }) },
+  });
+  t.after(loom.close);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "memory") };
+  const out = JSON.parse(await startSession(loom.url, dir, home, { env, source: "startup" }));
+  assert.equal(out.systemMessage, POINTER);
+  assert.ok(out.hookSpecificOutput.additionalContext.includes(`\n## Loom: needs attention\n${POINTER_LINE}`));
+});
+
+test("no pointer when the branch brief is newer, when two match, on the default branch, off the record, or when bound", async (t) => {
+  const { home, dir, git } = branchCheckout(t);
+  const one = (now) => workItem("ledger-move", 2 * DAY, now);
+  for (const [why, answer] of [
+    ["the branch brief is newer", (now) => ({ briefs: [one(now), { brief_key: AUTO, updated_at: isoAt(now - DAY) }] })],
+    ["two match", (now) => ({ briefs: [one(now), workItem("eng-123", DAY, now)] })],
+    ["none matches", () => ({ briefs: [] })],
+    ["no branch filter applied", (now) => ({ briefs: [{ ...one(now), branch_saved_at: null }] })],
+    ["an older server", (now) => ({ briefs: [one(now)], ignored_args: ["branch", "state"] })],
+    ["a failed request", null],
+  ]) {
+    const { items, sent } = await pointer(dir, home, { answer });
+    assert.deepEqual([items, sent.length], [[], 1], why);
+  }
+  // None of these sends a request.
+  const answer = (now) => ({ briefs: [one(now)] });
+  const quiet = async (why, opts) => {
+    const { items, sent } = await pointer(dir, home, { answer, ...opts });
+    assert.deepEqual([items, sent], [[], []], why);
+  };
+  // "" for a start that names no source.
+  for (const source of ["resume", "compact", "fork", ""]) await quiet(`source ${source}`, { source });
+  await quiet("no token", { token: "" });
+  await quiet("the memory plane off", { env: { LOOM_MODE: "code" } });
+  await quiet("no remote", { scope: { ...SCOPE_XY, repo: null } });
+  sessionRecord(home, { work: { name: "eng-123", org: "o", namespace: "code-x", at_ms: 1 } });
+  await quiet("bound");
+  sessionRecord(home, { off: true, ever_off: true, spans: [[1, null]] });
+  await quiet("off the record");
+  sessionRecord(home, {});
+  git("checkout", "-q", "main");
+  await quiet("the default branch");
+  git("checkout", "-q", "--detach");
+  await quiet("a detached HEAD");
+});
+
+test("a resumed or compacted bound session names its workstream; a fork says how to start a separate one", async (t) => {
+  const work = { name: "ledger-move", org: "o", namespace: "code-x", at_ms: 1 };
+  const own = "This session continues workstream ledger-move.";
+  const fork = "This fork continues workstream ledger-move; for separate work type loom: work new <name>.";
+  const notice = (text) => ({ priority: 3, key: "workstream", always: true, text });
+  for (const source of ["resume", "compact"]) {
+    assert.deepEqual(workStartNotice({ work, forked: false }, source, SCOPE_XY), notice(own), source);
+  }
+  // Claude Code starts --fork-session as a resume; Codex names the source `fork`.
+  for (const source of ["resume", "fork"]) {
+    assert.deepEqual(workStartNotice({ work, forked: true }, source, SCOPE_XY), notice(fork), source);
+  }
+  assert.equal(workStartNotice({ work, forked: false }, "startup", SCOPE_XY), null);
+  assert.equal(workStartNotice({ work, forked: false }, "clear", SCOPE_XY), null);
+  assert.equal(workStartNotice({ work: null, forked: false }, "resume", SCOPE_XY), null);
+  // A binding of another namespace does not apply here.
+  assert.equal(workStartNotice({ work: { ...work, namespace: "other" } }, "resume", SCOPE_XY), null);
+
+  // The hook as the host runs it, at every such start.
+  const { home, dir } = branchCheckout(t);
+  sessionRecord(home, { work });
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "memory") };
+  for (const source of ["resume", "compact", "resume"]) {
+    const out = JSON.parse(await startSession(loom.url, dir, home, { env, source }));
+    assert.equal(out.systemMessage, own, source);
+  }
+  assert.ok(!loom.ops.includes("session.brief_list"), loom.ops.join(" "));
+});
+
+test("the pointer never writes the record", async (t) => {
+  const { home, dir } = branchCheckout(t);
+  const loom = await fakeLoom({
+    answers: { "session.brief_list": () => ({ briefs: [workItem("ledger-move", 2 * DAY, Date.now())] }) },
+  });
+  t.after(loom.close);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "memory") };
+  const out = JSON.parse(await startSession(loom.url, dir, home, { env, source: "startup" }));
+  assert.equal(out.systemMessage, POINTER);
+  // Only the person binds: the record holds no workstream, and nothing was saved or closed.
+  assert.equal(readDurable(durablePath("sessions", "s1", { env: { HOME: home } })).value.work, null);
+  assert.deepEqual(
+    loom.ops.filter((op) => op.startsWith("session.")),
+    ["session.brief_list"],
+  );
 });
