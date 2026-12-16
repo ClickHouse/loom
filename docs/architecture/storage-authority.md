@@ -1582,19 +1582,19 @@ confirm is sent and no marker is written.
   (`unconfirmed.spec`), in the transaction of the `pg.transaction()` block it runs in, else
   in one of its own before it returns. A direct write none of whose rows carries those
   columns sends Postgres nothing.
-- **The barrier and a search's gap statement** ([search](#search)) each capture, in their
-  one statement, the newest marker of the namespaces they read: one backward probe of the
-  primary key for each namespace, or of `(org, id)` for a barrier over all its org's
-  namespaces. A search's second statement, on the journal, captures the newest marker of its
-  namespaces again, and the read waits on the newer of the two. On SharedMergeTree a marker
-  makes the read sequential, which sees every acknowledged insert. On self-managed replicas
-  the read confirms itself, up to 1,000 at a time, the markers up to that one, and those of
-  a revision through the generation it captured of a namespace it waited on, which its own
-  publication of what was owed may leave. Reads of one scope in a process share one confirm
-  at a time: one that finds a confirm running waits for its answer, then reads its markers
-  again. It deletes what every replica shows and waits for the rest within
-  `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`. Any other marker
-  written after the capture is not waited for.
+- **The barrier and a search's gap read** ([search](#search)) each capture the newest marker
+  of the namespaces they read, in the barrier's one statement and the gap read's first: one
+  backward probe of the primary key for each namespace, or of `(org, id)` for a barrier over
+  all its org's namespaces. The gap read's second statement, on the journal, captures the
+  newest marker of its namespaces again, and the read waits on the newer of the two. On
+  SharedMergeTree a marker makes the read sequential, which sees every acknowledged insert.
+  On self-managed replicas the read confirms itself, up to 1,000 at a time, the markers up
+  to that one, and those of a revision through the generation it captured of a namespace it
+  waited on, which its own publication of what was owed may leave. Reads of one scope in a
+  process share one confirm at a time: one that finds a confirm running waits for its
+  answer, then reads its markers again. It deletes what every replica shows and waits for
+  the rest within `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`. Any
+  other marker written after the capture is not waited for.
 - **A replica that does not answer** fails the confirm (`skip_unavailable_shards = 0`), and
   counts as one that shows none of the rows: back in service it serves reads while it
   fetches the parts it missed, so a confirm without it would let a search miss a row there.
