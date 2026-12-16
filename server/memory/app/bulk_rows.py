@@ -705,8 +705,10 @@ def _settle_step(
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     unchanged = same_bytes and not sets_ttl and level == held.level
     # A restatement that moves the recheck time confirms the row (`_confirms`).
-    if unchanged and bool(row["pinned"]) == held.pinned and not held.confirms:
-        return StepOutcome.UNCHANGED
+    if unchanged and bool(row["pinned"]) == held.pinned:
+        if not held.confirms:
+            return StepOutcome.UNCHANGED
+        _keep_stored_validity(state, step)
     if held.pinned and not same_bytes and not row["pinned"]:
         return StepOutcome.PINNED
     sha, expires_at = str(row["content_sha256"]), row.get("expires_at")
@@ -718,6 +720,16 @@ def _settle_step(
     if verdict in NOT_LANDING and not step.stale:
         return StepOutcome.KEPT_OUT
     return StepOutcome.RELABEL if same_bytes else StepOutcome.LAND
+
+
+def _keep_stored_validity(state: _BulkWriteState, step: _Step) -> None:
+    """A restatement that only confirms the stored row keeps its validity bounds, which
+    the unchanged skip would keep: on the row and on its vector, which search filters by."""
+    live = state.existing_rows[step.result.memory_key]
+    bounds = {"valid_at": live.valid_at, "valid_to": live.valid_to}
+    step.row.update(bounds)
+    if step.embedding is not None:
+        step.embedding.update(bounds)
 
 
 def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) -> StepOutcome:

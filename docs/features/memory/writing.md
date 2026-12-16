@@ -556,7 +556,8 @@ The attestation writes a version that names who confirmed it in `verified_by`, w
 `memory.history` lists, and moves the time a week on from then. A restatement of the
 same value on `memory.set`, or on `memory.bulk_set` for an active row, or a new value on
 `memory.set`, `memory.update` or `memory.update_by_id`, confirms the row the same way. A
-batch's restatement leaves the time of a conflicted row, of a row past its expiry or its
+batch's restatement that changes nothing but the time keeps the row's `valid_at` and
+`valid_to`, as it would with no time to move. A batch's restatement leaves the time of a conflicted row, of a row past its expiry or its
 `valid_to`, and of every row while the review rule or a writer's review decides the
 batch; a batch entry that writes a version over such a row confirms it, as `memory.set`
 does. On a row with a one-off `recheck_at` and no cadence, a confirmation clears a date

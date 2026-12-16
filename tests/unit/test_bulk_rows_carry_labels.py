@@ -323,6 +323,25 @@ async def test_a_replayed_repeat_of_an_active_row_confirms_its_recheck_time(monk
     assert row["status"] == "active" and row["recheck_at"] == week
 
 
+async def test_a_repeat_that_only_confirms_keeps_the_stored_validity(monkeypatch) -> None:
+    # Without the recheck time the repeat writes nothing, so the stored bounds stay; the
+    # confirmation lands a row, and that row and its vector keep them.
+    from server.memory.app.bulk_rows import StepOutcome
+
+    value = "Alice lives in Berlin"
+    due = (NOW - timedelta(days=1)).replace(tzinfo=None, microsecond=0)
+    since = (NOW - timedelta(days=10)).replace(tzinfo=None, microsecond=0)
+    until = (NOW + timedelta(days=1)).replace(tzinfo=None, microsecond=0)
+    stored = _stored(value, recheck_at=due, valid_at=since, valid_to=until)
+    state, plan = await _settled(monkeypatch, stored, {}, {"memory_key": "k", "value": value})
+    assert [s.outcome for s in state.steps] == [StepOutcome.RELABEL]
+    (row,) = plan.memory_rows
+    (vector,) = plan.embedding_rows
+    assert row["recheck_at"] is None
+    assert (row["valid_at"], row["valid_to"]) == (since, until)
+    assert (vector["valid_at"], vector["valid_to"]) == (since, until)
+
+
 async def test_a_reviewed_batch_leaves_a_due_fact_it_restates_unchanged(monkeypatch) -> None:
     # Under review a confirmation would be refused as review_required: the repeat of an
     # accepted fact stays unchanged.
