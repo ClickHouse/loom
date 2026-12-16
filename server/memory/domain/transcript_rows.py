@@ -1,5 +1,6 @@
-"""Which memory rows are raw trajectory transcripts: the tags and source traces
-that mark them, as a Python test and as its SQL twin."""
+"""Which memory rows the observe distiller wrote from raw tool calls: the tags and
+source traces that mark a trajectory transcript, as a Python test and as its SQL twin,
+and the key of a session's hint note."""
 
 from __future__ import annotations
 

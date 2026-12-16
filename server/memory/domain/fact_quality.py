@@ -359,18 +359,24 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
     return ordered, dropped
 
 
+# The hit sources that are stored rows: a vector leg's and the entity/temporal anchor
+# pool's (`search_tag_filter._TAGGED_ROW_SOURCES`).
+_ROW_SOURCES = frozenset({"fact", "anchor"})
+
+
+def _is_hint(h: Any) -> bool:
+    return str(getattr(h, "source", "fact") or "fact") in _ROW_SOURCES and str(
+        getattr(h, "memory_key", "") or ""
+    ).startswith(HINT_KEY_PREFIX)
+
+
 def keep_best_hint(hits: list[Any]) -> tuple[list[Any], int]:
     """`hits` with one hint note, the closest: the highest similarity, then the highest
-    rank score; returns (kept, hints dropped). Run on the pool after its last drop, so a
-    later filter cannot take the one kept after the others left; the window's gates after
-    it (the noise floor, the abstain flag) read similarity, so a hint they would pass is
-    never dropped for one they take."""
-    hints = [
-        h
-        for h in hits
-        if str(getattr(h, "source", "fact") or "fact") == "fact"
-        and str(getattr(h, "memory_key", "") or "").startswith(HINT_KEY_PREFIX)
-    ]
+    rank score; returns (kept, hints dropped). Run on the pool after its last drop, so no
+    pool trim takes the one kept after the others left. The noise floor and the abstain
+    flag read similarity, so the kept hint passes them whenever any hint would; like any
+    row it can still rank outside the `top_k` window."""
+    hints = [h for h in hits if _is_hint(h)]
     if len(hints) < 2:
         return hits, 0
     best = max(
@@ -387,11 +393,15 @@ def keep_best_hint(hits: list[Any]) -> tuple[list[Any], int]:
 def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[Any]:
     """A summary or chunk that states a fact ranked above it adds nothing the
     fact does not (the fact was distilled from it): the non-fact whose words
-    contain a higher-ranked kept fact's claim leaves."""
+    contain a higher-ranked kept fact's claim leaves; a hint note the anchor pool brought
+    is no evidence for a fact and stays."""
     out: list[Any] = []
     facts: list[frozenset[str]] = []
     for h in hits:
         src = str(getattr(h, "source", "fact") or "fact")
+        if src != "fact" and _is_hint(h):
+            out.append(h)
+            continue
         words = content_words(_hit_text(h))
         if src == "fact":
             if words:

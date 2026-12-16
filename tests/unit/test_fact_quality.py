@@ -232,6 +232,20 @@ def test_keep_best_hint_keeps_the_closest():
     assert fq.keep_best_hint([boosted, fact]) == ([boosted, fact], 0)
 
 
+def test_an_anchor_pool_hint_counts_toward_the_one_kept():
+    vector = _hit("hint:aa", _ENV_HINT, sim=0.6)
+    anchor = _hit("hint:bb", _OTHER_HINT, source="anchor", sim=0.7)
+    chunk = _hit("chunk:1", "hint:cc", source="chunk", sim=0.9)  # no stored row
+    assert fq.keep_best_hint([vector, anchor, chunk]) == ([anchor, chunk], 1)
+
+
+def test_an_anchor_pool_hint_is_no_restated_evidence():
+    fact = _hit("python_default", "Python 3.10 is the default", rank=0.9)
+    anchor = _hit("hint:aa", _ENV_HINT, source="anchor", rank=0.6)
+    kept, dropped = fq.drop_junk_and_restatements([fact, anchor])
+    assert kept == [fact, anchor] and "restated_evidence" not in dropped
+
+
 def _pool(monkeypatch, hits, *, quality_filter=True, dated_out=()):
     """`_drop_excluded_and_duplicates`'s context over `hits`, with every trim but the
     quality filter, the date window (dropping `dated_out`) and the hint cap a no-op."""
@@ -651,3 +665,4 @@ async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter
     await fallbacks._maybe_iterative_retry(ctx)
     keys = [h.memory_key for h in ctx.final_hits]
     assert keys == (["hint:bb"] if quality_filter else ["hint:bb", "hint:aa"])
+    assert ctx.actual_work.get("quality_dropped") == ({"hint": 1} if quality_filter else None)
