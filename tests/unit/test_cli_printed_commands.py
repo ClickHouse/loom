@@ -38,7 +38,7 @@ from server.cli import (
 from tests.unit import test_sdk_cli_declaration as sdk_pin
 from tests.unit import test_sdk_hardening as address_pin
 from tests.unit.cli_commands import session_of
-from tests.unit.login_session import empty_home, sign_in
+from tests.unit.login_session import empty_home, jwt, sign_in
 
 GIVEN = ["--server-url", "https://staging.example", "--profile", "work", "--org", "acme"]
 
@@ -989,6 +989,69 @@ def test_session_words_are_what_the_run_was_given(
         "--namespace",
         "n",
     ]
+
+
+_WORK = "https://loom.work.example"
+_ACME = jwt({"sub": "dana", "org": "acme"})
+_HELD = {"sources": [{"name": "handbook", "sync": {"absent_held": 3, "copies": 40}}]}
+
+
+def _token_run(*argv: str) -> argparse.Namespace:
+    """The arguments of a `loom knowledge source list` run at `_WORK` given `argv`, once
+    `connect` resolved its token."""
+    listing = ["knowledge", "source", "list", "--namespace", "docs", "--server-url", _WORK]
+    args = server_parser().parse_args([*listing, *argv])
+    _client.connect(args)
+    return args
+
+
+def _accept_and_record(args: argparse.Namespace) -> tuple[str, str]:
+    """The command that accepts a held retirement, a command of this package, and the
+    `loom call` that records results, a command of the SDK, as a run with `args` prints
+    them."""
+    (held,) = knowledge_source._held_lines(args, _HELD)
+    record = knowledge_source._record_results(args).split("with: ")[1].split(" (source_uri")[0]
+    return held.split("accept the loss: ")[1], record
+
+
+def test_a_command_printed_by_a_run_given_a_token_names_the_org_it_signs_for(home: Path) -> None:
+    """Fails when a command printed by a run given `--token` and no `--org` leaves out
+    the org that token signs for: run as printed, it acts in the org of whatever token
+    its shell resolves. Fails too when the line holds the token, or a printed
+    `loom login` names the org."""
+    saved = jwt({"sub": "dana", "org": "dev"})
+    (home / ".loom" / "token").write_text(saved + "\n")
+    args = _token_run("--token", _ACME)
+    accept, record = _accept_and_record(args)
+    assert shlex.split(accept)[-4:] == ["--server-url", _WORK, "--org", "acme"]
+    assert knowledge_source._principal(parsed(accept)) == (saved, "acme")
+    assert session_of(record) == ("acme", _WORK, None)
+    login = _client.not_signed_in(args)
+    assert session_of(login.split("`")[1]) == (None, _WORK, None)
+    for line in (accept, record, login):
+        assert "--token" not in line and _ACME not in line
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "org"),
+    [
+        ([], {"LOOM_API_KEY": _ACME}, None),
+        (["--token", "t"], {}, None),
+        (["--token", _ACME, "--org", "other"], {}, "other"),
+    ],
+    ids=["a token of the environment", "a token that names no org", "an org beside the token"],
+)
+def test_a_printed_command_names_no_org_but_the_one_its_run_was_given(
+    home: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], env: dict[str, str], org: str
+) -> None:
+    """Fails when a printed command names an org for a run whose token came from the
+    environment, which the next command in the same shell reads again, or for a
+    `--token` that names none, or names another org than the `--org` given beside the
+    token."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    accept, record = _accept_and_record(_token_run(*argv))
+    assert (parsed(accept).org or None, session_of(record)[0]) == (org, org)
 
 
 def test_a_sign_in_hint_names_the_server_the_run_was_given() -> None:

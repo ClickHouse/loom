@@ -49,7 +49,7 @@ from typing import TYPE_CHECKING, Any
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _session_options
 from loom.cli_docs import _escaped, line
-from loom.cli_output import print_notes
+from loom.cli_output import option, print_notes, printed_command, session_words
 from loom.cli_person import person_session, refusal, refused, require_op
 from loom.cli_text import actor_text
 from loom.errors import LoomError
@@ -200,7 +200,10 @@ def _show(args: argparse.Namespace, answer: dict[str, Any]) -> int:
             "content_sha256": str(answer.get("content_sha256") or ""),
         }
         Path(args.save).write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
-        then = f"loom review confirm {memory_id} --namespace {namespace} --from {args.save} --apply"
+        confirm = ["loom", "review", "confirm", memory_id, *option("--namespace", namespace)]
+        then = printed_command(
+            [*confirm, *option("--from", str(args.save)), "--apply"], session_words(args)
+        )
         print(line(f"Saved {args.save}. Confirm with: {then}"))
     print_notes(answer)
     return 0

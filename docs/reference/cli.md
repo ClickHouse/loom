@@ -103,7 +103,9 @@ Commands fall into three kinds:
     server when it was given no `--server-url`, and beside the address when it was given
     one. A `loom login` line of a run given no `--profile` names the profile the run read
     from `LOOM_PROFILE` beside the server. Such a
-    command never carries `--token`: it resolves its token as any run does. Every line
+    command never carries `--token`: it resolves its token as any run does. One printed
+    by a run given `--token` and no `--org` names, as `--org`, the org that token signs
+    for. Every line
     that names the server shows the address without any `user:password@`, query or
     fragment, and as `<server-url>` when it cannot be shown without one. An undo line
     names the server the import wrote to.

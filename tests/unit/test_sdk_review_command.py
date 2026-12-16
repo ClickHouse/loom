@@ -11,6 +11,7 @@ when it asks for the review records without `--history`; when a review is sent w
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from server.memory.api.models_trust import (
     QuoteOut,
     ReviewEntry,
 )
+from tests.unit.cli_commands import parsed, session_of
 
 MID = "6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11"
 SHA = "c97ace4c8fef2cee8fa0f3c9f52aab18dbd4f42438afe362ffb8f75ce4c04b84"
@@ -180,7 +182,7 @@ def test_show_prints_the_decision_its_quote_flags_and_hash(
         "Check the number 18 at 12:34 into the recording\n"
         f"content_sha256 {SHA}\n"
         f"Saved {saved}. Confirm with: loom review confirm {MID} --namespace eng --from "
-        f"{saved} --apply\n"
+        f"{saved} --apply --org acme\n"
     )
     assert json.loads(saved.read_text()) == {
         "memory_id": MID,
@@ -189,6 +191,24 @@ def test_show_prints_the_decision_its_quote_flags_and_hash(
     }
     # The review records are asked for with --history only.
     assert [c.get("include_reviews") for c in server.calls] == [None]
+
+
+def test_the_confirm_command_show_prints_names_the_session_of_its_run(
+    server: _Server, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Fails when the command `show --save` prints leaves out the `--org`, `--server` or
+    `--profile` its run was given (run as printed, it confirms at the default session's
+    server and org), or prints a file name a shell would split."""
+    at = "http://example.invalid"
+    login = {"server": at, "access_token": "t", "expires_at": int(time.time()) + 3600}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"work": login}}))
+    saved = tmp_path / "my decision.json"
+    assert _run("--save", str(saved), "--server", at, "--profile", "work") == 0
+    command = capsys.readouterr().out.splitlines()[-1].partition("Confirm with: ")[2]
+    again = parsed(command)
+    assert session_of(command) == ("acme", at, "work")
+    assert (again.action, again.memory_id, again.namespace) == ("confirm", MID, "eng")
+    assert (again.from_file, again.dry_run) == (str(saved), False)
 
 
 def test_the_quote_offset_is_the_served_text(

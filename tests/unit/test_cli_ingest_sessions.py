@@ -2373,6 +2373,26 @@ def test_the_undo_line_names_where_the_batch_is(
     assert prepare_args(later) is None and ingest_mode(later) == "undo"
 
 
+@pytest.mark.parametrize(
+    ("token", "org"), [(jwt({"org": "acme"}), "acme"), (TOKEN, "")], ids=["token_org", "no_org"]
+)
+def test_the_undo_line_of_an_import_given_a_token_names_the_org_it_signs_for(
+    token: str, org: str
+) -> None:
+    """Fails when the undo of an import given `--token` and no `--org` leaves out the
+    org that token signs for (run from a shell that resolves another token, it counts
+    the batch of that name in another org), or names an org for a token that names
+    none."""
+    args = _parse("--server-url", "http://x", "--namespace", "n", "--token", token)
+    line = undo_line(import_target(args, token, UNDO))
+    named = f" --org {org}" if org else ""
+    assert (
+        line
+        == f"undo: loom ingest-transcript --undo {UNDO} --namespace n --server-url http://x{named}"
+    )
+    assert _printed(line).org == org
+
+
 def test_the_undo_line_names_its_server_without_a_credential() -> None:
     """Fails when the line prints the `user:password@` of the server the import wrote
     to, or names another server than that one."""

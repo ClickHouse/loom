@@ -752,6 +752,12 @@ def _forget_listing() -> None:
         STALE_LISTING_FILE.expanduser().unlink(missing_ok=True)
 
 
+def stale_command(args: argparse.Namespace) -> str:
+    """`loom docs stale` with the `--org`, `--server` and `--profile` the run was given:
+    the listing a refusal says to read again, on the server and org that run asked."""
+    return shell_command(["loom", "docs", "stale"], session_words(args))
+
+
 def _saved_row(server: str, org: str, n: int) -> StaleListingRow | None:
     """Row `n` of the saved listing when it was read from `server` and `org`."""
     try:
@@ -850,19 +856,19 @@ async def _confirm_row(args: argparse.Namespace, agent: Agent) -> int:
     """Confirm row N of the saved listing, unless its mark changed or closed since."""
     row = _saved_row(agent.transport.base_url, agent.org, args.row)
     if row is None:
-        warn("cli.row_missing", n=args.row)
+        warn("cli.row_missing", n=args.row, listing=stale_command(args))
         return EXIT_FAILED
     read = await _read(agent, row["namespace"], row["source_uri"])
     marks = (read or {}).get("stale_sections") or []
     mark = next((m for m in marks if m.get("mark_id") == row["mark_id"]), None)
     if read is None or mark is None or _instant(mark["changed_at"]) > _instant(row["changed_at"]):
-        say_text(args, "cli.row_changed", n=args.row)
+        say_text(args, "cli.row_changed", n=args.row, listing=stale_command(args))
         if mark is not None:
             say_text(args, "cli.row_changed_note", note=mark.get("note") or "")
         return EXIT_NEGATIVE
     entries = _row_entries(row)
     if not entries:  # the row named who can check the change, not a confirm line
-        changed = CLI_TEXT["cli.row_changed"].format(n=args.row)
+        changed = CLI_TEXT["cli.row_changed"].format(n=args.row, listing=stale_command(args))
         print_text(args, mark.get("cannot_check_note") or changed)
         return EXIT_FAILED
     doc = await _document(agent, row["namespace"], row["source_uri"], read)
@@ -927,7 +933,12 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
             continue
         left = True  # deleted since the listing
         for row, mark in kept[key]:
-            say_text(args, "cli.confirm_not_open", location=_where(row, mark))
+            say_text(
+                args,
+                "cli.confirm_not_open",
+                location=_where(row, mark),
+                listing=stale_command(args),
+            )
     if any(_needs_terminal(d) for d in docs) and not on_terminal():
         return need_terminal("confirm")
     answers: list[dict[str, Any]] = []
@@ -1080,7 +1091,7 @@ def _report(
             ("cli.confirm_revision_moved", raced),
         ):
             for section in dict.fromkeys(sections):
-                say(key, location=doc.where(section))
+                say(key, location=doc.where(section), listing=stale_command(args))
         print_notes(answer)
     return EXIT_NEGATIVE if conflict or not_open else EXIT_OK
 

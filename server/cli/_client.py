@@ -545,7 +545,9 @@ def print_notes(*answers: object) -> None:
 # line names the server, or the profile it read from `LOOM_PROFILE` when that profile's
 # session signed the run (`sdk_words`, `login_words`). A token is never printed, and a
 # printed command resolves its token as any run does: none carries `--token` but a
-# `loom install` line, which holds `TOKEN_PLACEHOLDER` for it. The rules are
+# `loom install` line, which holds `TOKEN_PLACEHOLDER` for it. A run given `--token` and
+# no `--org` called the org that token signs for, which the token of the next shell need
+# not: its printed command names that org as `--org` (`given_token_org`). The rules are
 # `loom.cli_output`'s, and the address rule `loom._address`'s, written here because
 # this package installs without the SDK; a test holds the two equal.
 
@@ -646,6 +648,13 @@ def server_stored(server: str) -> str:
     return server if server_shown(server) == server else SERVER_PLACEHOLDER
 
 
+def given_token_org(args: object) -> str:
+    """The org the `--token` a run was given signs for: its `org` claim. '' for a run
+    given no `--token`, and for a token that names no org."""
+    given = str(getattr(args, "token", None) or "").strip()
+    return str(jwt_claims(given).get("org") or "")
+
+
 def _words(
     args: object,
     options: Sequence[tuple[str, str]],
@@ -653,7 +662,8 @@ def _words(
     profile: str | None = None,
 ) -> list[str]:
     """`session_words`, with `reached` as the server and `profile` as the profile of a
-    run that was given none."""
+    run that was given none, and the org of the `--token` a run given no `--org` was
+    given (`given_token_org`)."""
     words: list[str] = []
     for flag, name in options:
         value = getattr(args, name, None)
@@ -661,6 +671,8 @@ def _words(
             value = getattr(args, "server_url_given", value) or reached
         elif name == "profile":
             value = value or profile
+        elif name == "org":
+            value = value or given_token_org(args)
         if value:
             server = flag in _SERVER_FLAGS or name in _SERVER_NAMES
             words += option(flag, server_shown(str(value)) if server else str(value))
