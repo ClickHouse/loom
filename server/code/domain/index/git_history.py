@@ -9,7 +9,7 @@ the number, and a made-up one would be served to an agent as a pull request.
 
 Every reader of the ledger takes `#N` in a commit or a memory for pull request N, as on
 GitHub. GitLab and Azure DevOps number their merge requests apart from the issues or work
-items their `#N` names, so a history with their merge lines (`OTHER_NUMBERING`) is not
+items their `#N` names, so a history with their merge lines (`numbers_name_issues`) is not
 read.
 
 Pure: no I/O.
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import NamedTuple
 
 # The `git log -z` format `parse_list` reads: the body last, so a separator in it stays in it.
 LIST_FORMAT = "%H%x1f%P%x1f%ct%x1f%an%x1f%s%x1f%b"
@@ -28,17 +29,18 @@ TITLE_CHARS = 500
 FILES_CAP = 600  # what GitHub's client keeps of a PR's files (`github.pr_files`)
 
 # GitHub and GitHub Enterprise: the title is the body's first line.
-_GITHUB_MERGE = re.compile(r"^Merge pull request #(\d{1,9}) from \S")
+_N = r"([1-9]\d{0,8})"  # a PR number; 0 names none
+_GITHUB_MERGE = re.compile(rf"^Merge pull request #{_N} from \S")
 # Gitea and Forgejo: the title is quoted in the subject.
-_GITEA_MERGE = re.compile(r"^Merge pull request '(.+)' \(#(\d{1,9})\) from ")
+_GITEA_MERGE = re.compile(rf"^Merge pull request '(.+)' \(#{_N}\) from ")
 # Bitbucket Server 7 and later, and before 7 (whose body lists commits, not a title).
-_BITBUCKET_SERVER = re.compile(r"^Pull request #(\d{1,9}): (.+)$")
-_BITBUCKET_SERVER_OLD = re.compile(r"^Merge pull request #(\d{1,9}) in \S+ from ")
+_BITBUCKET_SERVER = re.compile(rf"^Pull request #{_N}: (.+)$")
+_BITBUCKET_SERVER_OLD = re.compile(rf"^Merge pull request #{_N} in \S+ from ")
 # A squash merge: `<title> (#N)`.
-_SQUASH = re.compile(r"^(.*\S) \(#(\d{1,9})\)$")
-# The lines GitLab and Azure DevOps write into the commits they land, for
-# `git log -E --grep`: there `#N` names an issue or a work item.
-OTHER_NUMBERING = (r"^See merge request [^ ]+![0-9]+", r"^Merged PR [0-9]+: ")
+_SQUASH = re.compile(rf"^(.*\S) \(#{_N}\)$")
+# The lines GitLab and Azure DevOps write into the commits they land: there `#N` names an
+# issue or a work item.
+_OTHER_NUMBERING = re.compile(r"^(See merge request \S+![0-9]+|Merged PR [0-9]+: )", re.M)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,19 @@ class FirstParentCommit:
     author: str
     subject: str
     body: str
+
+
+class Landed(NamedTuple):
+    """A first-parent commit that lands a pull request, with the PR's title and description."""
+
+    commit: FirstParentCommit
+    title: str
+    body: str
+
+
+def numbers_name_issues(commit: FirstParentCommit) -> bool:
+    """Whether the commit carries GitLab's or Azure DevOps's merge line."""
+    return bool(_OTHER_NUMBERING.search(f"{commit.subject}\n{commit.body}"))
 
 
 def parse_list(text: str) -> list[FirstParentCommit]:

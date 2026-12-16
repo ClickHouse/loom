@@ -177,9 +177,14 @@ class RepoConfig:
             return "forgejo"
         if self.provider == "github":
             return "github"
-        # gitlab.com and bitbucket.org number pull requests apart from the issues their
-        # `#N` names, which every reader of the ledger takes for a PR.
-        return "git" if self.provider == "git" and not externally_indexed(self) else ""
+        from server.code.domain.index.remote import azure_devops
+
+        # gitlab.com, bitbucket.org and Azure DevOps number pull requests apart from the
+        # issues or work items their `#N` names, which every reader of the ledger takes
+        # for a PR.
+        if self.provider != "git" or externally_indexed(self) or azure_devops(self.git_remote):
+            return ""
+        return "git"
 
     @property
     def profile(self) -> str:

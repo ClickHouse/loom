@@ -73,9 +73,14 @@ async def _backfill_prs_git(args: argparse.Namespace, cfg: Any) -> int:
     result = CodePrHistoryResult()
     months = args.months or settings.code_pr_backfill_months
     await sync_git(cfg, CodeRepo(), result, months=months)
-    read_to = result.cursor[:12] or "nothing"
-    print(f"backfill-prs: {result.prs_upserted} PRs from the git history, read to {read_to}")
     _note(prs=result.prs_upserted)
+    if not result.cursor:  # the note says why nothing was read
+        print(f"backfill-prs: {result.note}", file=sys.stderr)
+        return 1
+    print(
+        f"backfill-prs: {result.prs_upserted} PRs from the git history, "
+        f"read to {result.cursor[:12]}"
+    )
     return 0
 
 

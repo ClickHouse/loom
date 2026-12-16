@@ -203,6 +203,15 @@ def forgejo_api_repo(remote: str) -> str:
     return f"{origin}/api/v1/repos/{owner}/{name}"
 
 
+def azure_devops(remote: str) -> bool:
+    """Whether `remote` is on Azure DevOps, whose `#N` names a work item."""
+    try:
+        host = parse_remote(remote).host
+    except ValueError:
+        return False
+    return host in ("dev.azure.com", "ssh.dev.azure.com") or host.endswith(".visualstudio.com")
+
+
 def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "") -> str:
     """The web page of pull request `number`: for a Forgejo entry (`forge`), Forgejo's
     `/pulls/N` on the host and port of its `git_remote`, the API's own; otherwise from
