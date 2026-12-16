@@ -1163,9 +1163,10 @@ def _file_me_row(request: Request, request_id: str, elapsed_ms: int, status: int
     `operation` from the route's path template (`route_operation`),
     `kind = request`, the outcome from `status`, and the verified caller the
     handler recorded on `request.state.loom_caller`. The row is under the org
-    the route acted in for that caller: an org-wide token acted in no single
-    org, so its row is under `-`, as the row of its op call that names no org
-    is. A scope that holds no caller-API route files nothing."""
+    the route acted in for that caller: a caller the handler recorded under
+    the org-wide `*` acted in no single org, so its row is under `-`, as the
+    row of its op call that names no org is. A scope that holds no caller-API
+    route files nothing."""
     # The router leaves the route it matched in the scope: its template names the row.
     template = getattr(request.scope.get("route"), "path", "")
     if not template.startswith("/v1/me/"):
