@@ -335,17 +335,36 @@ def test_strip_block() -> None:
     assert pb.strip_block("No block.") == "No block."
 
 
-def test_a_bang_close_ends_the_block_where_html_ends_the_comment() -> None:
-    """HTML ends a comment at `--!>` as at `-->`: the text after a hand-written `--!>` is
-    shown on the forge, so it is the author's and no part of the block."""
-    after = "Loom-Run: cc-2\nFixes #12\n-->\n"
-    body = f"a\n{_start()}\nx\n<!-- loom:decisions-end\nLoom-Run: cc-1\n--!>\n{after}"
+@pytest.mark.parametrize(
+    ("end", "runs"),
+    [
+        ("<!-- loom:decisions-end\nLoom-Run: cc-1\n--!>", ("cc-1",)),
+        ("<!-- loom:decisions-end\nLoom-Run: cc-1\n--->", ("cc-1",)),
+        ("<!-- loom:decisions-end\nLoom-Run: cc-1\n---!>", ("cc-1",)),
+        ("<!-- loom:decisions-end\nLoom-Run: cc-1\nnote -->", ("cc-1",)),
+        ("<!-- loom:decisions-end -->", ()),
+    ],
+    ids=["bang", "dashes", "dashes_bang", "after_text", "on_the_end_line"],
+)
+def test_the_block_ends_where_html_ends_its_end_comment(end: str, runs: tuple[str, ...]) -> None:
+    """HTML ends a comment at the first `-->` or `--!>`: the forge shows the text after it,
+    so that text is the author's and no part of the block."""
+    after = "\nLoom-Run: cc-2\nFixes #12\n-->\n"
+    body = f"a\n{_start()}\nx\n{end}{after}"
     found = pb.find_block(body)
     assert isinstance(found, pb.Found)
-    assert (body[found.end :], found.run_ids) == (f"\n{after}", ("cc-1",))
-    assert pb.strip_block(body) == f"a\n\n{after}"
+    assert (body[found.end :], found.run_ids) == (after, runs)
+    assert pb.strip_block(body) == f"a\n{after}"
     rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"])
-    assert pb.splice(body, rendered, found).body == f"a\n{rendered.text}\n{after}"
+    assert pb.splice(body, rendered, found).body == f"a\n{rendered.text}{after}"
+
+
+def test_a_block_closed_by_hand_with_a_bang_reads_as_edited() -> None:
+    rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"]).text
+    assert rendered.endswith("\n-->")
+    sent, bang = pb.find_block(rendered), pb.find_block(rendered[:-3] + "--!>")
+    assert isinstance(sent, pb.Found) and isinstance(bang, pb.Found)
+    assert (sent.edited, bang.edited) == (False, True)
 
 
 def test_block_claims() -> None:

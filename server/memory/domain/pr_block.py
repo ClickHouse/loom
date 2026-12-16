@@ -72,11 +72,11 @@ class Found:
     """A well-formed block in a body."""
 
     start: int  # offset in the sent body of the start marker line
-    end: int  # offset just past the closing line's "-->" or "--!>" (its newline stays outside)
+    end: int  # offset just past the "-->" or "--!>" that closes the end comment
     version: int
     keys: tuple[str, ...]  # the marker's keys=, each once
     sha: str  # the marker's sha256=
-    below: str  # LF text after the start line through the closing line
+    below: str  # LF text after the start line through that close
     entries: tuple[SentEntry, ...]
     run_ids: tuple[str, ...]  # its Loom-Run lines, at most MAX_RUN_LINES
 
@@ -116,9 +116,10 @@ START_RE = re.compile(
     r" sha256=(?P<sha>[0-9a-f]{12}) -->[ \t]*$"
 )
 _END_LOOSE = re.compile(r"<!-- loom:decisions-end\b[^\n]*")
-# The line that closes the end comment. Loom writes `-->`, and HTML also ends a comment at
-# `--!>`: GitHub shows the text after a hand-written `--!>`, so that text is not the block's.
-_CLOSE = re.compile(r"^--!?>[ \t]*$", re.M)
+# What closes the end comment. Loom writes `-->` on a line of its own; HTML ends a comment at
+# the first `-->` or `--!>`, extra dashes before it and on any line, and GitHub shows the text
+# after it, so that text is not the block's.
+_CLOSE = re.compile(r"--!?>")
 # One fold. Its lines between the summary and the key line never start a fold, so a fold
 # with no key line is no entry and never swallows the next one.
 _FOLD = re.compile(
@@ -195,6 +196,11 @@ def _markers(lf: str) -> tuple[list[re.Match[str]], list[re.Match[str]]]:
     )
 
 
+def _close(lf: str, end: re.Match[str]) -> re.Match[str] | None:
+    """The close of the comment the end line `end` opens, in the LF text `lf`."""
+    return _CLOSE.search(lf, end.start() + len("<!--"))
+
+
 def _plain(text: str) -> str:
     """`text` with the dollar spans undone, then the entities, `&amp;` last, and the
     zero-width spaces dropped."""
@@ -226,7 +232,7 @@ def find_block(body: str) -> Found | Broken | None:
     if e.start() < s.start():
         return Broken("end_first")
     m = START_RE.match(s.group(0))
-    close = _CLOSE.search(lf, e.end())
+    close = _close(lf, e)
     if m is None or close is None:
         return Broken("bad_start")
     return Found(
@@ -452,7 +458,7 @@ def splice(body: str, rendered: Rendered, found: Found | Broken | None) -> Splic
 
 def strip_block(body: str) -> str:
     """`body` without the block: from the first start line through the first closing
-    `-->` or `--!>` line after an end line, or through the end of the text when it has none
+    `-->` or `--!>` after an end line's `<!--`, or through the end of the text when it has none
     (an excerpt cut inside the block). Text outside comes back unchanged, CR included, and
     so does a block quoted in a closed code fence."""
     if _START_WORDS not in body:
@@ -463,7 +469,7 @@ def strip_block(body: str) -> str:
         return body
     s = starts[0]
     e = next((m for m in ends if m.start() > s.start()), None)
-    close = _CLOSE.search(lf, e.end()) if e else None
+    close = _close(lf, e) if e else None
     head = body[: _offset(body, s.start())]
     return head if close is None else head + body[_offset(body, close.end()) :]
 
