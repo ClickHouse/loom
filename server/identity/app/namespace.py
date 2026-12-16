@@ -59,6 +59,7 @@ from server.identity.api.models import (
     _NamespaceEntry,
 )
 from server.identity.app import (
+    link_suggestions_switch,
     namespace_kinds,
     registration,
     retention_stamp,
@@ -252,6 +253,9 @@ def registry_row(
         "coverage_sweep": _sent_or_stored(input, existing, "coverage_sweep"),
         "user_corrections": _set_or_stored(
             input.user_corrections, existing, "user_corrections", None
+        ),
+        "link_suggestions": _set_or_stored(
+            input.link_suggestions, existing, "link_suggestions", None
         ),
         "consolidation_enabled": _set_or_stored(
             input.consolidation_enabled, existing, "consolidation_enabled", False
@@ -705,6 +709,15 @@ async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datet
         return None
 
 
+async def _admit_switch_changes(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
+) -> None:
+    """Refuse a capture switch turned off before every replica keeps it: an older build's
+    rewrite of the row would turn it back on."""
+    await user_corrections_switch.admit_user_corrections_change(input, existing, ch)
+    await link_suggestions_switch.admit_link_suggestions_change(input, existing, ch)
+
+
 def _forget_cached_settings(org: str, namespace: str) -> None:
     """Drop this replica's cached copies of the namespace's settings, so a change a user
     just made applies to its next request here instead of waiting out each cache's 60 s
@@ -725,6 +738,7 @@ def _forget_cached_settings(org: str, namespace: str) -> None:
 
     invalidate_policy(org, namespace)
     user_corrections_switch.forget(org, namespace)
+    link_suggestions_switch.forget(org, namespace)
     budget.forget(org, namespace)
 
 
@@ -780,7 +794,7 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
-        await user_corrections_switch.admit_user_corrections_change(input, existing, ch)
+        await _admit_switch_changes(input, existing, ch)
         rule_was = str((existing or {}).get("review_policy") or "")
         rule_by = (
             await admit_review_policy_change(row["review_policy"], ch)
@@ -934,6 +948,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                curator_mode,
                review_policy,
                user_corrections,
+               link_suggestions,
                created_at, updated_at
         FROM loom.namespaces FINAL
         WHERE {" AND ".join(where)}
@@ -969,6 +984,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 curator_mode=curator.stored_mode(r.get("curator_mode")),
                 review_policy=review_policy.served(r.get("review_policy")),
                 user_corrections=_switch(r.get("user_corrections")),
+                link_suggestions=_switch(r.get("link_suggestions")),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -1006,6 +1022,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                curator_mode,
                review_policy,
                user_corrections,
+               link_suggestions,
                toString(classification) AS classification,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
@@ -1051,6 +1068,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         capture_generation_io=_switch(row.get("capture_generation_io")),
         coverage_sweep=_switch(row.get("coverage_sweep")),
         user_corrections=_switch(row.get("user_corrections")),
+        link_suggestions=_switch(row.get("link_suggestions")),
         conversation_logging_enabled=(
             # Absent column reads as off, matching the gate in
             # conversation_repo.namespace_logging_enabled — the dashboard's

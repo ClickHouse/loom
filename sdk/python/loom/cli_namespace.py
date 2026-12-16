@@ -84,6 +84,7 @@ POLICY_FIELDS = (
     "reminder_inbox",
     "proposal_policy",
     "user_corrections",
+    "link_suggestions",
     "coverage_sweep",
 )
 # The fields of `namespace.register` that `set` takes no token for: the org is `--org`,
@@ -206,6 +207,8 @@ What the settings `loom namespace show` prints first take:
                     `.max_fails` and `.reject_after_fails`
   user_corrections  `user_corrections=false` counts no user correction from the
                     namespace's sessions
+  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from
+                    the namespace's coding sessions
   coverage_sweep    `true` or `false` forces the extraction coverage sweep on or
                     off; `coverage_sweep:=null` lets the density gates decide
 

@@ -23,6 +23,7 @@ from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, s
 from server.core.ch_errors import error_code
 from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
 from server.core.datetimes import naive_utc_now
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.vectors.index.state import fill_wait_sql
@@ -43,6 +44,7 @@ from server.erasure.store.mutations import (
 from server.erasure.store.predicates import (
     CHUNK_KEYS_IN,
     CONSOLIDATED_IN,
+    JOB_PERSON,
     NS_EQ,
     NS_IN,
     ORG_NS,
@@ -50,6 +52,9 @@ from server.erasure.store.predicates import (
     PARENT_KEYS_IN,
     PROMOTED_FROM_USER,
     SHARED_VERSION_BEFORE,
+    SUGGESTION_ERASED,
+    SUGGESTION_FPS,
+    SUGGESTION_PERSON,
     SUMMARY_CHUNKS_IN,
     UID,
     USER_SUMMARY_IDS,
@@ -1244,6 +1249,109 @@ async def delete_raw_evidence_by_session(
             ch=ch,
         )
     return total
+
+
+# Link and kind suggestions hold a model's reason and quote about two rows and a decider's
+# note. The jobs and the rejections name the people of every version alike (a job's
+# versions keep its principals, and a rejection is written once), so a predicate reaches
+# every version; a suggestion's versions do not (`_delete_suggestion_versions`).
+_SUGGESTION_JOBS = "loom.memory_suggestion_jobs"
+_SUGGESTIONS = "loom.memory_suggestions"
+_SUGGESTION_REJECTIONS = "loom.memory_suggestion_rejections"
+
+
+async def delete_link_suggestions_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete the jobs of the user's captures, the suggestions naming a row of the user
+    at either end or that the user decided or captured, and the rejections naming a row of
+    the user. Returns rows deleted."""
+    return await _delete_link_suggestions(
+        org,
+        {"uid": user_id, "spellings": list(spellings)},
+        jobs=JOB_PERSON,
+        suggestions=SUGGESTION_ERASED,
+        rejections=SUGGESTION_PERSON,
+        ch=ch,
+    )
+
+
+async def delete_link_suggestions_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete a namespace's suggestion jobs, suggestions and rejections. `namespace` is
+    in each sort key, so the predicate reaches every version. Returns rows deleted."""
+    total = 0
+    for table in (_SUGGESTION_JOBS, _SUGGESTIONS, _SUGGESTION_REJECTIONS):
+        total += await delete_scoped(
+            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        )
+    return total
+
+
+async def delete_link_suggestions_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete one session's suggestion jobs and rejections, and every version of each
+    suggestion one of the session's versions names. Returns rows deleted."""
+    match = session_pred("session_id")
+    return await _delete_link_suggestions(
+        org,
+        {"ns": namespace, "sid": session_id},
+        jobs=match,
+        suggestions=match,
+        rejections=match,
+        ch=ch,
+    )
+
+
+async def _delete_link_suggestions(
+    org: str,
+    params: dict[str, Any],
+    *,
+    jobs: str,
+    suggestions: str,
+    rejections: str,
+    ch: _CHClient | None,
+) -> int:
+    """The jobs and rejections each predicate matches, and every version of each suggestion
+    one of whose versions `suggestions` matches."""
+    n = await delete_scoped(_SUGGESTION_JOBS, org=org, scope_where=jobs, params=params, ch=ch)
+    n += await _delete_suggestion_versions(org, suggestions, params, ch=ch)
+    return n + await delete_scoped(
+        _SUGGESTION_REJECTIONS, org=org, scope_where=rejections, params=params, ch=ch
+    )
+
+
+async def _delete_suggestion_versions(
+    org: str, match: str, params: dict[str, Any], *, ch: _CHClient | None
+) -> int:
+    """Every version of each suggestion that has a version matching `match`. A version names
+    only the people and session of its own write: `decided_by` is set on the decided version
+    alone, a refresh keeps only the newest owners, and a refresh may bind ends of another
+    user or session. Deleting only the matching versions would let FINAL serve an older
+    pending version again, its reason and quote included; and a FINAL count sees 0 when
+    only an older version matches, while the census counts every version. So the
+    suggestions are read first, without FINAL, and deleted by fingerprint, as
+    `delete_corrections_by_user` deletes by id."""
+    client = ch or _default_client()
+    with sequential_reads():
+        found = await client.query_all(
+            f"SELECT DISTINCT namespace, fingerprint FROM {_SUGGESTIONS}"
+            f" WHERE org = {{org:String}} AND {match}",
+            params={**params, "org": org},
+        )
+        # Sorted: the mutation's tag hashes the values bound, so a rerun over the same
+        # suggestions matches its own pending mutation. A FixedString is read as bytes,
+        # whose str() would bind its repr.
+        pairs = sorted((str(r["namespace"]), hash_text(r["fingerprint"])) for r in found)
+        n = 0
+        for chunk in chunks(pairs):
+            # The pairs are bound: a mutation takes no subquery.
+            n += await delete_scoped(
+                _SUGGESTIONS, org=org, scope_where=SUGGESTION_FPS, params={"pairs": chunk}, ch=ch
+            )
+    return n
 
 
 async def delete_memory_chunks_by_user(

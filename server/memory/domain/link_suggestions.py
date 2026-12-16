@@ -1,7 +1,8 @@
 """Link and kind suggestions: a model's proposal that a captured row is a requirement,
 hypothesis, experiment or decision, or that it links to another row, held apart from the
-edges until a person accepts it. This module holds the prompt and what is kept of a
-reply. Pure.
+edges until a person accepts it. This module holds the fleet gate, the tables, the
+lifetimes and the fingerprints the store, the pass and the review ops share, then the
+prompt and what is kept of a reply. Pure.
 
 The prompt names every row by a label (`N1` for a row the capture just saved, `S1` for
 one already stored), never by its key, and fences each row's text as data. A reply keeps
@@ -15,6 +16,7 @@ import json
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
 from server.core.hashing import sha256_text
@@ -28,6 +30,83 @@ from server.memory.domain.session_brief_render import one_line
 
 SuggestionType = Literal["kind", "link"]
 SuggestionSaidBy = Literal["user", "assistant", "mixed"]
+SuggestionState = Literal["pending", "accepted", "rejected", "dropped", "stale"]
+JobState = Literal["owed", "running", "done", "skipped", "failed"]
+
+# The migration that creates the three tables and the namespace switch: nothing is written
+# to them, and no switch is set false, until every live replica runs it
+# (tests/unit/test_link_suggestions_migration.py ties it to the file).
+MIGRATION: Final = 258
+JOBS_TABLE: Final = "loom.memory_suggestion_jobs"
+TABLE: Final = "loom.memory_suggestions"
+REJECTIONS_TABLE: Final = "loom.memory_suggestion_rejections"
+
+# Not settings: the bounds every deployment's tables and reads share, so two deployments
+# keep suggestions alike.
+# How long a suggestion waits for a person before it expires.
+EXPIRY: Final = timedelta(days=14)
+# How long an expired pending suggestion stays stored past its expiry.
+PENDING_TAIL: Final = timedelta(days=7)
+# How long a decided suggestion stays stored; its rejection, if any, has no limit.
+DECIDED_KEEP: Final = timedelta(days=30)
+# The jobs the due read takes: those of the newest two daily partitions.
+JOB_WINDOW: Final = timedelta(days=1)
+# The jobs the jobs table keeps, past the due read's window: its TTL.
+JOB_KEEP: Final = timedelta(days=3)
+# Lapsed jobs one stale sweep reads.
+STALE_SWEEP: Final = 200
+# Rows one page read scans before it filters by scope.
+LIST_SCAN: Final = 500
+# Hex characters of the fingerprint every op names a suggestion by.
+WIRE_ID_HEX: Final = 16
+
+# The fields a reviewer reads, which an accept or a reject binds through content_sha256.
+_REVIEWED: Final = (
+    "type",
+    "memory_key",
+    "memory_sha256",
+    "suggested_kind",
+    "suggested_status",
+    "relation",
+    "from_key",
+    "to_key",
+    "target_sha256",
+    "reason",
+    "quote",
+)
+
+
+def fingerprint_link(org: str, namespace: str, from_key: str, relation: str, to_key: str) -> str:
+    """The identity of a link suggestion in its namespace: neither owner nor text, so a
+    rejection holds for the pair whoever captured it."""
+    return sha256_text(f"{org}|{namespace}|link|{from_key}|{relation}|{to_key}")
+
+
+def fingerprint_kind(org: str, namespace: str, memory_key: str, kind: str) -> str:
+    """The identity of a kind suggestion in its namespace (`fingerprint_link`)."""
+    return sha256_text(f"{org}|{namespace}|kind|{memory_key}|{kind}")
+
+
+def wire_id(fingerprint: str) -> str:
+    """The id every op takes: the fingerprint's first `WIRE_ID_HEX` hex characters."""
+    return fingerprint[:WIRE_ID_HEX]
+
+
+def content_sha256(row: Mapping[str, Any]) -> str:
+    """The hash of what a reviewer read of a stored suggestion. Computed on read, never
+    stored: a refresh that rewords the reason changes it."""
+    return sha256_text("\x1f".join(str(row[f]) for f in _REVIEWED))
+
+
+def retain_until(
+    state: SuggestionState, *, expires_at: datetime, now: datetime, previous: datetime | None
+) -> datetime:
+    """Until when a suggestion version stays stored, the table's TTL: a pending one
+    `PENDING_TAIL` past its expiry, any other `DECIDED_KEEP` past its decision. Never
+    earlier than `previous`, so no new version brings an older one's removal forward."""
+    until = expires_at + PENDING_TAIL if state == "pending" else now + DECIDED_KEEP
+    return until if previous is None else max(until, previous)
+
 
 # The relations a suggestion may name: the structural ones a row rests on, then the
 # evidence that settles a hypothesis.

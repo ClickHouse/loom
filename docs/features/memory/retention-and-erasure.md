@@ -84,6 +84,23 @@ that user id. A row is filed under the `user_id` its capture named, as an eviden
 under its author: a capture that named no user (`-`) is reached by the erasure of its
 namespace.
 
+A link or kind suggestion (`loom.memory_suggestions`) is a model's proposal about a row a
+coding capture wrote: that it is a requirement, hypothesis, experiment or decision, or that
+it links to another row. It holds the model's reason and a quote, and once decided the
+decider and their note. A pending suggestion expires 14 days after it was made and is
+stored 7 days past that; a decided one is stored 30 days past its decision, which blanks
+the reason and the quote. A rejection also writes a row to
+`loom.memory_suggestion_rejections`, so the pair is not suggested again: the suggestion's
+fingerprint (a hash of the namespace with the two keys and the relation, or with the key
+and the kind) and the user and session ids of its ends, no text, with no TTL. The jobs that
+make suggestions (`loom.memory_suggestion_jobs`) hold row ids, line tags and the capture's
+principals, and expire 3 days after they were queued. An erasure deletes all three
+(`link_suggestions.delete`): a `namespace` erasure the namespace's rows; a `session`
+erasure the session's jobs and rejections and every suggestion one of whose versions names
+the session; a `user_id` erasure the jobs of the user's captures, the rejections naming a
+row of the user, and every suggestion naming a row of the user at either end or decided or
+captured by the user under any of their spellings, all its versions included.
+
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
 chats in that person's browser for 30 days from last use. An answer saved there is what
@@ -482,8 +499,8 @@ deletes the cached `memory.ask` answers and precedents that quoted them too.
 ### One session
 
 A `session` erasure removes one session's raw turns from one namespace: its conversation
-turns, its thread rows and turn embeddings, its evidence rows, its queued extraction and the
-user corrections read from it. The memories extracted from the session stay and keep
+turns, its thread rows and turn embeddings, its evidence rows, its queued extraction, the
+user corrections read from it and the link and kind suggestions made from it. The memories extracted from the session stay and keep
 answering; erase them by key, user or namespace. Session search's word statistics hold
 hashed terms and turn counts, no words, and a session erasure does not reduce them. The
 session id is never `-`, which means no session.

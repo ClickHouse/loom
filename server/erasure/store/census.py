@@ -40,6 +40,7 @@ from server.erasure.store.predicates import (
     DRAFT_PERSON,
     EDGE_NS_EQ,
     HOOK_CALLER_UP_TO,
+    JOB_PERSON,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -52,6 +53,8 @@ from server.erasure.store.predicates import (
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
+    SUGGESTION_ERASED,
+    SUGGESTION_PERSON,
     UID,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
@@ -273,6 +276,31 @@ _CENSUS: tuple[Substrate, ...] = (
         "raw_evidence.delete",
         "raw_evidence.delete",
         session_step="raw_evidence.delete",
+    ),
+    # Suggestions hold a model's reason and quote about two rows and a decider's note: erased
+    # with either end's writer, the decider and the capture writers. The suggestions' census
+    # counts every version that matches; the step deletes every version of each suggestion
+    # with one, so it reads 0 after it.
+    Substrate(
+        "loom.memory_suggestion_jobs",
+        JOB_PERSON,
+        "link_suggestions.delete",
+        "link_suggestions.delete",
+        session_step="link_suggestions.delete",
+    ),
+    Substrate(
+        "loom.memory_suggestions",
+        SUGGESTION_ERASED,
+        "link_suggestions.delete",
+        "link_suggestions.delete",
+        session_step="link_suggestions.delete",
+    ),
+    Substrate(
+        "loom.memory_suggestion_rejections",
+        SUGGESTION_PERSON,
+        "link_suggestions.delete",
+        "link_suggestions.delete",
+        session_step="link_suggestions.delete",
     ),
     Substrate(
         "loom.memory_chunks",

@@ -221,3 +221,20 @@ async def user_corrections_switch(
     )
     value = row.get("user_corrections") if row else None
     return None if value is None else bool(value)
+
+
+async def link_suggestions_switch(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> bool | None:
+    """The namespace's `link_suggestions` switch: None when it was never set or the name is
+    not registered."""
+    row = await (ch or _default_client()).query_one(
+        """
+        SELECT link_suggestions FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    value = row.get("link_suggestions") if row else None
+    return None if value is None else bool(value)
