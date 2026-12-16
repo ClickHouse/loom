@@ -3,10 +3,10 @@
 One rule for every reader who cannot see such a character: a skill package's check
 refuses or reports it (`server/identity/domain/skill_format.py`), and the file hook writes
 it as `⟨U+XXXX⟩` before a coding agent reads a document's text, or as a JSON `\\uXXXX`
-escape inside a ready-to-run call (`json_literal`). The ranges are written as code
-points, never as literal characters, and exported to `tests/fixtures/invisible_chars.json`
-(`scripts/codegen/invisible_chars.py`) so the dashboard's and the SDK's ports test against
-the same table. Pure."""
+escape inside a ready-to-run call or an MCP tool result's text block (`json_literal`). The
+ranges are written as code points, never as literal characters, and exported to
+`tests/fixtures/invisible_chars.json` (`scripts/codegen/invisible_chars.py`) so the
+dashboard's and the SDK's ports test against the same table. Pure."""
 
 from __future__ import annotations
 
@@ -49,6 +49,9 @@ _FORMATTING: Ranges = (
 # Not Cf, yet drawn as nothing: the combining grapheme joiner and the Hangul fillers.
 _FILLING: Ranges = ((0x034F, 0x034F), (0x115F, 0x1160), (0x3164, 0x3164), (0xFFA0, 0xFFA0))
 _RENDERS_AS_NOTHING: Ranges = _HIDING + _FORMATTING + _SUPPLEMENTARY_SELECTORS + _FILLING
+# The C1 controls, which JSON writes raw where it escapes the C0 ones: drawn as nothing,
+# and a reader may break a line at U+0085 (NEL).
+_C1_CONTROLS: Ranges = ((0x0080, 0x009F),)
 # The line and paragraph separators, which a reader may break a line at.
 _SEPARATORS: Ranges = ((0x2028, 0x2029),)
 
@@ -67,7 +70,7 @@ HIDDEN = re.compile(f"{_set(_HIDING)}|(?<!{_set(_IDEOGRAPHS)}){_set(_SUPPLEMENTA
 FORMAT = re.compile(f"{_set(_FORMATTING)}|(?<={_set(_IDEOGRAPHS)}){_set(_SUPPLEMENTARY_SELECTORS)}")
 # Whatever HIDDEN or FORMAT takes, and the fillers: a supplementary selector either way.
 _INVISIBLE = re.compile(_set(_RENDERS_AS_NOTHING))
-_JSON_ESCAPED = re.compile(_set(_RENDERS_AS_NOTHING + _SEPARATORS))
+_JSON_ESCAPED = re.compile(_set(_RENDERS_AS_NOTHING + _C1_CONTROLS + _SEPARATORS))
 
 
 def escape_invisible(text: str) -> str:
@@ -78,12 +81,12 @@ def escape_invisible(text: str) -> str:
 
 def json_literal(value: object, *, default: Callable[[Any], Any] | None = None) -> str:
     """`value` as JSON with non-ASCII text as itself, which costs fewer tokens than
-    `\\uXXXX` runs, except what renders as nothing and the line and paragraph separators:
-    those are `\\uXXXX` escapes, so a ready-to-run call stays one valid line that
-    `escape_invisible` leaves alone, and a model reading a tool result sees each one. In
-    dumped JSON such characters occur only inside strings, so each is replaced in place.
-    `default` is `json.dumps`'s: what it returns for a value JSON has no type for is
-    written, and escaped, the same way."""
+    `\\uXXXX` runs, except what renders as nothing, the C1 controls (NEL among them) and
+    the line and paragraph separators: those are `\\uXXXX` escapes, so a ready-to-run
+    call stays one valid line that `escape_invisible` leaves alone, and a model reading a
+    tool result sees each one. In dumped JSON such characters occur only inside strings,
+    so each is replaced in place. `default` is `json.dumps`'s: what it returns for a value
+    JSON has no type for is written, and escaped, the same way."""
     text = json.dumps(value, ensure_ascii=False, default=default)
     return _JSON_ESCAPED.sub(lambda m: json.dumps(m.group())[1:-1], text)
 

@@ -175,7 +175,7 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     """The text block of a tool result: the result as JSON, after the coverage
     sentence when the answer carries the block, so a reader of the text alone sees what
     the answer covers first. Non-ASCII text is written as itself, as `structuredContent`
-    carries it, except what renders as nothing (`json_literal`)."""
+    carries it, except what renders as nothing or breaks a line (`json_literal`)."""
     text = json_literal(leaned, default=str)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None

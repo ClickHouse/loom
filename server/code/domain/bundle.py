@@ -1,8 +1,8 @@
 """A scope bundle (`code.read` with `prefix`): the indexed files under a directory as one
 reply within a token budget. Whole when the scope fits; else each file's outline plus
-the bodies of its most-called units. Estimates plan the bundle, and an exact pass over
-the text the reply carries, measured ASCII-escaped (`json.dumps`), which bounds what an
-MCP client receives, holds it to the budget.
+the bodies of its most-called units. Estimates plan the bundle; an exact pass holds it
+to the budget, measuring the text the reply carries ASCII-escaped (`json.dumps`), an
+upper bound on what an MCP client receives.
 
 Pure: `server.code.app.read_bundle` reads the rows and the blobs and serializes."""
 

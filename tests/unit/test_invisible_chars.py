@@ -31,11 +31,13 @@ def test_an_escape_is_escaped_once() -> None:
 
 def test_a_json_literal_escapes_what_renders_as_nothing() -> None:
     """Fails when a value quoted into a ready-to-run call carries a character the line
-    escape rewrites (the call would then name another value), a line or paragraph
-    separator raw, or other non-ASCII text as escapes."""
-    value = ["Größe 日本", "a\U000e0041b\u202ec\u200bd\u2028e\u2029f"]
+    escape rewrites (the call would then name another value), a C1 control (NEL among
+    them) or a line or paragraph separator raw, or other non-ASCII text as escapes."""
+    value = ["Größe 日本", "a\U000e0041b\u202ec\u200bd\u2028e\u2029f\x85g\x9bh"]
     literal = json_literal(value)
-    assert literal == ('["Größe 日本", "a\\udb40\\udc41b\\u202ec\\u200bd\\u2028e\\u2029f"]')
+    assert literal == (
+        '["Größe 日本", "a\\udb40\\udc41b\\u202ec\\u200bd\\u2028e\\u2029f\\u0085g\\u009bh"]'
+    )
     assert json.loads(escape_invisible(literal)) == value
 
 
@@ -46,7 +48,7 @@ def test_a_json_literal_writes_a_value_json_lacks_through_its_default() -> None:
 
     class _Shown:
         def __str__(self) -> str:
-            return "a‮b"
+            return "a\u202eb"
 
     at = datetime(2030, 3, 1, tzinfo=UTC)
     literal = json_literal({"at": at, "by": "Jürgen", "tag": _Shown()}, default=str)

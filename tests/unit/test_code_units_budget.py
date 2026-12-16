@@ -39,7 +39,7 @@ def test_reply_chars_bounds_the_text_block_the_transport_writes():
     """Fails when the text block of a payload is longer than `reply_chars`, in characters
     or in UTF-8 bytes: the code ops fit their replies to it."""
     ascii_ = {"path": "src/a.py", "body": 'def f():\n    return "x"\n', "count": 3, "ok": True}
-    wide = {**ascii_, "path": "src/ü.py", "body": "# 日本 \U0001f600‮\n"}
+    wide = {**ascii_, "path": "src/ü.py", "body": "# 日本 \U0001f600\u202e\n"}
     for payload in (ascii_, wide):
         assert lean_result(payload, {}) == payload, "nothing here for the transport to lean"
     assert reply_chars(ascii_) == len(tool_text(None, ascii_))
