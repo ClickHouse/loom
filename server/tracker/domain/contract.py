@@ -711,6 +711,18 @@ def default_expr(family: str) -> str:
 
 # --- the contract as a person reads it ---------------------------
 
+# The `edges.rel_type` values the readers ask for: a row with another name is
+# never read. A backport edge runs from the backport PR to the PR it repeats.
+REL_BACKPORTS = "backports"
+REL_TYPES: tuple[str, ...] = (
+    "fixes",
+    "related_to",
+    "duplicate_of",
+    "caused_by",
+    REL_BACKPORTS,
+    "reverts",
+)
+
 # What a column holds, in the words of docs/features/tracker/record-contract.md — shown
 # beside the column before anyone connects, so the view's author knows what
 # to map. A column without a note is self-explanatory from its name.
@@ -750,7 +762,7 @@ COLUMN_NOTES: dict[str, str] = {
     "to_id": "the item an edge ends at — derived the same way",
     "from_type": "github_issue / github_pr / core_incident / support_case (+ _private)",
     "to_type": "as from_type",
-    "rel_type": "fixes / related_to / duplicate_of / caused_by / backport_of / reverts …",
+    "rel_type": " / ".join(REL_TYPES) + " …",
 }
 TABLE_NOTES: dict[str, str] = {
     "github_issues": "one row per issue",
