@@ -235,6 +235,18 @@ def _references(modules: Mapping[str, Module], dotted: str) -> Iterator[str]:
             yield module.name
 
 
+def _method_references(modules: Mapping[str, Module], dotted: str) -> Iterator[str]:
+    """The modules other than its own that reference `dotted`: a plain function by name or
+    module attribute, a method through its owning class, since a caller reaches a method by
+    importing the class or reading the attribute off it."""
+    found = list(_references(modules, dotted))
+    module_, qual = _listed_function(modules, dotted)
+    cls, _, method = qual.partition(".")
+    if module_ is not None and method:
+        found.extend(_references(modules, f"{module_.name}.{cls}"))
+    yield from dict.fromkeys(found)
+
+
 def _conn_param(fn: Def) -> int | None:
     params = [a.arg for a in [*fn.args.posonlyargs, *fn.args.args]]
     return params.index("conn") if "conn" in params else None
@@ -348,7 +360,7 @@ def census(
                 if (f := module.enclosing(call)) in reach:
                     problems.append(f"(4) {dotted}: {owner}.{f} opens pg.{opener}(")
         callers = {owner, *leader_writes[dotted]}
-        for other in _references(modules, dotted):
+        for other in _method_references(modules, dotted):
             if other not in callers:
                 problems.append(f"(5) {dotted}: referenced from {other}")
     owners = {dotted.rpartition(".")[0] for dotted in listed}
@@ -580,6 +592,24 @@ def test_a_conn_from_an_unfenced_transaction_is_refused() -> None:
 def test_a_reference_from_an_unlisted_module_is_refused() -> None:
     cli = "from fake import store\n\n\nasync def main() -> None:\n    await store.sweep()\n"
     assert "(5) fake.store.sweep: referenced from fake.cli" in _problems(extra={"fake.cli": cli})
+
+
+def test_a_class_method_reference_through_the_class_from_an_unlisted_module_is_refused() -> None:
+    store = _STORE + (
+        "\n\nclass PgControlState:\n"
+        "    async def delete_if(self, conn, key, rev, gen, *, term=None) -> None:\n"
+        "        await conn.execute('UPDATE')\n"
+    )
+    listed = {**_LISTED, "fake.store.PgControlState.delete_if": ("fake.worker",)}
+    assert _problems(store, listed=listed) == []
+    caller = (
+        "from fake.store import PgControlState\n"
+        "\n\nasync def main(store, key, rev, gen, term) -> None:\n"
+        "    await PgControlState.delete_if(store, key, rev, gen, term=term)\n"
+    )
+    assert _problems(store, listed=listed, extra={"fake.cli": caller}) == [
+        "(5) fake.store.PgControlState.delete_if: referenced from fake.cli"
+    ]
 
 
 def test_a_skip_locked_holder_neither_listed_nor_named_is_refused() -> None:
