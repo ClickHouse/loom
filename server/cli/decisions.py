@@ -174,12 +174,13 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
     from server.code.app.run_links import repo_id_of_entry
     from server.code.domain.event_coverage import display_repo
     from server.code.domain.index.repos import repo_for_namespace
+    from server.code.domain.pr_decisions import READ_BACK_FORGES
     from server.code.domain.pr_lexemes import strip_for_read_back
     from server.code.workers import pr_history
     from server.memory.app.pr_decision_extract import PrText, extract_pr
     from server.memory.domain import decision_extract as dx
-    from server.memory.domain import pr_block
     from server.memory.domain.lineage import pr_citation
+    from server.memory.domain.pr_block import unedited_claims
     from server.settings import settings
 
     async def _run(_ch: Any) -> int:
@@ -191,8 +192,7 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
-        # A `forge: git` entry's PRs come from its mirror's history, which holds no description.
-        if cfg.pr_source not in ("github", "forgejo"):
+        if cfg.pr_source not in READ_BACK_FORGES:
             print(
                 f"error: {cfg.repo}'s PRs are on neither GitHub nor a Forgejo host",
                 file=sys.stderr,
@@ -214,7 +214,6 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
                 "read-back calls no model"
             )
             return 0
-        found = pr_block.find_block(pr.body)
         report = await extract_pr(
             args.org,
             args.namespace,
@@ -228,9 +227,7 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
                 merged_at=pr.merged_at,
                 author_association=pr.author_association,
                 forge=cfg.pr_source,
-                block_claims=(
-                    pr_block.block_claims(found) if isinstance(found, pr_block.Found) else ()
-                ),
+                block_claims=unedited_claims(pr.body),
             ),
             dry_run=bool(args.dry_run),
         )
