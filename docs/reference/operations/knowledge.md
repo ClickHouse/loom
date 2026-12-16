@@ -1461,6 +1461,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
 | `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
 | `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
+| `time_precision_counts` | `dict[str, int]` | Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's transcript the backfill has not reached, or a document whose map write failed); {}… |
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 

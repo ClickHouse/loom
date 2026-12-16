@@ -2229,6 +2229,24 @@ recording files, and with `include_turns: true` a page of 200 turns and a
 prints each turn's speaker, offset, UTC time and text; the Library's preview lists the
 turns above the extracted text.
 
+**Transcripts stored before turn maps.** A transcript an older build stored has no turn
+map. The `discussion_turn_backfill` worker, on with the sync, reads each such Zoom
+transcript from the store once more, up to 20 a source every 10 minutes, and stores its
+map only when the transcript renders to the stored text exactly (or, for one written from
+its first file alone, when that file does): its text, title, metadata, chunks and the
+decisions citing it never change. A transcript Zoom no longer has keeps its five-minute
+sections as its only times (`time_precision: "section"`), and so does one whose read
+failed on five passes. A refused read (403, 400 or 422) counts one try and stops the
+source's rereads until the next pass, so a credential that lost its recording scope,
+which every recording refuses, loses nothing for many passes (with 30 transcripts
+waiting, none reads `section` before the 121st pass, about 20 hours): rotate it. A Drive
+source's Meet exports get their time markers from their stored text, with no request to
+Google. `knowledge.source.inspect` answers the progress in `time_precision_counts`
+(`turn`, `marker`, `section`, and `pending` for a transcript not reached yet) and each
+listed document's `time_precision` and `item_time`; `loom knowledge source inspect`
+prints them, and the source's details in the dashboard show a **Turn times** line. A
+mirrored source answers no counts.
+
 A credential whose token answer holds any scope that is not `<resource>:read…`, or
 names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `check`
 answers `reachable: false` with that summary, and a turn ends `credential_invalid`, so a

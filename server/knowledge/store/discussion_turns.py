@@ -12,6 +12,11 @@ with the link blanked or set, copied whole from the newest version (`blank_links
 `set_link`). The copy filters on key columns in an inner query, since the replaced
 column's alias would shadow the stored one, and the caller reads the rows back:
 an `INSERT … SELECT` reports no written rows.
+
+A source's transcripts an older build wrote have no map for their revision: the
+backfill finds them (`pending_documents`, an anti join of the source's live transcripts
+on any version of a map at their key), and inspect counts the source's discussion
+documents by the precision of their maps (`precision_counts`, `precisions_of`).
 """
 
 from __future__ import annotations
@@ -21,15 +26,19 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, cast
+from typing import Any, NamedTuple, Protocol, TypedDict, cast
 
 from server.core import ch_params
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.knowledge.domain.discussion import Kind, Participant, TimePrecision, Turn, TurnMap
-
-if TYPE_CHECKING:
-    from server.knowledge.store.documents import DocumentRow
+from server.knowledge.domain.discussion import (
+    DISCUSSION_DOC_SQL,
+    Kind,
+    Participant,
+    TimePrecision,
+    Turn,
+    TurnMap,
+)
 
 TABLE = "loom.discussion_turns"
 # The columns a read without turns takes: no array of turns.
@@ -48,6 +57,28 @@ _DELETE_SETTINGS = {"lightweight_deletes_sync": 2}
 
 # (namespace, source_uri, revision)
 MapKey = tuple[str, str, int]
+
+
+class MapOwner(Protocol):
+    """What a map's row copies from its document row: the identity tuple, the key and the
+    document id. A `DocumentRow` is one; so is a `PendingDoc`, read without the text."""
+
+    @property
+    def org(self) -> str: ...
+    @property
+    def namespace(self) -> str: ...
+    @property
+    def agent(self) -> str: ...
+    @property
+    def user_id(self) -> str: ...
+    @property
+    def session_id(self) -> str: ...
+    @property
+    def source_uri(self) -> str: ...
+    @property
+    def revision(self) -> int: ...
+    @property
+    def doc_id(self) -> str: ...
 
 
 class TurnRow(TypedDict):
@@ -93,7 +124,7 @@ def _score(stored: float) -> float:
     return float(f"{stored:.7g}")
 
 
-def turn_row(doc: DocumentRow, turn_map: TurnMap, *, version: int) -> TurnRow:
+def turn_row(doc: MapOwner, turn_map: TurnMap, *, version: int) -> TurnRow:
     """The row of `turn_map` at `doc`'s key, with its identity and `doc_id`. An unknown
     offset is -1, an unknown time NULL and an unknown confidence NaN."""
     turns = turn_map.turns
@@ -212,7 +243,7 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
 
 
 async def write_turn_maps(
-    items: Sequence[tuple[DocumentRow, TurnMap]], *, ch: _CHClient | None = None
+    items: Sequence[tuple[MapOwner, TurnMap]], *, ch: _CHClient | None = None
 ) -> None:
     """Insert each map at its document row's key, in one statement. Each key is one no
     map holds: a new revision's, or one its writer read empty under sequential reads."""
@@ -434,6 +465,138 @@ async def source_document_count(
     return int((row or {}).get("n") or 0)
 
 
+class PendingDoc(NamedTuple):
+    """A live transcript of a source whose revision has no map: its key, identity tuple
+    and metadata, read without its text."""
+
+    org: str
+    namespace: str
+    source_uri: str
+    revision: int
+    doc_id: str
+    agent: str
+    user_id: str
+    session_id: str
+    metadata: str
+    version: int
+
+
+# The source's live transcripts (`tag`) past `after` whose revision no version of a map
+# names: any version means a map, so the turn side reads no FINAL.
+_PENDING = (
+    "FROM (SELECT source_uri, revision, doc_id, agent, user_id, session_id, metadata, version "
+    "FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {namespace:String} "
+    "AND superseded_at IS NULL AND has(tags, {tag:String}) "
+    "AND JSONExtractString(metadata, 'ingested_format') = 'transcript' "
+    "AND source_uri > {after:String}) AS d "
+    f"LEFT ANTI JOIN (SELECT DISTINCT source_uri, revision FROM {TABLE} "
+    "WHERE org = {org:String} AND namespace = {namespace:String}) AS t "
+    "ON d.source_uri = t.source_uri AND d.revision = t.revision"
+)
+
+
+async def pending_documents(
+    org: str, namespace: str, tag: str, *, after: str, limit: int, ch: _CHClient | None = None
+) -> list[PendingDoc]:
+    """Up to `limit` of the source's live transcripts (`tag`) past `after` by address, in
+    address order, whose revision has no map. A writer that maps them reads this under
+    `sequential_reads()`: a lagging replica would show a map just written as missing."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT d.source_uri AS source_uri, d.revision AS revision, d.doc_id AS doc_id, "
+        "d.agent AS agent, d.user_id AS user_id, d.session_id AS session_id, "
+        f"d.metadata AS metadata, d.version AS version {_PENDING} "
+        "ORDER BY d.source_uri LIMIT {limit:UInt32}",
+        {"org": org, "namespace": namespace, "tag": tag, "after": after, "limit": limit},
+    )
+    return [
+        PendingDoc(
+            org,
+            namespace,
+            str(r["source_uri"]),
+            int(r["revision"]),
+            str(r["doc_id"]),
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["metadata"]),
+            int(r["version"]),
+        )
+        for r in rows
+    ]
+
+
+async def pending_count(org: str, namespace: str, tag: str, *, ch: _CHClient | None = None) -> int:
+    """How many of the source's live transcripts (`tag`) have no map for their revision."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT count() AS n {_PENDING}",
+        {"org": org, "namespace": namespace, "tag": tag, "after": ""},
+    )
+    return int((row or {}).get("n") or 0)
+
+
+async def source_max_version(
+    org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
+) -> int:
+    """The highest version of any row of the source's documents (`tag`), 0 for none. No
+    FINAL: a write, a delete and a restore each add a row at a higher version, so an
+    unchanged answer says none of them happened."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT max(version) AS v FROM loom.documents "
+        "WHERE org = {org:String} AND namespace = {namespace:String} AND has(tags, {tag:String})",
+        {"org": org, "namespace": namespace, "tag": tag},
+    )
+    return int((row or {}).get("v") or 0)
+
+
+def _precision_join(docs: str, turns: str = "") -> str:
+    """The live documents of `docs`, each revision beside its map's precision; ''
+    (join_use_nulls 0) for a revision with no map. `turns` narrows the map side."""
+    return (
+        "FROM (SELECT source_uri, revision FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {namespace:String} "
+        f"AND superseded_at IS NULL AND {docs}) AS d "
+        f"LEFT JOIN (SELECT source_uri, revision, time_precision FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {namespace:String}"
+        f"{turns}) AS t "
+        "ON d.source_uri = t.source_uri AND d.revision = t.revision "
+        "SETTINGS join_use_nulls = 0"
+    )
+
+
+async def precision_counts(
+    org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The source's live meeting and chat documents (`tag`) by their map's precision:
+    `turn`, `marker`, `section`, and `pending` for a revision with no map."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT countIf(t.time_precision = 'turn') AS turn, "
+        "countIf(t.time_precision = 'marker') AS marker, "
+        "countIf(t.time_precision = 'section') AS section, "
+        "countIf(t.time_precision = '') AS pending "
+        + _precision_join("has(tags, {tag:String}) AND " + DISCUSSION_DOC_SQL),
+        {"org": org, "namespace": namespace, "tag": tag},
+    )
+    found = row or {}
+    return {k: int(found.get(k) or 0) for k in ("turn", "marker", "section", "pending")}
+
+
+async def precisions_of(
+    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """source_uri -> the precision of the map at its live revision, '' for none, for each
+    of `uris` (at most a form field's worth) with a live document. No uri, no read."""
+    if not uris:
+        return {}
+    wanted = "source_uri IN {uris:Array(String)}"
+    rows = await (ch or _default_client()).query_all(
+        "SELECT d.source_uri AS source_uri, t.time_precision AS time_precision "
+        + _precision_join(wanted, " AND " + wanted),
+        {"org": org, "namespace": namespace, "uris": sorted(set(uris))},
+    )
+    return {str(r["source_uri"]): str(r["time_precision"] or "") for r in rows}
+
+
 async def topics(
     org: str, keys: Sequence[MapKey], *, ch: _CHClient | None = None
 ) -> dict[MapKey, str]:
@@ -482,6 +645,8 @@ async def delete_revisions(
 __all__ = [
     "TABLE",
     "MapKey",
+    "MapOwner",
+    "PendingDoc",
     "TurnRow",
     "UnlinkedKey",
     "blank_links",
@@ -490,9 +655,14 @@ __all__ = [
     "item_rows",
     "linked_among",
     "linked_keys",
+    "pending_count",
+    "pending_documents",
+    "precision_counts",
+    "precisions_of",
     "revisions_of",
     "set_link",
     "source_document_count",
+    "source_max_version",
     "topics",
     "turn_map_of",
     "turn_maps",

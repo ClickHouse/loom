@@ -465,6 +465,12 @@ def _run_claims_copied(ch: Any, unfinished: Unfinished) -> Step:
     return run_claims_boot.mode_step(ch, unfinished)
 
 
+def _carry_knowledge_uploads(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import uploads_boot
+
+    return uploads_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -473,6 +479,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
+    "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
 }
 
 

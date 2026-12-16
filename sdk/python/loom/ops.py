@@ -20190,6 +20190,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     recording_links: NotRequired[bool]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    time_precision_counts: NotRequired[dict[str, int]]
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
 
@@ -20242,6 +20243,8 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     document_id: NotRequired[str]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
+    item_time: NotRequired[str]
+    time_precision: NotRequired[str]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):

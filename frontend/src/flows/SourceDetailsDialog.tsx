@@ -40,6 +40,7 @@ import {
   pendingChangeLine,
   PRIVACY_AND_RETENTION,
   PRIVACY_WORDS,
+  turnTimesLine,
   RECORDING_LINKS_LABEL,
   retentionSummary,
   RETIREMENT_HELD,
@@ -396,6 +397,7 @@ export function SourceDetailsDialog({
   const ownerLive =
     !hidden && detail?.credential_mode === "connected" && detail.owned_by_caller === true && rule.token !== "";
   const copies = [rule.copy, rule.later].filter(Boolean);
+  const turnTimes = detail ? turnTimesLine(detail.kind, detail.time_precision_counts) : "";
   // The files a required regression suite holds, as the server listed them to this caller;
   // a source whose copies are in a mirror, and an older server, answer none.
   const held = detail?.sync.checks_held ?? [];
@@ -499,6 +501,9 @@ export function SourceDetailsDialog({
             {detail.kind === "recording" && detail.recording_links !== undefined && (
               <MetaRow label={RECORDING_LINKS_LABEL}>{detail.recording_links ? "On" : "Off"}</MetaRow>
             )}
+            {/* How many of its transcripts place each turn in time; a mirrored source's are
+                counted for nobody, so it answers none. */}
+            {!!turnTimes && <MetaRow label="Turn times">{turnTimes}</MetaRow>}
             {/* Answered to a namespace admin alone: the holds that name the source, and its
                 documents any hold preserves. */}
             {detail.on_hold || detail.documents_on_hold || waiting.total ? (

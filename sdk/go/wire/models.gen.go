@@ -10040,6 +10040,8 @@ type KnowledgeSourceDocument struct {
 	DocumentID     *string            `json:"document_id,omitempty"`
 	OnHold         Optional[bool]     `json:"on_hold,omitempty"`
 	HoldIds        Optional[[]string] `json:"hold_ids,omitempty"`
+	ItemTime       *string            `json:"item_time,omitempty"`
+	TimePrecision  *string            `json:"time_precision,omitempty"`
 }
 
 // KnowledgeSourceEntry is a model used by Loom operations.
@@ -10172,6 +10174,7 @@ type KnowledgeSourceInspectOutput struct {
 	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
 	Participants         *string                             `json:"participants,omitempty"`
 	MissingScope         *string                             `json:"missing_scope,omitempty"`
+	TimePrecisionCounts  *map[string]int64                   `json:"time_precision_counts,omitempty"`
 	Cascade              *CascadeCounts                      `json:"cascade,omitempty"`
 	Decisions            *SourceDecisions                    `json:"decisions,omitempty"`
 }
