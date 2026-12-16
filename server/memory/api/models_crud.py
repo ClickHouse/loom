@@ -663,6 +663,9 @@ class MemorySetOutput(BaseModel):
     # a merge or a dry run). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
+    # Not on the wire: the row this write stored, for an in-process caller that ranks it
+    # without reading it back (`standing.behind`); empty when nothing was stored.
+    _row: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
 class MemoryDeleteInput(_Identity):
@@ -824,8 +827,9 @@ class MemoryAutoRetirement(BaseModel):
     # When the retirement was recorded.
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
-    # `newest_wins_contradiction`, `value_update`, or `kept_in_review` (its writer kept a
-    # session memory that replaces it).
+    # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
+    # session memory that replaces it) or `decision_supersedes` (a decision.record named it
+    # in `supersedes`).
     reason: str
     memory_id: str
     memory_key: str

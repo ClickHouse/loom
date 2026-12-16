@@ -6530,14 +6530,14 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names three steps:
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names four steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
-     (rule 343), and `queue_carried:knowledge_uploads`, which copies the knowledge
-     uploads (rule 356). A step may be added only by a release whose upgrade is a full
-     stop: a process of the build before it would run sagas while the step copies. N is
-     the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
-     beside N's first boot.
+     (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
+     (rule 356), and `learnings_copied`, which copies the learnings queue (rule 370). A
+     step may be added only by a release whose upgrade is a full stop: a process of the
+     build before it would run sagas while the step copies. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7104,7 +7104,70 @@ full stop covers it.
      the rows where they are. `tests/unit/test_ledger_row_unchecked_namespace.py` checks
      N's rows and buckets. The mixed-version gate does not check this rule.
 
-368. **A repository's documents follow its id** (no migration): N's ingest pass retires
+368. **`decision.record` supersedes the decisions it names** (no migration): N retires
+     the rows of each key in `supersedes` through the same steps as same-key supersession
+     and closes a key's record `superseded` once no row of it stands. N-1 names
+     `supersedes` in `ignored_args` and supersedes nothing; `APPLIED_FIELDS` names the
+     field, so the Python SDK raises `NotAppliedError` on such an answer. N-1 reads a
+     superseded record and a row with the audit reason `decision_supersedes` as it reads
+     any other: the record as closed, the reason as stored. N's answers carry
+     `superseded_keys`, `supersedes_skipped`, `resting_documents` and
+     `resting_documents_total` on `decision.record`, the two resting fields on
+     `decision.outcome` and `memory.backlinks`; N-1's answers lack them, which a reader
+     takes as none. **Rollback** is safe: the rows and records N retired are ordinary
+     superseded rows and records. The mixed-version gate does not check this rule.
+
+369. **Exclusion rules wait for the whole fleet** (migration 260,
+     `knowledge_source_rules`): N-1 reads no exclusion rule, so a sync turn it runs
+     fetches and writes an item a rule excludes. Every rule write
+     (`knowledge.source.set_rules` that writes, and `knowledge.source.add` with `rules`)
+     answers 503 `OVERLOADED` with `retry_after_s` 30 until every live replica runs
+     migration 260 (`machines.fleet_at`); a dry run is answered. N-1 has no `set_rules`
+     route, which the dashboard, the SDKs and the SDK CLI report as not supported, and
+     names `rules` of an add in `ignored_args`, which the server CLI reports as not added.
+     The governance pass's rule leg and the `("*", "rule")` release evaluator are N's: an
+     N-1 leader deletes no rule match and leaves a deferral of that cause waiting. The list
+     and inspect fields `rule_counts`, `excluded_items` and `rules` are N's; N-1 omits
+     them, and the dashboard and `loom sources show` then list no rule. A rollback leaves
+     the table, which N-1 never reads: N-1 reads again what a rule excluded, and matches N
+     had not deleted stay until N runs again
+     ([source governance](source-governance.md#exclusion-rules)). The mixed-version gate
+     does not check this rule.
+
+370. **The learnings queue in Postgres** (`loom.learning_candidates` and
+     `loom.learning_supporters`, Postgres migration `054_learnings.sql`; the one-time step
+     `learnings_copied`): under the Postgres authority, N reads and writes the learnings
+     queue in Postgres alone, each write one Postgres transaction that holds the org's
+     definition lock shared. Before a process of N serves under the Postgres authority, the
+     step copies once the rows 1.4 left in `loom.learnings_queue` and
+     `loom.learnings_supporters` (`server/memory/app/learnings_boot.py`): in `loom migrate`,
+     which runs it once its files applied, or at the boot of the first process, under the
+     step's lock every other booting process waits on. Run `loom migrate` before starting
+     the servers: one process copied 6,000 to 13,000 rows a second on RAM-backed test
+     stores, a deployment with many rows copies for minutes, which add to the full stop's
+     outage, and a boot the startup probe kills goes on from the last page of namespaces
+     it recorded. Supporter rows exist only where `memory_extract_agent_learnings` was on,
+     and a namespace holds at most 20 open curator drafts. This ClickHouse query sizes it:
+
+     ```sql
+     SELECT (SELECT count() FROM loom.learnings_queue FINAL)
+          + (SELECT count() FROM loom.learnings_supporters) AS rows
+     ```
+
+     N-1 writes and reads ClickHouse alone, so neither build would serve the other's
+     writes: N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process serves beside it. The ClickHouse rows stay, so a Postgres restore to before
+     the copy copies them again. N's erasure deletes the ClickHouse rows, then the
+     Postgres rows in bounded transactions that hold the org's lock alone, after it waits
+     out once each namespace's private review; a redaction of a copied candidate blanks
+     its ClickHouse rows before its Postgres row. Under the ClickHouse authority N writes
+     and reads ClickHouse alone, as N-1 does, and runs no step. A rollback is the full
+     stop's restore: the learnings written under N are in Postgres alone.
+     `tests/unit/test_learnings_boot.py` checks the copy, and
+     `tests/integration/test_learnings_boot.py` checks it on a live ClickHouse and
+     Postgres; the mixed-version gate does not check this rule.
+
+371. **A repository's documents follow its id** (no migration): N's ingest pass retires
      the documents it wrote at `repo-doc:<id>:<path>` in a repository's trunk code
      namespace under an id the entry does not hold, and records the id it brought the
      documents under as `repo_id` in the detail of the `repo_documents_head` row. An N-1

@@ -14,9 +14,12 @@ import pytest
 
 from server.core.pg_lease import PublicationPending
 from server.knowledge.app import document_removals as app
+from server.knowledge.app import source_governance, source_rules
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import DEFERRED, REMOVED, address_sha256
 from server.knowledge.domain.removals import NIL_DOC_ID, NoHolds, Removal, deferral_id
+from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import document_removals as store
 from server.memory.domain.provenance import pipeline_actor_var
 
@@ -257,6 +260,44 @@ async def test_candidates_are_counted_once_and_cancelled_with_their_change(
         "doc://b": "removed",
     }
     assert await app.removal_of(ORG, NS, "doc://a") is None
+
+
+async def test_a_held_rule_match_is_deferred_under_its_rule_and_removed_at_release(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rule's deferral keeps the rule id of the candidate it writes over
+    (another rule's, or none): the release would cancel it while its rule is active, and
+    the swept rule never deletes it."""
+    world.heads = {"doc://a": _head(), "doc://b": _head()}
+    for uri, change_id, rule_id in (("doc://a", "pc_2", "r_3"), ("doc://b", "pc_1", "r_1")):
+        await app.record_candidates(
+            ORG,
+            NS,
+            [uri],
+            cause="rule",
+            source=None,
+            change_id=change_id,
+            deletes_at=None,
+            rule_id=rule_id,
+        )
+    assert {r["source_uri"]: r["rule_id"] for r in world.rows.values()} == {
+        "doc://a": "r_3",
+        "doc://b": "r_1",  # another rule's pending change
+    }
+    held = _Holds({"doc://a": (7,), "doc://b": (7,)})
+    await _remove(["doc://a", "doc://b"], cause="rule", rule_id="r_3", held=held)
+    deferred = [await app.removal_of(ORG, NS, u) for u in ("doc://a", "doc://b")]
+    assert [(r.state, r.rule_id) for r in deferred if r] == [("deferred", "r_3")] * 2
+
+    kind, value, keys = parse_rule("recording", "title_contains", {"text": "salary"}, "")
+
+    async def rules_of(src: KnowledgeSource) -> RuleSet:
+        return RuleSet((Rule("r_3", kind, value, keys, "", "", datetime.now(UTC)),))
+
+    monkeypatch.setattr(source_rules, "rules_of", rules_of)
+    src = KnowledgeSource(org=ORG, namespace=NS, name="tracker", kind="recording", source_id="s-1")
+    verdicts = await source_governance.rule_verdicts(src, [r for r in deferred if r])
+    assert set(verdicts.values()) == {"remove"}
 
 
 async def test_set_state_keeps_to_the_transitions(world: _World) -> None:

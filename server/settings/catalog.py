@@ -7871,6 +7871,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the
     # candidate records and the counts. Not measured.
     "knowledge.source.set_retention": 5000,
+    # The rules and state reads, one scan of the source's stored items (a page of 2,000
+    # addresses, or 500 with content for a kind with its own builder, and their headers or
+    # maps), the decision counts of at most 5,000 matches and the hash in a thread; a
+    # confirm adds up to 15 keyed statements under the sources lease, then a document
+    # rule's removal and the candidate records. Not measured.
+    "knowledge.source.set_rules": 5000,
     # The caller's rows and states in two reads; then, for each due source until one
     # starts a turn, the retirement read, a lease attempt, the state read under the
     # lease, and a count of the source's copies when that read shows the source is due

@@ -1,9 +1,9 @@
 /**
  * Privacy and retention… of one source whose copies live in its namespace, for a namespace
  * admin: its retention, previewed and confirmed with the source's name when it deletes
- * stored documents, and a Zoom source's recording links, confirmed with the name when they
- * turn on. It reads the source as it opens, so it never edits a list row's older values.
- * Loaded on first use, behind `lazy()`.
+ * stored documents, its exclusion rules (`SourceRulesSection`), and a Zoom source's
+ * recording links, confirmed with the name when they turn on. It reads the source as it
+ * opens, so it never edits a list row's older values. Loaded on first use, behind `lazy()`.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -13,6 +13,7 @@ import { Title } from "@clickhouse/click-ui/Title";
 import {
   inspectKnowledgeSource,
   setSourceRetention,
+  setSourceRules,
   updateKnowledgeSource,
   type SetRetentionBody,
 } from "../api/knowledgeSources";
@@ -27,6 +28,7 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import {
   allDocumentsOnly,
   effectiveRetentionLine,
+  isRuleChange,
   keptWithoutRetention,
   KEEP_PENDING,
   kindLabel,
@@ -52,6 +54,7 @@ import {
 } from "../lib/knowledgeSources";
 import { notApplied } from "../lib/notApplied";
 import { RetentionFields } from "./RetentionFields";
+import { SourceRulesSection } from "./SourceRulesSection";
 import { CancelButton, ErrorNote } from "./TaskDialogFrame";
 
 /** The `retry_after_s` of the server's controls fleet gate (`require_controls_fleet`). */
@@ -139,6 +142,7 @@ export function SourcePrivacyDialog({
   namespace,
   source,
   layer,
+  openAt,
   onChanged,
   onClose,
 }: {
@@ -147,6 +151,9 @@ export function SourcePrivacyDialog({
   source: Pick<KnowledgeSource, "name" | "kind">;
   /** `confirm` when it opens over Source details. */
   layer?: "dialog" | "confirm";
+  /** Opens at the Exclusion rules section: `rule` names the rule whose Remove… takes the
+   *  focus; "" (or a rule no longer listed) the section's heading. */
+  openAt?: { rule: string };
   /** The server took a change: the list is read again. */
   onChanged: () => void;
   onClose: () => void;
@@ -166,6 +173,9 @@ export function SourcePrivacyDialog({
   const [refusedKind, setRefusedKind] = useState("");
   // The unreadable changes a refusal named; null before one did.
   const [changeIds, setChangeIds] = useState<string[] | null>(null);
+  // Where the Exclusion rules section takes the focus when it is drawn: the rule asked for,
+  // then its heading once a rule change read the source again.
+  const [rulesAt, setRulesAt] = useState(openAt);
   useAbortableEffect(
     async (signal, live) => {
       setDetail(null);
@@ -266,9 +276,12 @@ export function SourcePrivacyDialog({
     setBusy(true);
     setError(null);
     try {
-      const out = await setSourceRetention(id, name, { cancel_pending: change.id });
+      // An exclusion rule's change is stopped by removing its rule.
+      const said = isRuleChange(change)
+        ? (await setSourceRules(id, name, { cancel_pending: change.id })).removed
+        : (await setSourceRetention(id, name, { cancel_pending: change.id })).restored;
       if (!mounted.current) return;
-      toast(out.restored || `Stopped the pending deletion of ${name}.`, "ok");
+      toast(said || `Stopped the pending deletion of ${name}.`, "ok");
       onChanged();
       moved.current = true;
       reload();
@@ -386,6 +399,19 @@ export function SourcePrivacyDialog({
             />
             {error && <ErrorNote>{error}</ErrorNote>}
           </section>
+          {detail.rules && (
+            <SourceRulesSection
+              org={org}
+              namespace={namespace}
+              detail={{ ...detail, rules: detail.rules }}
+              openAt={rulesAt}
+              onWritten={() => {
+                setRulesAt({ rule: "" });
+                onChanged();
+                reload();
+              }}
+            />
+          )}
           {detail.kind === "recording" && (
             <LinksSection
               org={org}

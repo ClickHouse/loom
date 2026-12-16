@@ -65,6 +65,7 @@ async def write_item(
         turn_map=item.turn_map,
         source_date=when.isoformat() if when is not None else None,
         description=description,
+        item_meta=item.meta,
     )
 
 
