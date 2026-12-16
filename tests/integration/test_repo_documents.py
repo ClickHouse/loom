@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -340,52 +341,91 @@ async def test_a_changed_remote_leaves_one_document_a_file(env: Any) -> None:
     assert await address_copies.outside(ORG, env.trunk, root, "", leg.ACTOR, "", 10) == current
 
 
+@pytest.fixture
+def unmerged(ch_client: Any) -> Iterator[Any]:
+    """The ClickHouse client, with the background merges of `loom.documents` stopped for
+    the test: every version the test writes stays on disk, so a read that picks a row
+    before the newest version of its address is chosen sees the older one."""
+    ch_client.command("SYSTEM STOP MERGES loom.documents")
+    try:
+        yield ch_client
+    finally:
+        ch_client.command("SYSTEM START MERGES loom.documents")
+
+
 async def test_the_read_outside_a_kept_prefix_lists_the_legs_live_documents_in_pages(
-    env: Any,
+    env: Any, unmerged: Any
 ) -> None:
     """Fails when the read of the leg's documents outside a kept prefix returns one
-    under that prefix, a retired one, one another writer holds or one of another
-    namespace, when it is not in address order, or when its second page does not start
-    past the last address of the first."""
+    under that prefix, a retired one, one another writer holds or took over, or one of
+    another namespace or of another org, when it is not in address order, or when its
+    second page does not start past the last address of the first."""
     from server.code.app.index import repo_documents as leg
     from server.code.domain.index import repo_documents as docs
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app import address_copies, writes
+    from server.knowledge.store import documents as documents_repo
 
     rid = docs.repo_id(REMOTE, "acme/handbook")
     other_rid = docs.repo_id(MOVED, "acme/handbook")
-    files = {f"docs/{name}.md": f"# {name}\n\nText of {name}.\n" for name in ("a", "b", "gone")}
+    names = ("a", "b", "gone", "taken")
+    files = {f"docs/{name}.md": f"# {name}\n\nText of {name}.\n" for name in names}
     head = env.repository.commit({"README.md": README, **files})
     await env.set_documents(enabled=True)
     await env.run_leg(head)
     # Retired by the leg, so its newest version is a tombstone the leg wrote.
     await env.run_leg(env.repository.commit({"docs/gone.md": None}))
     assert await env.document(docs.address(rid, "docs/gone.md")) is None
+    # Taken over: the leg's live version, then a newer live one of another writer. The
+    # row is built in the store, since a caller's write of new text there is refused.
+    taken = docs.address(rid, "docs/taken.md")
+    written = await env.document(taken)
+    assert written is not None and written.actor == leg.ACTOR
+    theirs = documents_repo.build_document_row(
+        written,
+        version=documents_repo.version_past(written.version),
+        actor="human:alice@example.com",
+        source_class="asserted",
+    )
+    await documents_repo.insert_one(theirs, admission=admitting(theirs), over=written.version)
+    held = await env.document(taken)
+    assert held is not None and held.actor == "human:alice@example.com"
+    # Both versions are on disk: the leg's live one under the other writer's.
+    stored = unmerged.query(
+        "SELECT actor, superseded_at IS NULL FROM loom.documents WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND source_uri = {uri:String} ORDER BY version",
+        parameters={"org": ORG, "ns": env.trunk, "uri": taken},
+    ).result_rows
+    assert [tuple(r) for r in stored] == [(leg.ACTOR, 1), ("human:alice@example.com", 1)]
     # Another writer's, under the same id and under another.
     await env.add(env.trunk, docs.address(rid, "notes.md"), "# Notes\n\nA person's note.\n")
     await env.add(env.trunk, docs.address(other_rid, "notes.md"), "# Notes\n\nAnother note.\n")
-    # The leg's own, at one of the same addresses, in another namespace.
+    # The leg's own, at one of the same addresses: in another namespace of the org, and
+    # in the namespace of the same name in another org.
     elsewhere = f"{env.trunk}-elsewhere"
-    with leg._as_pipeline():
-        await writes.handle_knowledge_upsert(
-            KnowledgeUpsertInput(
-                org=ORG,
-                namespace=elsewhere,
-                source_uri=docs.address(rid, "README.md"),
-                content=README,
-                title="Handbook",
-                source_class="imported",
-            ),
-            duplicate_hints=False,
-            review_route="internal:repo-documents",
-        )
-    assert (await address_copies.held(ORG, elsewhere, docs.address(rid, "README.md"))).actor == (
-        leg.ACTOR
-    )
+    other_org = unique_org("repodocs-other")
+    for org, namespace in ((ORG, elsewhere), (other_org, env.trunk)):
+        with leg._as_pipeline():
+            await writes.handle_knowledge_upsert(
+                KnowledgeUpsertInput(
+                    org=org,
+                    namespace=namespace,
+                    source_uri=docs.address(rid, "README.md"),
+                    content=README,
+                    title="Handbook",
+                    source_class="imported",
+                ),
+                duplicate_hints=False,
+                review_route="internal:repo-documents",
+            )
+        there = await address_copies.held(org, namespace, docs.address(rid, "README.md"))
+        assert there is not None and there.actor == leg.ACTOR
 
-    async def read(keep: str, after: str = "", limit: int = 10, ns: str = env.trunk) -> list[str]:
+    async def read(
+        keep: str, after: str = "", limit: int = 10, ns: str = env.trunk, org: str = ORG
+    ) -> list[str]:
         return await address_copies.outside(
-            ORG, ns, docs.ADDRESS_ROOT, keep, leg.ACTOR, after, limit
+            org, ns, docs.ADDRESS_ROOT, keep, leg.ACTOR, after, limit
         )
 
     live = [docs.address(rid, path) for path in ("README.md", "docs/a.md", "docs/b.md")]
@@ -397,6 +437,7 @@ async def test_the_read_outside_a_kept_prefix_lists_the_legs_live_documents_in_p
     assert await read("", after=live[1], limit=2) == live[2:]
     assert await read("", after=live[2]) == []
     assert await read("", ns=elsewhere) == [docs.address(rid, "README.md")]
+    assert await read("", org=other_org) == [docs.address(rid, "README.md")]
 
 
 async def test_a_path_the_entrys_deny_rules_refuse_is_not_a_document(env: Any) -> None:

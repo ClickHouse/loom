@@ -321,7 +321,11 @@ flowchart LR
    After the writes it reads, in one more keyset statement over the same sort key, the
    addresses of its own documents under `repo-doc:` outside the entry's id and retires
    them: the documents follow the entry's id, so a changed remote leaves one document a
-   file.
+   file, and none for an entry whose remote names no host, owner and name: it has no id,
+   so the pass writes no document for it and retires every one it wrote. A pass that
+   compares under another id than the head row names first writes the row with no id,
+   which is never taken as brought over: a pass the budget cut is then repeated even
+   when the remote is set back.
    It writes as `worker:code-repo-documents` with the class `imported`, whatever token
    started the pass, and touches no document another actor holds under `repo-doc:`. The
    head row is written once the tree is brought over, and under the Postgres memory

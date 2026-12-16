@@ -7175,7 +7175,10 @@ full stop covers it.
      another id. N reads a row that names no id as not brought over: its next pass
      repeats the comparison, which writes and retires nothing where nothing changed, so
      each entry that holds the option is compared once after the upgrade and once more
-     after each pass an N-1 replica completes for it. While replicas derive different
+     after each comparison an N-1 replica completes for it (a new commit, a changed
+     option or rules). An entry whose remote names no host, owner and name has no id: N
+     retires its documents at its first pass, and N-1 leaves them and writes no head row
+     for such an entry. While replicas derive different
      ids for one entry, as when a changed remote has not reached every replica, each
      pass writes the files under the id its replica derives; a pass of N retires the
      copies under any other id and a pass of N-1 retires none. A file can so be served

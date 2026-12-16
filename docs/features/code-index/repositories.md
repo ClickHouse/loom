@@ -301,7 +301,22 @@ What the pass does with the option:
   documents it wrote under any other id, each with a `knowledge.delete` audit row.
   Turning the option off retires them under every id. A document another writer holds
   at a `repo-doc:` address is kept whatever its id, and a document under legal hold is
-  kept until the first pass that compares again after the hold is released.
+  kept until the first pass that compares again after the hold is released. An entry
+  whose remote names no host, owner and name has no id: the pass writes no document and
+  retires every one it wrote, until the remote names an id again.
+- The document under the new id is a new document. At an address that held none it
+  starts at revision 1, and nothing kept by address carries from the former one: what a
+  person set on it with `knowledge.update_metadata` (`check`, `auto_anchors`, the hidden
+  passages agents read), its marks, and the links that name its address. A
+  [protected prefix](../living-documents.md#protected-prefixes) that names the id is set
+  again. A get of the former address answers `found: false`, as for any deleted
+  document, and a former document that `knowledge.restore` brings back is retired again
+  at the next comparison. A file whose address under the new id another writer holds
+  keeps no document of the pass. Under an org's
+  [documents limit](../../architecture/org-quotas.md), the move needs room for the files
+  under both ids until the pass ends; where there is none, turning the option off and
+  on again retires the documents under every id, then writes the files under the new
+  one.
 - At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
   past it, in path order, are left out and counted in `documents.left_out`. A file
   larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a
@@ -501,11 +516,23 @@ documents of a synced source on its trunk code namespace, which take the new `re
 tag over the source's next sync turns. The rest stays under the former id: a run's
 `repo_id` with its commit and pull request links, a namespace's `document_repo` and a
 source's `repo` until each is set again, and the address of a document `code.draft_doc`
-drafted outside the trunk (`code-doc:<host/owner/name>/<path>`). Two reads by the entry's
-id no longer find what was recorded under the former one: the `code_pr_history` worker
-resolves a run's pending commits only under the entry's current id, and it writes the
-marker of a `Loom-Run:` trailer again, under the new id, when the pull request is
-ingested again.
+drafted outside the trunk (`code-doc:<host/owner/name>/<path>`).
+
+Reads that go by the entry's current id no longer find what was recorded under the
+former one:
+
+- The `code_pr_history` worker resolves a run's pending commits only under the entry's
+  current id, and it writes the marker of a `Loom-Run:` trailer again, under the new id,
+  when the pull request is ingested again.
+- A code answer lists no run for a pull request whose links were recorded under the
+  former id ([runs linked to a PR](history-and-prs.md#runs-linked-to-a-pr)).
+- `run.get`'s `code` answers a run recorded under the former id as it does for a
+  repository the caller does not read: a commit the worker resolved reads as `pending`
+  with cause `repo_not_indexed`, a pull request only a trailer names is left out, and no
+  pull request carries merge facts
+  ([commits and pull requests](../runs.md#commits-and-pull-requests)).
+- A memory outside the entry's code namespaces that is tagged `repo:<former id>` is no
+  longer linked to the code of the entry's trunk.
 
 An entry's `indexer` key says who builds its index: `local` (the default) or `external`.
 An `external` entry is not cloned, fetched or indexed by this deployment's workers, and

@@ -798,12 +798,76 @@ async def test_a_cut_retirement_of_former_documents_resumes(world: World) -> Non
     assert world.brought.digest == world.digest(docs.Options(enabled=True))
 
 
+async def test_a_remote_set_back_before_the_move_ends_leaves_one_document_a_file(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that starts bringing the documents under another id leaves the
+    head row naming the id it recorded: with the remote set back before a pass ended,
+    the next pass would read nothing, and a file would keep a document under each id,
+    or none under the entry's. Fails too when the row is written again at each cut."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    current = [_uri(p) for p in _FILES]
+    brought = world.brought
+    assert brought.repo_id == RID
+    head_rows: list[str | None] = []
+    named_at_write: list[str | None] = []
+    set_state, upsert = world.set_state, writes.handle_knowledge_upsert
+
+    async def set_seeing(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        head_rows.append(docs.brought(value, detail).repo_id)
+        await set_state(org, ns, key, value, detail)
+
+    async def upsert_seeing(request: Any, **kw: Any) -> Any:
+        named_at_write.append(world.brought.repo_id)
+        return await upsert(request, **kw)
+
+    monkeypatch.setattr(world, "set_state", set_seeing)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert_seeing)
+
+    # Cut after one write under the other id: the row names no id before that write,
+    # and keeps its head, count and digest.
+    world.move(MOVED)
+    moved = [docs.address(MOVED_RID, p) for p in _FILES]
+    result = await world.run(_Budget(units=2))
+    assert result.partial and world.written == moved[:1] and not world.retired
+    assert named_at_write == [None] and head_rows == [None]
+    assert world.brought == dataclasses.replace(brought, repo_id=None)
+
+    # A second cut pass reads a row that names no id and writes none.
+    result = await world.run(_Budget(units=2))
+    assert result.partial and world.written == moved[1:2] and head_rows == [None]
+
+    # The remote is set back: the pass compares and retires the copies under the other id.
+    assert world.move(REMOTE) == RID
+    result = await world.run()
+    assert not result.partial and not world.written and world.retired == moved[:2]
+    assert sorted(world.docs) == current and world.brought == brought
+    assert head_rows == [None, RID]
+    await world.run()
+    assert not world.calls
+
+    # Cut inside the retirement, after the first former document went, and set back:
+    # that file has its document under the entry's id again.
+    world.move(MOVED)
+    result = await world.run(_Budget(units=6))
+    assert result.resume == f"{ORG}/{NS}:documents@former 1/3"
+    assert world.written == moved and world.retired == current[:1]
+    assert world.move(REMOTE) == RID
+    await world.run()
+    assert world.written == current[:1] and world.retired == moved
+    assert sorted(world.docs) == current and world.brought == brought
+    assert head_rows == [None, RID, None, RID]
+
+
 async def test_the_former_addresses_are_read_in_keyset_pages(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the former addresses are read in one unbounded statement, when a page
     starts anywhere but past the last address of the one before, or when a full page of
-    documents that stay (here under a legal hold) is read again without end."""
+    documents that stay (here under a legal hold) is read again: the budget is the
+    checks the three pages take, so a page read twice ends in a cut."""
     world.commit({"README.md": "# Handbook\n\nText.\n"})
     world.option()
     former = [world.leg_document(FORMER_RID, f"docs/{name}.md") for name in "abcde"]
@@ -825,7 +889,9 @@ async def test_the_former_addresses_are_read_in_keyset_pages(
     monkeypatch.setattr(writes, "handle_knowledge_delete", delete_unless_held)
     monkeypatch.setattr(address_copies, "outside", read_seeing)
     monkeypatch.setattr(leg, "COPIES_PAGE", 2)
-    result = await world.run()
+    # One check before the page read, one before the write, then one before each of the
+    # three reads of former addresses and each of the five retirements.
+    result = await world.run(_Budget(units=10))
     kept = docs.address_prefix(RID)
     assert reads == [(kept, "", 2), (kept, former[1], 2), (kept, former[3], 2)]
     assert world.retired == former[2:] and not result.partial
@@ -860,7 +926,8 @@ async def test_a_held_document_under_a_former_id_is_kept_and_retired_once_free(
 ) -> None:
     """Fails when a legal hold on a former document stops the move of the others, when
     the held one is deleted, when the head row waits for the hold so every pass
-    compares, or when the document stays once the hold is released."""
+    compares, when the document stays once the hold is released, or when the pass's
+    log line counts a document it kept as retired."""
     world.commit(_TREE)
     world.option()
     await world.run()
@@ -881,15 +948,26 @@ async def test_a_held_document_under_a_former_id_is_kept_and_retired_once_free(
     assert sorted(world.docs) == sorted([*current, held])
     assert world.retired == [_uri("README.md"), _uri("docs/design/storage.md")]
     assert f"repo document {held} kept: LEGAL_HOLD" in caplog.text
+    assert "3 written, 2 retired, 0 unchanged" in caplog.text  # the held one is not counted
     assert (world.brought.head, world.brought.count, world.brought.repo_id) == (world.head, 3, rid)
     await world.run()
     assert not world.calls  # the hold repeats no comparison
 
-    # Released: the next pass that compares retires it.
+    # A held document whose file left the tree is kept, and not counted, as well.
+    left = docs.address(rid, "docs/design/storage.md")
+    holds.add(left)
+    world.commit({"docs/design/storage.md": None})
+    caplog.clear()
+    with caplog.at_level("INFO", logger=leg.logger.name):
+        await world.run()
+    assert not world.retired and "0 written, 0 retired, 2 unchanged" in caplog.text
+
+    # Released: the next pass that compares retires both.
     holds.clear()
     world.commit({"src/main.py": "print('again')\n"})
     await world.run()
-    assert world.retired == [held] and not world.written and sorted(world.docs) == current
+    assert world.retired == [left, held] and not world.written
+    assert sorted(world.docs) == [u for u in current if u != left]
 
 
 async def test_an_entry_whose_remote_names_no_id_keeps_no_documents(world: World) -> None:

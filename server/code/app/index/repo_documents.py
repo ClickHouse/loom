@@ -25,7 +25,12 @@ replica that cloned it again compares with the same stored documents.
 The documents follow the entry's id, which its remote names. After the writes, the
 comparison retires every document of this actor at a `repo-doc:` address of the
 namespace whose id is not the entry's: the ones written before the remote changed. A
-file so has its document under the new id before the one under the former id goes.
+file the leg writes so has its document under the new id, a new document, before the
+one under the former id goes; a file whose address under the new id another writer
+holds keeps no document of the leg. A comparison under another id than the head row
+names first writes the row with no id, which is never a short cut: a pass that is cut
+while a file has documents under two ids, or under the former one alone, is repeated
+whatever id the entry holds next.
 
 Off, on an entry that is no longer the repository's trunk, or on one whose remote names
 no id, the same comparison runs with nothing selected: it retires the documents the leg
@@ -35,6 +40,7 @@ wrote, under every id.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import logging
 from collections.abc import Callable, Iterator, Mapping
@@ -152,6 +158,14 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     digest = options.digest(_entry_rules(cfg))
     if (was.head, was.digest, was.repo_id) == (target, digest, rid):
         return
+    if was.repo_id is not None and was.repo_id != rid:
+        # The documents are about to be under two ids: the row names none until a pass
+        # ends, so neither a cut pass nor an id set back meets the short cut.
+        pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
+        unnamed = dataclasses.replace(was, repo_id=None)
+        await repo.set_state(
+            cfg.org, cfg.namespace, docs.HEAD_KEY, unnamed.head, detail=unnamed.detail()
+        )
     wanted: dict[str, str] = {}
     left_out = 0
     if on:
@@ -163,20 +177,17 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
             settings.knowledge_source_max_documents,
         )
     # An entry with no id has no prefix of its own to compare.
-    compared: tuple[int, dict[str, str], list[str]] | None = (0, {}, [])
-    if rid:
-        compared = await _compare(cfg, rid, options, wanted, budget)
+    compared = await _compare(cfg, rid, options, wanted, budget) if rid else (0, {}, [])
     if compared is None:
         result.cut(f"{cfg.namespace}:documents", cfg=cfg)
         return
     kept, changed, gone = compared
-    done = 0
-    for uri in gone:
+    retired = 0
+    for done, uri in enumerate(gone):
         if budget.exhausted():
             result.cut(f"{cfg.namespace}:documents@retire {done}/{len(gone)}", cfg=cfg)
             return
-        await _retire(cfg, uri)
-        done += 1
+        retired += await _retire(cfg, uri)
     written = 0
     for i, path in enumerate(changed):
         if budget.exhausted():
@@ -199,7 +210,7 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
         cfg.label,
         target[:12] or "off",
         written,
-        len(gone) + former,
+        retired + former,
         kept,
         left_out,
     )
@@ -210,10 +221,10 @@ async def _retire_former(
 ) -> int | None:
     """Retire the leg's documents of the namespace at a `repo-doc:` address whose id is
     not `rid`, read in keyset pages: the ones written under an id the entry no longer
-    holds, and every one of them for an entry with no id. How many addresses it went
-    through; None when the budget ended first, with the cut recorded."""
+    holds, and every one of them for an entry with no id. How many it retired; None
+    when the budget ended first, with the cut recorded."""
     keep = docs.address_prefix(rid) if rid else ""
-    done = read = 0
+    retired = done = read = 0
     after = ""
     while not budget.exhausted():
         uris = await address_copies.outside(
@@ -224,10 +235,10 @@ async def _retire_former(
             if budget.exhausted():
                 result.cut(f"{cfg.namespace}:documents@former {done}/{read}", cfg=cfg)
                 return None
-            await _retire(cfg, uri)
+            retired += await _retire(cfg, uri)
             done += 1
         if len(uris) < COPIES_PAGE:
-            return done
+            return retired
         after = uris[-1]
     result.cut(f"{cfg.namespace}:documents@former {done}/{read}", cfg=cfg)
     return None

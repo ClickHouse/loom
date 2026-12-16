@@ -10,9 +10,10 @@ were brought to, and in its `detail` what that pass left: the count of documents
 count of paths left out over the cap, the digest of the files the option selects, their
 links and the entry's deny rules it ran under, and the repository id the documents'
 addresses carry (`repo_id`), so a change of any of them repeats the comparison at an
-unchanged commit. A row that names no id, as a build one release behind writes it, is
+unchanged commit. A row that names no id, as a build without the key writes it, is
 not taken as brought over: the comparison it repeats finds the documents left under an
-id the entry no longer holds.
+id the entry no longer holds. The leg writes the row with no id itself before it brings
+the documents under another id than the row names.
 """
 
 from __future__ import annotations
