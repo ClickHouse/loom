@@ -122,6 +122,9 @@ async def _pass(
     }
     if not changed:
         return None
+    # `kind_heads` and the write's re-read both spell an id as str() of the UUID column,
+    # and the write re-reads only the ids given here, so `str(row.memory_id)` in `skip`
+    # and `update` is always a key of `seen` and `changed`.
     seen = {h.memory_id: h.version for h in heads}
     batch: dict[str, StatusSet] = {}
 
