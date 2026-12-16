@@ -399,9 +399,11 @@ class QueueQuote(QuoteOut):
 
 
 class QueueRow(DecisionTrustOut):
-    # The decision row's id, content hash and version: what decision.review takes.
+    # The decision row's id, which decision.review takes.
     memory_id: str
+    # The decision's namespace, the one the queue lists.
     namespace: str
+    # The decision's key; sent as memory_key, it lists this decision alone.
     memory_key: str
     # '' | low | medium | high. A high decision's content_sha256, outcome and scenario
     # are '', its check_flags and more_quotes are empty, its quote keeps who said it, when
@@ -409,12 +411,17 @@ class QueueRow(DecisionTrustOut):
     # refused with reason `sensitive`: its read by id (memory.get_by_id, audited) serves
     # them.
     sensitivity: str = ""
-    # '' for a decision whose sensitivity is high.
+    # The hash of the text read, which a review naming the hash sends back; '' for a
+    # decision whose sensitivity is high.
     content_sha256: str
+    # The decision row's version.
     version: int
     # What was decided; '' for a decision whose sensitivity is high.
     outcome: str
+    # The decision record's category; '' when no record stands.
     category: str
+    # The situation the decision applies to; '' when no record stands or for a decision
+    # whose sensitivity is high.
     scenario: str
     # The meeting or conversation the decision was mined from.
     item: QueueItem
@@ -422,8 +429,9 @@ class QueueRow(DecisionTrustOut):
     # a recorded decision.
     quote: QueueQuote | None = None
     # How many other supporting quotes the decision has (0-5), served with or without
-    # include_quotes; more_quotes lists them with include_quotes.
+    # include_quotes.
     more_quotes_count: int = 0
+    # Those quotes, with include_quotes; empty for a decision whose sensitivity is high.
     more_quotes: list[QuoteOut] = Field(default_factory=list)
     # The review actions you may take on the decision (decision.review), in order.
     review_actions: list[str] = Field(default_factory=list)

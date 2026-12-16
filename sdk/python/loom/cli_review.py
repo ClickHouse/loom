@@ -24,9 +24,9 @@ sensitive decision the `show` command that reads it. `--mine` keeps the meetings
 Slack conversations you took part in; `--window-days D` (default 30) bounds the item's
 date and `--all-dates` lists every date; `--source-uri` keeps one meeting or
 conversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark
-stands instead, newest mark first. The content_sha256 a confirm names is printed by
-`show` and in `--json` only. When more rows wait, the last line is the command for the
-next page.
+stands instead, newest mark first, at every date. The content_sha256 a confirm names is
+printed by `show` and in `--json` only. When more rows wait, the last line is the
+command for the next page.
 
 `show` reads the decision with memory.get_by_id and prints it, its origin, the quote with
 its speaker, offset and UTC time, its check flags, its confirmation and the full
@@ -278,7 +278,7 @@ def _add_list(actions: Any) -> None:
     ls.add_argument(
         "--marked-wrong",
         action="store_true",
-        help="list the decisions whose mark stands instead, newest mark first",
+        help="list the decisions whose mark stands instead, newest mark first, at every date",
     )
     ls.add_argument("--quotes", action="store_true", help="ask for every supporting quote")
     ls.add_argument("--limit", type=int, default=20, metavar="N", help="rows a page (default 20)")
@@ -298,11 +298,11 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 def queue_body(args: argparse.Namespace) -> dict[str, Any]:
-    """The decision.review_queue arguments `list` sends, without org and namespace."""
-    body: dict[str, Any] = {
-        "window_days": 0 if args.all_dates else args.window_days,
-        "limit": args.limit,
-    }
+    """The decision.review_queue arguments `list` sends, without org and namespace. The
+    marked-wrong view lists at every date: no window, which its cursor would hold."""
+    body: dict[str, Any] = {"limit": args.limit}
+    if not args.marked_wrong:
+        body["window_days"] = 0 if args.all_dates else args.window_days
     given = {
         "origin": args.origin,
         "source": args.source,
@@ -501,12 +501,12 @@ def list_command(
         words.append("--with-check-flags")
     if args.needs_evidence:
         words.append("--needs-evidence")
-    if args.all_dates or all_dates:
-        words.append("--all-dates")
-    elif args.window_days != 30 and not args.marked_wrong:
-        words += ["--window-days", str(args.window_days)]
     if args.marked_wrong:
         words.append("--marked-wrong")
+    elif args.all_dates or all_dates:
+        words.append("--all-dates")
+    elif args.window_days != 30:
+        words += ["--window-days", str(args.window_days)]
     if args.quotes:
         words.append("--quotes")
     if args.limit != 20:

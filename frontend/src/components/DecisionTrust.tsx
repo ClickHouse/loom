@@ -182,21 +182,51 @@ export interface QueuePlace {
   memoryKey: string;
 }
 
+/** What decides whether the Review queue lists a decision. */
+export interface QueueFacts {
+  origin?: DecisionOrigin;
+  confirmation?: DecisionConfirmation;
+  status?: string | null;
+  source_gone?: boolean;
+}
+
+/** The decision waits in the Review queue's Meetings and chat tab, as decision.review_queue
+ *  lists it: an active meeting or chat decision that no person confirmed or marked wrong,
+ *  whose meeting or conversation is still there. The list holds no other decision, so a
+ *  link to one of them opens an empty list. */
+export function waitsInQueue({ origin, confirmation, status, source_gone }: QueueFacts): boolean {
+  return (
+    (origin === "meeting" || origin === "chat") &&
+    confirmation?.state === "unconfirmed" &&
+    !confirmation.marked_wrong &&
+    !source_gone &&
+    (!status || status === "active")
+  );
+}
+
+/** The Review queue's query for one decision: the Meetings and chat tab pinned to its key,
+ *  which lists it at every date. */
+export function queueQuery(memoryKey: string): Record<string, string> {
+  return { tab: "meetings_chat", key: memoryKey };
+}
+
 /** A meeting or chat decision's confirmation, beside its origin; none on a rejected row,
  *  whose lifecycle badge says it, and none from a server a release behind. A read whose
- *  review records went unread says so instead of "Unconfirmed". With `queue`, an
- *  unconfirmed label links to the decision in the Review queue's Meetings and chat tab of
- *  its namespace. */
+ *  review records went unread says so instead of "Unconfirmed". With `queue`, the label of
+ *  a decision that waits links to it in the Review queue's Meetings and chat tab of its
+ *  namespace. */
 export function ConfirmationLabel({
   origin,
   confirmation,
   status,
+  sourceGone,
   degraded,
   queue,
 }: {
   origin: DecisionOrigin;
   confirmation: DecisionConfirmation | undefined;
   status?: string | null;
+  sourceGone?: boolean;
   degraded?: readonly string[];
   queue?: QueuePlace;
 }) {
@@ -205,7 +235,7 @@ export function ConfirmationLabel({
   const stands = confirmation.state !== "unconfirmed" && !confirmation.marked_wrong;
   const state = confirmation.marked_wrong ? "warning" : stands ? "success" : "neutral";
   const badge = <Badge size="sm" state={state} text={confirmationText(origin, confirmation)} />;
-  if (!queue || stands || confirmation.marked_wrong) return badge;
+  if (!queue || !waitsInQueue({ origin, confirmation, status, source_gone: sourceGone })) return badge;
   return <QueueLink place={queue}>{badge}</QueueLink>;
 }
 
@@ -213,7 +243,7 @@ export function ConfirmationLabel({
  *  date: a plain click opens it here, switching to that namespace first (the queue lists
  *  the page's namespace), and a modified one is the browser's. */
 function QueueLink({ place, children }: { place: QueuePlace; children: ReactNode }) {
-  const query = { tab: "meetings_chat", key: place.memoryKey };
+  const query = queueQuery(place.memoryKey);
   return (
     <a
       href={navigationHref("admin:review_queue", query, place.namespace)}

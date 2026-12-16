@@ -565,11 +565,11 @@ Every read serves the decision's `confirmation`
 reason in `review_refusals` and its sentence in `review_refusal_text`. In the memory drawer the decision shows
 **Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** on a meeting or Slack decision,
 **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed action shows
-its sentence, and a participant who may not edit gets **Copy link to this decision**, the decision's address in the
-Review queue. **Confirm** takes the place of **Verify** on every decision that offers review actions, recorded ones
-included. A meeting or Slack decision with review actions is edited only through **Edit and confirm…**: the drawer's
-**Edit**, **Delete** and **Report a problem…** stay off it. A [repository's trunk](./dashboard.md#a-repositorys-trunk)
-offers none of these in its drawer. From the command line:
+its sentence, and a participant who may not edit gets **Copy link to this decision**, its address for someone who can:
+in the Review queue while it waits there, else in the memory drawer. **Confirm** takes the place of **Verify** on every
+decision that offers review actions, recorded ones included. A meeting or Slack decision with review actions is edited
+only through **Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay off it. A
+[repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these in its drawer. From the command line:
 
 ```bash
 loom review show <memory_id> --namespace eng --save d.json
@@ -622,11 +622,12 @@ none and names
 In the dashboard the Review queue's **Meetings and chat** tab holds the list, with its
 count ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked
 wrong** switch the view, **All**, **Meetings** and **Slack** the origin, and the chips the
-filters; **Include older than 30 days** lifts the window. The memory drawer's
-**Unconfirmed** label and **Copy link to this decision** open the tab on that decision
-(`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), whose row offers **Show all
-from** its meeting, the decisions of that meeting at every date (`source_uri` in the
-address). A sensitive decision's row shows **Sensitive: open it to read**, which opens it
+filters; **Include older than 30 days** lifts the window. While a decision waits, the
+memory drawer's **Unconfirmed** label and **Copy link to this decision** open the tab on
+that decision (`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), whose row offers
+**Show all from** its meeting, the decisions of that meeting at every date (`source_uri` in
+the address). A decision the list leaves out, confirmed or with its meeting gone, keeps a
+plain label, and its Copy link opens it in the memory drawer. A sensitive decision's row shows **Sensitive: open it to read**, which opens it
 in the memory drawer. From the command line
 ([without the dashboard](../guides/without-the-dashboard.md#list-the-decisions-that-wait-for-review)):
 

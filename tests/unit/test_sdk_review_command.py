@@ -13,6 +13,7 @@ withdraw it."""
 from __future__ import annotations
 
 import json
+import shlex
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -800,6 +801,25 @@ def test_list_marked_wrong_names_the_marker_and_the_item(
         f"{LATER_MID}  marked wrong by cy@acme.com 2026-11-05  recorded  -",
         "    Keep the nightly build",
     ]
+
+
+@pytest.mark.parametrize(
+    "window", [("--window-days", "7"), ("--all-dates",), ()], ids=["days", "all", "none"]
+)
+def test_list_marked_wrong_next_page_replays_the_first_pages_filters(
+    server: _Server, capsys: pytest.CaptureFixture[str], window: tuple[str, ...]
+) -> None:
+    # The view lists at every date: a window sent with the first page and left out of the
+    # printed next page would be refused as CURSOR_FILTERS_CHANGED.
+    server.queue.append(_page(_queue_row(), next_cursor="eyJ0Ijo"))
+    assert _list_cmd("--marked-wrong", *window) == 0
+    line = capsys.readouterr().out.splitlines()[-1]
+    assert line.startswith("Next page: ")
+    server.queue.append(_page())
+    assert cli.main(shlex.split(line.removeprefix("Next page: "))[1:]) == 0
+    first, after = server.queued
+    assert "window_days" not in first
+    assert after == {**first, "cursor": "eyJ0Ijo"}
 
 
 @pytest.mark.parametrize(

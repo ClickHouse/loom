@@ -1952,6 +1952,7 @@ export function MemoryInspector({
                             origin={detail.origin}
                             confirmation={detail.confirmation}
                             status={detail.status}
+                            sourceGone={detail.source_gone}
                             degraded={detail.degraded}
                             queue={{ namespace: identity.namespace, memoryKey }}
                           />

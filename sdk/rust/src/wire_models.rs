@@ -6820,6 +6820,8 @@ pub enum MemoryGetOutputCallerReview {
     Confirm,
     #[serde(rename = "correct")]
     Correct,
+    #[serde(rename = "reject")]
+    Reject,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55417,6 +55419,8 @@ pub enum MemoryBulkGetOutputMemoryGetOutputCallerReview {
     Confirm,
     #[serde(rename = "correct")]
     Correct,
+    #[serde(rename = "reject")]
+    Reject,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60350,6 +60354,8 @@ pub enum MemoryGetByIdOutputCallerReview {
     Confirm,
     #[serde(rename = "correct")]
     Correct,
+    #[serde(rename = "reject")]
+    Reject,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

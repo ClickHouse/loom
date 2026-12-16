@@ -22959,7 +22959,7 @@ class MemoryGetOutput(TypedDict, total=False):
     review_refusals: NotRequired[Optional[dict[str, str]]]
     review_refusal_text: NotRequired[Optional[dict[str, str]]]
     caller_participant: NotRequired[Optional[bool]]
-    caller_review: NotRequired[Optional[Literal["", "confirm", "correct"]]]
+    caller_review: NotRequired[Optional[Literal["", "confirm", "correct", "reject"]]]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
     conflict_verdict: NotRequired[str]
@@ -24599,7 +24599,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     review_refusals: NotRequired[Optional[dict[str, str]]]
     review_refusal_text: NotRequired[Optional[dict[str, str]]]
     caller_participant: NotRequired[Optional[bool]]
-    caller_review: NotRequired[Optional[Literal["", "confirm", "correct"]]]
+    caller_review: NotRequired[Optional[Literal["", "confirm", "correct", "reject"]]]
 
 
 class MemoryHealthInput(TypedDict, total=False):

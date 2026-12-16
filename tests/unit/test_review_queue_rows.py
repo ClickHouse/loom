@@ -4,11 +4,11 @@ loses its section window, when the turns around a quote come from another revisi
 text or from a namespace the caller cannot read, when more than five other quotes are
 served or their count is off, when a participant viewer is not offered confirm or is
 refused in words that name another's email, when a sensitive decision offers a review
-its row has no hash for or serves the words of its quotes or check flags, when a marked-wrong row is kept after its mark is withdrawn or
-its head reopened, or offers no reopen to its marker or a namespace admin, when a
-recorded decision is given an item, when another meeting's title or link reaches a
-caller who cannot read it, or when a decision past the record limit takes its page with
-it."""
+its row has no hash for or serves the words of its quotes or check flags, when a
+marked-wrong row is kept after its mark is withdrawn or its head reopened, or offers no
+reopen to its marker or a namespace admin, when a recorded decision is given an item,
+when another meeting's title or link reaches a caller who cannot read it, or when a
+decision past the record limit takes its page with it."""
 
 from __future__ import annotations
 

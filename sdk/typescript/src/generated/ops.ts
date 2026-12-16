@@ -11389,7 +11389,7 @@ export interface MemoryGetOutput {
   review_refusals?: Record<string, string> | null;
   review_refusal_text?: Record<string, string> | null;
   caller_participant?: boolean | null;
-  caller_review?: "" | "confirm" | "correct" | null;
+  caller_review?: "" | "confirm" | "correct" | "reject" | null;
   superseded_by?: string;
   duplicate_of?: string;
   conflict_verdict?: string;
@@ -12581,7 +12581,7 @@ export interface MemoryGetByIdOutput {
   review_refusals?: Record<string, string> | null;
   review_refusal_text?: Record<string, string> | null;
   caller_participant?: boolean | null;
-  caller_review?: "" | "confirm" | "correct" | null;
+  caller_review?: "" | "confirm" | "correct" | "reject" | null;
 }
 
 export interface MemoryHealthInput {

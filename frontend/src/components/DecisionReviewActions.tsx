@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import type { DecisionOrigin } from "../api";
+import type { DecisionConfirmation, DecisionOrigin } from "../api";
 import { readDecision } from "../api/decisions";
 import { reviewDecision, type CorrectedFields, type ReviewAction } from "../api/decisionReview";
 import { ORIGIN_WORDS } from "../lib/decisionWords";
 import { ApiError } from "../lib/errors";
 import { navigationHref } from "../lib/state";
 import { CopyButton } from "./CopyButton";
-import { reviewNotice } from "./DecisionTrust";
+import { queueQuery, reviewNotice, waitsInQueue } from "./DecisionTrust";
 import { toast, toastError } from "./Toast";
 import { Modal, ModalFooter } from "./ui/Modal";
 import { Alert, Unavailable } from "./ui";
@@ -50,12 +50,17 @@ export interface ReviewFields {
   review_refusal_text?: Record<string, string>;
   caller_review?: string;
   degraded?: string[];
+  confirmation?: DecisionConfirmation;
+  source_gone?: boolean;
 }
 
-/** The link to the decision a person who can edit there opens: the decision in the Review
- *  queue's Meetings and chat tab of its namespace, at every date, with its review actions. */
-export function decisionLink(namespace: string, memoryKey: string): string {
-  const path = navigationHref("admin:review_queue", { tab: "meetings_chat", key: memoryKey }, namespace);
+/** The link to the decision a person who can edit there opens, in its namespace: while it
+ *  waits (`waitsInQueue`), the Review queue's Meetings and chat tab pinned to it, which lists
+ *  it at every date; otherwise the Memories page with it open, which reads it in any state. */
+export function decisionLink(namespace: string, memoryKey: string, waits: boolean): string {
+  const path = waits
+    ? navigationHref("admin:review_queue", queueQuery(memoryKey), namespace)
+    : navigationHref("memories", { memory: memoryKey }, namespace);
   return typeof window === "undefined" ? path : new URL(path, window.location.origin).toString();
 }
 
@@ -109,6 +114,7 @@ export function DecisionReviewActions({
   const copyLink = discussion && writerRequired;
   if (shown.length === 0 && !copyLink) return null;
   const rejected = status === "rejected";
+  const waits = waitsInQueue({ origin, status, confirmation: fields.confirmation, source_gone: fields.source_gone });
 
   const send = async (action: ReviewAction, opts: { fields?: CorrectedFields; reason?: string } = {}) => {
     if (busy) return false;
@@ -167,7 +173,7 @@ export function DecisionReviewActions({
   );
   const after = (
     <>
-      {copyLink && <CopyButton text={() => decisionLink(namespace, memoryKey)} label={COPY_LINK} />}
+      {copyLink && <CopyButton text={() => decisionLink(namespace, memoryKey, waits)} label={COPY_LINK} />}
       {marking && (
         <MarkWrongDialog
           origin={origin}
