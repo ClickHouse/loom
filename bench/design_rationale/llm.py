@@ -142,8 +142,9 @@ class Ledger:
         )
 
     def charge_estimate(self, stage: str, model: str, calls: list[tuple[int, int]]) -> None:
-        """Check, then record as one estimated row, calls the ledger does not see one by
-        one, each (input, output) tokens and priced at its own size."""
+        """Refuse calls the ledger does not see one by one if their price would cross the
+        cap, then record them as one estimated row. Each (input, output) pair is priced on
+        its own, so a long-context tier applies per call."""
         usd = sum(cost_usd(model, tokens_in, tokens_out) for tokens_in, tokens_out in calls)
         self._refuse_past_cap(usd)
         self._append(
