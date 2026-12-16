@@ -8,7 +8,8 @@
 -- unchanged by every compare-and-set; a delete writes the reserved tombstone body
 -- `{"__tombstone__": true}` at `rev + 1` with the same `gen` instead of removing the row, and
 -- create revives a tombstone by compare-and-set with a new `gen` and `rev = tombstone rev + 1`,
--- so rev never restarts; `by` is a nonce of the write that made the value. The ClickHouse
+-- so rev never restarts; `by` is a nonce of the live write that made the value (a delete
+-- keeps it, so a tombstone names the write it superseded). The ClickHouse
 -- authority keeps the same documents in the KeeperMap table of the same name (ClickHouse
 -- migration 259); the table knows no feature.
 --

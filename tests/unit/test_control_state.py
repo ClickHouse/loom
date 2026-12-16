@@ -427,6 +427,7 @@ async def test_a_delete_posts_a_tombstone_at_the_next_revision_with_the_same_gen
     assert "DELETE" not in sql
     assert (params["rev"], params["gen"]) == (2, "g1")
     assert params["body"] == cs.TOMBSTONE_JSON
+    assert "by" not in params and "by =" not in sql, "a delete keeps the replaced value's nonce"
     assert "body != {tombstone:String}" in sql
 
 
@@ -1247,7 +1248,7 @@ class _LandedThenTombstoned:
             "key": "f:k",
             "rev": 5,
             "gen": params["gen"],
-            "by": "deleter",
+            "by": params["by"],  # the delete keeps the nonce of the value it replaced
             "body": cs.TOMBSTONE_JSON,
         }
 
@@ -1263,6 +1264,50 @@ async def test_a_cas_that_landed_and_was_tombstoned_answers_landed() -> None:
     ch = _LandedThenTombstoned()
     state = cs.KeeperControlState(ch)
     assert await state.cas("f:k", 3, "g1", {"n": 1}) is True, "landed, then superseded by a delete"
+    assert await state.read("f:k") is None, "the key reads as gone"
+
+
+class _LostThenTombstoned:
+    """Keeper where our compare-and-set loses to another writer's compare-and-set at
+    `rev + 1` and a delete then tombstones that incarnation at `rev + 2`, keeping the
+    winner's nonce; the read-back sees the tombstone, which names another writer."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.row: dict[str, Any] = {
+            "key": "f:k",
+            "rev": 3,
+            "gen": "g1",
+            "by": "x",
+            "body": '{"n": 0}',
+        }
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        params = dict(params or {})
+        self.sent.append((sql, params))
+        assert sql == cs.UPDATE and (params["rev"], params["gen"]) == (3, "g1")
+        self.row = {
+            "key": "f:k",
+            "rev": 5,
+            "gen": params["gen"],
+            "by": "other-writer",
+            "body": cs.TOMBSTONE_JSON,
+        }
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        return self.row
+
+
+async def test_a_cas_that_lost_and_saw_a_tombstone_of_another_writer_answers_not_landed() -> None:
+    """A same-generation tombstone past `rev + 1` is not evidence our write landed: another
+    writer's compare-and-set can land at `rev + 1` and a delete tombstone it at `rev + 2`.
+    The tombstone keeps the nonce of the value it replaced, so one naming another writer
+    answers not landed; `mutate` decides again from the key as read."""
+    ch = _LostThenTombstoned()
+    state = cs.KeeperControlState(ch)
+    assert await state.cas("f:k", 3, "g1", {"n": 1}) is False, (
+        "a tombstone of another writer's value is not our write"
+    )
     assert await state.read("f:k") is None, "the key reads as gone"
 
 
@@ -1330,25 +1375,46 @@ async def test_a_dead_document_the_budget_left_undeleted_is_examined_again(
 async def test_a_stuck_page_fetch_cannot_hold_the_sweep_open(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The page fetch has its own time budget: a read_prefix stuck in its driver await
-    cannot hold the pass open (or a shutdown draining it) past the page budget — the pass
+    """The page fetch has its own time budget and the bound is not a cancel: a
+    read_prefix stuck in its driver await, even one that swallows cancellation, cannot
+    hold the pass open (or a shutdown draining it) past the page budget — the pass
     returns with the cursor where it was and the next pass asks for the page again."""
     monkeypatch.setattr(cs, "_DEAD", {})
+    release = asyncio.Event()
+    cancels: list[bool] = []
 
     class _StuckPage:
         async def read_prefix(
             self, prefix: str, *, limit: int | None = None, after_key: str | None = None
         ) -> list[cs.Versioned]:
-            await asyncio.sleep(30)  # a fetch the cancellation or the clock cannot reach
-            raise AssertionError("unreachable")
+            while not release.is_set():
+                try:
+                    await asyncio.shield(release.wait())
+                except asyncio.CancelledError:
+                    cancels.append(True)  # a wedged driver await swallows the cancel
+            return []
 
     monkeypatch.setattr(cs, "control_state", lambda _ch=None: _StuckPage())
     cs.register_dead("f:", lambda doc: _true())
 
     started = cs.time.monotonic()
-    assert await asyncio.wait_for(cs.sweep_dead(budget_s=0.05), timeout=2.0) == 0
-    assert cs.time.monotonic() - started < 2.0, "the pass outlived the page budget"
-    assert cs._sweep_cursor == (0, None), "a page that never arrived leaves the cursor alone"
+    task = asyncio.create_task(cs.sweep_dead(budget_s=0.05))
+    try:
+        done, _ = await asyncio.wait({task}, timeout=1.0)
+        assert done == {task}, (
+            "the pass outlived the page budget on a cancellation-swallowing fetch"
+        )
+        assert task.result() == 0
+        assert cs.time.monotonic() - started < 1.0, "the pass outlived the page budget"
+        assert cs._sweep_cursor == (0, None), "a page that never arrived leaves the cursor alone"
+    finally:
+        release.set()
+        if not task.done():
+            try:
+                await asyncio.wait_for(task, timeout=1.0)
+            except (TimeoutError, asyncio.CancelledError):
+                task.cancel()
+        await asyncio.sleep(0.05)  # let the abandoned fetch finish on the released gate
 
 
 async def _true() -> bool:

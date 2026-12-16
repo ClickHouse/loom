@@ -5,8 +5,10 @@ reader that may not have seen it yet, keeps its control state as one document pe
 instead of a lease and a row per value. `key` names the feature and its subject
 (`<feature>:<subject>` or `<feature>/<subject>`; the prefix is the feature's), `body` is the
 feature's whole state for the subject, `rev` the document's version, `gen` its incarnation and
-`by` a nonce of the write that made it. A change reads the document, decides the new body from
-what it read and writes it with one compare-and-set on `(rev, gen)`: of two writers that read
+`by` a nonce of the live write that made it (a delete keeps the nonce of the value it
+replaces, so a tombstone names the write it superseded). A change reads the document,
+decides the new body from what it read and writes it with one compare-and-set on
+`(rev, gen)`: of two writers that read
 one value one lands, the other reads again and decides again (`mutate`). `rev` is the fence a
 reader of the key waits on, never a clock. Nothing here knows what a body holds.
 
@@ -52,6 +54,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import random
 import secrets
 import time
@@ -61,6 +64,8 @@ from typing import Any, Literal, Protocol
 
 from server.core import pg, write_deadline
 from server.core.errors import OverloadedError
+
+log = logging.getLogger(__name__)
 
 # The reserved body a delete writes: `delete_if` posts it at `rev + 1` with the same `gen`,
 # keeping the row (and the Keeper znode) so a physical key is never recreated. A feature body
@@ -93,7 +98,7 @@ REVIVE = (
 )
 # delete_if writes the tombstone at rev + 1 with the same generation; never over a tombstone.
 TOMBSTONE_UPDATE = (
-    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, by = {by:String}, body = {body:String} "
+    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, body = {body:String} "
     f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} "
     f"AND body != {{tombstone:String}} {_STRICT}"
 )
@@ -140,24 +145,28 @@ def _reject_tombstone_body(body: dict[str, Any]) -> None:
 
 
 def _landed(now: Versioned | None, rev: int, by: str, gen: str) -> bool:
-    """Whether the key as read back after a compare-and-set on `rev` and `gen` answers that
-    the write landed: at `rev + 1` with this write's nonce, or a tombstone of this
-    incarnation past `rev + 1` — the write landed and a delete superseded it, and the
-    caller must still be told it landed, or a change deciding again would create the key
-    again and revive the deleted one. A live key past `rev + 1`, another incarnation or no
-    key at all answers not landed: the caller reads again and decides again from what is
-    there, so `decide` must be idempotent given the key as read."""
+    """Whether the key as read back after a compare-and-set on `rev` and `gen` carries
+    evidence that this write landed: at `rev + 1` with this write's nonce, or a tombstone
+    of this incarnation past `rev + 1` that keeps this write's nonce. A delete keeps the
+    nonce of the value it replaced, so a tombstone naming this write proves this write
+    was the value the delete superseded; the caller must still be told it landed, or a
+    change deciding again would create the key again and revive the deleted one. A
+    tombstone naming another writer (another writer's compare-and-set landed at
+    `rev + 1`, then a delete tombstoned it at `rev + 2`), a live key past `rev + 1`,
+    another incarnation or no key at all answers not landed: the caller reads again and
+    decides again from what is there, so `decide` must be idempotent given the key as read."""
     if now is None:
         return False
     if (now.rev, now.by, now.gen) == (rev + 1, by, gen):
         return True
-    return now.rev > rev + 1 and now.gen == gen and is_tombstone(now.body)
+    return now.rev > rev + 1 and now.by == by and now.gen == gen and is_tombstone(now.body)
 
 
 @dataclass(frozen=True)
 class Versioned:
     """A key as one read returned it: `rev` is its version, `gen` its incarnation, `by` the
-    nonce of the write that made it, `body` the feature's state."""
+    nonce of the last live write that made it (a tombstone keeps the replaced write's), `body`
+    the feature's state."""
 
     key: str
     rev: int
@@ -375,13 +384,12 @@ class KeeperControlState:
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
         """Post a tombstone at `rev + 1` with the same `gen` while the key is at `rev` and
-        `gen`; True when it is gone (tombstoned by this write or an earlier one)."""
-        by = _nonce()
+        `gen`, keeping the replaced value's `by` so the tombstone names the write it
+        superseded; True when it is gone (tombstoned by this write or an earlier one)."""
         params = {
             "key": key,
             "rev": rev,
             "gen": gen,
-            "by": by,
             "body": TOMBSTONE_JSON,
             "tombstone": TOMBSTONE_JSON,
         }
@@ -492,6 +500,12 @@ def dead_prefixes() -> bool:
     return bool(_DEAD)
 
 
+def _drop_fetch_error(task: asyncio.Future[Any]) -> None:
+    """Consume an abandoned page fetch's failure: it is not this pass's to raise."""
+    if not task.cancelled():
+        task.exception()
+
+
 async def sweep_dead(
     ch: Any = None,
     *,
@@ -507,7 +521,9 @@ async def sweep_dead(
     seconds of document work. The page fetch has its own time budget, so a slow page cannot
     consume the page's document budget and leave the same cursor with no document examined.
     Each document's predicate and delete await are bounded by the page time remaining, so a
-    stalled key cannot hold the pass open past its budget. The sweep keeps a cursor (prefix
+    stalled key cannot hold the pass open past its budget; the page fetch is bounded by
+    `asyncio.wait`, not a cancel, so even a fetch that swallows cancellation returns the
+    pass at the budget (the fetch is left to finish on its own). The sweep keeps a cursor (prefix
     index, last key examined) across calls: a page
     of live documents does not restart the next pass at the first key, and an exhausted
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
@@ -537,16 +553,33 @@ async def sweep_dead(
         remaining = max_docs - seen
         if remaining <= 0:
             break
+        # The page fetch has its own budget: the document clock starts when the page
+        # arrives, so a slow fetch cannot eat the page's document budget, and a fetch
+        # stuck in its driver await cannot hold the pass (or a shutdown draining it)
+        # open. `wait` bounds without cancelling: a fetch that swallows cancellation
+        # would never let a cancel land and a cancel-based bound would never fire. A
+        # fetch still pending at the deadline is abandoned to finish on its own (or
+        # die with the loop) and the cursor stays where it was for the next pass to
+        # ask for the same page.
+        fetch = asyncio.create_task(
+            state.read_prefix(prefix, limit=remaining, after_key=page_after),
+            name="loom-sweep-page-fetch",
+        )
         try:
-            # The page fetch has its own budget: the document clock starts when the page
-            # arrives, so a slow fetch cannot eat the page's document budget, and a fetch
-            # stuck in its driver await cannot hold the pass (or a shutdown draining it)
-            # open — the cancellation lands on the wait_for, and the cursor stays where it
-            # was for the next pass to ask for the same page.
-            docs = await asyncio.wait_for(
-                state.read_prefix(prefix, limit=remaining, after_key=page_after),
-                timeout=budget_s,
+            done, _ = await asyncio.wait({fetch}, timeout=budget_s)
+        except asyncio.CancelledError:
+            fetch.cancel()
+            raise
+        if not done:
+            fetch.cancel()
+            fetch.add_done_callback(_drop_fetch_error)
+            log.warning(
+                "control state sweep page fetch not returned in %ss: the pass goes on",
+                budget_s,
             )
+            return deleted
+        try:
+            docs = fetch.result()
         except TimeoutError:
             return deleted
         deadline = time.monotonic() + budget_s
