@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -247,6 +248,27 @@ def test_merge_breaks_an_outside_document_tie_by_member_path(
     assert {d.relative_path: d.text for d in merged.documents} == {
         "shared/util.ts": "from-packages/alpha"
     }
+
+
+def test_a_failed_member_marks_its_outside_file_as_failed(tmp_path: Path) -> None:
+    """A member that fails keeps its outside file's rows stale, like its own files."""
+    (tmp_path / "packages/c").mkdir(parents=True)
+    (tmp_path / "packages/c/tsconfig.json").write_text(
+        json.dumps({"include": ["src", "../../shared/**/*.ts"]})
+    )
+    (tmp_path / "packages/d").mkdir()
+    (tmp_path / "packages/d/tsconfig.json").write_text(json.dumps({"include": ["src"]}))
+    part = tmp_path / "d.scip"
+    part.write_bytes(_index_with_docs(["packages/d/src/b.ts"]))
+    candidates = tmp_path / "candidates.txt"
+    candidates.write_bytes(b"packages/d/src/b.ts\0shared/util.ts\0tools/x.ts\0")
+    out = tmp_path / "failed.txt"
+    args = ["--output", str(tmp_path / "merged.scip"), "--project", "packages/d"]
+    args += ["--known-project", "packages/c", "--known-project", "packages/d"]
+    args += ["--failed-project", "packages/c", "--paths", str(candidates)]
+    args += ["--failed-paths", str(out), "--checkout", str(tmp_path)]
+    assert _MOD.main([*args, str(part)]) == 0
+    assert [p for p in out.read_bytes().decode().split("\0") if p] == ["shared/util.ts"]
 
 
 def test_merge_keeps_documents_from_a_root_level_tsconfig(tmp_path: Path) -> None:
