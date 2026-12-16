@@ -600,6 +600,51 @@ async def test_a_give_up_paused_at_its_drop_does_not_end_a_new_build() -> None:
     assert _doc().get("phase") != "done", "the new build is not settled by the old give-up"
 
 
+async def test_a_finish_undo_undoes_only_its_own_head_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The undo pins the head VALUE it wrote, not a row version. A newer build that
+    re-publishes the same value is re-publishing this finish's own rows: the undo clears
+    the row and readers wait for a re-publication — a conservative wait, never a wrong
+    head. The rewound document that settled meanwhile is not the undo's to touch."""
+    from server.code.app.index import bootstrap
+
+    h1 = "c" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _StateRepo({"code-feat": {}})
+    state = {"second": False}
+
+    async def rewinding_finish(repo_: Any, org: str, ns: str, head: str, *_a: Any, **_k: Any):
+        await repo_.set_state(org, ns, "git_head", h1, detail="seeded")
+        await seed_state.advance(org, ns, seed.HEAL, expect=(seed.FINISH,), head=h1)
+        return "indexing"
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        # a newer build of the SAME head finishes: document settles, head re-published
+        await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
+        await repo.set_state(_ORG, "code-feat", "git_head", h1, detail="bootstrap")
+
+    original = repo.clear_state_if
+
+    async def clearing_clear(org: str, ns: str, key: str, expect: str) -> None:
+        if key == "git_head":
+            await second_pass()
+        await original(org, ns, key, expect)
+
+    repo.clear_state_if = clearing_clear  # type: ignore[method-assign]
+    monkeypatch.setattr(bootstrap, "finish_first_index", rewinding_finish)
+    with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == "", (
+        "a same-value republish is the undo's own head value: readers wait for a "
+        "re-publication, they never read another head"
+    )
+    assert _doc()["phase"] == seed_state.DONE, "the settled document is not the undo's to touch"
+
+
 async def test_a_give_up_settles_only_the_document_its_recheck_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
