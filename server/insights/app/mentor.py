@@ -88,8 +88,6 @@ PACK_CHARS = 480
 # A profile hint shown in this many sessions of the window and followed in none is muted:
 # the call hint, the pack section and the handshake line skip it. `mentor.brief` still lists it.
 MUTE_AFTER_SESSIONS = 5
-# Adoption reads are bounded: this many hint-carrying rows, newest first.
-ADOPTION_ROW_CAP = 5000
 # A failed profile read is remembered this long (bounded by the TTL).
 FAILURE_TTL_SECONDS = 300
 # The `skipped` label of the repository fact: a profile missing it is kept briefly.
@@ -360,6 +358,9 @@ class _Read:
         in none (`adoption_counts`). Such a hint comes back once the window has gone quiet."""
         if not hints:
             return
+        # The brief declares the bound of the adoption read, and it imports this module.
+        from server.insights.app.mentor_brief import ADOPTION_ROW_CAP
+
         ch = self.store.ch
         who = (self.org, self.namespace, self.store.params["agent"], self.store.params["win"])
         shown = await mentor_store.hints_shown(*who, cap=ADOPTION_ROW_CAP, ch=ch)

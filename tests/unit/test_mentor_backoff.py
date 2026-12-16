@@ -187,7 +187,7 @@ def test_the_adoption_reads_are_scoped_to_the_agent_and_window_and_bounded(
         assert params["win"] == m.WINDOW_SECONDS_DEFAULT
     shown_i = next(i for i, s in enumerate(ch.sqls) if M_SHOWN in s)
     assert "LIMIT {cap:UInt32}" in ch.sqls[shown_i]
-    assert ch.params[shown_i]["cap"] == m.ADOPTION_ROW_CAP
+    assert ch.params[shown_i]["cap"] == brief.ADOPTION_ROW_CAP
     # The follow-up read asks about the shown sessions only.
     later_i = next(i for i, s in enumerate(ch.sqls) if M_LATER in s)
     assert ch.params[later_i]["sessions"] == [f"s{i}" for i in range(m.MUTE_AFTER_SESSIONS)]

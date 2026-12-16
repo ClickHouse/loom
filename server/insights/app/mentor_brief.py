@@ -30,6 +30,9 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# Adoption reads are bounded: this many hint-carrying rows, newest first.
+ADOPTION_ROW_CAP = 5000
+
 CALL_HINT_OPS = mentor_rules.CALL_HINT_OPS
 
 
@@ -139,7 +142,7 @@ async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]
     ch = get_client()
     who = (profile.org, profile.namespace, profile.agent, int(profile.window_seconds))
     try:
-        shown = await mentor_store.hints_shown(*who, cap=svc.ADOPTION_ROW_CAP, ch=ch)
+        shown = await mentor_store.hints_shown(*who, cap=ADOPTION_ROW_CAP, ch=ch)
     except Exception as exc:  # noqa: BLE001 — the brief omits adoption
         log.warning("mentor adoption read failed: %s", exc)
         degradations.partial("mentor.brief", "adoption_unread", exc)
