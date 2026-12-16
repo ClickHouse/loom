@@ -2217,7 +2217,7 @@ settings:
   # rate 4 does) and adds that much concurrent load on the cluster. [restart]
   # code_extractor_rechunk_concurrency: 4
 
-  # Groups of citation paths code.draft_doc verifies at once per request, from 1 to 32.
+  # Groups of citation paths code.draft_doc verifies at once per request, from 1 to 4.
   # [restart]
   # code_draft_verify_concurrency: 2
 
