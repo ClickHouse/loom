@@ -24,6 +24,7 @@ assert sys.platform == "win32"
 kernel = c.WinDLL("kernel32", use_last_error=True)
 kernel.CreateJobObjectW.restype = HANDLE
 kernel.GetStdHandle.restype = HANDLE
+kernel.OpenProcess.restype = HANDLE
 advapi = c.WinDLL("advapi32", use_last_error=True)
 userenv = c.WinDLL("userenv", use_last_error=True)
 
@@ -225,6 +226,28 @@ def _exit_code(job: HANDLE, process: HANDLE) -> int:
     return int(code.value)
 
 
+def _run_parser(path: Path, sid: HANDLE, job: HANDLE, limits: str) -> int:
+    # The extractor enforces the wall timeout. Its forced exit must close
+    # the job too, even if the parser is blocked and uses no CPU.
+    owner = HANDLE(kernel.OpenProcess(0x100000, False, os.getppid()))  # SYNCHRONIZE
+    _check(owner)
+    try:
+        process = _start(path, sid, job, limits)
+        kernel.CloseHandle(HANDLE(process.thread))
+        handle = HANDLE(process.process)
+        try:
+            stopped = kernel.WaitForMultipleObjects(2, (HANDLE * 2)(handle, owner), False, -1)
+            if stopped == 1:
+                return 1  # The extractor exited first.
+            if stopped != 0:
+                raise c.WinError(c.get_last_error())
+            return _exit_code(job, handle)
+        finally:
+            kernel.CloseHandle(handle)
+    finally:
+        kernel.CloseHandle(owner)
+
+
 def run(path: Path, limits: str) -> int:
     sid = HANDLE()
     _check(advapi.ConvertStringSidToSidW(container_sid(path.name), c.byref(sid)))
@@ -232,15 +255,7 @@ def run(path: Path, limits: str) -> int:
     _check(job)
     try:
         _limit(job, limits)
-        process = _start(path, sid, job, limits)
-        kernel.CloseHandle(HANDLE(process.thread))
-        handle = HANDLE(process.process)
-        try:
-            if kernel.WaitForSingleObject(handle, -1) != 0:
-                raise c.WinError(c.get_last_error())
-            return _exit_code(job, handle)
-        finally:
-            kernel.CloseHandle(handle)
+        return _run_parser(path, sid, job, limits)
     finally:
         kernel.CloseHandle(job)
         kernel.LocalFree(sid)
