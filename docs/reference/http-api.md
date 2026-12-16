@@ -587,9 +587,9 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
 - The header is ignored on ops that are not idempotent.
-- An op that keeps no replay stores no answer, such as one whose answer depends on what
-  the calling token may read: a call repeated with one key runs again, and a reused key
-  is never a conflict.
+- A `read` op and an op of kind `idempotent, no replay` in the
+  [operations reference](./operations.md#reading-the-table) store no answer: a call
+  repeated with one key runs again, and a reused key is never a conflict.
 - The cache is best-effort: two identical requests racing on different
   replicas can both execute. That is why only ops that are already safe to
   repeat take a key; the key removes duplicate work, it is not a lock.
