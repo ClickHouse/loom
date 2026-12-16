@@ -11,10 +11,11 @@ no scanner, so it matches only shapes that are unambiguously credentials:
 provider-prefixed keys with their own length and alphabet requirements, the
 Slack, Linear and GitHub tokens loom stores as source credentials among them,
 and assignments to the variables loom keeps secrets in (a `LOOM_*` name ending
-in PASSWORD, SECRET, TOKEN or KEY, and the webhook signing secrets) — and for
-that last, generic case the captured value must additionally have the SHAPE of a
-credential. Gating on shape rather than on a list of known-fake strings matters:
-an allowlist is a file people add to until it matches everything.
+in PASSWORD, SECRET, TOKEN or KEY, optionally followed by `_PREVIOUS`, and the
+webhook signing secrets) — and for that last, generic case the captured value
+must additionally have the SHAPE of a credential. Gating on shape rather than on
+a list of known-fake strings matters: an allowlist is a file people add to until
+it matches everything.
 
     python scripts/gates/check_no_secrets.py          # scan tracked files
     python scripts/gates/check_no_secrets.py --all    # include untracked (local pre-commit use)
@@ -81,11 +82,15 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "loom secret assignment",
         # The name must end at the `:` or `=`, so `..._TOKEN_FILE=/run/secrets/x1`, a
-        # path drawn from a credential's alphabet, is not read as a token.
+        # path drawn from a credential's alphabet, is not read as a token. Two names
+        # that end in a secret word hold a reference and are kept out the same way:
+        # the bot key's secret store id and the session brief's memory key. A webhook
+        # secret's NAME may hold lower-case letters.
         re.compile(
             r"""(?x)
-            \b(?:LOOM_[A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|KEY)(?:_PREVIOUS)?
-              |LOOM_WEBHOOK_SECRET_[A-Z0-9_]+
+            \b(?!(?:LOOM_CLIENT_KEY_SECRET|LOOM_SESSION_BRIEF_KEY)\b)
+            (?:LOOM_[A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|KEY)(?:_PREVIOUS)?
+              |LOOM_WEBHOOK_SECRET_[A-Za-z0-9_]+
               |OPENAI_API_KEY|ANTHROPIC_API_KEY)
             \s*[:=]\s*["']?([^\s"'#,}]{8,})
             """

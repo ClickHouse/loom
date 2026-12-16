@@ -71,6 +71,8 @@ CAUGHT = [
     ("coverage.txt", _line("export LOOM_CODE_COVERAGE_SOURCE_PASSWORD", '"', _VALUE, '"')),
     ("name_key.txt", _line("LOOM_ANALYTICS_EXPORT_NAME_KEY", _VALUE)),
     ("webhook.txt", _line("LOOM_WEBHOOK_SECRET_ACME__CHAT", _VALUE)),
+    # A webhook secret's NAME may hold lower-case letters.
+    ("webhook_lower.txt", _line("LOOM_WEBHOOK_SECRET_ACME__alerts", _VALUE)),
 ]
 
 
@@ -105,6 +107,10 @@ IGNORED = [
     ("token_file.txt", _line("LOOM_CODE_GIT_PROXY_TOKEN_FILE", "/run/secrets/git-token1")),
     ("key_file.txt", _line("LOOM_CLIENT_KEY_FILE", "/run/secrets/client-key1")),
     ("budget.txt", _line("LOOM_CONTEXT_TOKEN_BUDGET", _VALUE)),
+    # Names that end in a secret word but hold a reference: the bot key's secret store
+    # id and the session brief's memory key.
+    ("key_secret.txt", _line("LOOM_CLIENT_KEY_SECRET", "loom/bots/ci-runner01")),
+    ("brief_key.txt", _line("LOOM_SESSION_BRIEF_KEY", "auto/acme/feature-search2")),
     # A deploy-time placeholder holds no digit.
     (
         "placeholder.txt",
