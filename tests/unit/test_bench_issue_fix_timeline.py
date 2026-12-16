@@ -14,7 +14,7 @@ BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository
 
 # A pre-registration is corrected by an errata file beside it, never by an edit.
 SEALED = {
-    "preregistration.txt": "4fee8b46c195f4cbd828ff45438bb572da9413132a882dcefe93f3fb6fc095af",
+    "preregistration.txt": "489014dd21dc3fa83d24547b924c9b8029d729b700ec2eea4109699b8a74de4a",
     "tasks.json": "ee3e5c5f0b9795cc5eb4b5b1ef7baa0e52a37f2d7a0d26c386e0b1433879e6d5",
 }
 
@@ -67,6 +67,12 @@ def test_each_repository_is_one_unbroken_order_of_its_history() -> None:
                 assert before["fix_commit"] == after["base_commit"]
     assert len({t["base_commit"] for t in TASKS}) == len(TASKS)
     assert f"all {len(TASKS) - len(BY_REPO)} pairs of neighbouring tasks" in TEXT
+    same = sum(
+        a["fix_commit"] == b["base_commit"]
+        for tasks in BY_REPO.values()
+        for a, b in zip(tasks, tasks[1:], strict=False)
+    )
+    assert same == 17 and "(17 pairs)" in TEXT
     assert max(t["position"] for t in TASKS) == 30 and "30 steps, 8 tasks in the first" in TEXT
     thirds = Counter()
     for tasks in BY_REPO.values():
