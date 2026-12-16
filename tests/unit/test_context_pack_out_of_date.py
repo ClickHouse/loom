@@ -26,7 +26,7 @@ from server.code.domain.index.repos import RepoConfig
 from server.memory.api.models_lifecycle import MemoryStackOutput, _StackEntry
 from server.memory.app import event_ref_reads
 from server.memory.app.code_link_reads import memory_inputs
-from server.memory.domain import served_label
+from server.memory.domain import record_kinds, served_label
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.request_repo import set_request_client, set_request_repo
@@ -487,6 +487,25 @@ def test_slot_skips_undecided_rows(world: _World, marks: _Marks) -> None:
     marks.heads[0]["pinned"] = True
     slot = _slot().slot
     assert [i.memory_key for i in slot.items] == ["idea"] and slot.total == 1
+
+
+def test_slot_skips_refuted_and_set_aside_rows(world: _World, marks: _Marks) -> None:
+    """The primer prints no refuted or set-aside row: a refuted hypothesis and a set-aside
+    decision of the caller's own are in neither `items` nor `total`; an open hypothesis
+    is listed."""
+    for key, kind, state, pr in (
+        ("hyp:cache", "hypothesis", [f"{record_kinds.STATUS}refuted"], 1),
+        ("jwt", "decision", [f"{record_kinds.SET_ASIDE}priority"], 2),
+        ("hyp:pool", "hypothesis", [], 3),
+    ):
+        row = _own(
+            key, f"{key} holds until PR #{pr}.", memory_type=kind, tags=[WIDGETS_TAG, *state]
+        )
+        marks.mark(row, pr, pr + 4, memory_type=kind)
+
+    slot = _slot().slot
+
+    assert [i.memory_key for i in slot.items] == ["hyp:pool"] and slot.total == 1
 
 
 def test_query_startup_pack_prints_listed_memory_once(world: _World, marks: _Marks) -> None:

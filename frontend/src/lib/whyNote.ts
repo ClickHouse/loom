@@ -1,12 +1,15 @@
 // The Memories list says why each search hit ranked where it did: every non-zero score
 // component by magnitude, signed, in plain words. The base scores (`rank_score`,
 // `rank_score_raw`, a reranked row's `rank_score_pre_rerank`) and a rerank's trail of
-// positions (`rerank_*`) are not reasons, so they are skipped. Three moves count places, not
+// positions (`rerank_*`) are not reasons, so they are skipped. Four moves count places, not
 // score: a reranker's (`rerank_delta`, shown as `reranked`), a memory whose linked code
-// changed (`code_changed_places`, shown as `code changed`) and a memory that rests on one
-// that changed (`upstream_changed_places`, shown as `upstream changed`; one move that
-// records both shows as `code and upstream changed`). A hit that matched an asked entity
-// through another name of its cluster names that name on the entity term ("entity (via x)").
+// changed (`code_changed_places`, shown as `code changed`), a memory that rests on one
+// that changed (`upstream_changed_places`, shown as `upstream changed`) and a refuted or
+// set-aside memory (`not_current_places`, shown as `not current`). One move down records
+// each of the last three that applies with the same places, so it shows once under their
+// joined words (`code and upstream changed`, `code changed and not current`). A hit that
+// matched an asked entity through another name of its cluster names that name on the
+// entity term ("entity (via x)").
 
 export interface WhyTerm {
   /** Plain-language label for the ranking term. */
@@ -42,7 +45,11 @@ const MOVES = new Map([
   ["rerank_delta", "reranked"],
   ["code_changed_places", "code changed"],
   ["upstream_changed_places", "upstream changed"],
+  ["not_current_places", "not current"],
 ]);
+
+// The moves down one move records together, each term with the same places.
+const MOVED_DOWN = ["code_changed_places", "upstream_changed_places", "not_current_places"];
 
 const SKIP = new Set(["rank_score_raw", "rank_score", "rank_score_pre_rerank"]);
 const MIN_ABS = 0.005;
@@ -66,16 +73,31 @@ export function whyTerms(components: Record<string, unknown> | null | undefined,
     out.push({ label: label === ENTITY && entityVia ? `${ENTITY} (via ${entityVia})` : label, value: raw });
   }
   out.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
-  // One move records both terms with the same places when the linked code and an upstream
-  // both changed: it shows once.
-  const code = moves.get("code_changed_places");
-  if (code && moves.get("upstream_changed_places")?.value === code.value) {
-    moves.set("code_changed_places", { ...code, label: "code and upstream changed" });
-    moves.delete("upstream_changed_places");
+  // One move down records every term that applies with the same places: it shows once,
+  // under the first term, with their words joined.
+  const together = new Map<number, string[]>();
+  for (const name of MOVED_DOWN) {
+    const value = moves.get(name)?.value;
+    if (value !== undefined) together.set(value, [...(together.get(value) ?? []), name]);
+  }
+  for (const [first, ...rest] of together.values()) {
+    const term = moves.get(first);
+    if (!term || !rest.length) continue;
+    moves.set(first, { ...term, label: movedDownWords([first, ...rest]) });
+    for (const name of rest) moves.delete(name);
   }
   // A move counts places, not score: the reranker's, then a stale memory's, then one whose
-  // upstream changed, lead, as in the MCP why note.
+  // upstream changed, then a refuted or set-aside one's, lead, as in the MCP why note.
   return [...[...MOVES.keys()].flatMap((name) => moves.get(name) ?? []), ...out];
+}
+
+/** The words of one move down that recorded each of `names` (`MOVED_DOWN` terms):
+ *  `code and upstream changed`, `code changed and not current`. */
+function movedDownWords(names: string[]): string {
+  const changed = ["code", "upstream"].filter((what) => names.includes(`${what}_changed_places`));
+  const words = changed.length ? [`${changed.join(" and ")} changed`] : [];
+  if (names.includes("not_current_places")) words.push("not current");
+  return words.join(" and ");
 }
 
 /** A term as shown: a score lift as `+0.12`, a move in places as `+3`. */

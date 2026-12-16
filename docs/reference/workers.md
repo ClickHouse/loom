@@ -288,6 +288,7 @@ adding its row.
 | `curator` | The curator's scheduled pass and its stored requests for opinions: once a cadence, in each namespace whose mode is not `off`, count what `curator.status` reports, store the namespace's finding counts… | `LOOM_CURATOR_ENABLED` | False | fixed | 300 |
 | `decision_cascade` | Lineage backfill, decision cascade and review reconcile: gives each standing mined decision with no lineage edge of its own the edge its citation names, retires, deletes or keeps the decisions whose… | always on |  | fixed | 300 |
 | `delete_version_check` | Finish the checks memory.delete_version owes after its tombstone. | `LOOM_DELETE_VERSION_CHECK_ENABLED` | True | `LOOM_DELETE_VERSION_CHECK_INTERVAL_SECONDS` | 60 |
+| `discussion_turn_backfill` | Gives the transcripts an older build wrote their turn maps: a Zoom transcript by one read of the store while it has the transcript, a Meet export from its stored text… | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 600 |
 | `document_blob_gc` | Document-original sweep: `loom.document_blobs` rows no live document names, and bucket objects no row names. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `embedding_worker` | Embedding recovery worker. | `LOOM_EMBEDDING_WORKER_ENABLED` | True | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | 5 |
 | `entity_communities` | Entity-communities worker (default-off). | `LOOM_ENTITY_COMMUNITIES_ENABLED` | False | `LOOM_ENTITY_COMMUNITIES_INTERVAL_SECONDS` | 21600 |

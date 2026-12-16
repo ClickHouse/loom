@@ -2473,6 +2473,26 @@ async def _discussion_turn_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.topics(ORG, [(NS, "doc://a", 3), ("n2", "doc://b", 1)], ch=ch)
 
 
+async def _discussion_turn_backfill(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The turn backfill's statements: a source's transcripts with no map past a cursor
+    and from the start, their count, the documents' highest version, the source's state
+    read and written; then the precision counts and per-document precisions
+    `knowledge.source.inspect` reads."""
+    from server.knowledge.store import discussion_turns as store
+    from server.knowledge.store import sources
+
+    tag = "source:calls"
+    await store.pending_documents(ORG, NS, tag, after="doc://a", limit=20, ch=ch)
+    await store.pending_documents(ORG, NS, tag, after="", limit=200, ch=ch)
+    await store.pending_count(ORG, NS, tag, ch=ch)
+    await store.source_max_version(ORG, NS, tag, ch=ch)
+    await sources.read_backfill_state(ORG, NS, "discussion_turn_backfill:calls", ch=ch)
+    detail = {"source_id": _UUID, "cursor": "doc://a", "failures": {}, "done_at": 0}
+    await sources.write_backfill_state(ORG, NS, "discussion_turn_backfill:calls", detail, ch=ch)
+    await store.precision_counts(ORG, NS, tag, ch=ch)
+    await store.precisions_of(ORG, NS, ["doc://a", "doc://b"], ch=ch)
+
+
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The worklist's corrections that stopped or whose plan waits: the namespace's, as
     an admin lists them, then one opener's."""
@@ -3439,6 +3459,14 @@ def cases() -> list[Case]:
             "discussion_turns.links",
             "server.knowledge.store.discussion_turns",
             _discussion_turn_links,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "discussion_turns.backfill",
+            "server.knowledge.store.discussion_turns",
+            _discussion_turn_backfill,
             {},
         )
     )

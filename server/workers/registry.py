@@ -764,6 +764,14 @@ _WORKERS: tuple[_Worker, ...] = (
         # the pass stops starting sources at three quarters of it
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
+    # Gives the transcripts an older build wrote their turn maps: Zoom by one re-fetch while
+    # the store has them, Drive Meet exports from their stored text. Writes turn maps only.
+    _Worker(
+        "discussion_turn_backfill",
+        "server.knowledge.workers.turn_backfill",
+        "knowledge_source_sync_enabled",
+        600,
+    ),
     _Worker(
         "knowledge_source_requests",
         "server.knowledge.workers.source_requests",
@@ -1359,6 +1367,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_crossref": _picks("server.code.workers.crossref.run_pass"),
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
+    "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
