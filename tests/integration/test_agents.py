@@ -143,26 +143,37 @@ async def test_data_or_a_run_under_the_name_with_no_row_stops_the_agent(
 
 async def test_a_released_namespace_is_dropped_from_the_bots_naming_it(ch: Any) -> None:
     org, name = unique_org("agents"), f"bot{uuid.uuid4().hex[:6]}"
+    # Values that are not the columns' defaults: a column the rewrite reset would show.
     bot: machines.Machine = {
-        **_row(),
+        **_row(jwks_uri="https://issuer.example/keys", max_agents=7),
         "name": name,
         "org": org,
         "ns_roles": [("team-a", "writer"), ("team-b", "viewer")],
+        "public_keys": machines.public_jwks(machines.generate_key()[1]),
         "agent_claim": "",
+        "max_token_s": 1800,
+        "max_access_token_s": 7200,
     }
-    disabled: machines.Machine = {**bot, "name": f"{name}-off", "ns_roles": [("team-a", "admin")]}
+    disabled: machines.Machine = {
+        **bot,
+        "name": f"{name}-off",
+        "ns_roles": [("team-a", "admin")],
+        "public_keys": "",
+        "agent_claim": "agent_id",
+    }
     await machines.save(bot, by="it")
     await machines.save(disabled, by="it-disabler", active=False)
     assert sorted(await machines.forget_namespace(org, "team-a")) == [name, disabled["name"]]
-    kept = await machines.get(name)
-    assert kept is not None and kept["ns_roles"] == [("team-b", "viewer")]
-    assert kept["issuer"] == bot["issuer"]  # every other column carried forward
-    # The disabled bot loses the pair and stays disabled; each row keeps its writer.
+    # Each bot reads as it was saved, without the released pair.
+    assert await machines.get(name) == {**bot, "ns_roles": [("team-b", "viewer")]}
+    assert await machines.get(disabled["name"], active_only=False) == {**disabled, "ns_roles": []}
+    # The disabled bot stays disabled, and each row keeps its writer.
     assert await machines.get(disabled["name"]) is None
     saved = {r["name"]: r for r in await machines.listed() if r["org"] == org}
-    off = saved[disabled["name"]]
-    assert (list(off["ns_roles"]), off["active"], off["updated_by"]) == ([], 0, "it-disabler")
-    assert (saved[name]["active"], saved[name]["updated_by"]) == (1, "it")
+    assert {n: (r["active"], r["updated_by"]) for n, r in saved.items()} == {
+        name: (1, "it"),
+        disabled["name"]: (0, "it-disabler"),
+    }
 
 
 async def test_an_agent_is_never_a_sign_in_and_owns_its_namespace(ch: Any) -> None:

@@ -181,6 +181,8 @@ async def test_a_release_drops_the_namespace_from_a_disabled_bot_and_leaves_it_d
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _two_bots()
+    # A bot of another org, registered on that org's namespace of the same name.
+    await _create("gx", ["payroll=writer"], by="admin:gops", org="globex")
     world["ended"].clear()
     out = await _release()
     assert out is not None and out.released
@@ -190,7 +192,11 @@ async def test_a_release_drops_the_namespace_from_a_disabled_bot_and_leaves_it_d
     assert await machines.get("ci-old") is None  # its proofs stay refused
     assert listed["ci-live"]["namespace_roles"] == ["triage=writer"]
     assert listed["ci-live"]["active"] is True
-    # The release ends the tokens of the bots that were active when it read them.
+    # The other org's bot keeps its namespace, its state and the operator who registered it.
+    assert (listed["gx"]["org"], listed["gx"]["namespace_roles"]) == ("globex", ["payroll=writer"])
+    assert (listed["gx"]["active"], listed["gx"]["updated_by"]) == (True, "admin:gops")
+    # The release ends the tokens of the released org's bots that were active when it
+    # read them, and of no other bot.
     assert world["ended"] == [("sa:ci-live", "nsadmin", "namespace released")]
 
     # A disable that lands after the names are read and before the bot's lock.
