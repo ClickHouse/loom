@@ -1069,6 +1069,27 @@ def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPat
     assert ctx.behind and not ctx.idle
 
 
+def test_a_failed_sources_leg_is_noted_and_the_release_leg_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run_once(*, stop_at: float) -> Any:
+        raise OverloadedError("the active sources read failed")
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult(released=2)
+
+    monkeypatch.setattr(source_governance.source_governance, "run_once", run_once)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert counts["released"] == 2 and counts["removed"] == 0
+    assert ctx.count == 1 and ctx.failures[0][:2] == ("source governance", "OverloadedError")
+
+
 def test_a_pass_that_did_nothing_is_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
         return hold_release.LegResult()

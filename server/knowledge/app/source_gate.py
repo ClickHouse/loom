@@ -187,8 +187,9 @@ async def open_gate(src: KnowledgeSource, state: Mapping[str, str]) -> Gate:
         log.warning("source %s: legal holds unread: %s", src.source_id, e)
         found.append(HOLDS_UNREADABLE)
     checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE)
-    if found or controls is None or held is None:
+    if found:
         raise Blocked(tuple(found), checked)
+    assert controls is not None and held is not None  # else a reason was found
     detail = domain.json_object(state.get("detail", ""))
     known = await _known_items(src, controls, state)
     return Gate(

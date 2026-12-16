@@ -408,6 +408,16 @@ def test_a_confirm_over_an_unreadable_row_that_opens_a_change_holds_it_for_ten(
     assert "plan items" not in held and "removal effects" not in held
 
 
+def test_a_confirm_over_a_readable_row_that_opens_a_change_holds_it_for_eight(
+    world: World,
+) -> None:
+    world.sync = {"detail": json.dumps({"blocked": ["retention_unreadable"]})}
+    _transcripts(world, 40)
+    _confirmed(world)
+    (held,) = world.in_lease[:1]
+    assert len(held) == 8 and "insert controls" not in held
+
+
 def test_a_cancel_holds_the_lease_for_seven_statements(world: World) -> None:
     _transcripts(world, 40)
     _confirmed(world)

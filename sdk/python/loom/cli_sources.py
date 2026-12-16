@@ -177,7 +177,9 @@ def typed_counts(by_type: object) -> str:
 
 
 def retention_clause(days: object, scope: object, kind: str) -> str:
-    """`30 days after the meeting`, or `none`."""
+    """`30 days after the meeting`, or `none`: counted from the kind's item time, a
+    meeting's start on a recording source and a file's or page's last change elsewhere
+    (a Meet transcript in Drive included)."""
     if not isinstance(days, int) or days <= 0:
         return "none"
     span = _plural(days, "day")
@@ -186,7 +188,7 @@ def retention_clause(days: object, scope: object, kind: str) -> str:
     if kind == "slack":
         return f"{span} after the conversation"
     if scope == "discussions":
-        return f"{span} after the meeting, for meeting transcripts"
+        return f"{span} after each document's last change, for meeting transcripts"
     return f"{span} after each document's last change"
 
 

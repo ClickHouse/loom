@@ -86,9 +86,10 @@ key, is made under the namespace's sources lease after a re-read, so a confirm a
 pass never write over each other. Plans and counts are read outside the lease. Inside
 it, the confirm compares the state it planned against with a fresh read (controls,
 changes, source id) and refuses with the current counts when it moved. Statements under
-the lease are bounded: a confirm that deletes nothing takes 7, one that opens a change
-10, a cancel 7. Governance takes the source's turn lease first, then the sources lease,
-the same order a sync turn takes them.
+the lease are bounded: a confirm that deletes nothing takes at most 7, one that opens a
+change at most 8 (10 when it also rewrites an unreadable controls row), a cancel 7.
+Governance takes the source's turn lease first, then the sources lease, the same order a
+sync turn takes them.
 
 The change's candidate records (`document_removals`, one per document it deletes) are
 written after the lease. The pass applies a change only once its hour has passed, and
@@ -118,9 +119,10 @@ removal through the document funnel.
 ## The governance pass
 
 The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
-runs the sources leg first, then the release leg (what released legal holds let go).
-Four deployment-wide reads (the active sources, the governance rows, the controls that
-can delete, the due changes) decide which sources a pass takes, and why:
+runs the sources leg first, then the release leg (what released legal holds let go). A
+failed sources leg is noted on the pass and the release leg still runs. Four
+deployment-wide reads (the active sources, the governance rows, the controls that can
+delete, the due changes) decide which sources a pass takes, and why:
 
 - work, every pass: a source with no governance row or one written for another source id,
   a due pending change, `unsettled` ids, removals the last visit left, or `blocked`
@@ -206,10 +208,9 @@ stops before its next batch), and resets its governance row, keeping the `unsett
 and adding the changes just cancelled. A removal cancels those ids' candidate records
 after the lease; what it could not finish, and the ids of sources retired with their
 namespace or repository, the next governance pass settles while the namespace is active.
-A source added again under
-the name reads none of it: every row names the source id it was written for. Erasing the
-namespace deletes the three tables' rows once every sync turn and governance visit of
-its sources has ended.
+A source added again under the name reads none of it: every row names the source id it
+was written for. Erasing the namespace deletes the three tables' rows once every sync
+turn and governance visit of its sources has ended.
 
 ## Every action on every surface
 

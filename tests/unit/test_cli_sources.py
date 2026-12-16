@@ -327,6 +327,26 @@ def test_show_prints_an_admins_view_with_a_cancel_command_that_reads_back(
     assert lines[6].startswith("Deferred by legal holds: 2 (")
 
 
+@pytest.mark.parametrize(
+    ("kind", "scope", "clause"),
+    [
+        ("recording", "all", "30 days after the meeting"),
+        (
+            "gdrive",
+            "discussions",
+            "30 days after each document's last change, for meeting transcripts",
+        ),
+        ("gdrive", "all", "30 days after each document's last change"),
+        ("notion", "all", "30 days after each document's last change"),
+    ],
+)
+def test_the_retention_clause_counts_from_the_kinds_item_time(
+    kind: str, scope: str, clause: str
+) -> None:
+    # a Meet transcript in Drive is counted from the file's last change, not the meeting
+    assert cli_sources.retention_clause(30, scope, kind) == clause
+
+
 def test_show_prints_no_command_hold_or_deferred_line_to_a_viewer(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
