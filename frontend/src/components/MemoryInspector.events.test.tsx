@@ -387,17 +387,28 @@ describe("MemoryInspector recheck due", () => {
     );
   });
 
-  it("keeps the time it read when the read finds another row of the key", async () => {
+  it("refuses a tag change when the read before it finds another row of the key", async () => {
     await openDrawer({ ...DUE, tags: ["release"] });
-    vi.mocked(api.getMemory).mockResolvedValue({
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, memory_id: "m-2", session_id: "s-2", tags: ["release"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.setMemory).not.toHaveBeenCalled();
+  });
+
+  it("sends a recheck time set since the drawer read a memory that had none", async () => {
+    await openDrawer({
       ...DUE,
-      memory_id: "m-2",
-      session_id: "s-2",
       tags: ["release"],
       recheck_at: null,
       recheck_after_seconds: undefined,
       recheck_due: false,
     });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, tags: ["release"] });
     await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
     await waitFor(() =>
       expect(api.setMemory).toHaveBeenCalledWith(

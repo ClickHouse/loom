@@ -1018,9 +1018,11 @@ reads the memory again to show it: a cadence moves on, and a one-off date that p
 goes. **Pin** restates the value, which confirms the time as well, and the drawer reads
 the memory again after it. Adding or removing a tag and changing the expiry restate the
 value too, so they read the memory's recheck time again and send it back with the value,
-which leaves the time where it is. A memory an event also makes out of date shows the
-recheck line in its **Out of date** row, whose one **Still true** settles both. The
-worklist's **Due for a recheck** group opens these memories.
+which leaves the time where it is; when that read fails or finds another memory of the
+key, the drawer makes no change and says the memory changed since it was opened. A memory
+an event also makes out of date shows the recheck line in its **Out of date** row, whose
+one **Still true** settles both. The worklist's **Due for a recheck** group opens these
+memories.
 
 ### Upstream changes
 

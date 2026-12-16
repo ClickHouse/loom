@@ -277,7 +277,8 @@ describe("MemoryInspector on an undecided memory", () => {
     const tagged = [...(IDEA.tags ?? []), "redis"];
     vi.mocked(getMemory).mockResolvedValue({ ...IDEA, tags: tagged, kept_tags: [...tagged, "source_role:user"] });
     await userEvent.type(screen.getByLabelText("Add a tag"), "redis{Enter}");
-    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(reads + 1));
+    // One read before the write, for the row's recheck time, and one after, for its stage.
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(reads + 2));
     await edit();
     await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
     await waitFor(() => expect(setMemory).toHaveBeenCalledTimes(2));

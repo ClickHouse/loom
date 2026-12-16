@@ -220,6 +220,10 @@ const ReportProblemDialog = lazy(() =>
 const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
 
 type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links";
+// A tag or expiry change refused because the row it would restate is not the one the
+// drawer shows, or could not be read again (`keptRecheck`).
+const CHANGED_SINCE = "This memory changed since it was opened. Check the current content, then try again.";
+
 const SECTIONS_KEY = "loom_inspector_sections_v1";
 const SECTIONS_KEPT_MS = 7 * 24 * 3600_000;
 // Set when the server answered that it does not know the served-revisions read: the
@@ -1365,16 +1369,16 @@ export function MemoryInspector({
   }, [editAsked, detail]);
 
   // A tag or expiry change restates the value, which would confirm a recheck time nobody
-  // checked: it sends the row's own time back, which keeps it where it is. The time is read
-  // again first, so a confirmation or a clear made since the drawer read it stands; the
-  // drawer's read stands in when that read fails or finds another row of the key. A cadence
-  // always has a time.
+  // checked: it sends the row's own time back, which keeps it where it is. The row is read
+  // again first, so a time set, confirmed or cleared since the drawer read it stands; a read
+  // that fails or finds another row of the key refuses the change. A cadence always has a
+  // time.
   const keptRecheck = async (d: MemoryDetail) => {
-    const now = d.recheck_at ? await readMemory().catch(() => d) : d;
-    const row = now.found && now.memory_id === d.memory_id ? now : d;
+    const now = await readMemory().catch(() => null);
+    if (!now?.found || now.memory_id !== d.memory_id) throw new Error(CHANGED_SINCE);
     return {
-      recheckAt: row.recheck_at,
-      recheckAfterSeconds: row.recheck_at ? row.recheck_after_seconds : undefined,
+      recheckAt: now.recheck_at,
+      recheckAfterSeconds: now.recheck_at ? now.recheck_after_seconds : undefined,
     };
   };
 
@@ -1397,6 +1401,11 @@ export function MemoryInspector({
     try {
       await write;
     } catch (e) {
+      if (e instanceof Error && e.message === CHANGED_SINCE) {
+        toast(CHANGED_SINCE, "info");
+        await reread();
+        return;
+      }
       if (!committedAnyway("Tag update failed", e)) {
         setDetail((d) => (d ? { ...d, tags: prev } : d));
         return;
@@ -1437,7 +1446,8 @@ export function MemoryInspector({
       });
       toast(ttlSeconds === null ? "Expiry cleared — never expires" : "Expiry updated", "ok");
     } catch (e) {
-      if (!committedAnyway("Expiry update failed", e)) return;
+      if (e instanceof Error && e.message === CHANGED_SINCE) toast(CHANGED_SINCE, "info");
+      else if (!committedAnyway("Expiry update failed", e)) return;
     }
     await reread();
   };
