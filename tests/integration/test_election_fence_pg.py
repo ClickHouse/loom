@@ -80,7 +80,8 @@ async def _expire() -> None:
 
 
 def _take_on(conn: Any, holder: str = "b") -> Any:
-    return conn.fetchrow(leases.ROW_TAKE, ELECTION, holder, uuid.uuid4(), 30.0)
+    # $5 is 0: the election keeps no `acquired_at` across takes (`take_presence` does).
+    return conn.fetchrow(leases.ROW_TAKE, ELECTION, holder, uuid.uuid4(), 30.0, 0.0)
 
 
 async def _waiting(task: asyncio.Task[Any]) -> None:
