@@ -45,8 +45,9 @@
 // save "<text>"`, even one too long to keep) is blocked with the person's
 // answer; any other prompt with text after the switch runs on without the
 // switch line, the answer as the systemMessage and the agent's line first in
-// the context. A switch that sends something (`loom: save`, `loom: work`) runs
-// its action (lib/switch-actions.mjs), alone on a blocked prompt and otherwise
+// the context. A switch that sends something (`loom: save`, `loom: work`, and
+// `loom: help` in a session bound to a workstream) runs its action
+// (lib/switch-actions.mjs), alone on a blocked prompt and otherwise
 // beside the scripts the host waits for, whose waits end inside the host's
 // timeout for the hook. A prompt that reaches the model also carries what the
 // session's earlier saves kept (lib/save-report.mjs), once each, and the
@@ -301,9 +302,10 @@ function run(raw, names, payload, waits, opts) {
  *  alone: its answer, or actionFailedLine's where the library does not load.
  *  Never rejects. */
 function act(switched, payload) {
+  const scopeOf = () => resolveScope(payload.cwd || process.cwd());
   return import("../lib/switch-actions.mjs").then(
     ({ runSwitchAction }) => runSwitchAction(switched, payload),
-    () => ({ person: actionFailedLine(switched.action.sw), agent: "" }),
+    () => ({ person: actionFailedLine(switched.action, { view: switched.view, scopeOf }), agent: "" }),
   );
 }
 

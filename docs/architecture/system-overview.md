@@ -148,9 +148,14 @@ Why this order:
 - **The early charge before any store read.** It is drawn from the verified token and
   the parsed body alone, before any gate reads a store, so a call it refuses costs no
   read ([rate limits](failure-and-recovery.md#rate-limits)).
-- **The namespace tier after authorization.** It is drawn from the verified token's org
-  (`gates._rate_limit_org`), never from a body value alone, and before the audit row and
-  the registration of an admitted call, so a call it refuses leaves neither.
+- **The namespace tier after authorization.** It is drawn for a namespace the gate checked
+  the caller's role on, from the verified token's org (`gates._rate_limit_org`), never from
+  a body value alone, and before the audit row and the registration of an admitted call, so
+  a call it refuses leaves neither. A call to an op that skips the gate's namespace check
+  draws no namespace or actor bucket, whatever namespace it names. It is bounded by the
+  early charge and, where that charge could not draw an org's bucket, by the target org's
+  bucket, drawn here: for a token of every org, and for a call with no token that names a
+  namespace ([rate limits](failure-and-recovery.md#rate-limits)).
 - **Idempotency after admission.** The replay key is scoped to the caller's org, subject
   and op (`server/core/idempotency.py`, `scoped_key`). A replay never reaches an anonymous
   caller, another tenant or another op.
@@ -183,14 +188,34 @@ row once the handler has admitted the caller on it: `memory.get_by_id`,
 `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
 `decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
 erasure of a namespace or of a session, read with a token. `memory.copy_to` and
-`memory.cross_promote` are filed in the namespace they write to. The check names the
+`memory.cross_promote` are filed in the namespace they write to. `memory.apply_everywhere`
+by key is filed in the namespace it names, which the gate checks, and keeps its key once
+its handler's check has admitted the caller on that namespace. An op that names a
+namespace the gate does not check is admitted under `-`, and its row is filed in that
+namespace once its handler has admitted the caller on it: `memory.verify` by key,
+`audit.list`, and `code.why`, `code.catch_up` and `code.draft_targets` in the code
+namespace they read. A code op
+that skips the gate's namespace check and names no namespace is admitted under `-` too, not
+under the deployment's code namespace. The check names the
 namespace of such a row and never its org, and only in the org the row is filed under. A
 call answered as for an id no namespace holds (a row outside the caller's read scope, past
 its retention or gone) is filed as the gate admitted it. Until a handler has named that
-namespace, the row of an op addressed by a row's id holds no text-class argument (the
-`value` of `memory.update_by_id`, the `reason` of `memory.redact`, `decision.review` and
-`blacklist.remove`): whether the namespace is restricted is not known there, and a
-restricted namespace's row holds none. Before admission the row takes an `org` or a
+namespace, the row keeps, of the call's arguments, only the measurements, counts, flags,
+modes and fixed words (`limit`, `kind`, `role`, `status` and the like, listed in
+`event_args.UNPLACED_ROW_KEYS`). That is the row of an op addressed by a row's id, of an op
+that skips the gate's namespace check and names a namespace in one of its input fields
+(`namespace`, the `from_namespace` and `to_namespace` of `memory.copy_to` and
+`memory.cross_promote`, or the `target_namespace` of `namespace.restore`), and of a code op
+that skips that check. Such a row holds no
+text-class argument (the `value` of `memory.update_by_id`, the `reason` of `memory.redact`,
+`decision.review` and `blacklist.remove`, the `rationale` of a copy, the `description` of
+`namespace.register`, the `title` and `description` of `collection.create`, the
+`description` of `code.repo_group.set` and the `query` of `code.repo.remote_branches`), no
+key, id, path, source namespace or other name, and an empty `memory_key` column; the digest
+of its arguments covers what it keeps. When the gate admitted the call and it then failed,
+the row keeps the error's code and class and not its message, which can name a namespace, a
+rule or a value the call sent. Which namespace the call acts in, and whether a reader of
+the row may read it, is not known there. Before admission the row takes an `org` or a
 `namespace` only where the
 op's input has the field, and takes no org the token may not act in; a namespace sent with
 an org the row does not take names nothing either. An org that stays absent is the token's
@@ -333,7 +358,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    in its arguments, popped before validation.
 5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A
    failure is an `isError` result with the field errors, the likely intended field for
-   each unknown key, the op's arguments and an example call (`arg_feedback.py`).
+   each unknown key, the op's arguments and an example call (`arg_feedback.py`), in which
+   a credential argument's string, array or object reads `…`
+   ([wrong arguments](../reference/mcp.md#errors)).
 6. **Authorize** (`_authorize_call`), the shared gate.
 7. **Admission** (`_admission_refusal`): traffic class, the namespace rate tier, what an
    admitted call leaves, read scope, history policy. On a 429 with a short hint the

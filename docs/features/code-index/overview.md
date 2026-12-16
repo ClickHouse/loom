@@ -90,8 +90,8 @@ Structure is extracted twice. Each symbol and edge names its tier (`tier`: `scip
   `code_scip_full` seeding and re-indexing C/C++ entries (see
   [code index operations](../../operations/code-index-operations.md#compiler-tier)). An
   external producer can upload with `code.scip_ingest`. Java and Scala under Maven get
-  theirs from the `code_scip_jvm_delta` worker where an operator turned it on (it is off
-  by default), and otherwise from an upload: `scripts/scip_harness/run_jvm_delta.sh`
+  theirs from the `code_scip_jvm_delta` worker, on by default, or, where it does not run,
+  from an upload: `scripts/scip_harness/run_jvm_delta.sh`
   builds each Maven root the window touches once, whole, each in a directory of its own
   (`scip-java` where the root's default reactor holds Java, plain Maven with the
   SemanticDB compiler plugin where it holds only Scala), as the worker does, and uploads

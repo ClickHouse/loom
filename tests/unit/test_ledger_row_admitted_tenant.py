@@ -167,8 +167,10 @@ def test_a_call_with_no_token_on_a_single_user_server_is_filed_in_the_installs_o
 ) -> None:
     """Fails when the row of a call with no token on a single-user server, to an op whose
     input has no `org` field, names another org than the install's own, or drops the
-    call's agent, user, session, `memory_key` or arguments: that org's erasure of the
-    user selects the row."""
+    call's agent, user or session: that org's erasure of the user selects the row. Or
+    when the row of such a copy drops its `memory_key` or arguments once a check has
+    placed it in the namespace the copy writes to, or holds the key before one has. The
+    handlers are stubs, so the note of the copy's own check is made in their place."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME["memory.copy_to"]
     _no_token(monkeypatch, "")
@@ -177,6 +179,17 @@ def test_a_call_with_no_token_on_a_single_user_server_is_filed_in_the_installs_o
     assert _post(app_env, op, body, None).status_code == 200
     (row,) = rows
     assert (row.success, _tenant(row)) == (True, ("install", "-"))
+    assert _labels(row) == _SENT
+    assert row.memory_key == "" and "memory_key" not in row.args
+
+    async def _checked(*_a: Any, **_k: Any) -> None:
+        request_work.note_row_namespace("install", body["to_namespace"])
+
+    monkeypatch.setattr(gates, "admitted", _checked)
+    rows.clear()
+    assert _post(app_env, op, body, None).status_code == 200
+    (row,) = rows
+    assert (row.success, _tenant(row)) == (True, ("install", body["to_namespace"]))
     assert _labels(row) == _SENT
     assert row.memory_key == body["memory_key"] != ""
     assert "memory_key" in _of_the_call(row, body)
