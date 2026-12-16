@@ -238,25 +238,41 @@ async def note(org: str, ns: str, **fields: Any) -> None:
         await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
 
 
-async def settle(org: str, ns: str, **fields: Any) -> None:
+async def settle(
+    org: str,
+    ns: str,
+    *,
+    expect_generation: tuple[str, int] | None = None,
+    **fields: Any,
+) -> bool:
     """End the build: phase `done`, no seed, no carried state, no copy mark, the base kept as
     the record of where the branch came from, `fields` (why, from where) added. A namespace
-    with no document, or one that already says it, is left alone."""
+    with no document, or one that already says it, is left alone. With `expect_generation`
+    (`(epoch, rev)`) only the document observed at that generation settles; returns
+    whether the document is the settled state."""
 
-    async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
+    async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
         if cur is None:
-            return cs.keep(None)
+            return cs.keep(False)
         have = cur.body
+        if (
+            expect_generation is not None
+            and (str(have.get("epoch") or ""), cur.rev) != expect_generation
+        ):
+            return cs.keep(False)
         kept: dict[str, Any] = {k: have[k] for k in ("epoch", "base", "differing") if k in have}
         ended: dict[str, Any] = {**kept, "phase": DONE, **fields}
         if all(have.get(k) == v for k, v in ended.items()) and not (
             have.get("chunk_id_seed") or have.get("carried_from") or have.get("copy_mark")
         ):
-            return cs.keep(None)
-        return cs.write({**ended, "at": int(time.time())}, None)
+            return cs.keep(True)
+        return cs.write({**ended, "at": int(time.time())}, True)
 
     with _fenced_writes():
-        await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
+        done = await cs.mutate(
+            cs.control_state(), key_for(org, ns), decide, before_write=_check_held
+        )
+    return bool(done.result)
 
 
 async def complete(

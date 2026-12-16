@@ -84,7 +84,11 @@ async def refresh(repo: Any) -> None:
     complete: the call died between `git_head` and the document's completion. The refresh
     completes it (`seed_state.complete`) only when the document is still the one it read
     (`(epoch, rev)`), carries a head and that head is the namespace's `git_head`: a document
-    another writer moved, or a publication the document did not record, is left alone.
+    another writer moved, or a publication the document did not record, is left alone. A
+    document left in another running phase while the namespace already has a head was
+    finished by a build that is not the seed's (an N-1 replica's full build): the refresh
+    settles its copied residue and inherited seed (`seed_state.settle`), at the generation
+    it read.
 
     The map is built aside and swapped in, with the loaded flag, as the last step, after
     every awaited write has finished. A read or a write that fails logs a warning and
@@ -105,20 +109,31 @@ async def refresh(repo: Any) -> None:
                     for key, doc in docs.items()
                     if doc.body.get("chunk_id_seed") and doc.body["chunk_id_seed"] != key[1]
                 }
+                settled: set[tuple[str, str]] = set()
                 for (org, ns), doc in docs.items():
                     body = doc.body
-                    if body.get("phase") != seed_state.FINISH:
-                        continue
+                    phase = body.get("phase")
                     head = str(heads.get((org, ns)) or "")
-                    if not head or head != str(body.get("head") or ""):
-                        continue
-                    with contextlib.suppress(seed_state.SeedMoved):
-                        await seed_state.complete(
-                            org,
-                            ns,
-                            expect_generation=seed_state.generation(doc),
-                            built_from=str(body.get("base") or ""),
-                        )
+                    if phase == seed_state.FINISH:
+                        if not head or head != str(body.get("head") or ""):
+                            continue
+                        with contextlib.suppress(seed_state.SeedMoved):
+                            await seed_state.complete(
+                                org,
+                                ns,
+                                expect_generation=seed_state.generation(doc),
+                                built_from=str(body.get("base") or ""),
+                            )
+                    elif phase in seed_state.RUNNING and phase != seed_state.FINISH and head:
+                        # A seed document left in a running phase while the namespace has a
+                        # head was finished by a build that is not the seed's (an N-1
+                        # replica's full build): its copy residue and inherited seed go.
+                        if await seed_state.settle(
+                            org, ns, expect_generation=seed_state.generation(doc)
+                        ):
+                            settled.add((org, ns))
+                for key in settled:
+                    fresh.pop(key, None)
             except Exception as e:  # noqa: BLE001 — the seeds already loaded stand until next run
                 logger.warning("chunk id seeds not read: %s", e)
                 _unknown = not _loaded

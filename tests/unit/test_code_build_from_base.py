@@ -1111,6 +1111,31 @@ class _FinishRepo(_Repo):
         return (4, 4)
 
 
+async def test_a_copied_seed_document_over_a_finished_head_is_settled_by_refresh(
+    seed_control: Any,
+) -> None:
+    """A replica that does not read the seed finished the branch in full: the seed
+    document left at `copy` with the base's inherited seed is settled by the refresh,
+    its copied residue and inherited seed gone."""
+    from server.code.app.index import id_seed
+
+    _hold(
+        seed.COPY,
+        base="code-main",
+        chunk_id_seed="code-main",
+        carried_from="code-main",
+        copy_mark=41,
+    )
+    repo = _StateRepo({"code-feat": {"git_head": {"value": "c" * 40}}})
+    id_seed.reset()
+    await id_seed.refresh(repo)
+    doc = _doc()
+    assert doc["phase"] == seed_state.DONE
+    assert not ({"chunk_id_seed", "carried_from", "copy_mark"} & set(doc))
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
+    id_seed.reset()
+
+
 async def test_a_finish_that_is_not_the_seed_build_leaves_no_seed_state() -> None:
     """A build that is not the seed's finishing a seeded namespace writes `git_head` and
     would leave the phase and the base's seed armed; the next ingest of every file it
