@@ -11,7 +11,9 @@ import {
   A_OFF,
   DURABLE_NOTICE,
   START_LOST_NOTICE,
+  SWITCHES_NOTICE,
   SWITCH_FORMS,
+  actionFailedLine,
   agentLine,
   applyPromptSwitch,
   confirmationText,
@@ -624,6 +626,17 @@ test("a client whose prompt hook has no hand-off answers that save is not availa
   );
 });
 
+test("the switches notice is at version 2 with the PRD text", () => {
+  assert.deepEqual(SWITCHES_NOTICE, {
+    priority: 4,
+    key: "switches",
+    once: true,
+    version: 2,
+    machine: true,
+    text: "Keep what was just agreed: loom: save. Name the work a session belongs to: loom: work <name>. Keep the rest of a session out of Loom: loom: off-record.",
+  });
+});
+
 test("save with text answers how to save; T-REFUSE and T-HELP list save", (t) => {
   const b = box(t);
   assert.equal(
@@ -637,7 +650,8 @@ test("save with text answers how to save; T-REFUSE and T-HELP list save", (t) =>
   assert.equal(
     b.apply("loom: help").person,
     "Loom switches: `loom: off-record` keeps the rest of this session out of Loom; `loom: on-record` resumes; `loom: no-recall` answers one prompt without recall. " +
-      "Keep what was just agreed: loom: save. Switches: off-record, on-record, no-recall, save, work, help. " +
+      "Keep what was just agreed: loom: save. Name the work a session belongs to: loom: work <name>. " +
+      "Switches: off-record, on-record, no-recall, save, work, help. " +
       "In Claude Code also /clickhouse-loom:loom-switch <switch>; in Codex $loom-switch <switch>. This session: on the record.",
   );
 });
@@ -669,12 +683,18 @@ test("an off session's work answers T-STILL-WORK", (t) => {
   }
 });
 
-test("work alone and a refused work line answer how to use it; T-REFUSE and T-HELP list work", (t) => {
+test("work alone lists; a refused work line answers how to use it; T-REFUSE and T-HELP list work", (t) => {
   const b = box(t);
+  const list = b.apply("loom: work");
+  assert.deepEqual(
+    [list.person, list.block, list.action],
+    ["", true, { kind: "work", sw: list.sw, client: "claude-code" }],
+  );
+  assert.equal(list.sw.op, "list");
   const usage =
     'Loom: "work …" is not a switch; nothing changed. Use loom: work, loom: work <name>, loom: work new <name> or loom: work close. ' +
     'Names are up to 60 letters, digits, ".", "_" and "-", start and end with a letter or digit, and are not new or close.';
-  for (const line of ["loom: work", "loom: work in progress", "loom: work new close"]) {
+  for (const line of ["loom: work in progress", "loom: work new close"]) {
     const r = b.apply(line);
     assert.deepEqual([r.person, "action" in r], [usage, false], line);
   }
@@ -683,6 +703,50 @@ test("work alone and a refused work line answer how to use it; T-REFUSE and T-HE
     'Loom: "wrok" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
   );
   assert.match(b.apply("loom: help").person, / Switches: off-record, on-record, no-recall, save, work, help\. /);
+});
+
+/** Bind box `b`'s session s1 to the workstream `name`, as `loom: work <name>` records it. */
+function bindWork(b, name) {
+  const file = durablePath("sessions", "s1", { env: b.env });
+  const rec = readDurable(file).value ?? newRecord({ session_id: "s1" }, 1, "claude-code");
+  writeDurable(file, { ...rec, work: { name, org: "o", namespace: "coding", at_ms: 1 } });
+}
+
+test("an off session's help names the workstream without a request", (t) => {
+  const b = box(t);
+  bindWork(b, "ledger-move");
+  const on = b.apply("loom: help");
+  // On the record, whether the workstream is closed is the action's to ask.
+  assert.deepEqual([on.person, on.block, on.action], ["", true, { kind: "help", sw: on.sw }]);
+  b.apply("loom: off-record");
+  const off = b.apply("loom: help");
+  assert.equal("action" in off, false);
+  assert.ok(off.person.endsWith(" This session: off the record, workstream ledger-move."), off.person);
+  // A prompt hook that runs no action names it too, and asks nothing.
+  b.apply("loom: on-record");
+  const cline = b.run(() =>
+    applyPromptSwitch({ session_id: "s1", prompt: "loom: help" }, { client: "cline", runsActions: false, env: b.env }),
+  );
+  assert.equal("action" in cline, false);
+  assert.ok(cline.person.endsWith(" This session: on the record, workstream ledger-move."), cline.person);
+  // The action's library failing to load names the workstream without "(closed)", only
+  // where the binding is the hook's org and namespace, and none where the scope cannot be read.
+  const failed = (scopeOf) => actionFailedLine(on.action, { view: on.view, scopeOf });
+  assert.equal(
+    failed(() => ({ org: "o", namespace: "coding" })),
+    confirmationText("T-HELP", { state: "on the record, workstream ledger-move" }),
+  );
+  const unnamed = confirmationText("T-HELP", { state: "on the record" });
+  assert.equal(
+    failed(() => ({ org: "o", namespace: "other" })),
+    unnamed,
+  );
+  assert.equal(
+    failed(() => {
+      throw new Error("no git");
+    }),
+    unnamed,
+  );
 });
 
 test("a prompt hook that runs no action answers that workstreams are not available", (t) => {

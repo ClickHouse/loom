@@ -1944,7 +1944,9 @@ settings:
   # code_scip_go_jobs: 2
 
   # Root of the Go module caches kept across passes: one per entry beneath it
-  # (<root>/<org>/<namespace>), never shared between repositories. [restart]
+  # (<root>/<org>/<namespace>), never shared between repositories, removed with the
+  # entry. Give it its own directory, not one that holds HOME, the Loom install or
+  # Loom's data, nor one that is, holds or sits in code_scip_jvm_cache. [restart]
   # code_scip_go_modcache: "var/gocache"
 
   # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
@@ -1957,7 +1959,7 @@ settings:
   # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a root
   # pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
   # scip-java (scripts/install-jvm-toolchain.sh; in the image). [restart]
-  # code_scip_jvm_delta_enabled: false
+  # code_scip_jvm_delta_enabled: true
 
   # Seconds between JVM delta passes. [restart]
   # code_scip_jvm_delta_interval_seconds: 900
@@ -1980,11 +1982,11 @@ settings:
   # sets. [restart]
   # code_scip_jvm_heap_mb: 4096
 
-  # Root of the JVM tier's directories: one per entry beneath it
-  # (<root>/<org>/<namespace>), marked as the tier's and never shared between
-  # repositories. What a pass downloads and writes there is removed after the pass. Give
-  # it its own directory, not one that holds HOME, the Loom install or Loom's data, nor
-  # one that is, holds or sits in code_scip_go_modcache. [restart]
+  # Root of the JVM build caches kept across passes: one directory per entry beneath it
+  # (<root>/<org>/<namespace>), never shared between repositories, removed with the
+  # entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that
+  # holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in
+  # code_scip_go_modcache. [restart]
   # code_scip_jvm_cache: "var/jvmcache"
 
   # --- PR history ---

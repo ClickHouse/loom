@@ -60,11 +60,11 @@ server/code/app/index/ingest_parse.py::parse_with_outcome::2                    
 server/code/app/index/ingest_trigger.py::refresh::1                                    logged_only_nonanswer  # the registry refresh timer's untriggered count keeps its last reading
 server/code/app/index/maintainers.py::sync_quietly::1                                  write
 server/code/app/index/maintainers.py::sync_restricted_page_branches::1                 logged_only_nonanswer
+server/code/app/index/mirrors.py::_active_entries::1                                   logged_only_nonanswer
 server/code/app/index/mirrors.py::_fetch_round::1                                      logged_only_nonanswer
 server/code/app/index/mirrors.py::_fetch_round::2                                      logged_only_nonanswer
 server/code/app/index/mirrors.py::_low_priority_git::timeout::1                        logged_only_nonanswer  # the host loop's mirror gc or repack, bounded; its exit is logged
 server/code/app/index/mirrors.py::_merge_page::1                                       logged_only_nonanswer
-server/code/app/index/mirrors.py::_named_paths::1                                      logged_only_nonanswer
 server/code/app/index/mirrors.py::_run::1                                              logged_only_nonanswer
 server/code/app/index/mirrors.py::_run::2                                              logged_only_nonanswer
 server/code/app/index/packs.py::_co_change_gaps::1                                     logged_only_nonanswer  # the ingest's PR pack
@@ -606,6 +606,8 @@ server/memory/app/triple_projections.py::_close_planned::2                      
 server/memory/app/triple_projections.py::_write_stated_relations::1                    write
 server/memory/app/triple_projections.py::_write_stated_relations::2                    write
 server/memory/app/triple_projections.py::reconcile_row_facts::1                        write
+server/memory/app/upstream.py::_published::1                                           noted_by_caller  # False keeps the namespace's rows unknown; notes_for_rows notes projection_lag
+server/memory/app/upstream.py::_read_notes::1                                          noted_by_caller  # returns the failure's kind; notes_for_rows notes it in upstream_unavailable
 server/memory/app/upstream_worklist.py::evaluate::1                                    deadline  # cut at the slice of the op's budget: the worklist answers capped and memory.health a lower_bound
 server/memory/app/value_updates.py::link_value_updates._one::1                         write
 server/memory/app/value_updates.py::link_value_updates::1                              write

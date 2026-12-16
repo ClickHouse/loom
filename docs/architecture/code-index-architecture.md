@@ -695,7 +695,7 @@ delta gives the same live set.
 | `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
 | `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven root the window touches once, with scip-java where its default reactor holds Java and plain Maven where it holds Scala alone (the SemanticDB compiler plugin writes Scala's documents); a first run indexes the tree. The worker is off by default; an upload of the same harness, run elsewhere, moves the watermark too.                                                                                                                                                                                                            |
+| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven root the window touches once, with scip-java where its default reactor holds Java and plain Maven where it holds Scala alone (the SemanticDB compiler plugin writes Scala's documents); a first run indexes the tree. An upload of the same harness, run where the worker does not run, moves the watermark too.                                                                                                                                                                                                                      |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -704,16 +704,26 @@ mirror, not the network), runs the producer in a subprocess and applies the delt
 through the same path `code.scip_ingest` uses. One pass covers every merge since the
 watermark.
 
-The JVM tier's worker, `code_scip_jvm_delta`, is off by default; an operator or a CI job
-can instead run its harness with a writer token, and `code_scip_apply` applies the
-upload. A pass of the worker is one repository job: the whole harness, every Maven build
+The JVM tier's worker, `code_scip_jvm_delta`, is on by default; where it does not run, an
+operator or a CI job can instead run its harness with a writer token, and
+`code_scip_apply` applies the upload. Where it does run, the harness yields to it and
+uploads nothing. A pass of the worker is one repository job: the whole harness, every Maven build
 in it, runs in the tier's checkout, which the worker first moves to the target with a
 forced checkout and `git clean -ffdxq`, each a job of its own. Because that clean removes
 everything git does not track, the worker takes only a checkout it created, one its
 marker in `.git` names, or one at a path Loom derives for the entry, and refuses any other
-tree before touching it. What a pass writes outside the checkout (the delta, the Maven
-repository, the build's `HOME`) lives in the entry's directory under
-`LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's, and is removed after the pass.
+tree before touching it. What a pass writes outside the checkout lives in the entry's
+directory under `LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's: the delta, the build's
+`HOME` and each root build's own directory in `work/`, removed after the pass, and `m2/`,
+the Maven repository, and `m2-user/`, the Maven wrapper's distributions
+(`MAVEN_USER_HOME`), kept for the next pass and each mounted into the job on its own, so
+the job never writes the marker beside them. The caches belong to one entry and are
+never shared: a build runs the repository's own code with write access to its caches, and
+Maven does not check again what it finds there, so a shared cache would let one
+repository plant an artifact another's build runs. A full run empties the directory; the
+mirror round's sweep removes it once no active entry names it, and every one on a host
+where the tier is off, and touches only directories the root's tier marked. The Go tier
+keeps its module caches per entry the same way, under `LOOM_CODE_SCIP_GO_MODCACHE`.
 
 The harness builds each Maven root that owns a changed source (each root that owns a
 source, on a first run) once and whole, its default reactor, each in a directory of its
@@ -948,6 +958,7 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 | Table                                                  | Writer                                                                  | Holds                                                                                              |
 | ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
+| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                     |
 | `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                          |
 | `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
 | `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk.                                                     |

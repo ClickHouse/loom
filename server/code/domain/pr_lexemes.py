@@ -34,6 +34,7 @@ from collections.abc import Iterable
 from typing import Final
 
 from server.code.domain.extract.tokenize import code_tokens
+from server.core.hashing import as_valid_unicode
 from server.core.html_comments import drop_comments
 from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.pr_block import strip_block
@@ -130,12 +131,12 @@ def strip_pr_template(body: str) -> str:
 def strip_for_read_back(title: str, body: str) -> str:
     """What read-back reads of a merged PR: its title, then its description
     without the Loom block, HTML comments, the CI links block and checkbox
-    lines. LF."""
+    lines. LF, each lone surrogate as `?`, so the text is what a stored row holds."""
     text = _CI_BLOCK_RE.sub(" ", strip_block(body or "").replace("\r\n", "\n"))
     lines = [ln for ln in drop_comments(text).split("\n") if not _CHECKBOX_RE.match(ln)]
     kept = "\n".join(lines).strip()
     head = collapse_ws(title)
-    return f"{head}\n\n{kept}" if head and kept else head or kept
+    return as_valid_unicode(f"{head}\n\n{kept}" if head and kept else head or kept)
 
 
 def pr_lexemes(title: str, body: str, issue_titles: Iterable[str] = ()) -> str:

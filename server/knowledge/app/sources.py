@@ -34,7 +34,7 @@ import dataclasses
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Container, Iterator, Sequence
+from collections.abc import AsyncIterator, Container, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -134,6 +134,7 @@ from server.knowledge.domain.source_links import (
     is_slack_message_link,
     parse_links,
 )
+from server.knowledge.domain.source_rules import Rule, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import discussion_turns, pg_source_lock
@@ -141,6 +142,7 @@ from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_requests as request_markers
+from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store import sources as store
 from server.knowledge.store.source_retirements import REMOVED
 from server.memory.app import decision_lineage
@@ -998,7 +1000,7 @@ async def handle_knowledge_source_list(
         )
     await _count_withheld(input.org, input.namespace, found, entries)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
-    await _fill_governance(input.org, input.namespace, found, entries)
+    await _fill_governance(input.org, input.namespace, found, entries, states)
     await _fill_cascades(input.org, input.namespace, found, entries)
     return KnowledgeSourceListOutput(
         accepts_sources=await _source_refusal(input.org, input.namespace) is None,
@@ -1010,18 +1012,23 @@ async def handle_knowledge_source_list(
 
 
 async def _fill_governance(
-    org: str, namespace: str, found: list[KnowledgeSource], entries: list[Any]
+    org: str,
+    namespace: str,
+    found: list[KnowledgeSource],
+    entries: list[Any],
+    syncs: Mapping[str, Mapping[str, str]] | None = None,
 ) -> None:
-    """Each served source's retention fields, from its controls, acting changes and
-    governance row: three statements and the namespace's retention, whatever the count.
-    One admin check: every pending change field shows to an admin only. A source whose
-    retention cannot be read shows blocked."""
+    """Each served source's retention and exclusion rule fields, from its controls, acting
+    changes, governance row, rules and sync state (`syncs`, the caller's read; read here
+    when None): four statements and the namespace's retention, whatever the count. One
+    admin check: every pending change field and the rules show to an admin only. A source
+    whose retention or rules cannot be read shows blocked."""
     from server.knowledge.app import source_controls  # it imports this module
 
     if not any(domain.served(s) for s in found):
         return
     admin = await source_controls.is_admin(org, namespace)
-    views = await source_controls.governance_views(org, namespace, found, admin=admin)
+    views = await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
         if view is None:
@@ -1031,6 +1038,9 @@ async def _fill_governance(
         if view.unreadable and entry.sync is not None:
             entry.sync.status = "blocked"
             entry.sync.reason = controls_domain.RETENTION_UNREADABLE
+        elif view.rules_unreadable and entry.sync is not None:
+            entry.sync.status = "blocked"
+            entry.sync.reason = controls_domain.RULES_UNREADABLE
 
 
 async def _fill_cascades(
@@ -1215,7 +1225,8 @@ async def handle_knowledge_source_inspect(
             # current, which its administrators read. After the titles, as an owner's.
             output.permission_evidence = _permission_evidence(plan, src)
         await _fill_decisions(src, output)
-        await _fill_governance(src.org, src.namespace, [src], [output])
+        read = details or domain.is_worker_source(src)  # whether `states` was read above
+        await _fill_governance(src.org, src.namespace, [src], [output], states if read else None)
         return output
 
 
@@ -1283,7 +1294,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         )
     kind = input.kind.strip().lower()
     _require_kind(kind)
-    controls = _add_controls(input, name, kind)
+    controls, rules = _add_controls(input, name, kind), _add_rules(input, name, kind)
     backfill = slack_sources.require_add_fields(input, kind)
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
     config, items = _registration(input, kind, sent)
@@ -1310,6 +1321,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     await _require_free(input.org, input.namespace, name)
     # A deployment that cannot store the credential says so before the probe.
     _require_sealable(input.credential)
+    await _require_rules_checkable(kind, rules, input.credential)
     # A project may be named by its short id (a link's, or an item's `slug_id`); the
     # store's id is the UUID.
     items = domain.unique_items(await _resolved(kind, items, input.credential))
@@ -1318,9 +1330,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         # The probe only turns a recursive folder into a drive, neither of which the
         # id-list form holds; a dry run stores nothing.
         await _require_fleet_for(kind, items)
-        await _require_controls_fleet(controls)
+        await _require_governance_fleet(controls, rules)
     probe, items, config, initial = await _probe_new(input, kind, items, config, backfill)
-    subject = acting_subject()
     src = KnowledgeSource(
         org=input.org,
         namespace=input.namespace,
@@ -1331,11 +1342,10 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         items=items,
         mine_decisions=input.mine_decisions,
         repo=repo,
-        created_by=subject,
+        created_by=acting_subject(),
     )
     src = _with_credential(src, input.credential)
-    if controls is not None and not domain.served(src):
-        raise controls_domain.not_governable(name)
+    _require_governable_add(src, controls, rules)
     shown = await slack_sources.add_answer(input, src, probe, initial, backfill)
     out = KnowledgeSourceAddOutput(
         name=name,
@@ -1374,16 +1384,85 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
             detail=initial,
         )
         await _insert_add_controls(src, controls)
+        await _insert_add_rules(src, rules)  # both before the row goes active
         await store.insert_source(src)
     return out
 
 
-async def _require_controls_fleet(controls: tuple[controls_domain.Controls, str] | None) -> None:
-    """An add that sets controls waits for every live replica to read source controls."""
-    if controls is not None:
-        from server.knowledge.app import source_controls  # it imports this module
+def _add_rules(input: KnowledgeSourceAddInput, name: str, kind: str) -> list[Rule]:
+    """The exclusion rules an add sets, parsed before any probe: in force before the
+    source's first sync pass. A document rule is refused (a new source holds no document
+    yet); a crawl or connected source keeps its copies elsewhere and takes none."""
+    if not input.rules:
+        return []
+    if input.credential_mode in ("crawl", "connected"):
+        raise controls_domain.not_governable(name)
+    out: list[Rule] = []
+    for i, r in enumerate(input.rules):
+        if r.kind == "document":
+            raise BadConfigError(
+                f"rules[{i}]: a new source holds no document yet; exclude one once it is stored.",
+                reason="rule_kind",
+                index=i,
+            )
+        try:
+            rule_kind, value, keys = parse_rule(kind, r.kind, r.value, r.note.strip())
+        except BadConfigError as e:
+            raise BadConfigError(f"rules[{i}]: {e.message}", **{**e.extra, "index": i}) from None
+        out.append(Rule(f"add:{i}", rule_kind, value, keys, r.note.strip(), "", utc_now()))
+    return out
 
+
+async def _require_rules_checkable(kind: str, rules: Sequence[Rule], credential: str) -> None:
+    """A recording source's participant rule needs a credential that reads attendees."""
+    if kind == "recording" and any(r.kind == "participant" for r in rules):
+        from server.knowledge.app import source_rules  # it imports this module
+
+        await source_rules.require_participants_readable(credential)
+
+
+def _require_governable_add(
+    src: KnowledgeSource,
+    controls: tuple[controls_domain.Controls, str] | None,
+    rules: Sequence[Rule],
+) -> None:
+    """Controls and rules apply to a source Loom serves from its own copies."""
+    if (controls is not None or rules) and not domain.served(src):
+        raise controls_domain.not_governable(src.name)
+
+
+async def _require_governance_fleet(
+    controls: tuple[controls_domain.Controls, str] | None, rules: Sequence[Rule]
+) -> None:
+    """An add that sets controls waits for every live replica to read source controls,
+    and one that sets rules for every live replica to read exclusion rules."""
+    from server.knowledge.app import source_controls, source_rules  # they import this module
+
+    if controls is not None:
         await source_controls.require_controls_fleet()
+    if rules:
+        await source_rules.require_rules_fleet()
+
+
+async def _insert_add_rules(src: KnowledgeSource, rules: Sequence[Rule]) -> None:
+    """The rules an add sets, under the sources lease before the source row goes active:
+    three statements (the next rule number, a version, one insert)."""
+    if not rules:
+        return
+    first = await rules_store.next_rule_no(src.org, src.namespace, src.name)
+    version = await rules_store.rules_next_version(src.org, src.namespace, src.name)
+    actor, now = writer_actor(), utc_now()
+    await rules_store.insert(
+        [
+            rules_store.rule_row(
+                src,
+                dataclasses.replace(r, rule_id=f"r_{first + k}", created_at=now),
+                actor=actor,
+                version=version,
+            )
+            for k, r in enumerate(rules)
+        ]
+    )
 
 
 async def _insert_add_controls(
@@ -2302,12 +2381,13 @@ async def _drop_exclusions(src: KnowledgeSource) -> None:
 async def _drop_governance(
     org: str, namespace: str, srcs: list[KnowledgeSource]
 ) -> dict[str, list[str]]:
-    """The retention controls and pending changes of sources that were removed or
-    retired with their namespace go with them, in keyed statements only, whatever the
-    count: one read per table, each pending change written `cancelled`, each controls row
-    of the live id written back to the defaults under the nil id (which stops a running
-    governance leg before its next batch), and the governance rows reset keeping their
-    `unsettled` ids plus the changes just cancelled. Answers {name: ids cancelled}, whose
+    """The retention controls, exclusion rules and pending changes of sources that were
+    removed or retired with their namespace go with them, in keyed statements only,
+    whatever the count: one read per table, each pending change written `cancelled`, each
+    controls row of the live id written back to the defaults under the nil id (which
+    stops a running governance leg before its next batch), each active rule written
+    `removed` and blanked, and the governance rows reset keeping their `unsettled` ids
+    plus the changes just cancelled. Answers {name: ids cancelled}, whose
     candidates the caller cancels after the lease. The caller holds the sources lease."""
     served = [s for s in srcs if domain.served(s)]
     if not served:
@@ -2317,6 +2397,7 @@ async def _drop_governance(
         controls = await controls_store.read_controls(org, namespace, names)
         pending = await controls_store.read_changes(org, namespace, names, states=("pending",))
         states = await gov_store.read_states(org, namespace, names)
+        rules = await rules_store.read_active(org, namespace, names)
     by_name = {s.name: s for s in served}
     cancelled: dict[str, list[str]] = {}
     change_rows: list[dict[str, Any]] = []
@@ -2356,6 +2437,7 @@ async def _drop_governance(
                 for s in blanks
             ]
         )
+    await _drop_rules(org, namespace, by_name, rules)
     deltas = {
         s.name: (
             s.source_id,
@@ -2366,6 +2448,28 @@ async def _drop_governance(
     }
     await gov_store.update_states(org, namespace, deltas)
     return cancelled
+
+
+async def _drop_rules(
+    org: str,
+    namespace: str,
+    by_name: dict[str, KnowledgeSource],
+    rows: Sequence[dict[str, Any]],
+) -> None:
+    """Each active rule of a dropped source id written `removed` and blanked, in one
+    insert at one version past every rule row of the namespace."""
+    mine = [
+        (src, r)
+        for r in rows
+        if (src := by_name.get(str(r["source_name"]))) is not None
+        and str(r.get("source_id")) == src.source_id
+    ]
+    if not mine:
+        return
+    version = await rules_store.rules_next_version(org, namespace)
+    await rules_store.insert(
+        [rules_store.removed_from_read(src, r, actor="", version=version) for src, r in mine]
+    )
 
 
 async def require_manager(src: KnowledgeSource) -> None:
@@ -2826,9 +2930,11 @@ async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -
             deadline,
             f"a sync turn of {name!r} in {namespace!r} is running; retry",
         )
-    # The retention controls, changes and kept items of every source of the namespaces,
-    # once no turn or governance visit (both under the turn lease) can write them again.
+    # The retention controls, changes, kept items and exclusion rules of every source of
+    # the namespaces, once no turn or governance visit (both under the turn lease) can
+    # write them again.
     await controls_store.delete_namespaces(org, namespaces)
+    await rules_store.delete_namespaces(org, namespaces)
     return retired
 
 
@@ -2878,6 +2984,8 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
             "retention_days": input.retention.retention_days,
             "retention_scope": input.retention.retention_scope,
         }
+    if input.rules:
+        subject["rules"] = [{"kind": r.kind} for r in input.rules]
     if response["kind"] == "recording":
         subject["recording_links"] = input.recording_links
     if response["kind"] == "slack":

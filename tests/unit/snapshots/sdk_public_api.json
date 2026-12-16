@@ -528,6 +528,10 @@
               "body",
               "options"
             ],
+            "repo_set_pr_decisions": [
+              "body",
+              "options"
+            ],
             "repo_set_source": [
               "body",
               "options"
@@ -863,6 +867,10 @@
               "body",
               "options"
             ],
+            "speaker_preview": [
+              "body",
+              "options"
+            ],
             "status": [
               "body",
               "options"
@@ -968,6 +976,15 @@
               "options"
             ],
             "search": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "hypothesis": {
+          "class": "HypothesisOps",
+          "methods": {
+            "record": [
               "body",
               "options"
             ]
@@ -1304,6 +1321,10 @@
               "options"
             ],
             "source_set_retention": [
+              "body",
+              "options"
+            ],
+            "source_set_rules": [
               "body",
               "options"
             ],
@@ -2250,6 +2271,15 @@
             ]
           }
         },
+        "requirement": {
+          "class": "RequirementOps",
+          "methods": {
+            "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "run": {
           "class": "RunOps",
           "methods": {
@@ -3122,6 +3152,7 @@
           "caused_by",
           "influenced_by",
           "depends_on",
+          "supersedes",
           "tags",
           "run_id",
           "session_id",
@@ -3388,6 +3419,15 @@
           "requester",
           "urgency"
         ],
+        "speaker_preview": [
+          "namespaces",
+          "emails",
+          "slack_user_ids",
+          "speaker_names",
+          "selection",
+          "earlier",
+          "earlier_revisions"
+        ],
         "status": [
           "erasure_id"
         ]
@@ -3489,7 +3529,8 @@
           "derived_from",
           "replaces",
           "change_note",
-          "expected_draft_sha256"
+          "expected_draft_sha256",
+          "decisions"
         ],
         "bulk_add": [
           "entries",
@@ -3664,7 +3705,8 @@
           "derived_from",
           "replaces",
           "change_note",
-          "expected_draft_sha256"
+          "expected_draft_sha256",
+          "decisions"
         ],
         "wait_for_ingest": [
           "ingestion_id",

@@ -2116,7 +2116,7 @@
         "code_scip_go_modcache": {
           "default": "var/gocache",
           "type": "string",
-          "description": "Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories."
+          "description": "Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_jvm_cache."
         },
         "code_scip_go_path": {
           "default": "scip-go",
@@ -2141,10 +2141,10 @@
         "code_scip_jvm_cache": {
           "default": "var/jvmcache",
           "type": "string",
-          "description": "Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>), marked as the tier's and never shared between repositories. What a pass downloads and writes there is removed after the pass. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache."
+          "description": "Root of the JVM build caches kept across passes: one directory per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache."
         },
         "code_scip_jvm_delta_enabled": {
-          "default": false,
+          "default": true,
           "type": "boolean",
           "description": "JVM compiler-tier deltas: the repository's Maven build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image)."
         },

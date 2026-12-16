@@ -1698,7 +1698,9 @@ class CodeSettings(BaseModel):
     # Go modules the delta harness builds in parallel (about 4 GB of memory each).
     code_scip_go_jobs: int = 2
     # Root of the Go module caches kept across passes: one per entry beneath it
-    # (<root>/<org>/<namespace>), never shared between repositories.
+    # (<root>/<org>/<namespace>), never shared between repositories, removed with the entry.
+    # Give it its own directory, not one that holds HOME, the Loom install or Loom's data,
+    # nor one that is, holds or sits in code_scip_jvm_cache.
     code_scip_go_modcache: str = "var/gocache"
     # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
     # without the proxy or checksum database (a vanity import host). Empty = none.
@@ -1708,7 +1710,7 @@ class CodeSettings(BaseModel):
     # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a
     # root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
     # scip-java (scripts/install-jvm-toolchain.sh; in the image).
-    code_scip_jvm_delta_enabled: bool = False
+    code_scip_jvm_delta_enabled: bool = True
     # Seconds between JVM delta passes.
     code_scip_jvm_delta_interval_seconds: int = 900
     # The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path.
@@ -1721,10 +1723,10 @@ class CodeSettings(BaseModel):
     # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's
     # data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets.
     code_scip_jvm_heap_mb: int = Field(default=4096, ge=512)
-    # Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>),
-    # marked as the tier's and never shared between repositories. What a pass downloads and
-    # writes there is removed after the pass. Give it its own directory, not one that holds
-    # HOME, the Loom install or Loom's data, nor one that is, holds or sits in
+    # Root of the JVM build caches kept across passes: one directory per entry beneath it
+    # (<root>/<org>/<namespace>), never shared between repositories, removed with the
+    # entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that
+    # holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in
     # code_scip_go_modcache.
     code_scip_jvm_cache: str = "var/jvmcache"
 
@@ -7491,6 +7493,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.remove_all": 120000,
     "code.repo.set_access": 5000,
     "code.repo.set_documents": 3000,
+    "code.repo.set_pr_decisions": 3000,
     "code.repo.set_source": 3000,
     # One sequentially consistent read of the org's groups (at most 201 rows), one
     # directory read and the admin checks of the members of the groups the caller reads
@@ -7650,6 +7653,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 200 first pages of 20 in a namespace of 150,000 extractor decisions (75,000 mined
     # from 25,000 meetings and Slack conversations) measured p50 207 ms and p99 235 ms
     # with the default 30-day window, and p50 316 ms and p99 403 ms with window_days 0.
+    # Each row also decides its `use_guidance` from the reads above: three runs of 200
+    # pages of 20 of 40 decisions mined from meetings measured p50 115 ms and p99 143 to
+    # 145 ms, where one run against a build without it measured p50 112 ms and p99 126 ms.
     "decision.review_queue": 2000,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
@@ -7662,6 +7668,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "erasure.list": 150,
     # Multiple ALTER UPDATEs are slow; tolerated for compliance.
     "erasure.request": 2000,
+    # Namespace blocks four at a time under one 20 s deadline, Slack lookups before them.
+    "erasure.speaker_preview": 20000,
     "erasure.status": 25,
     # A point read, a sync insert when the scope holds a policy, the audit row, then two
     # point reads, or for scope org one point read and the org's namespace policies.
@@ -7694,6 +7702,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and indexes the docs (about a second, off the event loop): over budget by design.
     "help.get": 20,
     "help.search": 50,
+    # As decision.record, plus the kinds gate's fleet read and the row's read-back; with
+    # `status`, or over a row not yet assessed, one writing recompute: two passes of three
+    # reads around a version write of the status tags and its vector-row mirror (26
+    # statements on ClickHouse, 74 in all with one depends_on). Against a local server,
+    # timed over HTTP after 20 warm-up calls, five runs of 200 calls alternating `status`
+    # measured p50 1,080, 1,116, 1,091, 1,097 and 1,038 ms, p99 2,652, 1,411, 1,830, 2,333
+    # and 1,460 ms, at a statement p99 of 40 to 43 ms. Priced as statements times the
+    # statement p99: 74 at 42 ms, about 3,100 ms.
+    "hypothesis.record": 3100,
     "inbox.list": 800,
     "inbox.policy_list": 800,
     "inbox.policy_set": 800,
@@ -7876,6 +7893,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the
     # candidate records and the counts. Not measured.
     "knowledge.source.set_retention": 5000,
+    # The rules and state reads, one scan of the source's stored items (a page of 2,000
+    # addresses, or 500 with content for a kind with its own builder, and their headers or
+    # maps), the decision counts of at most 5,000 matches and the hash in a thread; a
+    # confirm adds up to 15 keyed statements under the sources lease, then a document
+    # rule's removal and the candidate records. Not measured.
+    "knowledge.source.set_rules": 5000,
     # The caller's rows and states in two reads; then, for each due source until one
     # starts a turn, the retirement read, a lease attempt, the state read under the
     # lease, and a count of the source's copies when that read shows the source is due
@@ -8252,6 +8275,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The run, its person, three or four reads side by side (among them a precedent
     # search, which embeds the question), the blacklist check, then the task's insert.
     "question.ask": 1500,
+    # As decision.record with a second edge insert, the kinds gate's fleet read and the
+    # row's read-back, and none of its similar-decision reads (49 statements on ClickHouse
+    # with one depends_on and one derived_from). Against a local server, timed over HTTP
+    # after 20 warm-up calls, five runs of 200 calls measured p50 695, 694, 702, 694 and
+    # 668 ms, p99 1,042, 1,112, 895, 1,048 and 966 ms.
+    "requirement.record": 1500,
     # One read of the live state of up to 5,000 runs by the namespaces' key prefix, then
     # two pairs reads side by side, four slices at a time: the run rows, and the check
     # summaries folded in SQL (one row a run and check name). With 5,000 active runs
@@ -8620,25 +8649,39 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # reads against a build without the review fields, alternated with these, measured
     # p50 37 ms and p99 46 ms for memory.get, p50 53 ms and p99 73 ms for
     # memory.get_by_id: after a person's first read their spellings and grant come from
-    # the caches. A second run moved each p99 by up to 12 ms, under both budgets.
+    # the caches. A second run moved each p99 by up to 12 ms, under both budgets. The
+    # same read round also decides the row's `use_guidance` when the caller wants it: its
+    # code-link, source and event reads side by side, each cut at 50 ms
+    # (`decision_trust.ROW_GUIDANCE_TIMEOUT_S`). Against a local server, timed over HTTP
+    # after 20 warm-up calls, three runs of 200 reads by a writer, cycling over 40
+    # decisions each mined from its own meeting with a located quote, measured p50 48 ms
+    # and p99 56 to 83 ms for memory.get, p50 64 to 66 ms and p99 80 to 93 ms for
+    # memory.get_by_id; one run against a build without the guidance measured p50 46 ms
+    # and p99 59 ms, and p50 63 ms and p99 80 ms. The guidance adds 30 ms to memory.get's
+    # shape and 15 ms to memory.get_by_id's.
     # "audited_decision": both, the audit-row wait and the trust read: the "audited"
-    # figure plus what "decision" adds to the base budget. Not measured.
+    # figure plus what "decision" adds to the base budget, the guidance's measured 30 ms
+    # and 15 ms included; the sum is not measured on its own.
     # "decision_reviews": `include_reviews` on a decision: the trust read, the caller's
     # role on the namespace, and for a correction the versions it names and their
     # history guards (four statements). 200 calls against a local server after 20
     # warm-up calls, on a decision with two records, measured p99 71 ms for
     # memory.get_by_id with it and 84 ms without; a correction's version read is not in
-    # that figure.
+    # that figure, nor the use guidance, whose reads run in this shape's round too (on
+    # memory.get unless `fields` leaves `use_guidance` out). The shape takes the
+    # guidance's measured increase on the "decision" shape, 15 ms on memory.get_by_id
+    # (86 ms) and 30 ms on memory.get, inside 150 ms; it is not measured with the
+    # guidance on.
     "memory.get": {
         "audited": 75,
-        "decision": 60,
-        "audited_decision": 110,
+        "decision": 90,
+        "audited_decision": 140,
         "decision_reviews": 150,
     },
     "memory.get_by_id": {
         "audited": 100,
-        "decision": 90,
-        "audited_decision": 140,
+        "decision": 105,
+        "audited_decision": 155,
         "decision_reviews": 150,
     },
     "memory.history": {"audited": 130},

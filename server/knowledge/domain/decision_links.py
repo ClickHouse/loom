@@ -33,6 +33,12 @@ class DecisionRef(NamedTuple):
     namespace: str
     key: str  # decision:<16 hex>
 
+    @property
+    def address(self) -> str:
+        """`<namespace>/decision:<hex>`: the part key, the `fm_links` address and the
+        edge's target as one string."""
+        return join_address(self.namespace, self.key)
+
 
 _REF = re.compile(
     rf"(?:{re.escape(MEMORY_PREFIX)})?"
@@ -54,6 +60,16 @@ def parse_ref(item: str, home_ns: str) -> DecisionRef | None:
     if m is None:
         return None
     return DecisionRef(m["ns"] or home_ns, m["key"])
+
+
+def split_comment(item: str) -> tuple[str, str]:
+    """(reference, comment) of an item as `parse_ref` reads it: the text before a trailing
+    `#` comment, and the comment from its `#` ('' with none), each stripped."""
+    text = item.strip()
+    m = _TRAILING_COMMENT.search(text)
+    if m is None:
+        return text, ""
+    return text[: m.start()], m.group().strip()
 
 
 def join_address(namespace: str, key: str) -> str:

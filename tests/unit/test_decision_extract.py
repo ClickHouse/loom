@@ -5810,6 +5810,169 @@ async def test_a_refused_edge_is_not_rewritten_with_turns(monkeypatch) -> None:
     assert world.edge_rewrites == [] and world.edge_writes == []
 
 
+# ------------------------------------------------------------------ check flags
+
+
+def _flag_reads(monkeypatch: pytest.MonkeyPatch, *, terms: tuple[str, ...] = ()) -> list[Any]:
+    """The glossary and entity reads check flags make, each call recorded; the entity
+    graph types `ORDER BY` as an organisation."""
+    calls: list[Any] = []
+
+    async def glossary_terms(org, namespace):
+        calls.append(("glossary", namespace))
+        return terms
+
+    async def entity_names(org, namespace, candidates):
+        calls.append(("entities", namespace, tuple(candidates)))
+        return tuple(c for c in candidates if c == "order by")
+
+    monkeypatch.setattr(de, "glossary_terms", glossary_terms)
+    monkeypatch.setattr(de, "entity_names", entity_names)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_edge_carries_the_check_flags_of_its_words(monkeypatch) -> None:
+    world = _World(monkeypatch, [_candidate()])
+    _meeting(monkeypatch, world)
+    reads = _flag_reads(monkeypatch, terms=("sorted runs", "Spil"))
+    world.keep_written = True
+    world.edges = []
+    await _run()
+    (edge,) = world.edge_writes
+    flags = [(f.category, f.text, f.field, f.quote_index) for f in edge.check_flags]
+    # A name before a near-term spelling before an exact term; then field order.
+    assert flags == [
+        ("name", "ORDER BY", "reasoning", None),
+        ("term_near", "spill", "outcome", None),
+        ("term_near", "spills", "scenario", None),
+        ("term", "sorted runs", "outcome", None),
+    ]
+    assert {f.suggestion for f in edge.check_flags[1:3]} == {"Spil"}
+    # A field's flag is timed by the outcome quote's turn.
+    assert {(f.offset_ms, f.said_at) for f in edge.check_flags} == {(5_000, _SAID)}
+    for f in edge.check_flags:
+        assert f.char_end > f.char_start
+    assert [c[0] for c in reads] == ["glossary", "entities"]
+    assert "order by" in reads[1][2]
+
+
+@pytest.mark.asyncio
+async def test_one_run_reads_the_glossary_and_the_entity_graph_once(monkeypatch) -> None:
+    second = _candidate(scenario="when the final DISTINCT spills", outcome="spill at the limit")
+    world = _World(monkeypatch, [_candidate(), second])
+    _meeting(monkeypatch, world)
+    reads = _flag_reads(monkeypatch, terms=("sorted runs",))
+    world.keep_written = True
+    world.edges = []
+    await _run()
+    assert len(world.edge_writes) == 2
+    assert [c[0] for c in reads] == ["glossary", "entities"]
+    by_outcome = {
+        e.key[4]: [(f.category, f.text) for f in e.check_flags] for e in world.edge_writes
+    }
+    assert ("term", "sorted runs") in by_outcome[_key(_candidate())]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_or_document_edge_carries_no_flags_and_reads_no_glossary(monkeypatch) -> None:
+    for metadata in ({"source_kind": "slack", "source_modified_at": _HELD}, {}):
+        world = _World(monkeypatch, [_candidate()])
+        _meeting(monkeypatch, world)
+        world.metadata = dict(metadata)
+        reads = _flag_reads(monkeypatch, terms=("sorted runs",))
+        world.keep_written = True
+        world.edges = []
+        await _run()
+        (edge,) = world.edge_writes
+        assert edge.check_flags == ()
+        assert reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_glossary_read_flags_without_it_and_says_so(monkeypatch) -> None:
+    world = _World(monkeypatch, [_candidate()])
+    _meeting(monkeypatch, world)
+    _flag_reads(monkeypatch)
+
+    async def down(org, namespace):
+        raise RuntimeError("glossary unreachable")
+
+    monkeypatch.setattr(de, "glossary_terms", down)
+    world.keep_written = True
+    world.edges = []
+    with degradations.scoped() as noted:
+        report = await _run()
+    assert [r.action for r in report.records] == ["written"]
+    (edge,) = world.edge_writes
+    assert [(f.category, f.text) for f in edge.check_flags] == [("name", "ORDER BY")]
+    assert any("decisions.extract: glossary_unread" in n for n in noted)
+
+
+@pytest.mark.asyncio
+async def test_a_live_meeting_edge_without_flags_is_rewritten_with_them(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    _meeting(monkeypatch, world)
+    _flag_reads(monkeypatch)
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    (row,) = world.rows
+    await _run()
+    ((located, _over),) = world.edge_rewrites
+    world.edge_rewrites.clear()
+    world.edges = [replace(located, check_flags=())]
+    report = await _run()
+    assert [r.action for r in report.records] == ["unchanged"]
+    ((edge, _over),) = world.edge_rewrites
+    assert [(f.category, f.text) for f in edge.check_flags] == [("name", "ORDER BY")]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_glossary_read_leaves_a_stored_edges_flags_as_they_are(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    _meeting(monkeypatch, world)
+    _flag_reads(monkeypatch, terms=("sorted runs",))
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    await _run()
+    ((located, _over),) = world.edge_rewrites
+    assert ("term", "sorted runs") in [(f.category, f.text) for f in located.check_flags]
+    world.edge_rewrites.clear()
+    world.edges = [located]
+
+    async def down(org, namespace):
+        raise RuntimeError("glossary unreachable")
+
+    monkeypatch.setattr(de, "glossary_terms", down)
+    with degradations.scoped() as noted:
+        report = await _run()
+    assert [r.action for r in report.records] == ["unchanged"]
+    # The flags found without the glossary are fewer: the stored edge keeps its own.
+    assert world.edge_rewrites == [] and world.edge_writes == []
+    assert any("decisions.extract: glossary_unread" in n for n in noted)
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_row_the_check_left_out_is_flagged_in_its_stored_words(monkeypatch) -> None:
+    c = _candidate(outcome="spill into 20 sorted runs")
+    world = _World(monkeypatch, [c])
+    _meeting(monkeypatch, world)
+    _flag_reads(monkeypatch)
+    stored = {**_same_fields(c), "outcome": "spill into 18 sorted runs"}
+    world.record(_key(c), stored, files=[HEADER], pinned=True)
+    # The reply judges the claims but leaves the stored row out: no verdict.
+    world.support_replies = [
+        json.dumps({"claims": [{"id": i, "supported": True} for i in ("0.o", "0.r0", "0.x0")]})
+    ]
+    report = await _run()
+    (rec,) = report.records
+    assert rec.action == "unchanged" and world.recorded == []
+    assert rec.body["outcome"] == "spill into 18 sorted runs"
+    ((edge, _over),) = world.edge_rewrites
+    numbers = [(f.text, f.field, f.char_start) for f in edge.check_flags if f.category == "number"]
+    assert numbers == [("18", "outcome", stored["outcome"].index("18"))]
+
+
 # ------------------------------------------------------------------ people's reviews
 
 

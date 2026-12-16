@@ -32,8 +32,13 @@ module ClickHouse
     # other fields are then empty.
     Memory = Struct.new(:found, :memory_id, :value, :memory_type, :version, :tags, keyword_init: true)
 
-    # One ranked memory of a search.
-    SearchHit = Struct.new(:memory_key, :memory_type, :content_excerpt, :similarity, :version, keyword_init: true)
+    # One ranked memory of a search. On a decision, +origin+ says where it came from
+    # (meeting, chat, document or recorded), +confirmation+ whether a person stands behind
+    # it at its current content (a meeting or chat decision whose "state" is unconfirmed is
+    # a lead to check) and +check_flags+ the words to check against its recording; all nil
+    # on any other row.
+    SearchHit = Struct.new(:memory_key, :memory_type, :content_excerpt, :similarity, :version,
+                           :origin, :confirmation, :check_flags, keyword_init: true)
 
     # What memory.search answers: the ranked +results+, best first, and +degraded+, one
     # "provider: effect (kind)" note per fallback the answer was served from, empty when
@@ -221,7 +226,8 @@ module ClickHouse
         out = call("memory.search", body)
         hits = Array(out["results"]).map do |h|
           SearchHit.new(memory_key: h["memory_key"], memory_type: h["memory_type"],
-                        content_excerpt: h["content_excerpt"], similarity: h["similarity"], version: h["version"])
+                        content_excerpt: h["content_excerpt"], similarity: h["similarity"], version: h["version"],
+                        origin: h["origin"], confirmation: h["confirmation"], check_flags: h["check_flags"])
         end
         SearchResult.new(results: hits, degraded: Array(out["degraded"]))
       end
@@ -489,8 +495,10 @@ module ClickHouse
       def attempt(op, spec, body, headers, policy, state)
         state[:attempt_started] = now
         state[:answering] = false
-        @log.debug("#{op} → POST #{Logging.server_shown(@base_url)}/v1/#{op} attempt #{state[:attempt]} waits " \
-                   "#{(@read_timeout * 1000).round} ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
+        if @log.debug?
+          @log.debug("#{op} → POST #{Logging.server_shown(@base_url)}/v1/#{op} attempt #{state[:attempt]} waits " \
+                     "#{(@read_timeout * 1000).round} ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
+        end
         post(op, body, headers, state)
       rescue *NETWORK_ERRORS => e
         # An answer whose head arrived and whose body did not cannot be checked.

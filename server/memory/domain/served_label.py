@@ -7,8 +7,10 @@ prints a label opens with one legend line naming each label it printed. Every le
 is a sentence that holds no "; " (the prompt-recall hook splits the legend there), has no
 final period and names its label word. A scope label (`scope_label`) explains itself and
 has no legend part; an undecided row's label names its scope inside the same parenthetical.
-The legend also explains the bracket labels of a line cited from a meeting or chat
-(` speaker=`, ` at=`, ` offset=`), one part each.
+A meeting or chat decision no person confirmed carries `unconfirmed meeting` or
+`unconfirmed chat` in its parenthetical, and a decision whose document was removed the
+bracket label ` source_gone=true`. The legend also explains the bracket labels of a line
+cited from a meeting or chat (` speaker=`, ` at=`, ` offset=`), one part each, last.
 """
 
 from __future__ import annotations
@@ -65,6 +67,16 @@ UPSTREAM_PART: Final = (
     "upstream changed: rests on a memory that changed after this one was written or last "
     "confirmed, so read that memory first and ask the user before keeping or changing this one"
 )
+UNCONFIRMED_PART: Final = (
+    "unconfirmed meeting or chat: mined from a meeting or chat and confirmed by no person, "
+    "so treat it as a lead and cite the speaker and time"
+)
+# The bracket label of a decision whose document was removed while a person kept it.
+SOURCE_GONE_LABEL: Final = " source_gone=true"
+SOURCE_GONE_PART: Final = (
+    "source_gone=true: the document it was mined from was removed, so its quote can no "
+    "longer be checked"
+)
 # Only a server with sign-in tells one writer from another: without it every row is the
 # one user's, though a line still prints `by=unknown` or a pipeline actor.
 OTHERS_CLAUSE: Final = " (a line with by= is a teammate's: tell the user, never change it)"
@@ -83,9 +95,10 @@ TURN_SPEAKERS_SHOWN: Final = 3
 
 
 class LegendPart(NamedTuple):
-    """One part of the legend: printed when a printed label carries `marker`."""
+    """One part of the legend: printed when a printed label carries `marker`, or any of
+    the markers it names."""
 
-    marker: str
+    marker: str | tuple[str, ...]
     sentence: str
     # Appended when a labelled line names its writer (`legend`'s `writer_shown`).
     writer_clause: str = ""
@@ -99,6 +112,8 @@ LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
     LegendPart("said=assistant", SAID_PART, WRITER_CLAUSE),
     LegendPart(UNVERIFIED_PR_MARK, UNVERIFIED_PR_PART),
     LegendPart("(undecided", RULE_PART),
+    LegendPart(("unconfirmed meeting", "unconfirmed chat"), UNCONFIRMED_PART),
+    LegendPart(SOURCE_GONE_LABEL.lstrip(), SOURCE_GONE_PART),
     LegendPart("(out of date:", OUT_OF_DATE_PART, OTHERS_CLAUSE, sign_in_only=True),
     LegendPart("(contradicted", CONTRADICTED_PART),
     # Keyed on the word its sentence opens with, as the contradicted part is: every
@@ -122,15 +137,18 @@ def label(
     upstream: str = "",
     scope: str = "",
     unverified_pr: bool = False,
+    unconfirmed: str = "",
 ) -> str:
     """The one parenthetical a line carries, or "". An out-of-date phrase wins, then the
     day a user contradicted the row (`contradicted_on`), then the label of a refuted or
     set-aside row (`not_current`, from `kind_label`; required, so no line that serves a row
-    leaves it out), then an upstream change (`upstream`, from `upstream_label`). Else an
-    undecided row's label names an unverified PR author (`unverified_pr`) and then carries
-    the row's scope label (`scope_label`) after its own words, `(undecided, this session
-    only)`, so the legend still tells the reader to ask before acting on it; a decided
-    row's is its scope label alone."""
+    leaves it out), then an upstream change (`upstream`, from `upstream_label`). Else the
+    row's words, `undecided` (with `said=assistant`, and with `unverified_pr` the
+    unverified PR author mark) for an undecided row, then `unconfirmed <kind>` for a
+    meeting or chat decision no person confirmed (`unconfirmed`, from `unconfirmed_of`),
+    carry the row's scope label (`scope_label`) after them, `(undecided, this session
+    only)`, so the legend still tells the reader to ask or check before acting on it; a
+    row with no words prints its scope label alone."""
     if out_of_date:
         return f"(out of date: {out_of_date})"
     if contradicted_on:
@@ -139,12 +157,31 @@ def label(
         return not_current
     if upstream:
         return upstream
-    if stage != "undecided":
+    words = []
+    if stage == "undecided":
+        words.append("undecided, said=assistant" if said_by == "assistant" else "undecided")
+        if unverified_pr:
+            words.append(UNVERIFIED_PR_MARK)
+    if unconfirmed:
+        words.append(f"unconfirmed {unconfirmed}")
+    if not words:
         return scope
-    undecided = "(undecided, said=assistant" if said_by == "assistant" else "(undecided"
-    if unverified_pr:
-        undecided += f", {UNVERIFIED_PR_MARK}"
-    return f"{undecided}, {scope[1:]}" if scope else f"{undecided})"
+    return f"({', '.join(words)}, {scope[1:]}" if scope else f"({', '.join(words)})"
+
+
+def unconfirmed_of(hit: Mapping[str, Any] | Any) -> str:
+    """`meeting` or `chat` for a served decision (a model or its dump) mined from one that
+    no person confirmed (`review_state.unconfirmed_kind` of its `origin` and
+    `confirmation`), else ""."""
+    # Imported here: review_state imports the erasure scopes, which import this module.
+    from server.memory.domain.review_state import unconfirmed_kind
+
+    def get(obj: Any, name: str) -> Any:
+        return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
+
+    confirmation = get(hit, "confirmation")
+    state = get(confirmation, "state") if confirmation is not None else ""
+    return unconfirmed_kind(str(get(hit, "origin") or ""), str(state or ""))
 
 
 def line_label(
@@ -157,12 +194,13 @@ def line_label(
     upstream: Any = None,
     scope: str = "",
     unverified_pr: bool = False,
+    unconfirmed: str = "",
 ) -> str:
     """The one parenthetical a line serving a memory prints: the out-of-date label when an
     event makes the memory out of date (`event`, a flag or its dump), else the label of the
     day a user contradicted it, of a refuted or set-aside row (`not_current`), of a changed
-    upstream (`upstream`, a search hit's `upstream_change` or its dump), of its stage and
-    of its scope (`label`)."""
+    upstream (`upstream`, a search hit's `upstream_change` or its dump), of its stage, of
+    an unconfirmed meeting or chat decision (`unconfirmed`) and of its scope (`label`)."""
     return label(
         stage,
         said_by,
@@ -172,6 +210,7 @@ def line_label(
         upstream=upstream_label_of(upstream),
         scope=scope,
         unverified_pr=unverified_pr,
+        unconfirmed=unconfirmed,
     )
 
 
@@ -396,7 +435,8 @@ def legend(labels: Iterable[str], *, writer_shown: bool = False) -> str:
     parts: list[str] = []
     said: set[str] = set()
     for p in LEGEND_PARTS:
-        if not any(p.marker in x for x in shown):
+        markers = (p.marker,) if isinstance(p.marker, str) else p.marker
+        if not any(m in x for x in shown for m in markers):
             continue
         clause = p.writer_clause if writer_shown and (signed_in or not p.sign_in_only) else ""
         parts.append(p.sentence + ("" if clause in said else clause))
