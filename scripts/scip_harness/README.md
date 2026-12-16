@@ -157,7 +157,10 @@ LOOM_API_KEY=<writer> JOBS=4 scripts/scip_harness/run_go_monorepo_delta.sh <chec
 
 With a base commit instead of `--full` each module's delta carries only the
 Go files the window changed or deleted, and a module the window did not touch
-is skipped: the shape the in-server `code_scip_go_delta` worker runs per merge
+is skipped. A module with fewer Go files than `MIN_GO_FILES` (default 1; the
+suffix in either case, as the window reads it) is not built, but its window's
+delta still tombstones the Go files it deleted, its last one among them. This
+is the shape the in-server `code_scip_go_delta` worker runs per merge
 (settings `code_scip_go_*`). `JOBS` runs modules in parallel; a module whose
 `go mod download` fails is skipped and logged; generated documents are dropped
 by default (`EXCLUDE_GENERATED=0` keeps them).

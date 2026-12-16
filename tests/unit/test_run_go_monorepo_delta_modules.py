@@ -40,13 +40,14 @@ while [[ $# -gt 0 ]]; do [[ "$1" == --output ]] && : >"$2"; shift; done
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
 # The path filter runs for real; the converter's last argument is the delta it writes,
-# which holds the module's path prefix.
+# which holds the module's path prefix. DELETED gets the deletions it tombstones.
 case "${1-}" in
   *utf8_paths.py) exec "$REAL_PYTHON" "$@" ;;
 esac
 out=${!#}
 while [[ $# -gt 0 ]]; do
   [[ "$1" == --path-prefix ]] && printf '%s' "$2" >"$out"
+  [[ "$1" == --deleted-files && -n "${DELETED:-}" ]] && cat "$2" >>"$DELETED"
   shift
 done
 """
@@ -305,3 +306,33 @@ def test_a_failed_go_mod_listing_fails_the_run_where_none_runs_no_module(
     else:
         assert proc.returncode == 0, proc.stderr
         assert "done" not in proc.stdout
+
+
+@pytest.mark.parametrize("window", ["upper-case suffix", "last Go file deleted"])
+def test_a_window_reaches_a_module_left_with_no_lower_case_go_file(
+    tmp_path: Path, window: str
+) -> None:
+    """A module whose only Go file is `active.GO` builds when the window edits it: the count
+    reads the suffix in either case, as the window and `owns_path` do. A module whose last
+    Go file the window deleted writes a delta that tombstones it, with no scip-go run.
+    Counted as "0 go files", either was skipped as accounted for, and the worker ended its
+    marks and its retry with no module indexed."""
+    repo = _repo(tmp_path, ["svc"])
+    if window == "upper-case suffix":
+        _git(repo, "mv", "svc/main.go", "svc/active.GO")
+        base = _commit(repo, "rename")
+        (repo / "svc" / "active.GO").write_text("package main\n\nfunc main() { println() }\n")
+    else:
+        base = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "rm", "-q", "svc/main.go")
+    _commit(repo, window)
+    deleted = tmp_path / "deleted"
+    proc, indexed = _run(tmp_path, repo, {"DELETED": str(deleted)}, base=base)
+    assert proc.returncode == 0, proc.stderr
+    assert "go files)" not in proc.stdout
+    assert (tmp_path / "deltas" / "svc.json").read_text() == "svc"
+    if window == "upper-case suffix":
+        assert _indexed_dirs(indexed, repo) == ["svc"]
+    else:
+        assert _indexed_dirs(indexed, repo) == []
+        assert deleted.read_bytes() == b"svc/main.go\0"
