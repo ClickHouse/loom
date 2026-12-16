@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg, pg_mirrors
+from server.core import pg, pg_registry
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.capture_review import CAPTURE_SQL
@@ -639,20 +639,31 @@ async def allowlist_remove(
     )
 
 
+# The registry columns a write's conflict check reads.
+_WRITE_COLUMNS = (
+    "conflict_threshold",
+    "duplicate_threshold",
+    "default_conflict_policy",
+    "captured_conflict_policy",
+    "captured_conflict_confidence",
+)
+
+
 async def namespace_write_row(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """The namespace row's three write-time conflict columns ({} when the
     namespace has no row)."""
+    if pg.enabled():
+        return await pg_registry.row(org, namespace, _WRITE_COLUMNS) or {}
     ch = ch or _default_client()
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await ch.query_one(
-            "SELECT conflict_threshold, duplicate_threshold, default_conflict_policy, "
-            "captured_conflict_policy, captured_conflict_confidence "
-            "FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
-            params={"org": org, "ns": namespace},
-        )
+    row = await ch.query_one(
+        "SELECT conflict_threshold, duplicate_threshold, default_conflict_policy, "
+        "captured_conflict_policy, captured_conflict_confidence "
+        "FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+        params={"org": org, "ns": namespace},
+    )
     return dict(row or {})
 
 

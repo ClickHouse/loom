@@ -141,31 +141,10 @@ _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in bot
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(
-        (*_SET, _PROPOSED, *_UPDATE, "memory.promote", "memory.search"),
-        ["final:namespaces"],
-        _SETTINGS,
-    ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE, "memory.promote"), ["final:namespace_types"], _SETTINGS),
-    # The review policy's read, by its caller, and bulk_set's settings reads.
-    *_allowed(_SET, _seq("memory.app.write._review_outcome", "namespaces"), _SETTINGS),
-    *_allowed(_UPDATE, _seq("memory.app.update._commit_revision", "namespaces"), _SETTINGS),
+    # bulk_set's type settings read.
     *_allowed(
-        ("memory.amend",), _seq("memory.app.amend.handle_memory_amend", "namespaces"), _SETTINGS
-    ),
-    *_allowed(
-        ("memory.bulk_set",),
-        [
-            *_seq("memory.app.bulk_set._bulk_review", "namespaces"),
-            *_seq("memory.app.bulk_set._bulk_namespace_row", "namespaces"),
-            *_seq("memory.app.bulk_set._bulk_phases", "namespace_types"),
-        ],
-        _SETTINGS,
-    ),
-    *_allowed(
-        ("memory.promote",),
-        _seq("memory.app.review_routes.refuse_non_person", "namespaces"),
-        _SETTINGS,
+        ("memory.bulk_set",), _seq("memory.app.bulk_set._bulk_phases", "namespace_types"), _SETTINGS
     ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:conflict_allowlist"], _HEADS),
     # The document reads of a search, a get, the writers and the heads a proposal cites:

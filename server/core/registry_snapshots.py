@@ -4,7 +4,8 @@ A registry write's notice names its namespace (`grant_cache.on_namespace`): the 
 that org marks the name pending, and its next use reads that row alone and patches it. A
 read under way when a name arrives, whole or of pending names, keeps the name pending in its
 result. A move that names nothing (a missed notice, a reconnect's read) drops the org's
-snapshot whole. Order does not matter: a patch reads the current row.
+snapshot whole. Order does not matter: a patch reads the current row. A cache of single
+rows (`NamedEntries`) drops the entry a notice names instead.
 docs/architecture/storage-layout.md#cache-generations.
 """
 
@@ -17,6 +18,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 
 from server.core import grant_cache, pg_listen
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 # The lifetime of a snapshot nothing dropped while no verified listener hears notices.
@@ -140,3 +142,34 @@ class OrgSnapshots[V]:
         if not heard.dropped:  # else a move since it began voids it for the next caller
             self._kept[org] = out
         return out
+
+
+class NamedEntries[V]:
+    """A cache of registry values keyed (org, namespace) that notices keep current: a
+    notice drops the entry it names, and a move that names nothing every entry of the
+    org. `put` keeps nothing read while a notice of its org arrived: the read may have
+    begun before that change committed. Under ClickHouse-only no notice arrives and the
+    entries live their TTL."""
+
+    def __init__(self, cache: TtlCache[tuple[str, str], V]) -> None:
+        self._cache = cache
+        self._heard: dict[str, int] = {}
+        grant_cache.on_namespace(self._drop)
+
+    def heard(self, org: str) -> int:
+        """How many notices of `org` arrived: taken before a read and handed to `put`."""
+        return self._heard.get(org, 0)
+
+    def put(
+        self, key: tuple[str, str], value: V, heard: int, *, started: float | None = None
+    ) -> None:
+        """Keep `value` unless a notice of its org arrived since `heard` was taken."""
+        if self.heard(key[0]) == heard:
+            self._cache.put(key, value, started=started)
+
+    def _drop(self, org: str, namespace: str | None) -> None:
+        self._heard[org] = self.heard(org) + 1
+        if namespace is None:
+            self._cache.pop_where(lambda key, _: key[0] == org)
+        else:
+            self._cache.pop((org, namespace))

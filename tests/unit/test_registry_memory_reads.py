@@ -1,0 +1,197 @@
+"""The memory plane's reads of the namespace settings: under the Postgres authority each
+reads the registry's Postgres head and sends no ClickHouse statement on its mirror; under
+ClickHouse-only each sends its ClickHouse statement and opens no Postgres connection. The
+SQL itself runs in tests/integration/test_registry_settings_pg.py."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Iterator
+from typing import Any
+
+import pytest
+
+from server.core import ch, grant_cache, pg
+from server.memory.app import (
+    classify,
+    coverage_sweep_gate,
+    namespace_retrieval_defaults,
+    proposals,
+    rerank,
+)
+from server.memory.store import code_links, conflicts, curator, reminders, review_gate
+
+# review_gate.read is the real read here, not the suite's all-off stand-in.
+pytestmark = pytest.mark.review_gate
+
+ORG = "acme"
+
+
+class Seams:
+    """The statements each store was sent, and the head rows a Postgres read answers."""
+
+    def __init__(self) -> None:
+        self.ch: list[str] = []
+        self.pg: list[str] = []
+        self.rows: list[dict[str, Any]] = []
+
+    def registry_reads(self) -> list[str]:
+        return [sql for sql in self.ch if "loom.namespaces" in sql]
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.pg.append(sql)
+        return list(self.rows)
+
+
+def _clear_caches() -> None:
+    namespace_retrieval_defaults.clear_cache()
+    coverage_sweep_gate.invalidate()
+    proposals._POLICY_CACHE.clear()
+
+
+@pytest.fixture
+def seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[Seams]:
+    out = Seams()
+
+    async def query_one(client: Any, sql: str, *args: Any, **kwargs: Any) -> None:
+        out.ch.append(sql)
+
+    async def query_all(client: Any, sql: str, *args: Any, **kwargs: Any) -> list[Any]:
+        out.ch.append(sql)
+        return []
+
+    monkeypatch.setattr(ch.CHClient, "query_one", query_one)
+    monkeypatch.setattr(ch.CHClient, "query_all", query_all)
+    monkeypatch.setattr(pg, "fetch", out.fetch)
+    _clear_caches()
+    yield out
+    _clear_caches()
+
+
+def _reads() -> dict[str, Callable[[], Awaitable[Any]]]:
+    client = ch.get_client()
+    return {
+        "classify.get_namespace_classify_config": lambda: classify.get_namespace_classify_config(
+            ORG, "ns"
+        ),
+        "rerank.get_namespace_rerank_config": lambda: rerank.get_namespace_rerank_config(ORG, "ns"),
+        "namespace_retrieval_defaults.resolve": lambda: namespace_retrieval_defaults.resolve(
+            ORG, "ns"
+        ),
+        "proposals.policy_for": lambda: proposals.policy_for(ORG, "ns"),
+        "coverage_sweep_gate.resolve": lambda: coverage_sweep_gate.resolve(ORG, "ns"),
+        "review_gate.read": lambda: review_gate.read(client, ORG, ["ns"]),
+        "conflicts.namespace_write_row": lambda: conflicts.namespace_write_row(ORG, "ns"),
+        "code_links.code_change_policies": lambda: code_links.code_change_policies(ORG, ["ns"]),
+        "curator.opted_in": lambda: curator.opted_in(limit=10, refused=["gone"]),
+        "curator.pass_mode": lambda: curator.pass_mode(ORG, "ns"),
+        "reminders.named_inboxes": lambda: reminders.named_inboxes(("", ""), 10),
+        "reminders.reminder_inbox": lambda: reminders.reminder_inbox(ORG, "ns"),
+    }
+
+
+@pytest.mark.parametrize("name", sorted(_reads()))
+async def test_under_postgres_each_read_asks_the_head(
+    name: str, seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    await _reads()[name]()
+    assert seams.registry_reads() == []
+    assert any("FROM loom.namespaces" in sql for sql in seams.pg), seams.pg
+
+
+@pytest.mark.parametrize("name", sorted(_reads()))
+async def test_under_clickhouse_only_each_read_sends_its_statement(
+    name: str, seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    await _reads()[name]()
+    assert seams.pg == []
+    assert seams.registry_reads(), seams.ch
+
+
+async def test_the_scheduled_passes_read_the_head_rows_they_select(
+    seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    seams.rows = [{"org": ORG, "namespace": "ns", "curator_mode": "assist"}]
+    assert await curator.opted_in(limit=10, refused=[]) == [
+        {"org": ORG, "namespace": "ns", "mode": "assist"}
+    ]
+    assert await curator.pass_mode(ORG, "ns") == "assist"
+    seams.rows = [{"org": ORG, "namespace": "ns", "reminder_inbox": "ops"}]
+    assert await reminders.named_inboxes(("", ""), 10) == [(ORG, "ns", "ops")]
+    assert await reminders.reminder_inbox(ORG, "ns") == "ops"
+    seams.rows = []
+    assert await curator.pass_mode(ORG, "ns") == curator.MODE_OFF
+    assert await reminders.reminder_inbox(ORG, "ns") == ""
+    assert seams.registry_reads() == []
+
+
+async def test_the_review_rule_of_a_name_the_head_lacks_is_empty(
+    seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    seams.rows = [{"namespace": "ns", "review_policy": "required"}]
+    rules = await review_gate.read(ch.get_client(), ORG, ["ns", "other"])
+    assert rules == {"ns": "required", "other": ""}
+    assert seams.registry_reads() == []
+
+
+# Each cached setting: its read, a head row and the row a write in another process left.
+_CACHED: dict[str, tuple[Callable[[], Awaitable[Any]], dict[str, Any], dict[str, Any]]] = {
+    "retrieval_defaults": (
+        lambda: namespace_retrieval_defaults.resolve(ORG, "ns"),
+        {"retrieval_defaults": '{"top_k":5}'},
+        {"retrieval_defaults": '{"top_k":9}'},
+    ),
+    "coverage_sweep": (
+        lambda: coverage_sweep_gate.resolve(ORG, "ns"),
+        {"coverage_sweep": True},
+        {"coverage_sweep": False},
+    ),
+    "proposal_policy": (
+        lambda: proposals.policy_for(ORG, "ns"),
+        {"proposal_policy": '{"mode":"auto"}'},
+        {"proposal_policy": '{"mode":"manual"}'},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_CACHED))
+async def test_a_cached_setting_a_notice_names_is_read_again(
+    name: str, seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    read, before, after = _CACHED[name]
+    seams.rows = [before]
+    first = await read()
+    seams.rows = [after]
+    assert await read() == first  # cached
+    grant_cache._namespace_changed("another-org", "ns")
+    assert await read() == first
+    grant_cache._namespace_changed(ORG, "ns")
+    changed = await read()
+    assert changed != first
+    seams.rows = [before]
+    grant_cache._namespace_changed(ORG, None)  # a move that names no row
+    assert await read() == first
+
+
+@pytest.mark.parametrize("name", sorted(_CACHED))
+async def test_a_cached_read_that_heard_a_change_keeps_nothing(
+    name: str, seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    read, before, after = _CACHED[name]
+    seams.rows = [before]
+
+    async def fetch_then_hear(sql: str, *args: Any) -> list[dict[str, Any]]:
+        rows = await seams.fetch(sql, *args)
+        grant_cache._namespace_changed(ORG, "ns")  # a write committed while it read
+        return rows
+
+    monkeypatch.setattr(pg, "fetch", fetch_then_hear)
+    first = await read()
+    monkeypatch.setattr(pg, "fetch", seams.fetch)
+    seams.rows = [after]
+    assert await read() != first

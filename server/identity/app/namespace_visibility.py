@@ -33,7 +33,8 @@ from __future__ import annotations
 
 import logging
 
-from server.core import grant_cache, pg, pg_registry
+from server.core import pg, pg_registry
+from server.core.registry_snapshots import NamedEntries
 from server.core.ttl_cache import TtlCache
 
 log = logging.getLogger(__name__)
@@ -45,27 +46,12 @@ _TTL_S = 60.0
 
 # (org, namespace) -> visibility
 _cache: TtlCache[tuple[str, str], str] = TtlCache(_TTL_S, name="identity.visibility", maxsize=5000)
+_entries = NamedEntries(_cache)
 
 
 def reset() -> None:
     """Drop every entry. For tests, and for an operator-facing cache flush."""
     _cache.clear()
-
-
-# The registry notices heard of each org under the Postgres authority: a read that heard one
-# while it ran keeps nothing, since it may have read the row before that change committed.
-_heard_of: dict[str, int] = {}
-
-
-def _heard(org: str, namespace: str | None) -> None:
-    _heard_of[org] = _heard_of.get(org, 0) + 1
-    if namespace is None:
-        _cache.pop_where(lambda key, _: key[0] == org)
-    else:
-        _cache.pop((org, namespace))
-
-
-grant_cache.on_namespace(_heard)
 
 
 async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
@@ -90,7 +76,7 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
     from server.core.ch import get_client
     from server.observability.otel import traced
 
-    heard = _heard_of.get(org, 0)
+    heard = _entries.heard(org)
     store = "pg" if pg.enabled() else "ch"
     try:
         with traced(
@@ -118,11 +104,9 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
         log.warning("namespace visibility lookup failed (non-fatal): %s", e)
         return out
 
-    keep = _heard_of.get(org, 0) == heard
     for r in rows:
         ns = str(r["namespace"])
         vis = str(r.get("visibility") or "private")
-        if keep:
-            _cache.put((org, ns), vis)
+        _entries.put((org, ns), vis, heard)
         out[ns] = vis
     return out

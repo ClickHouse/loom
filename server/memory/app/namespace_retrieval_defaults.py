@@ -14,6 +14,9 @@ failure (ClickHouse away, say) resolves to "no defaults", so a search never
 changes shape because a directory read failed.
 `namespace.register` refreshes the cache from the row it just wrote, so a
 change applies to the next request in this process without a re-read.
+Under the Postgres authority the row is read from the registry's head, and a
+registry notice drops the entry it names, so a change another process made is
+not served once its notice arrived.
 """
 
 from __future__ import annotations
@@ -22,7 +25,8 @@ import json
 import logging
 from typing import Any
 
-from server.core import pg_mirrors
+from server.core import pg, pg_registry
+from server.core.registry_snapshots import NamedEntries
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -47,6 +51,7 @@ _cache: TtlCache[tuple[str, str], dict[str, Any]] = TtlCache(
     name="memory.retrieval_defaults",
     maxsize=5000,
 )
+_entries = NamedEntries(_cache)
 
 
 def parse(raw: Any) -> dict[str, Any]:
@@ -103,7 +108,7 @@ def serialize(model: Any) -> str:
 
 def note_registered(org: str, namespace: str, row: dict[str, Any]) -> None:
     """Cache the defaults of the row `namespace.register` just wrote."""
-    _put(org, namespace, parse(row.get("retrieval_defaults")))
+    _cache.put((org, namespace), parse(row.get("retrieval_defaults")))
 
 
 def invalidate(org: str, namespace: str) -> None:
@@ -114,10 +119,6 @@ def clear_cache() -> None:
     _cache.clear()
 
 
-def _put(org: str, namespace: str, defaults: dict[str, Any]) -> None:
-    _cache.put((org, namespace), defaults)
-
-
 async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, Any]:
     """The namespace's set knobs, {} when none. TTL-cached; fails open to {}."""
     if not org or not namespace:
@@ -125,13 +126,16 @@ async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, 
     hit = _cache.get((org, namespace))
     if hit is not None:
         return hit
+    heard = _entries.heard(org)
     defaults: dict[str, Any] = {}
     try:
-        if ch is None:
-            from server.core.ch import get_client
+        if pg.enabled():
+            row = await pg_registry.row(org, namespace, ("retrieval_defaults",))
+        else:
+            if ch is None:
+                from server.core.ch import get_client
 
-            ch = get_client()
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+                ch = get_client()
             row = await ch.query_one(
                 """
                 SELECT retrieval_defaults
@@ -145,7 +149,7 @@ async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, 
     except Exception as exc:  # noqa: BLE001 — a directory read must never change a search's shape
         log.warning("namespace retrieval_defaults lookup failed (%s); none applied", exc)
         defaults = {}
-    _put(org, namespace, defaults)
+    _entries.put((org, namespace), defaults, heard)
     return defaults
 
 
