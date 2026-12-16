@@ -990,6 +990,48 @@ def test_an_exclude_of_every_member_file_drops_the_member(tmp_path: Path) -> Non
     assert discover_umbrella_projects(tmp_path) == ["packages/lib", "."]
 
 
+def test_a_directory_name_include_glob_selects_its_members(tmp_path: Path) -> None:
+    """`include: ["packages/*"]` names the member directories themselves,
+    not the files under them: the member is reached through its own name,
+    and an exclude that names files (`**/*.test.ts`) removes those files
+    from the program without dropping the member — and with no exclude at
+    all the member is a member whatever files it holds."""
+    for exclude in (["**/*.test.ts"], ["**/*.js"]):
+        _write(
+            tmp_path,
+            "tsconfig.json",
+            json.dumps({"include": ["packages/*"], "exclude": exclude}),
+        )
+        _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+        _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+        _write(tmp_path, "packages/app/src/a.test.ts", "test('a', () => {});\n")
+        _write(tmp_path, "packages/app/src/helper.js", "export const a = 1;\n")
+        _commit(tmp_path)
+        assert discover_umbrella_projects(tmp_path) == ["packages/app", "."], exclude
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/*"]}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+
+
+def test_an_exclude_of_a_directory_name_include_glob_member_drops_only_it(
+    tmp_path: Path,
+) -> None:
+    """`include: ["packages/*"]` with `exclude: ["packages/app/**/*"]`:
+    every file the member holds is excluded, so it holds no file of the
+    program and drops; the member with a surviving file stays."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["packages/*"], "exclude": ["packages/app/**/*"]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/lib/src/b.ts", "export const b = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/lib", "."]
+
+
 def test_an_exclude_of_a_subdirectory_keeps_the_file_outside_it(
     tmp_path: Path,
 ) -> None:

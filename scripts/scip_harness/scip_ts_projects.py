@@ -366,9 +366,17 @@ def _excludes(
     only removes that file from the root's program — the member survives
     while any file it reaches through is still included. A member whose
     every included file is excluded holds no file of the program and
-    drops out."""
+    drops out. An `include` entry that names the directory (`packages/*`)
+    reaches it through its own name, so survival there is any file under
+    it that is not excluded, not a per-file include match."""
     if any(matcher.match(rel) for matcher in excluded):
         return True
+    if any(matcher.match(rel) for matcher in reached):
+        # The entry names the directory itself (`include: ["packages/*"]`
+        # reaches the member `packages/app` through its own name, not a
+        # file under it): the member holds a file of the program unless
+        # every file under it is excluded.
+        return not any(not any(matcher.match(name) for matcher in excluded) for name in files)
     return not any(
         any(matcher.match(name) for matcher in reached)
         and not any(matcher.match(name) for matcher in excluded)
