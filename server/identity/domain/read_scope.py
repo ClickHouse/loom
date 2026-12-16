@@ -317,6 +317,10 @@ SCOPED_OPS = frozenset(
         "memory.search_trace",
         "memory.stack",
         "memory.statuses",
+        # A suggestion is listed only while both its ends lie inside the scope; one that
+        # names a row outside it is counted in `hidden` and `total` and never named, and a
+        # key filter keeps only the keys the scope reads.
+        "memory.suggestions",
         "memory.timeline",
         # The oldest version and the change counts carry the scope: a caller scoped to
         # its own user reads where its own rows start.

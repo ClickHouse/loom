@@ -3264,6 +3264,15 @@ class MemoryOps:
             "_ops.MemoryStatusesOutput", await self._agent.call("memory.statuses", body, **options)
         )
 
+    async def suggestions(
+        self, body: _ops.MemorySuggestionsBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestionsOutput:
+        """`memory.suggestions`."""
+        return cast(
+            "_ops.MemorySuggestionsOutput",
+            await self._agent.call("memory.suggestions", body, **options),
+        )
+
     async def sweep_expired(
         self, body: _ops.MemorySweepExpiredBody | None = None, /, **options: Any
     ) -> _ops.MemorySweepExpiredOutput:
