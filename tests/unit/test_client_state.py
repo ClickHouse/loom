@@ -403,6 +403,21 @@ SWITCH_CASES = [
     ("loom: on second thought\nmore", ("refused", "more")),
     ("loom: offline", None),
     ("loom: off-recorder", ("refused", "")),
+    ("loom: save", ("save", "")),
+    ("loom: Save.", ("save", "")),
+    ("/clickhouse-loom:loom-switch save", ("save", "")),
+    ("$loom-switch save", ("save", "")),
+    ("loom: save\nfix the bug", ("save", "fix the bug")),
+    ("loom: save the file", ("refused", "")),
+    ("loom: save button broken on Safari", ("refused", "")),
+    ("loom: save, then fix\nmore", ("refused", "more")),
+    ("loom: saved the file", None),
+    ("loom: save-as dialog broken", None),
+    ("loom: saving throws", None),
+    ("loom: svae", ("refused", "")),
+    ("loom: sve", ("refused", "")),
+    ("loom: savee", ("refused", "")),
+    ("loom: svae the file", None),  # a near miss of save holds only alone on its line
     ("", None),
 ]
 
@@ -429,13 +444,14 @@ def test_switch_word_agrees_with_the_plugin(tmp_path: Path) -> None:
 
 
 def test_near_miss_forms_match_the_plugin() -> None:
-    """Fails when the plugin's `NEAR_FORMS`, `HELD_FORMS` or `ON_FORMS` literal and the Python
-    tuple differ."""
+    """Fails when the plugin's `NEAR_FORMS`, `HELD_FORMS`, `ON_FORMS` or `SHORT_FORMS` literal
+    and the Python tuple differ."""
     src = (PLUGIN / "lib" / "session-switches.mjs").read_text()
     pairs = (
         ("NEAR_FORMS", cs._NEAR_FORMS),
         ("HELD_FORMS", cs._HELD_FORMS),
         ("ON_FORMS", cs._ON_FORMS),
+        ("SHORT_FORMS", cs._SHORT_FORMS),
     )
     for name, forms in pairs:
         body = re.search(rf"const {name} = \[(.*?)\];", src)
