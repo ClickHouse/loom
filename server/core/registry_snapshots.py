@@ -149,8 +149,9 @@ class NamedEntries[V]:
     """A cache of registry values keyed (org, namespace) that notices keep current: a
     notice drops the entry it names, and a move that names nothing every entry of the
     org. An entry holds the count of its org's whole drops when it was put, and the cache
-    treats it as expired once that count moved (`TtlCache.voided`), so a whole drop visits
-    no entry and the entries it voided leave like expired ones, not counted as evictions.
+    treats it as expired once that count moved (`TtlCache.is_voided`), so a whole drop
+    visits no entry and the entries it voided leave like expired ones, not counted as
+    evictions.
     `put` keeps nothing read while a notice of its org arrived: the read may have begun
     before that change committed. Under ClickHouse-only no notice arrives and the entries
     live their TTL."""
@@ -159,7 +160,7 @@ class NamedEntries[V]:
         self._cache = cache
         self._heard: dict[str, int] = {}
         self._dropped: dict[str, int] = {}
-        cache.voided = self._voided
+        cache.is_voided = self._is_voided
         grant_cache.on_namespace(self._drop)
 
     def heard(self, org: str) -> int:
@@ -188,7 +189,7 @@ class NamedEntries[V]:
     def clear(self) -> None:
         self._cache.clear()
 
-    def _voided(self, key: tuple[str, str], hit: tuple[int, V]) -> bool:
+    def _is_voided(self, key: tuple[str, str], hit: tuple[int, V]) -> bool:
         return hit[0] != self._dropped.get(key[0], 0)
 
     def _drop(self, org: str, namespace: str | None) -> None:

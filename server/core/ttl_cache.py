@@ -296,7 +296,7 @@ class TtlCache[K, V]:
     eviction: the entry's TTL by default, or `RECENT_USE_S` for an entry that never expires.
     `maxsize` as a callable: the cap is a setting of its own, read at each `put`, and
     `process_cache_entries` does not apply.
-    `voided`: set by a wrapper that voids entries in bulk without visiting them
+    `is_voided`: set by a wrapper that voids entries in bulk without visiting them
     (`registry_snapshots.NamedEntries`). An entry it calls voided is treated as expired: a
     read misses and drops it, it leaves first from the least recently used end, and the
     bound does not count it."""
@@ -320,7 +320,7 @@ class TtlCache[K, V]:
         self.maxweight = int(maxweight)
         self.weight = 0  # the sum of `weigh` over the entries held
         self.evicted = 0  # live entries the bound dropped
-        self.voided: Callable[[K, V], bool] | None = None
+        self.is_voided: Callable[[K, V], bool] | None = None
         _CACHES.append(self)
 
     def _drop(self, key: K) -> _Entry[V]:
@@ -331,7 +331,9 @@ class TtlCache[K, V]:
 
     def _gone(self, key: K, entry: _Entry[V], now: float) -> bool:
         """Whether the entry can no longer answer: expired, or voided by its wrapper."""
-        return entry.expires <= now or (self.voided is not None and self.voided(key, entry.value))
+        return entry.expires <= now or (
+            self.is_voided is not None and self.is_voided(key, entry.value)
+        )
 
     @property
     def ttl_s(self) -> float:
@@ -373,8 +375,8 @@ class TtlCache[K, V]:
         """Store `value` for `ttl_s` seconds (the cache's TTL by default), counted from
         `started` when given: the `time.monotonic()` taken before the read the value comes
         from, so a slow read is not kept past its TTL, and one slower than it not at all.
-        Expired entries at the least recently used end leave first, then the bound drops
-        from there."""
+        Expired or voided entries at the least recently used end leave first, then the bound
+        drops from there."""
         now = time.monotonic()
         life = self.ttl_s if ttl_s is None else float(ttl_s)
         if started is not None:
