@@ -439,6 +439,97 @@ def test_with_auth_off_the_token_carries_the_namespaces_and_roles_as_sent(
     assert (r.json()["namespaces"], r.json()["roles"]) == (namespaces, roles)
 
 
+# Each list holds one entry that is a grant role only after trimming or case folding.
+OTHER_SPELLINGS = [
+    ["Writer"],
+    ["WRITER"],
+    [" writer "],
+    ["writer\t"],
+    ["admin", " Writer "],
+    ["viewer", "WRITER"],
+]
+
+
+def _role_refused_and_nothing_saved(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    roles: list[str],
+    namespaces: list[str],
+    headers: dict[str, str],
+) -> None:
+    from server.auth import jwt as jwt_mod
+
+    claims: dict[str, Any] = {}
+    monkeypatch.setattr(jwt_mod, "mint_token", lambda **kw: claims.update(kw) or "jwt")
+    body = {"name": "ci-bot", "org": "acme", "namespaces": namespaces, "roles": roles}
+    r = client.post("/v1/admin/token.mint", json=body, headers=headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "VALIDATION_FAILED"
+    assert r.json()["detail"]["message"].startswith("unknown role ")
+    store = client.app.state.token_store
+    assert claims == {} and store.writes == [] and store.rows == {}
+    # The name is not taken: the role as written mints under it.
+    r = client.post("/v1/admin/token.mint", json={**body, "roles": ["writer"]}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert claims["roles"] == ["writer"] and list(store.rows) == [("acme", "ci-bot")]
+
+
+@pytest.mark.parametrize("namespaces", [["home"], ["home", "*"]])
+@pytest.mark.parametrize("roles", OTHER_SPELLINGS)
+def test_with_auth_off_a_flat_role_in_another_spelling_is_refused_and_nothing_is_saved(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, roles: list[str], namespaces: list[str]
+) -> None:
+    """A role is `viewer`, `writer` or `admin` as written, for a list and beside `*`."""
+    _role_refused_and_nothing_saved(client, monkeypatch, roles, namespaces, {})
+
+
+@pytest.mark.parametrize("roles", [["WRITER"], [" writer "]])
+def test_with_auth_off_a_bearer_does_not_change_how_a_role_is_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, roles: list[str]
+) -> None:
+    _role_refused_and_nothing_saved(client, monkeypatch, roles, ["home"], _alice())
+
+
+@pytest.mark.parametrize("role", ["Writer", "WRITER", " writer "])
+@pytest.mark.parametrize("per_entry", [False, True], ids=["top-level", "per-entry"])
+@pytest.mark.parametrize(
+    "route", ["service_accounts-auth-off", "service_accounts-auth-on", "personal_tokens-auth-on"]
+)
+def test_the_callers_own_mint_routes_refuse_a_role_in_another_spelling(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str, per_entry: bool, role: str
+) -> None:
+    """The three mint routes read a role name by one rule: as written."""
+    path, headers = "/v1/me/service_accounts.create", {}
+    if route.endswith("auth-on"):
+        monkeypatch.setattr(settings, "auth_required", True)
+        monkeypatch.setattr(settings, "identity_provider", "")
+        assert settings.auth_actually_required()
+        headers = _alice()
+    if route.startswith("personal_tokens"):
+        path = "/v1/me/personal_tokens.create"
+        session = mint_token(
+            subject="alice",
+            org="acme",
+            namespaces=["home"],
+            roles=["writer"],
+            ttl_seconds=300,
+            is_service_account=False,
+            session_id="s1",
+            first_party=True,
+        )
+        headers = {"Authorization": f"Bearer {session}"}
+    body: dict[str, Any] = {"name": "agent", "namespaces": ["home"], "role": role}
+    message = "role must be viewer | writer | admin"
+    if per_entry:
+        body = {"name": "agent", "namespaces": [{"namespace": "home", "role": role}]}
+        message = "role for home must be viewer | writer | admin"
+    r = client.post(path, json=body, headers=headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"code": "VALIDATION_FAILED", "message": message}
+    store = client.app.state.token_store
+    assert store.writes == [] and store.rows == {}
+
+
 def test_auth_on_still_delegates_from_the_bearer(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

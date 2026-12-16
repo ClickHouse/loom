@@ -392,14 +392,77 @@ def test_a_namespace_named_more_than_once_is_minted_once(
     assert claims["ns_roles"] is None
 
 
-@pytest.mark.parametrize("roles", [[" Writer "], []])
-def test_flat_roles_that_name_no_grant_role_as_written_ask_for_viewer(
+def test_a_flat_request_with_no_roles_asks_for_viewer(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims = _claims(monkeypatch)
+    r = _mint(client, _bearer(["org_admin"]), ["clickgap-public"], roles=[])
+    assert r.status_code == 200, r.text
+    assert r.json()["roles"] == claims["roles"] == ["viewer"]
+
+
+# Each `roles` list with the entry that is a grant role only after trimming or case folding.
+OTHER_SPELLINGS = [
+    (["Writer"], "Writer"),
+    (["WRITER"], "WRITER"),
+    ([" writer "], " writer "),
+    (["writer\t"], "writer\t"),
+    (["admin", " Writer "], " Writer "),
+    (["viewer", "WRITER"], "WRITER"),
+]
+
+
+@pytest.mark.parametrize(("roles", "refused"), OTHER_SPELLINGS)
+def test_a_flat_role_in_another_spelling_is_refused_and_nothing_is_saved(
+    client, monkeypatch: pytest.MonkeyPatch, roles: list[str], refused: str
+) -> None:
+    """A role is `viewer`, `writer` or `admin` as written: one entry in another case or
+    with white space around it refuses the request, whatever else the list holds."""
+    claims = _claims(monkeypatch)
+    headers = _bearer(["org_admin"])
+    r = _mint(client, headers, ["clickgap-public"], roles=roles, name="ci-bot")
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {
+        "code": "VALIDATION_FAILED",
+        "message": f"unknown role {refused!r}: a role must be viewer | writer | admin",
+    }
+    assert claims == {} and client.saved == [] and client.audit_rows == []
+    # The name is not taken: the role as written mints under it.
+    r = _mint(client, headers, ["clickgap-public"], roles=["writer"], name="ci-bot")
+    assert r.status_code == 200, r.text
+    assert claims["roles"] == r.json()["roles"] == ["writer"]
+
+
+@pytest.mark.parametrize("roles", [["WRITER"], [" writer "]])
+def test_a_role_in_another_spelling_beside_ns_roles_is_refused(
+    client, monkeypatch: pytest.MonkeyPatch, roles: list[str]
+) -> None:
+    """Every entry of `roles` is read, also in a body whose `ns_roles` names the roles."""
+    claims = _claims(monkeypatch)
+    headers = _bearer(["org_admin"])
+    body = {"name": "scoped", "org": ORG, "ns_roles": {"clickgap-public": "admin"}}
+    r = client.post("/v1/admin/token.mint", headers=headers, json={**body, "roles": roles})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "VALIDATION_FAILED"
+    assert claims == {} and client.saved == [] and client.audit_rows == []
+    r = client.post("/v1/admin/token.mint", headers=headers, json=body)
+    assert r.status_code == 200, r.text
+    assert claims["ns_roles"] == {"clickgap-public": "admin"} and claims["roles"] == []
+
+
+@pytest.mark.parametrize(
+    "roles",
+    [[" org_admin "], ["PLATFORM_ADMIN"], ["viewer", "Org_Admin"], ["org_admin", "WRITER"]],
+)
+def test_an_org_wide_role_in_any_spelling_is_never_minted(
     client, monkeypatch: pytest.MonkeyPatch, roles: list[str]
 ) -> None:
     claims = _claims(monkeypatch)
     r = _mint(client, _bearer(["org_admin"]), ["clickgap-public"], roles=roles)
-    assert r.status_code == 200, r.text
-    assert r.json()["roles"] == claims["roles"] == ["viewer"]
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert "is never delegated" in r.json()["detail"]["message"]
+    assert claims == {} and client.saved == [] and client.audit_rows == []
 
 
 def test_the_audit_row_records_what_was_granted_and_the_jti(client) -> None:
