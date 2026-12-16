@@ -189,10 +189,25 @@ def test_a_checkout_left_unclean_fails_the_window(
     assert [c[0] for c in fakes.calls] == ["harness", "move"]
 
 
-def test_no_sandbox_fails_before_any_fixture(
-    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("target", "name", "value", "reason"),
+    [
+        (smoke, "sandbox_available", lambda: False, "no repository-job sandbox in this container"),
+        (settings, "code_sandbox_required", False, "LOOM_CODE_SANDBOX_REQUIRED is not true"),
+    ],
+    ids=["no-sandbox", "sandbox-not-required"],
+)
+def test_each_sandbox_guard_fails_before_any_fixture(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target: object,
+    name: str,
+    value: object,
+    reason: str,
 ) -> None:
-    monkeypatch.setattr(smoke, "sandbox_available", lambda: False)
+    # the fixture passes both guards, so each case fails on its own guard alone
+    monkeypatch.setattr(target, name, value)
     rc, lines = _run(capsys)
-    assert (rc, lines) == (1, ["FAIL sandbox: no repository-job sandbox in this container"])
+    assert (rc, lines) == (1, [f"FAIL sandbox: {reason}"])
     assert fakes.calls == []
