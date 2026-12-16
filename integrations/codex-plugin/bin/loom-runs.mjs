@@ -18,12 +18,12 @@
 //
 // Exit codes: 0 printed; 1 Loom refused or did not answer; 2 bad input, nothing was sent.
 
-import { fleetNamespaces, fleetNote } from "../lib/fleet.mjs";
+import { byCodePoint, fleetNamespaces, fleetNote } from "../lib/fleet.mjs";
 import { postBoundedResult, resolveScope, resolveServerUrl, resolveToken } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
-import { agoText, plain } from "../lib/run-intent.mjs";
-import { checksText, forWhom, msOf, shortRunIds, stateText, table, worktree } from "../lib/run-words.mjs";
+import { agoText, msOf, plain } from "../lib/run-intent.mjs";
+import { checksText, forWhom, shortRunIds, stateText, table, worktree } from "../lib/run-words.mjs";
 
 /** Every op this script calls, each a read: `read` refuses any other. */
 export const READ_OPS = Object.freeze(["namespace.list_mine", "run.active", "task.counts", "task.list"]);
@@ -61,7 +61,6 @@ class Stop extends Error {}
 
 const finish = (text, code) => ({ text, code });
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const ignoredArgs = (body) => (Array.isArray(body?.ignored_args) ? body.ignored_args.map(String) : []);
 const listOf = (value) => (Array.isArray(value) ? value.filter((row) => row && typeof row === "object") : []);
 
@@ -138,12 +137,11 @@ function questionCounts(counts, here, all) {
  *  with `all` a second with `for_me`, whose ids are the caller's (the server alone tells
  *  which questions are the caller's). The oldest QUESTIONS_SHOWN, and whom each is for.
  *  An inbox removed or no longer readable is left out. */
-async function questionRows(ctx, here, inboxes, all) {
-  const { org, agent } = ctx.where;
+async function questionRows(ctx, inboxes, all) {
   const body = (inbox, forMe) => ({
-    org,
-    namespace: here,
-    agent,
+    org: ctx.org,
+    namespace: ctx.here,
+    agent: ctx.agent,
     inbox,
     kinds: ["question"],
     statuses: ["blocked"],
@@ -169,7 +167,7 @@ async function questionRows(ctx, here, inboxes, all) {
     if (!answered(list)) continue;
     // A server that did not apply `for_me` lists every question of the inbox.
     if (!all && ignoredArgs(list.body).includes("for_me")) everyListed = true;
-    rows.push(...listOf(list.body.tasks).filter((row) => row.namespace === here));
+    rows.push(...listOf(list.body.tasks).filter((row) => row.namespace === ctx.here));
     if (answered(mine) && !ignoredArgs(mine.body).includes("for_me")) {
       for (const row of listOf(mine.body.tasks)) ids.add(row.task_id);
     }
@@ -178,14 +176,14 @@ async function questionRows(ctx, here, inboxes, all) {
   return { rows: rows.slice(0, QUESTIONS_SHOWN), everyListed, forMe: all || everyListed ? ids : true };
 }
 
-function questionsBlock(q, listed, { here, all, now }) {
+function questionsBlock(q, listed, { hereText, all, now }) {
   if (!q) return [TEXT.questionsUnserved];
   const every = all || listed.everyListed;
   const { rows, forMe } = listed;
   const n = Math.max(every ? q.every : q.kept, rows.length);
   const lines = listed.everyListed ? [TEXT.everyQuestion] : [];
-  if (n === 0) lines.push(every ? `No questions wait in ${here}.` : `No questions wait for you in ${here}.`);
-  else lines.push(every ? `Questions in ${here} (${n}):` : `Questions for you in ${here} (${n}):`);
+  if (n === 0) lines.push(every ? `No questions wait in ${hereText}.` : `No questions wait for you in ${hereText}.`);
+  else lines.push(every ? `Questions in ${hereText} (${n}):` : `Questions for you in ${hereText} (${n}):`);
   if (rows.length) {
     lines.push(
       ...table(
@@ -234,7 +232,7 @@ function runCells(row, shorts, now) {
   return [...cells, row.presence_only ? "-" : plain(checksText(row.checks)) || "-"];
 }
 
-function runsBlock(active, { here, now }) {
+function runsBlock(active, { here, hereText, now }) {
   if (classify(active) === "unserved") return [TEXT.runsUnserved];
   const ignored = ignoredArgs(active.body);
   if (ignored.length) {
@@ -244,9 +242,9 @@ function runsBlock(active, { here, now }) {
   const shown = runs.filter((row) => row.namespace === here);
   const others = runs.filter((row) => row.namespace !== here);
   const lines = [];
-  if (!shown.length) lines.push(`No active Loom runs of yours in ${here}.`);
+  if (!shown.length) lines.push(`No active Loom runs of yours in ${hereText}.`);
   else {
-    lines.push(`Your active Loom runs in ${here} (${shown.length}):`);
+    lines.push(`Your active Loom runs in ${hereText} (${shown.length}):`);
     // Each short id tells its run apart from every run read, a run not printed too:
     // `loom runs show` matches it against them all.
     const shorts = shortRunIds(runs.map((row) => String(row.run_id || "")));
@@ -267,9 +265,9 @@ function runsBlock(active, { here, now }) {
     }
   }
   if (others.length) {
-    const where = new Set(others.map((row) => row.namespace)).size;
+    const spread = new Set(others.map((row) => row.namespace)).size;
     lines.push(
-      `${count(others.length, "more run", "more runs")} of yours in ${count(where, "other namespace", "other namespaces")} ` +
+      `${count(others.length, "more run", "more runs")} of yours in ${count(spread, "other namespace", "other namespaces")} ` +
         "you read: the Runs page of the Loom dashboard or `loom runs` in your own terminal lists them.",
     );
   }
@@ -290,18 +288,18 @@ function unread(names, res, key) {
 
 /** The lines of `list` (`runs`) or `questions`. */
 async function listing(ctx, { runs, all }) {
-  const { org, agent } = ctx.where;
-  const here = plain(ctx.here);
+  const { org, agent, here } = ctx;
+  const hereText = plain(here);
   const now = Date.now();
   const mine = await read(ctx, "namespace.list_mine", { org });
   // No answer at all stops here: the reads below would get none either. Another failed
   // membership read reads the session's namespace alone, as the rule says.
   if (classify(mine) === "refused" || mine.status === 0) settle([mine]);
   const rows = classify(mine) === "answered" ? listOf(mine.body.rows) : [];
-  const fleet = fleetNamespaces(rows, ctx.here);
+  const fleet = fleetNamespaces(rows, here);
   // A fleet the rule keeps none of reads the session's namespace, which the server reads
   // only where the caller may.
-  const names = fleet.namespaces.length ? fleet.namespaces : [ctx.here];
+  const names = fleet.namespaces.length ? fleet.namespaces : [here];
   const [active, counts] = await Promise.all([
     runs
       ? read(ctx, "run.active", { org, namespace: names[0], namespaces: names, mine: true, limit: RUNS_READ })
@@ -309,10 +307,10 @@ async function listing(ctx, { runs, all }) {
     read(ctx, "task.counts", { org, namespace: names[0], agent, question_namespaces: names }),
   ]);
   settle([active, counts].filter(Boolean), ["unserved"]);
-  const q = questionCounts(classify(counts) === "answered" ? counts : null, ctx.here, all);
-  const listed = q ? await questionRows(ctx, ctx.here, q.inboxes, all) : { rows: [], everyListed: false, forMe: true };
-  const lines = runs ? [...runsBlock(active, { here, now }), ""] : [];
-  lines.push(...questionsBlock(q, listed, { here, all, now }));
+  const q = questionCounts(classify(counts) === "answered" ? counts : null, here, all);
+  const listed = q ? await questionRows(ctx, q.inboxes, all) : { rows: [], everyListed: false, forMe: true };
+  const lines = runs ? [...runsBlock(active, { here, hereText, now }), ""] : [];
+  lines.push(...questionsBlock(q, listed, { hereText, all, now }));
   const missing = new Set([
     ...unread(names, active, "namespaces_read"),
     ...(q ? unread(names, counts, "question_namespaces_read") : []),
@@ -340,8 +338,9 @@ export async function run(argv) {
   const ctx = {
     token,
     serverUrl: resolveServerUrl(),
+    org: scope.org,
+    agent: scope.agent || "-",
     here: scope.namespace,
-    where: { org: scope.org, agent: scope.agent || "-" },
   };
   try {
     return finish((await listing(ctx, { runs: command === "list", all })).join("\n"), 0);

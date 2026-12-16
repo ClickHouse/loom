@@ -4,7 +4,7 @@
 // (frontend/src/lib/runWords.ts) word a run the same way: tests/fixtures/run_words.json
 // holds the sentences, and each surface's tests answer its cases. Pure.
 
-import { agoText } from "./run-intent.mjs";
+import { agoText, msOf } from "./run-intent.mjs";
 
 // How long a run with no live signal reads "Starting" before "No live status": a plugin
 // begins its run and reports its first state in two posts, and a read may fall between.
@@ -34,12 +34,6 @@ const PLUGIN_SHORT = 11;
 const SHORT = 12;
 // A home directory at the start of a path: macOS, Linux, root's, Windows.
 const HOME = /^(?:\/Users\/[^/]+|\/home\/[^/]+|\/root|[A-Za-z]:\\Users\\[^\\]+)(?=$|[/\\])/;
-
-/** The epoch ms of a server time, read as UTC where it names no zone; NaN for none. */
-export function msOf(at) {
-  const s = typeof at === "string" ? at.trim().replace(" ", "T") : "";
-  return s ? Date.parse(/(?:[zZ]|[+-]\d\d:?\d\d)$/.test(s) ? s : `${s}Z`) : Number.NaN;
-}
 
 /** Whom a run's state names: "you" on your own run, a person by name, or "a person"
  *  for a run a service began (or one whose state names nobody). */

@@ -92,6 +92,7 @@ test("runsPluginListing: a shell call that runs the listing script, as a string 
   assert.equal(runsPluginListing({ command: LISTING }), true);
   assert.equal(runsPluginListing({ command: ["bash", "-lc", LISTING] }), true);
   assert.equal(runsPluginListing({ command: "node /x/bin/loom-runs.mjs questions" }), true);
+  assert.equal(runsPluginListing({ command: "node C:\\Users\\me\\plugin\\bin\\loom-runs.mjs list" }), true);
   for (const command of ["cat notes.txt", "loom runs", "node my-loom-runs.mjs", "cp loom-runs.mjs.bak /tmp"]) {
     assert.equal(runsPluginListing({ command }), false, command);
   }

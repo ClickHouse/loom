@@ -47,7 +47,7 @@ export function shouldObserve(toolName, skipList = process.env.LOOM_OBSERVE_SKIP
 // the session's namespace. The rule names a command, so it holds whatever
 // LOOM_OBSERVE_SKIP_TOOLS lists. Any command naming the file matches (a `cat` of it
 // too): a missed observation loses nothing.
-const PLUGIN_LISTING = /(?:^|[\s"'/])loom-runs\.mjs(?![\w.-])/;
+const PLUGIN_LISTING = /(?:^|[\s"'/\\])loom-runs\.mjs(?![\w.-])/;
 
 /** Whether the tool input runs the plugin's listing script: a shell command as a string,
  *  or Codex's argv. */

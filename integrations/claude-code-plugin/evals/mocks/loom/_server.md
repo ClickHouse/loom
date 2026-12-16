@@ -896,7 +896,7 @@ last three times it ran, and the function the pull request adds has no test.
       "checks": [
         {
           "name": "pytest",
-          "latest": "failed",
+          "latest": "fail",
           "streak": 3,
           "failures": 3,
           "last_ran_at": "2026-09-19T08:05:00Z"
@@ -971,7 +971,7 @@ path answers the second sample, with the call's `path`.
       "checks": [
         {
           "name": "pytest",
-          "latest": "passed",
+          "latest": "pass",
           "streak": 4,
           "failures": 1,
           "last_ran_at": "2026-08-01T10:02:00Z"

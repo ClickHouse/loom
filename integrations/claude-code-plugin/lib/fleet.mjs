@@ -14,6 +14,10 @@ export const NAMESPACE_NAME = /^[a-z0-9][a-z0-9-]{0,127}$/;
 export const RUNLESS_KINDS = new Set(["code", "tracker", "qa", "collection", "personal"]);
 const COLLECTION_PREFIX = "col-";
 
+/** Orders two strings by code point (`a < b`), never by a locale's order, so every
+ *  surface sorts names alike. */
+export const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 const kept = (row) =>
   NAMESPACE_NAME.test(row.namespace) &&
   !row.namespace.startsWith(COLLECTION_PREFIX) &&
@@ -22,13 +26,13 @@ const kept = (row) =>
 
 /** The fleet of `namespace.list_mine` rows: each active row of a valid name, not a
  *  collection, whose kind can hold runs, each name once; `configured` first when it is
- *  kept, the rest by code point (`a < b`, never a locale's order), cut to `limit`.
+ *  kept, the rest by code point (`byCodePoint`), cut to `limit`.
  *  `total` is how many the rule kept before the cut. */
 export function fleetNamespaces(rows, configured, { limit = FLEET_LIMIT } = {}) {
   const names = [
     ...new Set(rows.filter((row) => row && typeof row.namespace === "string" && kept(row)).map((r) => r.namespace)),
   ];
-  const rest = names.filter((name) => name !== configured).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const rest = names.filter((name) => name !== configured).sort(byCodePoint);
   const ordered = names.includes(configured) ? [configured, ...rest] : rest;
   return { namespaces: ordered.slice(0, limit), total: names.length };
 }
