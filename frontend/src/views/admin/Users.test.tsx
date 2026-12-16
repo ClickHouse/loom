@@ -364,6 +364,23 @@ describe("Users, an answer with part missing", () => {
     expect(within(notice() as HTMLElement).getAllByText("identity: restricted_unverified")).toHaveLength(1);
   });
 
+  it("shows a later page's note after Load more", async () => {
+    adminListUsers
+      .mockResolvedValueOnce({ ...result([user(1), user(2)]), total: 3, next_cursor: "c1" })
+      .mockResolvedValueOnce({
+        ...result([user(3)]),
+        total: 3,
+        next_cursor: null,
+        degraded: ["identity: restricted_unverified"],
+      });
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(screen.queryByText("Part of this answer is missing:")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load more accounts" }));
+    expect(await screen.findByText("user-3@example.com")).toBeInTheDocument();
+    expect(notice()).toHaveTextContent("identity: restricted_unverified");
+  });
+
   it("says so above the empty state when the answer lists no account", async () => {
     adminListUsers.mockResolvedValue({ ...result([]), degraded: ["identity: restricted_unverified"] });
     render(<Users />);
