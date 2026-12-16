@@ -170,6 +170,16 @@ def empty_entry(entry: Path) -> None:
         remove_tree(child)
 
 
+def remove_entry(entry: Path) -> None:
+    """The entry removed with its marker last: set to 0700 again (a job can change its
+    mode), emptied (empty_entry), then removed. What cannot be removed raises, as
+    remove_tree does, and leaves the marker, so the next sweep finds the entry and tries
+    again."""
+    _chmod_dir(entry, 0o700)
+    empty_entry(entry)
+    remove_tree(entry)
+
+
 def make_private(path: Path) -> int | None:
     """The directory at `path` set to 0700, the mode the tier keeps its entries at, when
     its group or others can use it: the mode it had, or None when nothing changed (a

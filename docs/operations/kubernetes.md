@@ -470,8 +470,13 @@ each JVM's `java.io.tmpdir`) in the entry's `work/` under `/app/var/jvmcache`, o
 and not under `tmpSizeLimit`, so leave room for them beside the caches; the tier removes
 `work/` after the pass. Under the Postgres memory authority
 each pod's claim holds the caches and tier checkouts of its own shard's entries only, so
-size it for its share. To keep the JVM caches on a volume of their own, mount it with
-`extraVolumes` and `extraVolumeMounts` and point `LOOM_CODE_SCIP_JVM_CACHE` at it in `env`.
+size it for its share. To keep the JVM caches on a volume of their own, it must be each
+pod's own: an `ephemeral` volume in `extraVolumes`, mounted with `extraVolumeMounts`, with
+`LOOM_CODE_SCIP_JVM_CACHE` pointing at it in `env`. Every pod the chart starts gets one, and
+it goes with its pod, so a rollout downloads the dependencies again. Never name one claim
+there: every web and workers pod mounts it, each pod's mirror round sweeps it, a web pod
+with the JVM switch off removes every JVM cache on it, and under the Postgres authority each
+workers pod removes the caches of other pods' shards, a pass still running there included.
 The mirror round removes the caches of an entry that is gone
 ([tier cache directories](code-index-operations.md#tier-cache-directories)).
 

@@ -1375,9 +1375,11 @@ A full run of the JVM tier empties the entry's directory, its marker kept. Each 
 process's mirror round ([mirror housekeeping](#mirror-housekeeping)) also sweeps both
 roots: it removes an entry directory whose marker names the root's tier, that no active
 entry names and that is older than 600 seconds, then its org directory once that is
-empty, so a removed repository's caches leave every host. Where the root's tier is
-switched off on the host, it removes every such directory, named or not, since no pass
-there uses it again. It removes nothing while the entries are not known for sure (the
+empty, so a removed repository's caches leave every host. It removes the marker last: a
+directory it cannot remove completely (a file another user owns) keeps its marker, is
+logged as `cache sweep: <path> not removed`, and a later round tries it again. Where the
+root's tier is switched off on the host, it removes every such directory, named or not,
+since no pass there uses it again. It removes nothing while the entries are not known for sure (the
 registry unreadable, the operator's JSON broken), nothing under a root the tier itself
 would refuse, a root that overlaps the other included (logged as `not swept`), nothing
 under a root another process is sweeping, and nothing that another tier or no tier
@@ -1392,7 +1394,9 @@ deleted while the worker died before writing it again is refused and not swept, 
 it by hand; a cache a build filled with a bad artifact stays until the entry's next full
 run or until its directory is removed by hand; processes that share a cache root must
 agree on its tier's switch, since one with the switch off removes every directory the
-other keeps there.
+other keeps there; and workers pods under the Postgres authority must not share a cache
+root at all, since each removes the caches of the entries another pod's shard holds, a
+pass still running there included.
 
 ### Repository-job sandbox
 
@@ -1806,7 +1810,8 @@ job a background worker runs and it reaches nothing directly:
 `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` and `LOOM_CODE_GIT_PROXY_URL` are set, and
 every compiler-tier worker is switched off (`LOOM_CODE_SCIP_DELTA_ENABLED`,
 `LOOM_CODE_SCIP_TS_DELTA_ENABLED`, `LOOM_CODE_SCIP_PY_DELTA_ENABLED`,
-`LOOM_CODE_SCIP_GO_DELTA_ENABLED` and `LOOM_CODE_SCIP_FULL_ENABLED`). No background job
+`LOOM_CODE_SCIP_GO_DELTA_ENABLED`, `LOOM_CODE_SCIP_JVM_DELTA_ENABLED` and
+`LOOM_CODE_SCIP_FULL_ENABLED`). No background job
 then installs dependencies, downloads modules or builds on the host, for an operator's
 repository or a local mirror either, and clone and fetch connect only to the operator's
 proxy. The switches stop the workers, not a command: `loom code scip-full`, run by

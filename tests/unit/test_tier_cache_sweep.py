@@ -231,6 +231,44 @@ async def test_removes_read_only_go_cache(roots: SimpleNamespace) -> None:
 
 
 @pytest.mark.asyncio
+async def test_removes_an_entry_a_job_left_unlistable(roots: SimpleNamespace) -> None:
+    """A job left the entry searchable but not readable: the marker still reads, and the
+    sweep sets the entry back to 0700 before it empties it."""
+    gone = _cache(roots.jvm, "o/gone")
+    gone.chmod(0o100)
+    assert await mirrors.sweep_caches() == [str(gone)]
+    assert not gone.exists()
+
+
+@pytest.mark.asyncio
+async def test_entry_it_cannot_remove_keeps_its_marker(
+    roots: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A file the sweep cannot unlink (another user's, an immutable one) stops the removal
+    before the marker goes, so a later round finds the entry again and removes it."""
+    gone = _cache(roots.jvm, "o/gone")
+    (gone / "m2").mkdir()
+    (gone / "m2" / "stuck.jar").write_text("x")
+    _age(gone)
+    unlink = os.unlink
+
+    def refuse(path: Any, *, dir_fd: int | None = None) -> None:
+        if os.path.basename(path) == "stuck.jar":
+            raise PermissionError(1, "Operation not permitted", str(path))
+        unlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", refuse)
+    with caplog.at_level(logging.WARNING, logger=mirrors.logger.name):
+        assert await mirrors.sweep_caches() == []
+    assert f"cache sweep: {gone} not removed" in caplog.text
+    assert tier_caches.marker_tier(gone) == "jvm"
+    monkeypatch.setattr(os, "unlink", unlink)
+    _age(gone)
+    assert await mirrors.sweep_caches() == [str(gone)]
+    assert not (roots.jvm / "o").exists()
+
+
+@pytest.mark.asyncio
 async def test_does_not_follow_links(roots: SimpleNamespace) -> None:
     outside = roots.tmp / "outside"
     outside.mkdir()

@@ -451,12 +451,14 @@ workers:
   # the JVMs' java.io.tmpdir) in the entry's work/ there, on the claim and not under
   # tmpSizeLimit, and removes that work/ after the pass. Under the Postgres authority each
   # pod's claim holds those of its own shard's entries only: size it for its share. To keep
-  # the JVM caches elsewhere, point LOOM_CODE_SCIP_JVM_CACHE at a volume of its own through
-  # env, extraVolumes and extraVolumeMounts. It outlives rollouts and is deleted with its
-  # pod's ordinal on a scale-down, or with the StatefulSet. Fixed at install: an upgrade
-  # that changes it fails (Forbidden), so grow a claim by editing its PVC
-  # (cache-<release>-workers-<n>) on a StorageClass with allowVolumeExpansion
-  # (docs/operations/kubernetes.md#the-workers-claims).
+  # the JVM caches elsewhere, point LOOM_CODE_SCIP_JVM_CACHE through env at a volume each
+  # pod has to itself, an ephemeral one in extraVolumes and extraVolumeMounts, never one
+  # claim: every pod mounts it and sweeps it, a web pod with the JVM tier off removes every
+  # JVM cache there, and a workers pod those of other pods' shards. The claim outlives
+  # rollouts and is deleted with its pod's ordinal on a scale-down, or with the
+  # StatefulSet. Fixed at install: an upgrade that changes it fails (Forbidden), so grow a
+  # claim by editing its PVC (cache-<release>-workers-<n>) on a StorageClass with
+  # allowVolumeExpansion (docs/operations/kubernetes.md#the-workers-claims).
   claim:
     # A claim you created, mounted at /app/var instead of a claim per pod: one pod holds it, so
     # the chart refuses more than one replicaCount, and it outlives the release. Empty: a claim

@@ -747,9 +747,11 @@ def _sweep_cache_root(cache: tier_caches.CacheRoot, named: set[tuple[str, str]])
 
 def _remove_unnamed(root: str, tier: str, keep: set[tuple[str, str]], why: str) -> list[str]:
     """Remove each <org>/<namespace> directory under `root` that is not in `keep`, whose
-    marker names `tier` and that is older than _SWEEP_MIN_AGE_S, then its org directory
-    once that is empty. Links, files and directories another tier or no tier marked
-    stay; a directory the tier cannot remove is logged and the walk goes on."""
+    marker names `tier` and that is older than _SWEEP_MIN_AGE_S, its marker last
+    (tier_caches.remove_entry), then its org directory once that is empty. Links, files
+    and directories another tier or no tier marked stay; a directory the tier cannot
+    remove keeps its marker and is logged, a later sweep tries it again, and the walk
+    goes on."""
     removed: list[str] = []
     now = time.time()
     for org in _real_dirs(root):
@@ -761,7 +763,7 @@ def _remove_unnamed(root: str, tier: str, keep: set[tuple[str, str]], why: str) 
             try:
                 if now - entry.stat(follow_symlinks=False).st_mtime < _SWEEP_MIN_AGE_S:
                     continue
-                tier_caches.remove_tree(path)
+                tier_caches.remove_entry(path)
             except (OSError, ToolOutputError) as e:
                 logger.warning("cache sweep: %s not removed: %s", path, e)
                 continue
