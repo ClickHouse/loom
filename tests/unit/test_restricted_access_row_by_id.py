@@ -2,15 +2,17 @@
 the restricted namespace that holds the row, once its handler's check has admitted the
 caller there: the row a call by key naming that namespace writes, under the op's own name.
 An op that names a namespace the role gate does not check writes it for the namespace its
-handler's check admitted the caller on. One call leaves one row for a namespace.
+handler's check admitted the caller on. One call leaves one row for each namespace it was
+admitted on.
 
 Probe ops with the real ops' input models run behind the real router and MCP dispatch
 (`tests.unit.nesting_transports`) with the real role gate and `gates.admitted`, and their
 handlers call the real `namespace_for_id`, `authz.row_in_scope` and
 `repo_scope.readable_repository`; `memory.get_by_id`, `memory.verify`,
 `memory.apply_everywhere` and `audit.list` run there with their own handlers over stand-in
-stores. The token names `n` and `home` of org `o`; `n` and `vault` are restricted. The
-classification snapshot is empty before every call and filled by the call's own check
+stores, and the three code reads with their own handlers as far as the read check. The
+token names `n`, `sealed` and `home` of org `o`; `n`, `sealed` and `vault` are restricted.
+The classification snapshot is empty before every call and filled by the call's own check
 from a stand-in client."""
 
 from __future__ import annotations
@@ -79,7 +81,7 @@ _AUDIT_LIST = OPERATIONS_BY_NAME["audit.list"]
 _PLAIN = "44444444-4444-4444-4444-444444444444"  # held by `home`, which is not restricted
 _VAULTED = "55555555-5555-5555-5555-555555555555"  # held by `vault`, which the token does not name
 _HOLDERS = {_MID: ["n"], _PLAIN: ["home"], _VAULTED: ["vault"]}
-_RESTRICTED = ("n", "vault")
+_RESTRICTED = ("n", "sealed", "vault")
 
 _BY_KEY = {"org": "o", "namespace": "n"}
 _UPDATE = {"org": "o", "memory_id": _MID, "value": "v"}
@@ -89,7 +91,7 @@ _REPOSITORY = {"org": "o", "repo": "acme/app"}
 _FILE = {**_REPOSITORY, "path": "a.py"}
 _CODE_READS = {
     "code.why": {**_FILE, "start_line": 1, "end_line": 2},
-    "code.catch_up": _REPOSITORY,
+    "code.catch_up": _FILE,
     "code.draft_targets": _FILE,
 }
 
@@ -122,7 +124,7 @@ def _token(*, person: bool = False, role: Role = Role.VIEWER) -> AuthInfo:
     return AuthInfo(
         subject="alice",
         org="o",
-        namespaces=("n", "home"),
+        namespaces=("n", "sealed", "home"),
         roles=(role,),
         is_service_account=not person,
         token_id="tok-alice",
@@ -140,7 +142,7 @@ class _Env:
     skips: Operation  # as `by_id`, on an op that skips the gate's namespace check
     fails: Operation  # raises after `namespace_for_id`
     applies: Operation  # as `by_id`, and the gate checks the namespace the body names
-    code: dict[str, Operation]  # the three code reads, each over its handler's own check
+    code: dict[str, Operation]  # the three code reads: the check alone, or the own handler
 
 
 def _sign_in(env: _Env, monkeypatch: pytest.MonkeyPatch, token: AuthInfo) -> None:
@@ -214,8 +216,10 @@ def _access_checks(monkeypatch: pytest.MonkeyPatch, audit: list[dict[str, Any]])
     monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: None)
 
 
-@pytest.fixture
-def env(monkeypatch: pytest.MonkeyPatch) -> _Env:
+def _serve(monkeypatch: pytest.MonkeyPatch, *, own_code_reads: bool = False) -> _Env:
+    """The transports around the probe ops and the ops run with their own handlers. The
+    three code reads run the read check alone, or with `own_code_reads` their own
+    handlers."""
     audit: list[dict[str, Any]] = []
 
     async def _found(inp: Any) -> _Out:
@@ -263,7 +267,9 @@ def env(monkeypatch: pytest.MonkeyPatch) -> _Env:
         "applies": by_row("test.apply_everywhere", MemoryApplyEverywhereInput, _found),
     }
     code = {
-        name: dataclasses.replace(
+        name: OPERATIONS_BY_NAME[name]
+        if own_code_reads
+        else dataclasses.replace(
             OPERATIONS_BY_NAME[name],
             handler=_trunk_read if name == "code.draft_targets" else _repository_read,
             output_model=_Out,
@@ -280,6 +286,18 @@ def env(monkeypatch: pytest.MonkeyPatch) -> _Env:
     served = _Env(wired=wired, audit=audit, held=_held_row(), code=code, **ops)
     _sign_in(served, monkeypatch, _token())
     return served
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch) -> _Env:
+    return _serve(monkeypatch)
+
+
+@pytest.fixture
+def own_code_reads(monkeypatch: pytest.MonkeyPatch) -> _Env:
+    """As `env`, with `code.why`, `code.catch_up` and `code.draft_targets` served by their
+    own handlers. The stand-in client answers none of their reads after the read check."""
+    return _serve(monkeypatch, own_code_reads=True)
 
 
 def _send(env: _Env, op: Operation, body: dict[str, Any], transport: str, key: str = "") -> Any:
@@ -375,6 +393,19 @@ def test_a_call_by_id_leaves_one_row_for_the_namespace_that_holds_the_row(
     for named in ({"namespace": "home"}, {"namespace": "n"}, {}):
         rows = _left(env, env.applies, {**_BY_ID, **named}, transport)
         _is_the_row_of(env, rows, env.applies, transport)
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_call_by_id_naming_another_restricted_namespace_leaves_a_row_for_each(
+    env: _Env, transport: str
+) -> None:
+    """Fails when a call by id on an op whose gate checks the namespace the body names
+    leaves, for a body naming another restricted namespace the caller is admitted on,
+    other rows than two under the op's own name: the gate's row for the named namespace
+    first, then the row of the namespace that holds the row."""
+    rows = _left(env, env.applies, {**_BY_ID, "namespace": "sealed"}, transport)
+    holder = {**_by_key_row(env, transport), "op": env.applies.name}
+    assert rows == [{**holder, "namespace": "sealed"}, holder]
 
 
 def test_each_entry_of_a_batch_leaves_its_own_row(env: _Env) -> None:
@@ -534,10 +565,39 @@ def test_an_op_whose_handler_admits_the_caller_on_the_namespace_it_names_leaves_
 def test_a_code_read_leaves_the_row_of_the_restricted_trunk_it_reads(
     env: _Env, name: str, transport: str
 ) -> None:
-    """Fails when `code.why`, `code.catch_up` or `code.draft_targets`, naming a repository
-    whose trunk is a restricted namespace its read check admitted the caller on, leaves
-    another number of rows for the trunk than one, or another row than a call by key
-    naming the trunk leaves under the op's own name."""
+    """Fails when the transports, serving the op declaration of `code.why`, `code.catch_up`
+    or `code.draft_targets`, leave another number of rows than one for the restricted
+    trunk `repo_scope.requested_repository` and
+    `repo_scope.readable_repository(files_row=True)` admit the caller on, or another row
+    than a call by key naming the trunk leaves under the op's own name. The handler here
+    is that check alone. That each handler makes the check is held by
+    `test_a_code_reads_own_handler_leaves_the_row_of_the_restricted_trunk` and, in
+    `test_ledger_row_handler_namespace.py`, by
+    `test_the_rows_namespace_is_noted_only_by_a_check_that_passed` and
+    `test_every_op_that_names_a_namespace_the_gate_does_not_check_decides_where_its_row_is_filed`.
+    """
     op = env.code[name]
     rows = _left(env, op, _CODE_READS[name], transport)
+    _is_the_row_of(env, rows, op, transport)
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize("name", sorted(_CODE_READS))
+def test_a_code_reads_own_handler_leaves_the_row_of_the_restricted_trunk(
+    own_code_reads: _Env, name: str, transport: str
+) -> None:
+    """Fails when the handler of `code.why`, `code.catch_up` or `code.draft_targets`,
+    naming a repository whose trunk is a restricted namespace, leaves another number of
+    rows for the trunk than one once its read check has admitted the caller there, or
+    another row than a call by key naming the trunk leaves under the op's own name. The
+    handler runs as far as that check: its reads after it have no store here, so the
+    answer is not asserted, and a call that fails after its check leaves the row."""
+    env, op = own_code_reads, own_code_reads.code[name]
+    assert op.handler is OPERATIONS_BY_NAME[name].handler
+    nc._cache.clear()
+    if transport == "http":
+        env.wired.post(op, _CODE_READS[name])
+    else:
+        env.wired.frames(op, _CODE_READS[name], batch=False)
+    rows, env.audit[:] = list(env.audit), []
     _is_the_row_of(env, rows, op, transport)
