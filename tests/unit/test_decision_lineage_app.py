@@ -13,8 +13,9 @@ from typing import Any
 import pytest
 
 from server.erasure.store import steps_lineage
-from server.knowledge.app import document_state
+from server.knowledge.app import document_removals, document_state
 from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.domain.removals import Removal
 from server.memory.api.models_crud import MemoryRestoreOutput
 from server.memory.app import decision_lineage
 from server.memory.domain.lineage import LineageEdge, Quote
@@ -534,3 +535,38 @@ async def test_a_refusal_is_replaced_and_a_failure_counts_in_none(
     assert sorted(fake.restored) == sorted(r.memory_key for r in rows)
     assert [ids for ids, _kw in fake.written] == [[M4]]
     assert noted == ["decisions_deferred"]
+
+
+async def test_pr_edges_count_as_live_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row that also cites a merged PR's description stays when its document goes: the PR
+    edge is live with no document row and no privacy record at its address. A removed
+    document's edge is not, nor one at a PR's address where a document was removed, or
+    purged after a privacy removal. Records are read for the PR addresses with no row."""
+    pr, stored, purged = (f"pr:github.com/acme/shop#{n}" for n in (7, 8, 9))
+    cites = {"pr": pr, "gone": "gone.md", "stored": stored, "purged": purged}
+    rows = {name: _row(f"decision:{name}") for name in cites}
+    heads = {decision_lineage.memory_key_of(r): r for r in rows.values()}
+    edges = {
+        decision_lineage.memory_key_of(r): [_edge(r), _edge(r, cites[name])]
+        for name, r in rows.items()
+    }
+    recorded: list[str] = []
+
+    async def edges_of_decisions(org: str, keys: Any, **kw: Any) -> Any:
+        return {k: edges[k] for k in keys}
+
+    async def head_facts(org: str, ns: str, uris: Any) -> dict[str, HeadFacts]:
+        deleted = HeadFacts(1, True, None, "-", "d", 1, {}, ())
+        return {u: deleted for u in uris if u in ("gone.md", stored)}
+
+    async def removed_records_of(org: str, ns: str, uris: Any) -> dict[str, list[Removal]]:
+        recorded.extend(uris)
+        record = Removal("r1", "privacy", "retention", "purged", "", "", None, (), "")
+        return {purged: [record]} if purged in uris else {}
+
+    monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
+    monkeypatch.setattr(document_state, "head_facts", head_facts)
+    monkeypatch.setattr(document_removals, "removed_records_of", removed_records_of)
+    got = await decision_lineage._live_elsewhere("o", "docs", {"a.md"}, heads)
+    assert got == {decision_lineage.memory_key_of(rows["pr"])}
+    assert sorted(recorded) == [pr, purged]

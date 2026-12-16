@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.hashing import hash_text
-from server.memory.domain import proposal_review, trust
+from server.memory.domain import proposal_review, record_kinds, trust
 from server.memory.domain.definition_disputes import State
 from server.memory.domain.event_refs import EventFreshness
 from server.memory.domain.provenance import SOURCE_CLASSES
@@ -24,6 +25,10 @@ NextStep = Literal[
 ]
 Reason = Literal[
     "diagnostic_only",
+    # An experiment's evidence or its writer showed this hypothesis wrong.
+    "evidence_refuted",
+    # The team set this aside; it was not shown wrong.
+    "not_pursued",
     "dispute_unresolved",
     "source_recheck_needed",
     "code_recheck_needed",
@@ -50,6 +55,12 @@ Reason = Literal[
     "stage_undecided",
     # A live document replaces this one: read that one instead.
     "document_replaced",
+    # Mined from a meeting or chat and confirmed by no person: a lead to check.
+    "discussion_unconfirmed",
+    # A word of a meeting decision to check against the recording that nobody checked.
+    "check_flags_open",
+    # The document a decision was mined from was removed, and a person keeps the decision.
+    "source_removed",
 ]
 Review = Literal["human", "process", "stale", "none", "unknown"]
 Source = Literal["asserted", "extracted", "observed", "derived", "imported", "external", "unknown"]
@@ -137,6 +148,17 @@ DISPUTE_NAMES = 8
 RESPONSE_BODIES = 20
 
 
+@dataclass(frozen=True, slots=True)
+class DiscussionFacts:
+    """What a decision's trust fields say of how far to rely on it
+    (`decision_trust.facts_of`). Each fact names its own reason, so a guidance decided
+    again reads them back from its reasons (`_discussion_in`)."""
+
+    unconfirmed: bool  # mined from a meeting or chat, and no person stands behind it
+    flags_open: bool  # a check flag that no confirm or edit reviewed
+    source_gone: bool  # its document left through a removal the cascade recorded
+
+
 class UseGuidance(BaseModel):
     next_step: NextStep
     reasons: list[Reason]
@@ -184,13 +206,17 @@ def guidance_for_row(
     stage: str = "",
     event_state: str = "not_applicable",
     upstream_state: str = "not_applicable",
+    pursuit: record_kinds.Pursuit = "",
+    discussion: DiscussionFacts | None = None,
 ) -> UseGuidance:
     """Project facts selected for the served revision. A missing column has unknown coverage.
     `stage` is the row's `memory_stage` value: an undecided row's reasons say so.
     `event_state` is `closed` when an event makes the revision out of date; an event that
     could not be read is `not_applicable`, so it never makes the guidance uncertain.
     `upstream_state` is the row's upstream state (`upstream.notes_for_rows`): `changed`
-    asks for a recheck, `unknown` changes neither the step nor the reasons."""
+    asks for a recheck, `unknown` changes neither the step nor the reasons. `pursuit` is
+    the row's `record_kinds.state_value`: a refuted or set-aside row is inspect-only.
+    `discussion`: a decision's trust facts, None for any other row."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
     source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
@@ -234,7 +260,14 @@ def guidance_for_row(
     if status == "conflicted":
         dispute_state = "unresolved"
     return _decided(
-        source, lifecycle, _review(row), freshness, dispute_state, undecided=stage == "undecided"
+        source,
+        lifecycle,
+        _review(row),
+        freshness,
+        dispute_state,
+        undecided=stage == "undecided",
+        pursuit=pursuit,
+        discussion=discussion,
     )
 
 
@@ -302,6 +335,18 @@ def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
         guidance.dispute,
         undecided="stage_undecided" in guidance.reasons,
         replaced="document_replaced" in guidance.reasons,
+        pursuit=_pursuit_of(guidance.reasons),
+        discussion=_discussion_in(guidance.reasons),
+    )
+
+
+def _discussion_in(reasons: list[Reason]) -> DiscussionFacts:
+    """The decision facts a guidance was decided with, read back from the reasons each
+    one names: all false for a row that is no decision, as None decides it."""
+    return DiscussionFacts(
+        unconfirmed="discussion_unconfirmed" in reasons,
+        flags_open="check_flags_open" in reasons,
+        source_gone="source_removed" in reasons,
     )
 
 
@@ -319,9 +364,18 @@ def with_dispute(
         state,
         undecided="stage_undecided" in guidance.reasons,
         replaced="document_replaced" in guidance.reasons,
+        pursuit=_pursuit_of(guidance.reasons),
+        discussion=_discussion_in(guidance.reasons),
     )
     decided.definition_dispute = detail
     return decided
+
+
+def _pursuit_of(reasons: list[Reason]) -> record_kinds.Pursuit:
+    """The `pursuit` a guidance was decided with, read back from its reasons."""
+    if "evidence_refuted" in reasons:
+        return "refuted"
+    return "set_aside" if "not_pursued" in reasons else ""
 
 
 def _decided(
@@ -333,11 +387,19 @@ def _decided(
     *,
     undecided: bool = False,
     replaced: bool = False,
+    pursuit: record_kinds.Pursuit = "",
+    discussion: DiscussionFacts | None = None,
 ) -> UseGuidance:
     """The step and its reasons for the projected facts: the first rule that applies decides.
     An `undecided` row adds its reason and leaves the step as the rules decide it; a
-    `replaced` document is to be read again at its replacement."""
+    `replaced` document is to be read again at its replacement; a refuted or set-aside row
+    (`pursuit`) is read, never followed. A decision whose document the cascade recorded as
+    removed (`discussion.source_gone`) has no source to recheck, so the later rules decide
+    its step: a person's review at its current content follows it, and a changed code link
+    or event still asks for a recheck. An unconfirmed meeting or chat decision, one with
+    open check flags and one whose document is gone say so after the rules' reasons."""
     status, proc = lifecycle.status, lifecycle.procedure_status
+    removed = discussion is not None and discussion.source_gone
     rules: list[tuple[bool, NextStep, Reason]] = [
         (
             status in {"rejected", "withdrawn", "superseded", "duplicate", "retired"}
@@ -345,10 +407,12 @@ def _decided(
             "inspect_only",
             "diagnostic_only",
         ),
+        (pursuit == "refuted", "inspect_only", "evidence_refuted"),
+        (pursuit == "set_aside", "inspect_only", "not_pursued"),
         (dispute_state == "unresolved", "clarify_dispute", "dispute_unresolved"),
         (replaced, "recheck_source", "document_replaced"),
         (
-            freshness.source in {"changed", "missing", "not_syncing"},
+            freshness.source in {"changed", "missing", "not_syncing"} and not removed,
             "recheck_source",
             "source_recheck_needed",
         ),
@@ -382,6 +446,13 @@ def _decided(
     reasons = [reason for _, reason in matched]
     if undecided:
         reasons.append("stage_undecided")
+    if discussion is not None:
+        if discussion.unconfirmed:
+            reasons.append("discussion_unconfirmed")
+        if discussion.flags_open:
+            reasons.append("check_flags_open")
+        if discussion.source_gone:
+            reasons.append("source_removed")
     if source == "asserted":
         reasons.append("source_asserted")
     if freshness.source == "unchanged":

@@ -194,7 +194,7 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     chain the rule follows (`_keeps_chain`)."""
     org, namespace, from_key = source.org, source.namespace, source.memory_key
     out_rows = await operator_edges.watched_edge_rows(org, namespace, from_key, ch=ch)
-    # In the column order `ops.edge_row` writes: the stored columns are read in it.
+    # `watched_edge_rows` reads every column `ops.edge_row` writes but these two.
     head = {"org": org, "namespace": namespace}
     out = [{**head, **r} for r in out_rows if counted(operator_edges.as_edge(r))]
     if not out:

@@ -31,6 +31,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 /**
  * A minimal Loom client for the memory ops ({@code memory.set}, {@code get}, {@code search} and
@@ -83,6 +84,13 @@ public final class LoomClient {
 
   /** The longest op name the op-name refusal repeats: a line of a log holds it whole. */
   private static final int MAX_OP_NAME_SHOWN = 64;
+
+  /**
+   * An op name: two or more parts joined by a dot, each an ASCII letter followed by ASCII
+   * letters, digits and underscores. Possessive: a greedy group recurses once for each part.
+   */
+  private static final Pattern OP_NAME =
+      Pattern.compile("[A-Za-z][A-Za-z0-9_]*+(?:\\.[A-Za-z][A-Za-z0-9_]*+)++");
 
   private final URI baseUrl;
   private final String token;
@@ -288,10 +296,10 @@ public final class LoomClient {
    * docs/reference/operations/ names them, over the bound identity. The answer is the op's JSON
    * object. This is how to reach an op this client has no typed method for.
    *
-   * @throws IllegalArgumentException when {@code op} cannot be part of a request address, such as
-   *     a name with a space; its message names the op and holds no part of the server's address,
-   *     and nothing is sent. An op name that is longer than 64 characters or holds a character
-   *     outside printable ASCII is not repeated in the message
+   * @throws IllegalArgumentException when {@code op} is no op name: two or more parts joined by a
+   *     dot, each an ASCII letter followed by ASCII letters, digits and underscores. Nothing is
+   *     sent. Its message holds no part of the server's address and repeats {@code op} only when
+   *     it is 1 to 64 characters of printable ASCII
    */
   public JsonNode call(String op, Map<String, ?> input) {
     return call(Objects.requireNonNull(op, "op"), body(Objects.requireNonNull(input, "input")));
@@ -431,20 +439,23 @@ public final class LoomClient {
     return body;
   }
 
+  /**
+   * The refusal of an {@code op} that is no op name. It has no cause and repeats the op name only
+   * when that is short printable ASCII.
+   */
+  private static IllegalArgumentException opNameRefused(String op) {
+    boolean shown = !op.isEmpty() && op.length() <= MAX_OP_NAME_SHOWN && printableAscii(op);
+    return new IllegalArgumentException(
+        (shown ? op : "the op name given") + ": not an op name a request can carry");
+  }
+
   private JsonNode call(String op, ObjectNode body) {
     requireAutomaticAllowed();
-    String requestId = UUID.randomUUID().toString();
-    HttpRequest.Builder req;
-    try {
-      req = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/" + op));
-    } catch (IllegalArgumentException e) {
-      // The address passed both calls when the client was built: the op name is what is refused.
-      // The error names the op and has no cause, so it holds no part of the address. It repeats
-      // the op name only when that is short printable ASCII.
-      boolean shown = op.length() <= MAX_OP_NAME_SHOWN && printableAscii(op);
-      throw new IllegalArgumentException(
-          (shown ? op : "the op name given") + ": not an op name a request can carry");
+    if (!OP_NAME.matcher(op).matches()) {
+      throw opNameRefused(op);
     }
+    String requestId = UUID.randomUUID().toString();
+    HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/" + op));
     // HTTP/1.1: the default HTTP/2 sends an h2c upgrade on http:// URLs, which
     // uvicorn answers with 400 "Invalid HTTP request received".
     req.version(HttpClient.Version.HTTP_1_1)

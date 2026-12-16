@@ -862,6 +862,7 @@ def _edge(from_key: str = _FROM, **over: Any) -> dict[str, Any]:
         "run_id": "-",
         "created_at": _WRITTEN,
         "tombstoned_at": None,
+        "declared_at": _WRITTEN,
     }
     row.update(over)
     return row
@@ -961,6 +962,20 @@ def test_a_move_copies_the_old_keys_edges_and_removes_them_with_its_last_row(
     assert out.rows_sharing_edges == 0
     # with edges out of the old key the destination is marked whatever rests on it
     assert e.into_reads == 0
+
+
+def test_a_move_copies_each_edge_with_its_declaration(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Fails when a copy or a removal declares the edge at the move: it was declared when
+    # the row first rested on its upstream, and an edge an older build wrote has no time.
+    h = _Harness(monkeypatch, source=_source())
+    declared = _WRITTEN - timedelta(days=5, microseconds=-250)
+    out = [_edge(declared_at=declared), _edge(to_key="assumption/disk", declared_at=None)]
+    e = _Edges(monkeypatch, h, out=out)
+    _move(_inp())
+    copies, removals = e.links
+    want = [(_UP, declared), ("assumption/disk", None)]
+    assert [(r["to_key"], r["declared_at"]) for r in copies] == want
+    assert [(r["to_key"], r["declared_at"]) for r in removals] == want
 
 
 def test_another_live_row_at_the_old_key_keeps_its_edges(

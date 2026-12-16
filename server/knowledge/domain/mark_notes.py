@@ -27,6 +27,7 @@ from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind, parse_ref
 from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
+from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
 from server.memory.domain import code_change, review_policy, trust
@@ -57,6 +58,9 @@ NAMED = 2  # anchors a note and a lean hit name before "+N more"
 COMMIT_CHARS = 12  # every commit a sentence prints; fields carry the full sha
 BRANCH_FIX_ONCE = "A mark your branch already fixes clears at the merge: don't confirm it."
 LEAVE_DRAFT = "a draft waiting for review already changes this section: leave it"
+# The write modes in which a redraft is the fix: a protected document keeps its clause,
+# since the code drafter's write is refused there too.
+REDRAFT_MODES: frozenset[WriteMode] = frozenset({"publish", "draft"})
 # how a sentence names a repository to a caller who cannot read it, when the document
 # names it by no reference of its own: the namespace's default, or nothing on the page
 DEFAULT_REPOSITORY = "this namespace's default repository"
@@ -84,6 +88,8 @@ TEMPLATES: dict[str, str] = {
     "fix.file_refused": (
         "uploads by agents are refused here; tell the user a new revision is needed"
     ),
+    # A document whose live text is the text Loom drafted from code (`TextOwner.redraft`).
+    "fix.redraft": "redraft it with `{command}`",
     "LEAVE_DRAFT": LEAVE_DRAFT,
     # How to change a document, on knowledge.get (`get_line`).
     "get.publish": "send expected_revision: {revision} when you write this document",
@@ -229,6 +235,9 @@ TEMPLATES: dict[str, str] = {
     "decision.edit.swap": "replace {key} with {s_key}",
     "decision.edit.delete": "delete {key}",
     "decision.fix.confirm": "{fix}, then confirm it is still accurate",
+    "decision.fix.redraft_confirm": (
+        "redraft it with `{command}`; publish it, then confirm it is still accurate"
+    ),
     "decision.fix.ask": (
         "ask someone who can read the decision that superseded it, or delete {key} from the "
         "decisions: list of its frontmatter text"
@@ -341,6 +350,25 @@ TEMPLATES: dict[str, str] = {
     ),
     "decision_warning.limit_exceeded": (
         "Stored; decisions: names {detail} keys; only the first {max} are linked."
+    ),
+    # An item of a write's `decisions` argument that was not merged into its text
+    # (`merge_warning_text`).
+    "decision_merge.not_a_key": (
+        "Not merged; decisions: {item} was not added: it is not a decision key. Send "
+        "decision:<16 hex>, <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, "
+        "optionally followed by a # comment on the same line."
+    ),
+    "decision_merge.property": (
+        "Not merged; decisions: {item} was not added: decisions: in this document's frontmatter "
+        "is not a list. Make it a list to name decisions."
+    ),
+    "decision_merge.multiline": (
+        "Not merged; decisions: {item} was not added: decisions: in this document's frontmatter "
+        "is a bracketed list over more than one line, or holds an entry over more than one "
+        "line. Write each entry on a line of its own after a dash to name decisions."
+    ),
+    "decision_merge.unreadable": (
+        "Not merged; decisions: {item} was not added: the frontmatter could not be read ({fault})."
     ),
     # What a page built from other documents is told of a source that changed
     # (`source_clause`); `display` is the source's address, with its namespace when it is
@@ -650,6 +678,8 @@ REFUSALS: dict[str, str] = {
     "cause_needs_stale": (
         "cause lists stale documents by what marked them: send it with stale: true."
     ),
+    # knowledge.add or knowledge.upsert sending `decisions` with no text (422).
+    "decisions_need_text": "decisions is merged into the document's text: send it with content.",
     # knowledge.list `rests_on` that names no decision (422).
     "rests_on_invalid": (
         "rests_on takes decision:<16 hex>, <namespace>/decision:<16 hex> or "
@@ -1257,9 +1287,12 @@ def _owner_fields(owner: TextOwner) -> dict[str, str]:
 
 def fix_clause(owner: TextOwner, mode: WriteMode, *, draft_clears: bool) -> str:
     """Where a reader fixes a marked section: leave it to the waiting draft that already
-    changes it, else by write mode."""
+    changes it; redraft a document whose live text Loom drafted from code; else by write
+    mode."""
     if draft_clears:
         return LEAVE_DRAFT
+    if owner.redraft and mode in REDRAFT_MODES:
+        return TEMPLATES["fix.redraft"].format(command=owner.redraft)
     return TEMPLATES[f"fix.{mode}"].format_map(_owner_fields(owner))
 
 
@@ -1535,9 +1568,16 @@ def decision_fix(
     clears the mark; else the key edits in the document's `decisions:` (a swap for a
     readable successor, a delete for a decision that left with none), where its owner
     changes the text, then a confirm when a part's key stays right (revised, outcome).
-    A lone part superseded by a decision its reader cannot read asks someone who can."""
+    A lone part superseded by a decision its reader cannot read asks someone who can. A
+    document whose live text Loom drafted from code is redrafted instead of edited: the
+    redraft lists the decisions as they are now, and publishing it closes the part of each
+    one it no longer lists."""
     if draft_clears:
         return LEAVE_DRAFT
+    if owner.redraft and mode in REDRAFT_MODES:
+        if any(d.change_kind not in _DEPARTED for d in parts):
+            return TEMPLATES["decision.fix.redraft_confirm"].format(command=owner.redraft)
+        return TEMPLATES["fix.redraft"].format(command=owner.redraft)
     edits: list[str] = []
     for d in parts:
         if d.change_kind == "superseded" and d.successor_readable:
@@ -1669,6 +1709,17 @@ def decision_warning_text(
             )
         return text + TEMPLATES["decision_warning.argument_adds"] if loom_held else text
     return TEMPLATES[f"decision_warning.{w.code}"].format(max=DECISIONS_MAX, **fields)
+
+
+def merge_warning_text(item: str, code: str, detail: str) -> str:
+    """Why an item of a `decisions` argument was not merged into the document's text:
+    `code` not_a_key, or not_merged with `detail` property, multiline or the fault that
+    left the frontmatter unread."""
+    if code == "not_a_key":
+        return TEMPLATES["decision_merge.not_a_key"].format(item=item)
+    if detail in (PROPERTY, MULTILINE):
+        return TEMPLATES[f"decision_merge.{detail}"].format(item=item)
+    return TEMPLATES["decision_merge.unreadable"].format(item=item, fault=detail)
 
 
 def reason_words(state: str, reason: str) -> str:

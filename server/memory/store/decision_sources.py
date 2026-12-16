@@ -6,8 +6,11 @@ land only while the edge's head is still at the version its caller read, at that
 + 1, and `drop_edges` deletes only up to it. The erasure scrubs stamp above every version
 they read (`server/erasure/store/steps_lineage.py`), so a stale act can neither bring an
 erased quote back nor replace the `erasure` cause, and `drop_edges` never deletes a
-stamped edge. Every list a caller sizes is bound a slice at a time, each within one
-form field (`ch_params`)."""
+stamped edge. The one write of an own copy is the extractor's put-back of an edge its
+retire dropped (`decision_extract._put_back`): at the version read, so a stamp written
+since outranks it, and only while the key's newest version is a principal's delete of
+the row, which a namespace erasure or a purge does not leave. Every list a caller sizes
+is bound a slice at a time, each within one form field (`ch_params`)."""
 
 from __future__ import annotations
 
@@ -29,6 +32,7 @@ from server.memory.domain.lineage import (
     DECIDABLE_STATUSES,
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
+    PR_ADDRESS_PATTERN,
     LineageEdge,
     MemoryKey,
     citation_prefix,
@@ -570,13 +574,14 @@ def _drop_widths(edge: LineageEdge) -> tuple[int, int]:
 
 async def drop_edges(
     org: str, edges: Sequence[LineageEdge], *, ch: _CHClient | None = None
-) -> None:
+) -> list[LineageEdge]:
     """Delete the given `live` edges (others are left), each at the version read and every
     older one, by its full sort key and no state: an older `kept` version cannot surface
     under FINAL, and a version written since the read (an erasure stamp) stays. A live
     edge read with its erasure stamp is left too: the stamp is the mark the cascade
     purges the key's versions by. Callers pass own edges: an earlier edge is the record
-    of its incarnation."""
+    of its incarnation. Answers the live, unstamped edges it asked to delete, whether or
+    not a row was still there."""
     _read_copies(edges)
     live = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]
     for part in ch_params.chunks_multi(live, widths=_drop_widths):
@@ -584,6 +589,7 @@ async def drop_edges(
             f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 0",
             {"org": org, "keys": [edge_key(e) for e in part], "vers": [e.version for e in part]},
         )
+    return live
 
 
 def _is_uuid(text: str) -> bool:
@@ -671,7 +677,8 @@ async def document_fingerprints(
 @dataclass(frozen=True, slots=True)
 class CandidateEdge:
     """One edge of a candidate key that is not deleted, with its document as ClickHouse
-    holds it (`present` 0 with no row) and whether it is an earlier incarnation's."""
+    holds it (`present` 0 with no row; a PR's address reads live) and whether it is an
+    earlier incarnation's."""
 
     doc_namespace: str
     source_uri: str
@@ -718,7 +725,11 @@ FROM
     SELECT e.memory_key AS memory_key, e.memory_id AS memory_id,
            e.doc_namespace AS doc_namespace, e.source_uri AS source_uri, e.state AS state,
            e.cause AS cause, e.kept_by AS kept_by, e.changed_at AS changed_at,
-           e.judged_version AS judged_version, d.present AS present, d.live AS live,
+           e.judged_version AS judged_version, d.present AS present,
+           -- a PR's description never reads gone: its address with no document row and no
+           -- privacy removal recorded there (decision_causes.is_pr_description)
+           (e.pr AND d.present = 0 AND empty(r.removed_ids)) AS pr_description,
+           toUInt8(d.live = 1 OR pr_description) AS live,
            d.superseded_at AS superseded_at, d.doc_id AS doc_id,
            m.row_live AS row_live, m.row_decidable AS row_decidable,
            m.row_version AS row_version,
@@ -729,14 +740,16 @@ FROM
            (m.row_live = 1 AND m.row_decidable = 0 AND m.row_version <= e.judged_version)
                AS settled,
            -- a privacy removal of this very document; never a deferred record
-           (d.live = 0 AND (has({{privacy:Array(String)}}, e.cause)
-                            OR (notEmpty(r.removed_ids)
-                                AND (d.present = 0 OR has(r.removed_ids, d.doc_id)))))
+           (d.live = 0 AND NOT pr_description
+                AND (has({{privacy:Array(String)}}, e.cause)
+                     OR (notEmpty(r.removed_ids)
+                         AND (d.present = 0 OR has(r.removed_ids, d.doc_id)))))
                AS privacy
     FROM
     (
         SELECT memory_key, toString(memory_id) AS memory_id, doc_namespace, source_uri, state,
-               cause, kept_by, changed_at, judged_version
+               cause, kept_by, changed_at, judged_version,
+               match(source_uri, {{pr:String}}) AS pr
         FROM loom.decision_sources FINAL
         WHERE {_PREFIX} AND state IN ('live', 'refused', 'kept', 'retired')
     ) AS e
@@ -832,7 +845,8 @@ async def candidates(
 ) -> list[Candidate]:
     """The namespace's decision keys the cascade has work for, keys with a fresh gone
     document first, the rest in an order `rotation` re-seeds, at most `limit`. A missing
-    document reads gone and a missing head reads as none."""
+    document reads gone, except a PR's description (`decision_causes.is_pr_description`),
+    and a missing head reads as none."""
     rows = await (ch or _default_client()).query_all(
         _CANDIDATES,
         {
@@ -841,6 +855,7 @@ async def candidates(
             "doc_nss": sorted(set(doc_namespaces)),
             "privacy": list(PRIVACY_CAUSES),
             "decidable": list(DECIDABLE_STATUSES),
+            "pr": PR_ADDRESS_PATTERN,
             "rotation": rotation,
             "limit": limit,
         },
@@ -941,8 +956,9 @@ async def source_decisions(
 async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
     """namespace → served extractor decisions with a live own edge whose every own
     document is gone: neither retired, deleted nor kept (the cascade's M1 check; a missing
-    document reads gone). Under Postgres `loom.documents` trails the authority by its
-    delivery: read twice a pass interval apart before trusting a count."""
+    document reads gone, except a PR's description, as in `candidates`). Under Postgres
+    `loom.documents` trails the authority by its delivery: read twice a pass interval apart
+    before trusting a count."""
     rows = await (ch or _default_client()).query_all(
         f"""SELECT k.namespace AS namespace, count() AS orphans
         FROM (
@@ -950,18 +966,29 @@ async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
                    e.memory_id AS memory_id
             FROM (
                 SELECT namespace, memory_key, toString(memory_id) AS memory_id,
-                       doc_namespace, source_uri, state
+                       doc_namespace, source_uri, state,
+                       match(source_uri, {{pr:String}}) AS pr
                 FROM loom.decision_sources FINAL
                 WHERE org = {{org:String}} AND agent = '{EXTRACTOR_AGENT}'
                   AND user_id = '-' AND session_id = '-' AND state != 'deleted'
             ) AS e
             LEFT JOIN (
-                SELECT namespace, source_uri, toUInt8(superseded_at IS NULL) AS live
+                SELECT namespace, source_uri, toUInt8(1) AS present,
+                       toUInt8(superseded_at IS NULL) AS live
                 FROM loom.documents FINAL
                 WHERE org = {{org:String}}
             ) AS d ON d.namespace = e.doc_namespace AND d.source_uri = e.source_uri
+            LEFT JOIN (
+                SELECT namespace, source_uri, toUInt8(1) AS removed
+                FROM loom.document_removals FINAL
+                WHERE org = {{org:String}} AND kind = 'privacy'
+                  AND state IN ('removed', 'purged') AND match(source_uri, {{pr:String}})
+                GROUP BY namespace, source_uri
+            ) AS r ON r.namespace = e.doc_namespace AND r.source_uri = e.source_uri
             GROUP BY e.namespace, e.memory_key, e.memory_id
-            HAVING countIf(e.state = 'live') > 0 AND max(d.live) = 0
+            -- a PR's description: no document row and no privacy removal at its address
+            HAVING countIf(e.state = 'live') > 0
+               AND max(toUInt8(d.live = 1 OR (e.pr AND d.present = 0 AND r.removed = 0))) = 0
         ) AS k
         INNER JOIN (
             SELECT namespace, memory_key, toString(memory_id) AS memory_id
@@ -973,7 +1000,7 @@ async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
               AND m.memory_id = k.memory_id
         GROUP BY k.namespace
         SETTINGS join_use_nulls = 0""",
-        {"org": org, "decidable": list(DECIDABLE_STATUSES)},
+        {"org": org, "decidable": list(DECIDABLE_STATUSES), "pr": PR_ADDRESS_PATTERN},
     )
     return {str(r["namespace"]): int(r["orphans"]) for r in rows}
 
@@ -1002,6 +1029,7 @@ async def unbacked_keys(
     *,
     after: str = "",
     doc: tuple[str, str] | None = None,
+    exact: bool = False,
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The keys after `after` of the namespace's standing extractor rows that cite a
@@ -1011,18 +1039,26 @@ async def unbacked_keys(
     (doc_namespace, source_uri), the rows citing that document with no own edge at it:
     the anti-join reads that address alone, which the source_uri bloom filter serves,
     and a row whose own edge is at another document is answered, since a run on `doc`
-    writes it one there."""
+    writes it one there. With `exact`, a row cites `doc` when its citation is the
+    `source_uri` itself, as a PR description's `pr:` citation is."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "after": after, "limit": limit}
     at_doc = ""
+    cites = "startsWith(source_resource_id, {cited:String})"
     if doc is None:
         params["cited"] = "knowledge:"
     else:
-        params |= {"cited": citation_prefix(*doc), "dns": doc[0], "uri": doc[1]}
+        params |= {
+            "cited": doc[1] if exact else citation_prefix(*doc),
+            "dns": doc[0],
+            "uri": doc[1],
+        }
         at_doc = " AND doc_namespace = {dns:String} AND source_uri = {uri:String}"
+        if exact:
+            cites = "source_resource_id = {cited:String}"
     rows = await (ch or _default_client()).query_all(
         f"""SELECT memory_key FROM loom.memory FINAL
         WHERE {_PREFIX} AND memory_key > {{after:String}} AND tombstoned_at IS NULL
-          AND memory_type = 'decision' AND startsWith(source_resource_id, {{cited:String}})
+          AND memory_type = 'decision' AND {cites}
           AND (memory_key, memory_id) NOT IN (
               SELECT memory_key, memory_id FROM loom.decision_sources
               WHERE {_PREFIX} AND state != 'deleted'{at_doc})
@@ -1056,10 +1092,45 @@ async def content_authors(
     return {str(r["memory_key"]): str(r["author"]) for r in rows}
 
 
+@dataclass(frozen=True, slots=True)
+class LastVersion:
+    """A key's newest version: its row, whether it is a tombstone, and its trace."""
+
+    memory_id: str
+    tombstoned: bool
+    trace: str
+
+
+async def last_versions(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, LastVersion]:
+    """key → the newest version of each extractor key; a key with no version is absent.
+    No FINAL: `memory_versions` is the append-only history, and argMax over `version`
+    picks the newest."""
+    if not keys:
+        return {}
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""SELECT memory_key, toString(argMax(memory_id, version)) AS memory_id,
+            argMax(tombstoned_at IS NOT NULL, version) AS gone,
+            argMax(source_trace, version) AS trace
+        FROM loom.memory_versions
+        WHERE {_PREFIX} AND memory_key IN {{keys:Array(String)}}
+        GROUP BY memory_key""",
+        {"org": org, "ns": namespace, "keys": sorted(set(keys))},
+        "keys",
+    )
+    return {
+        str(r["memory_key"]): LastVersion(str(r["memory_id"]), bool(r["gone"]), str(r["trace"]))
+        for r in rows
+    }
+
+
 __all__ = [
     "TABLE",
     "Candidate",
     "CandidateEdge",
+    "LastVersion",
     "candidates",
     "cascade_counts",
     "content_authors",
@@ -1072,6 +1143,7 @@ __all__ = [
     "extractor_namespaces",
     "kept_edges",
     "kept_ids",
+    "last_versions",
     "orphans",
     "rewrite_edges",
     "set_edge_state",

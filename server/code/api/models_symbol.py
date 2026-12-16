@@ -478,7 +478,7 @@ class CodeCallersInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # fixture_use | reads | writes. Empty (default) follows them all. `["inherits"]` on
     # a class or interface seed answers "what implements or extends this" in one call,
     # without the constructor calls and method calls that share the seed.
-    edge_kinds: list[str] = Field(default_factory=list)
+    edge_kinds: list[str] = Field(default_factory=list, fail_fast=True)
     # A repository group (code.repo_group.list): every indexed member, all of which the
     # caller must read; `namespace` must be a member. code.callers adds `cross_repo`, the
     # callers in the other members through contracts; code.callees refuses it.

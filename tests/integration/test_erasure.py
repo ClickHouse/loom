@@ -818,6 +818,7 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
     assert [s["step"] for s in out["steps"]] == [
         "conversations.tombstone",
         "raw_evidence.delete",
+        "link_suggestions.delete",
         "run_ledger.delete",
         "instance_transfers.drop",
         "verify.residue",

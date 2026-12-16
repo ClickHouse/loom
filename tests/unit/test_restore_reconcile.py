@@ -372,6 +372,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert "user_id = $2" in sql and "loom.memory_revisions" not in sql
     assert "loom.knowledge_heads WHERE org = $1 AND user_id = $2 AND committed_at > $3" in sql
     assert "loom.knowledge_jobs WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
+    assert "loom.knowledge_uploads WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
     assert "loom.knowledge_datasets WHERE org = $1 AND user_id = $2" in sql
     assert "mcp_worker" not in sql and "loom.jobs" not in sql and "suite" not in sql
     assert asyncio.run(count("o", "namespace", ["a", "b\x00"], after, set(PG_ONLY_STEPS))) == 2

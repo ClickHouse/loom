@@ -20,6 +20,7 @@ from server.auth.authz import row_in_scope
 from server.core.ch import own_write_reads
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import as_aware_utc, utc_now
+from server.core.error_summary import error_summary
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
@@ -52,6 +53,7 @@ from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
 from server.memory.domain import lineage
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 
@@ -195,6 +197,7 @@ async def _past_retention(
         stored = await controls_store.read_controls(org, ns, names)
     except Exception as e:  # noqa: BLE001 — Recently deleted answers without the retention warning
         log.warning("knowledge.list deleted: retention unread: %s", e)
+        degradations.partial("knowledge.list", "retention_unread", error_summary(e))
         return {}
     controls: dict[str, Controls] = {}
     for name in names:

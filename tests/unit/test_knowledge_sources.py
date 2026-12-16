@@ -81,6 +81,11 @@ class _Store:
         self.leases: list[str] = []
         self.watched: list[str] = []
         self.erasures: list[dict[str, Any]] = []
+        # The turn maps of the meeting and chat documents (counts by precision, and each
+        # document's), and every read of them: (what, org, namespace, tag or uris).
+        self.turn_counts = {"turn": 0, "marker": 0, "section": 0, "pending": 0}
+        self.precisions: dict[str, str] = {}
+        self.turn_reads: list[tuple[Any, ...]] = []
 
     async def inactive_namespaces(self, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
         self.sequential.append(sequential_reads_active())
@@ -130,7 +135,22 @@ class _Store:
         self.states[name] = {"state_value": state_value, "detail": json.dumps(detail)}
 
     async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
-        return [{"source_uri": "https://x/1", "title": "Deck", "source_revision": "r1"}]
+        return [
+            {
+                "source_uri": "https://x/1",
+                "title": "Deck",
+                "source_revision": "r1",
+                "source_modified_at": "2026-03-04T10:00:00Z",
+            }
+        ]
+
+    async def precision_counts(self, org: str, ns: str, tag: str) -> dict[str, int]:
+        self.turn_reads.append(("counts", org, ns, tag))
+        return dict(self.turn_counts)
+
+    async def precisions_of(self, org: str, ns: str, uris: list[str]) -> dict[str, str]:
+        self.turn_reads.append(("precisions", org, ns, tuple(uris)))
+        return {uri: p for uri, p in self.precisions.items() if uri in uris}
 
     async def count_documents(self, org: str, ns: str, tag: str) -> int:
         return self.documents.get(tag.removeprefix("source:"), 0)
@@ -146,6 +166,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(push_store, "get", no_push)
     fake = _Store()
     monkeypatch.setattr(app, "store", fake)
+    monkeypatch.setattr(app.discussion_turns, "precision_counts", fake.precision_counts)
+    monkeypatch.setattr(app.discussion_turns, "precisions_of", fake.precisions_of)
     monkeypatch.setattr(settings, "jwt_secret", "unit-test-root-secret")
 
     async def _no_mirror(src: KnowledgeSource) -> bool:
@@ -598,6 +620,91 @@ def test_inspect_counts_the_decisions_mined_from_the_source_s_documents(
     assert any(n.startswith("knowledge.source.inspect: decision_counts_unread") for n in noted)
 
 
+def test_inspect_counts_a_meeting_source_s_documents_by_their_turn_maps(fake: _Store) -> None:
+    """Fails when the counts or a document's precision are read under another tag or
+    namespace, or when a document's item time is not its upstream modified time."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    fake.turn_counts = {"turn": 0, "marker": 412, "section": 3, "pending": 2}
+    fake.precisions = {"https://x/1": "marker"}
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {"turn": 0, "marker": 412, "section": 3, "pending": 2}
+    [doc] = seen.documents
+    assert (doc.time_precision, doc.item_time) == ("marker", "2026-03-04T10:00:00+00:00")
+    assert fake.turn_reads == [
+        ("counts", ORG, NS, "source:design-decks"),
+        ("precisions", ORG, NS, ("https://x/1",)),
+    ]
+
+
+def test_a_source_without_meeting_or_chat_documents_answers_no_counts(fake: _Store) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    # Every count zero: the source holds no meeting or chat document.
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {}
+    assert [d.time_precision for d in seen.documents] == [""]
+    # A kind whose sync writes no meeting or chat is not read at all.
+    fake.turn_reads.clear()
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="notion")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {} and fake.turn_reads == []
+    # The item time is the document's own, read with no turn map.
+    assert [d.item_time for d in seen.documents] == ["2026-03-04T10:00:00+00:00"]
+
+
+def test_a_recording_source_of_a_removed_provider_answers_no_turn_times(fake: _Store) -> None:
+    """Fails when inspect counts `pending` for transcripts no backfill maps: a recording
+    source of a removed provider keeps its stored transcripts, which never get a map, and
+    the dashboard would say they are being read again forever."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key], kind="recording", config={"provider": "meet", "ids": ["abc-defg-hij"]}
+    )
+    fake.turn_counts = {"turn": 0, "marker": 0, "section": 0, "pending": 7}
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {} and fake.turn_reads == []
+    assert [d.time_precision for d in seen.documents] == [""]
+
+
+def test_an_unread_turn_map_count_leaves_a_note_and_no_counts(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    fake.turn_counts = {"turn": 0, "marker": 412, "section": 0, "pending": 0}
+
+    async def down(*_: Any) -> Any:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(app.discussion_turns, "precisions_of", down)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+
+    async def inspect_noted() -> tuple[Any, list[str]]:
+        degradations.begin()
+        return await app.handle_knowledge_source_inspect(body), degradations.current()
+
+    seen, noted = asyncio.run(inspect_noted())
+    assert seen.time_precision_counts == {}
+    assert [d.time_precision for d in seen.documents] == [""]
+    assert any(n.startswith("knowledge.source.inspect: turn_times_unread") for n in noted)
+
+
+def test_a_caller_not_shown_a_source_s_details_reads_no_turn_times(fake: _Store) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key],
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
+    )
+    fake.turn_counts = {"turn": 0, "marker": 412, "section": 0, "pending": 0}
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {} and fake.turn_reads == []
+
+
 def test_list_and_inspect_answer_a_mirrored_source_without_its_config(fake: _Store) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
@@ -610,6 +717,8 @@ def test_list_and_inspect_answer_a_mirrored_source_without_its_config(fake: _Sto
     # Named, with `config` empty: as a build without items stores it.
     assert [s.name for s in listed.sources] == ["design-decks"] == [seen.name]
     assert listed.sources[0].config == {} and seen.config == {}
+    # A mirror's turn maps are counted for nobody: its documents are the checked sample.
+    assert seen.time_precision_counts == {} and fake.turn_reads == []
 
 
 def test_list_and_inspect_show_a_mirrored_source_s_sync_without_its_counts(

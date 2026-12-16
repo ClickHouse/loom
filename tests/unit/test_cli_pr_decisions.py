@@ -721,6 +721,29 @@ def test_runs_unread_is_degraded_not_no_run(monkeypatch, tmp_path, checkout, cap
     assert gh.named("pr edit") == []
 
 
+def test_offers_off_prints_off_and_exits_0(monkeypatch, tmp_path, checkout, capsys) -> None:
+    """Fails when a repository whose maintainers turned decisions blocks off gets a block,
+    an apply, or an exit that reads as a failure."""
+    answer = {
+        **_answer(block="", hash="", offer_hash="", preview="", decisions=[], runs=[]),
+        "inactive_because": ["offers_off"],
+    }
+    _, gh = _wire(monkeypatch, tmp_path, _Server(answer))
+    off = PR_LINES["offers_off"].format(repo_name="acme/shop")
+    assert off == "PR decisions blocks are off for acme/shop (set by its maintainers)."
+    for apply in ([], ["--apply"]):
+        assert _pr(capsys, "42", *apply) == (0, f"{off}\n", "")
+    assert gh.named("pr edit") == []
+
+
+def test_switch_unread_refuses(monkeypatch, tmp_path, checkout, capsys) -> None:
+    """Fails when an answer whose switch read failed is applied, or exits 0."""
+    _, gh = _wire(monkeypatch, tmp_path, _Server(_added(degraded=["switch_unread"])))
+    for apply in ([], ["--apply"]):
+        assert _pr(capsys, "42", *apply) == (1, f"{_head()}{PR_LINES['switch_unread']}\n", "")
+    assert gh.named("pr edit") == []
+
+
 def test_degraded_parts_print_as_words(monkeypatch, tmp_path, checkout, capsys) -> None:
     for codes, part in (
         (

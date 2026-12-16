@@ -47,7 +47,7 @@ from server.memory.app.search.tiers import (
 )
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.app.upstream import RowRef, notes_for_rows, upstream_flag
-from server.memory.domain import code_change
+from server.memory.domain import code_change, record_kinds
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
@@ -370,15 +370,26 @@ async def flag_upstream(
         h._upstream_ranked_down = move and flag is not None and not notes.held
 
 
+def mark_not_current(hits: list[_MemorySearchHit]) -> None:
+    """Mark each refuted or set-aside row to move below current rows of equal relevance,
+    as a row whose code changed moves (`code_change.rank_down`, under the same setting): it
+    stays findable. Read from the tags its leg read, since `kind_state` is set only after
+    the move (`attach_stage`)."""
+    for h in hits:
+        h._kind_ranked_down = bool(record_kinds.state_value(h.memory_type, h._row_tags or ()))
+
+
 def move_stale(hits: list[Any], input: Any) -> list[Any]:
-    """`hits` with each one whose linked code or upstream changed moved down
-    (`code_change.rank_down`), its explanation rewritten with the score it is served with."""
+    """`hits` with each one whose linked code or upstream changed, and each refuted or
+    set-aside row, moved down (`code_change.rank_down`), its explanation rewritten with the
+    score it is served with."""
     out = code_change.rank_down(hits, settings.memory_search_code_changed_places)
     moved = [
         h
         for h in out
         if h.score_components.get("code_changed_places")
         or h.score_components.get("upstream_changed_places")
+        or h.score_components.get("not_current_places")
     ]
     for h in moved:
         # only fact rows are marked, and their explanation is `_decorate_hits`' own:
@@ -421,8 +432,10 @@ async def _select_served_hits(
     # them as it marks a row whose code changed. A pass another search merges leaves the
     # move, marks and all, to that search, whatever it reads the query as. Under
     # chronological intent the search does not move such a row: it spends the mark, so no
-    # merge moves it either (rows merged in from another search are its own to move).
+    # merge moves it either (rows merged in from another search are its own to move). A
+    # refuted or set-aside row is marked and moved the same way.
     await flag_upstream(input, final_hits, move=True)
+    mark_not_current(final_hits)
     if not getattr(input, "_merged_into_parent", False):
         if ctx.chronological_intent:
             code_change.spend_marks(final_hits)

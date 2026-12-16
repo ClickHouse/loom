@@ -196,7 +196,54 @@ write that stored the row:
 
 A map write that fails never fails the stored document: it is counted `deferred` on
 `loom.knowledge.turn_map.writes` and logged, and the document reads `section` until it is
-written again. Only a move, which takes its copy back on a failure, raises it.
+written again or, for a Zoom or Drive source's transcript, the backfill maps it. Only a
+move, which takes its copy back on a failure, raises it.
+
+### Backfill
+
+`discussion_turn_backfill` (`server/knowledge/app/turn_backfill.py`) gives a source's
+transcript with no map at its live revision (one an older build wrote, or one whose map
+write was deferred) the map of that revision, and writes nothing else: no document row,
+chunk, title, metadata or decision changes, so no citation turns stale and nothing is
+mined again. It runs every 10 minutes with the sync (`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`)
+over the served Zoom sources and the Drive sources the sync serves or mirrors, each
+under the lease its sync turn takes, so the sync and the backfill never write one source
+at once.
+
+- A Zoom transcript is read again from the store (its recording, participants and every
+  transcript file), at most 20 a source a pass, and rendered as the sync renders it. Its
+  map is written only when that text equals the stored text byte for byte, or, for a
+  transcript stored from its first file alone, when the first file's render does.
+  `section` goes at once to a transcript the store no longer has (no recording or
+  transcript, a download that answers 404, a file off the store's hosts or past the size
+  bound) and to one whose text the store changed since. Any other failed read counts one
+  try against the revision and the source goes on; at five tries the transcript gets
+  `section`, never a map without its participants. A refused read (403, 400, 422) counts
+  a try and stops the source for the pass, the next pass starting after that transcript:
+  a credential that lost its recording scope is refused for every recording, and each
+  transcript gets one try a lap, so none reads `section` before about four laps (121
+  passes with 30 waiting). A rate limit or a 401 stops the source before the transcript
+  and counts nothing. The map holds the recording link only once the source's sync
+  state says links may be stored.
+- A Drive Meet export is mapped from its stored text, at most 200 a source a pass:
+  `marker` when Loom recognizes the export, `section` otherwise.
+- The pending transcripts are read with sequential consistency, so a map the sync just
+  wrote does not read as missing and get a second map at its key; a source's maps go in
+  one insert. Its state (a cursor, the tries of each revision, and the documents'
+  highest version once none was pending) is a `loom.code_index_state` row keyed
+  `discussion_turn_backfill:<name>`: while the documents' highest version is unchanged, a
+  settled source costs two keyed reads a pass. The state keeps the tries of at most
+  1,000 revisions; past that the smallest address the pass has not tried yet is dropped,
+  so while more keep failing the largest go on counting to five. A pass whose sources
+  failed for most of the orgs it serves notes a failure, as a sync pass does. A mirrored
+  Drive source is handled inside its private scope, its maps and state (keyed by its
+  source id) under the mirror, and leaves only a `SYNC_FAILED` code when it fails.
+
+`knowledge.source.inspect` counts a namespace source's meeting and chat documents by
+their map's precision (`time_precision_counts`: `turn`, `marker`, `section`, and
+`pending` for no map) and answers each listed document's `time_precision` and
+`item_time`; a mirrored source answers no counts, and its listed titles' precision comes
+from their maps read in its private scope.
 
 ## Reads
 
@@ -308,7 +355,9 @@ a deleted one that can still be restored, keeps its map.
 ## Rolling upgrade
 
 Nothing is gated: a build that predates the table writes and reads no map, and its
-documents read `section` until their item changes in the store and a sync writes it
-again ([rule 301](rolling-upgrades.md)). A build that predates hit turns names
+documents read `section` until the [backfill](#backfill) of a newer build maps them, or
+a sync writes them again ([rule 301](rolling-upgrades.md)). The backfill runs only on a
+newer leader and writes only maps and its own state rows, which the older build does not
+read. A build that predates hit turns names
 `include_turns` in `ignored_args` (the SDKs raise `NotAppliedError`) and serves no
 `discussion` on hits and no turn labels.

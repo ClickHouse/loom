@@ -8,18 +8,21 @@ it, so a version row never zeros a column under FINAL
 directly. Marks (a person's close or reopen of a workstream brief) are their own
 table, so no brief save of any build rewrites them.
 
-Point reads (`current`) are FINAL on the full sort key. Listings take the
-newest version per brief with `LIMIT 1 BY brief_key` and filter afterwards:
-a filter on a non-key column (project, tombstoned_at) must see the newest
-version of a brief, never an older one that still matches.
+Point reads (`current`) are FINAL on the full sort key. The listing reads in
+phases: `listing` takes the newest version per brief with `LIMIT 1 BY brief_key`
+over narrow columns and filters afterwards, since a filter on a non-key column
+(project, tombstoned_at) must see the newest version of a brief, never an older one
+that still matches; `sections_for`, `branch_rows` and `marks_for` then read by key for
+the page alone.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
-from typing import Any
+from typing import Any, Literal
 
 from server.core.ch import own_write_reads
 from server.core.ch_writes import (
@@ -290,7 +293,9 @@ async def insert_mark(ch: Any, row: dict[str, Any]) -> None:
 async def marks_for(
     ch: Any, org: str, namespace: str, brief_keys: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
-    """The newest mark of each key that has one."""
+    """The newest mark of each key that has one; no statement for no keys."""
+    if not brief_keys:
+        return {}
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -311,54 +316,173 @@ async def marks_for(
     return {str(r["brief_key"]): dict(r) for r in rows or []}
 
 
-def _latest_sql(where_after: list[str], limit_param: bool) -> str:
-    after = " AND ".join(["tombstoned_at IS NULL", *where_after])
-    limit = "LIMIT {lim:UInt32}" if limit_param else "LIMIT 1"
+@dataclass(frozen=True)
+class ListFilters:
+    """What a listing selects on. Each requested key prefix is stored behind the
+    caller's owner prefix, so a token bound to one user lists only its own briefs."""
+
+    owner_prefix: str  # the caller's owner prefix; "" for a namespace-wide token
+    key_prefixes: tuple[str, ...] = ()
+    project: str = ""
+    agent: str = ""
+    from_session: str = ""
+    repo: str = ""  # with `branch`, the repository of that branch's revision
+    branch: str = ""
+    saved_within_days: int = 0
+    state: Literal["any", "open", "closed"] = "any"
+
+
+def _prefix_ranges(f: ListFilters, params: dict[str, Any]) -> str:
+    """`AND (startsWith(brief_key, p0) OR …)`: one primary-key range per stored prefix."""
+    prefixes = [f.owner_prefix + p for p in f.key_prefixes] or [f.owner_prefix]
+    prefixes = [p for p in prefixes if p]
+    if not prefixes:
+        return ""
+    params.update({f"p{i}": p for i, p in enumerate(prefixes)})
+    ranges = " OR ".join(f"startsWith(brief_key, {{p{i}:String}})" for i in range(len(prefixes)))
+    return f"AND ({ranges})"
+
+
+_SINCE = "now64(3) - toIntervalDay({days:UInt32})"
+
+
+def _head_where(f: ListFilters, scope: ReadFilters, params: dict[str, Any]) -> list[str]:
+    """The predicates on each brief's newest version `h`; with `branch`, `repo` and the
+    age bound go to the branch's revision instead (`_branch_join`)."""
+    where = ["h.tombstoned_at IS NULL", *scope_where(scope, params, "h")]
+    if f.owner_prefix:
+        # An own_user prefix must not match that user's own_session briefs.
+        where.append("position(h.brief_key, '~', {own_len:UInt32} + 1) = 0")
+        params["own_len"] = len(f.owner_prefix)  # ASCII: owner_key_prefix escapes the ids
+    if f.project:
+        where.append("h.project = {project:String}")
+        params["project"] = f.project
+    if f.agent and f.agent not in ("*", "-"):
+        where.append("h.agent = {agent:String}")
+        params["agent"] = f.agent
+    if f.from_session:
+        where.append("has(h.source_sessions, {sid:String})")
+        params["sid"] = f.from_session
+    if f.repo and not f.branch:
+        where.append("h.repo = {repo:String}")
+        params["repo"] = f.repo
+    if f.saved_within_days and not f.branch:
+        where.append(f"h.updated_at >= {_SINCE}")
+        params["days"] = f.saved_within_days
+    return where
+
+
+def _branch_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[str, list[str]]:
+    """The join to each brief's newest revision from `f.branch` (and `f.repo`) and its
+    predicates: that revision is no older than the head's `created_at`, so a name deleted
+    and re-created never matches on its earlier life, and within `f.saved_within_days`.
+    It reads revisions alone and matches `HEAD`, unlike `branch_history`, as the `branch`
+    input field states."""
+    params["branch"] = f.branch
+    preds = ["b.branch_at >= h.created_at"]
+    if f.saved_within_days:
+        preds.append(f"b.branch_at >= {_SINCE}")
+        params["days"] = f.saved_within_days
+    repo = ""
+    if f.repo:
+        repo = " AND repo = {repo:String}"
+        params["repo"] = f.repo
+    return (
+        f"""
+        INNER JOIN (
+            SELECT brief_key, max(updated_at) AS branch_at
+            FROM {REVISIONS}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} {ranges}
+              AND branch = {{branch:String}}{repo} AND tombstoned_at IS NULL
+            GROUP BY brief_key
+        ) AS b ON b.brief_key = h.brief_key""",
+        preds,
+    )
+
+
+def _state_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[str, list[str]]:
+    """The join to each brief's newest mark and its predicate: a mark closes the brief only
+    when no older than the head's `created_at`. With no mark the join's defaults ('' and
+    1970) read open, so `join_use_nulls` stays off."""
+    params["closed"] = int(f.state == "closed")
+    return (
+        f"""
+        LEFT JOIN (
+            SELECT brief_key, argMax(state, version) AS last_state, argMax(at, version) AS last_at
+            FROM {MARKS}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} {ranges}
+            GROUP BY brief_key
+        ) AS m ON m.brief_key = h.brief_key""",
+        ["((m.last_state = 'closed' AND m.last_at >= h.created_at) = {closed:UInt8})"],
+    )
+
+
+def _listing_sql(f: ListFilters, scope: ReadFilters, params: dict[str, Any]) -> str:
+    """Phase 1 of the list: the newest version of each brief, small columns only."""
+    ranges = _prefix_ranges(f, params)
+    where = _head_where(f, scope, params)
+    branch_col = ", b.branch_at AS branch_saved_at" if f.branch else ""
+    joined = [_branch_join(f, ranges, params)] if f.branch else []
+    if f.state != "any":
+        joined.append(_state_join(f, ranges, params))
+    joins = "".join(sql for sql, _ in joined)
+    where += [p for _, preds in joined for p in preds]
+    sessions = ", source_sessions" if f.from_session else ""
     return f"""
-        SELECT {_SELECT}
+        /* session_brief_list:1 */
+        SELECT h.brief_key AS brief_key, h.revision AS revision, h.project AS project,
+               h.repo AS repo, h.branch AS branch, h.agent AS agent, h.user_id AS user_id,
+               h.session_id AS session_id, h.goal AS goal, h.author AS author,
+               h.actor AS actor, h.brief_chars AS brief_chars, h.created_at AS created_at,
+               h.updated_at AS updated_at{branch_col}
         FROM (
-            SELECT {_SELECT}
+            SELECT brief_key, revision, project, repo, branch, agent, user_id, session_id,
+                   goal, author, actor, brief_chars, created_at, updated_at,
+                   tombstoned_at{sessions}
             FROM {TABLE}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} {ranges}
             ORDER BY brief_key, version DESC
             LIMIT 1 BY brief_key
-        )
-        WHERE {after}
-        ORDER BY updated_at DESC
-        {limit}
+        ) AS h{joins}
+        WHERE {" AND ".join(where)}
+        ORDER BY h.updated_at DESC
+        LIMIT {{lim:UInt32}}
     """
 
 
 async def listing(
-    ch: Any,
-    org: str,
-    namespace: str,
-    *,
-    project: str = "",
-    agent: str = "",
-    from_session: str = "",
-    limit: int = 20,
-    scope: ReadFilters,
-    key_prefix: str = "",
+    ch: Any, org: str, namespace: str, *, filters: ListFilters, limit: int, scope: ReadFilters
 ) -> list[dict[str, Any]]:
-    """Live briefs of a namespace inside the read `scope` whose key starts with
-    `key_prefix` and holds no further `~` (an own_user prefix must not match
-    that user's own_session briefs), most recently saved first."""
+    """Live briefs of a namespace inside the read `scope` that pass `filters`, most
+    recently saved first: each one's newest version, without `sections` or `rendered`.
+    With `filters.branch` each row carries `branch_saved_at`."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
-    where: list[str] = scope_where(scope, params)
-    if key_prefix:
-        where.append("startsWith(brief_key, {key_prefix:String})")
-        where.append("position(brief_key, '~', length({key_prefix:String}) + 1) = 0")
-        params["key_prefix"] = key_prefix
-    if project:
-        where.append("project = {project:String}")
-        params["project"] = project
-    if agent and agent not in ("*", "-"):
-        where.append("agent = {agent:String}")
-        params["agent"] = agent
-    if from_session:
-        where.append("has(source_sessions, {sid:String})")
-        params["sid"] = from_session
+    sql = _listing_sql(filters, scope, params)
     with own_write_reads():
-        rows = await ch.query_all(_latest_sql(where, True), params=params)
+        rows = await ch.query_all(sql, params=params)
     return [dict(r) for r in rows or []]
+
+
+async def sections_for(
+    ch: Any, org: str, namespace: str, brief_keys: Sequence[str]
+) -> dict[str, str]:
+    """Phase 2 of the list: the stored `sections` of each key, by primary key."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "keys": list(brief_keys),
+        "lim": len(brief_keys),
+    }
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"""
+            /* session_brief_list:2 */
+            SELECT brief_key, sections
+            FROM {TABLE} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND brief_key IN {{keys:Array(String)}}
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+    return {str(r["brief_key"]): str(r["sections"]) for r in rows or []}

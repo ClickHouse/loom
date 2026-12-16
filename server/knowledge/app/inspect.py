@@ -578,15 +578,26 @@ def _counts(groups: list[dict[str, Any]], key: str) -> list[DocumentCount]:
     ]
 
 
-_STAGE_COUNTS = ("total", "confirmed", "source_changed", "outcome_known")
+_STAGE_COUNTS = (
+    "total",
+    "confirmed",
+    "pinned_unconfirmed",
+    "process_checked",
+    "source_changed",
+    "outcome_known",
+)
 
 
 def _stage(rows: list[dict[str, Any]]) -> DecisionStage:
-    total, confirmed, changed, known = (sum(int(r[k]) for r in rows) for k in _STAGE_COUNTS)
+    total, confirmed, pinned, checked, changed, known = (
+        sum(int(r[k]) for r in rows) for k in _STAGE_COUNTS
+    )
     return DecisionStage(
         total=total,
         confirmed=confirmed,
-        unconfirmed=total - confirmed,
+        pinned=pinned,
+        unconfirmed=total - confirmed - pinned,
+        process_checked=checked,
         source_changed=changed,
         outcome_known=known,
     )
@@ -1305,7 +1316,7 @@ class _Inspect:
             row = await documents_repo.get_one(
                 i.org, i.namespace, i.source_uri, include_superseded=True
             )
-        owner = text_owner_of(row, uri=i.source_uri)
+        owner = text_owner_of(row, uri=i.source_uri, repo_names=page.names)
         verdict: ReaderVerdict = "publish"
         if row is not None:
             rules = await self.review_rules()

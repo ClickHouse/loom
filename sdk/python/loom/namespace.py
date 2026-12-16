@@ -53,6 +53,7 @@ class NamespaceClient:
         reminder_inbox: str | None = None,
         proposal_policy: dict[str, Any] | None = None,
         user_corrections: bool | None = None,
+        link_suggestions: bool | None = None,
         coverage_sweep: bool | None = None,
         document_review: Literal["off", "agent_drafts"] | None = None,
     ) -> dict[str, Any]:
@@ -82,8 +83,10 @@ class NamespaceClient:
         a task inbox of the namespace, and "" turns the reminder off;
         `proposal_policy` is {mode, min_passes, max_fails, reject_after_fails},
         and {"mode": "manual"} clears it; `user_corrections=False` records no
-        user correction from session captures; `coverage_sweep` turns the
-        extraction coverage sweep on or off.
+        user correction from session captures; `link_suggestions=False` makes
+        no link or kind suggestion from coding captures (`NotAppliedError`
+        when the server that answered does not keep the switch);
+        `coverage_sweep` turns the extraction coverage sweep on or off.
 
         `document_review` — `agent_drafts` holds an agent's text edit of a
         published document as a draft a person publishes or rejects, and
@@ -117,6 +120,7 @@ class NamespaceClient:
             "reminder_inbox": reminder_inbox,
             "proposal_policy": proposal_policy,
             "user_corrections": user_corrections,
+            "link_suggestions": link_suggestions,
             "coverage_sweep": coverage_sweep,
             "document_review": document_review,
         }

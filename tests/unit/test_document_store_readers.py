@@ -75,6 +75,8 @@ READS: dict[str, frozenset[str]] = {
             "get_many_by_uris",
             "get_one",
             "head_facts",
+            "head_labels",
+            "heads_owed_in",
             "holds_protected",
             "known_uris",
             "list_deleted",
@@ -112,9 +114,11 @@ READS: dict[str, frozenset[str]] = {
             "owed_ending",
             "owed_heads",
             "owed_heads_at",
+            "owed_heads_in",
             "owed_originals",
             "parked_count",
             "publication_may_land",
+            "purge_residue",
             "serving",
             "settled_age",
             "unpublished",
@@ -205,17 +209,17 @@ NOT_READS: dict[str, frozenset[str]] = {
             "complete",
             "complete_own",
             "decode_row",
+            "delete_pg_knowledge_by_uris",
             "drop_unbacked",
             "drop_version",
             "encode_row",
             "failed",
             "hold_for_republish",
             "hold_heads",
-            "keep_text",
+            "locked_floors",
             "refuse_unstorable_keys",
             "release",
             "release_held",
-            "restore_text",
             "sweep_erasure_evidence",
             "sweep_settled",
         }
@@ -252,6 +256,7 @@ APPLIES = frozenset(
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.deleted_documents.list_deleted",
+        "knowledge.app.discussion_reads.item_facts",
         "knowledge.app.document_reads._ordinary_get_row",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.handle_knowledge_outline",
@@ -340,6 +345,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the drafts listed read the revision of each one's document
     "knowledge.app.drafts._claimed_reads": "writer",
     "knowledge.app.drafts._lives": "count",
+    # a code draft's write reads the live head of its own document to decide what it writes
+    "knowledge.app.drafts.live_heads": "writer",
     "knowledge.app.drafts._publish": "writer",
     "knowledge.app.document_rules.rules_note": "count",
     "knowledge.app.document_gate.admit": "writer",
@@ -418,6 +425,16 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
+    # A speaker preview lists the person's words in every copy the erasure that follows it
+    # rewrites, a withheld one too.
+    "knowledge.app.speaker_documents.heads_of": "erasure",
+    "knowledge.app.speaker_documents.load_current": "erasure",
+    "knowledge.app.speaker_documents.load_deleted": "erasure",
+    "knowledge.app.speaker_documents.owed_heads": "erasure",
+    # The turn backfill reads a source's stored transcripts to map them: a recording or
+    # Drive source's copies are never withheld.
+    "knowledge.app.turn_backfill._drive_maps": "retirement and sync",
+    "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
@@ -484,7 +501,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/pg_delivery.py": "writer",
     "server/knowledge/app/restore_reconcile.py": "listed",
     "server/knowledge/app/source_claims.py": "listed",
+    "server/knowledge/app/source_controls.py": "text",
     "server/knowledge/app/search.py": "listed",
+    "server/knowledge/app/speaker_documents.py": "text",
     "server/knowledge/app/vector_index_read.py": "listed",
     "server/knowledge/app/writes.py": "listed",
     "server/knowledge/domain/access_list.py": "text",
@@ -503,14 +522,18 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
     "through: knowledge.app.search._where",
     "server/knowledge/store/chunks.py": "store",
-    # A recording source's link legs read its documents' addresses, and a confirm counts
-    # its transcripts; a recording source's copies are never withheld.
+    # A recording source's link legs and the turn backfill read its documents' addresses,
+    # a confirm and inspect count its transcripts, and inspect reads the precision of the
+    # documents it lists; a recording or Drive source's copies are never withheld.
     "server/knowledge/store/discussion_turns.py": "retirement and sync, count",
     # A page's keys and sizes are read under its withhold term, and its text for the
     # keys the sizes' statement returned.
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
     # A draft's state reads the live revision of the draft's own document.
     "server/knowledge/store/document_drafts.py": "writer",
+    # A removed document's purge deletes every version and copy, a withheld one too, and
+    # its residue check counts what is left.
+    "server/knowledge/store/document_purge.py": "retirement and sync, count",
     # The document check's statements, the near-duplicate rule's too: a report names no
     # address the inspection hides, and its counts count every live document.
     "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.hides",
@@ -537,7 +560,13 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/source_access.py": "mirror",
     "server/knowledge/store/source_candidates.py": "through: knowledge.app.search._where, mirror",
     "server/knowledge/store/source_documents.py": "mirror",
+    # A source's retention plan reads its own copies, a withheld one too, to delete those
+    # past it.
+    "server/knowledge/store/source_governance.py": "retirement and sync",
     "server/knowledge/store/sources.py": "worker, retirement and sync, count",
+    # A speaker preview's statements find one person's words wherever the erasure that
+    # follows it reaches, a withheld copy too.
+    "server/knowledge/store/speaker_matches.py": "erasure",
     "server/knowledge/store/tune.py": "store",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",

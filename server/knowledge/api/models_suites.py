@@ -296,7 +296,7 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
     # digits and `_`, a value of at most 128 characters. `model` is required; `grader`,
     # `trials` and `candidate_read` are the other documented keys. The audit log records
     # the keys, never a value.
-    config: dict[str, str] = Field(max_length=16)
+    config: dict[str, str] = Field(max_length=16, fail_fast=True)
 
     @model_validator(mode="after")
     def _target(self) -> KnowledgeSuitesSubmitResultsInput:

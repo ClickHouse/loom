@@ -404,15 +404,21 @@ async def refresh_instance_state(ch: Any) -> None:
 async def start_postgres(ch: Any) -> None:
     """Under the Postgres authority, refuse a Postgres that is not the deployment
     ClickHouse records (`pg_profile.check_recorded_deployment`), then open it, apply its
-    migrations and check its commit durability (`pg_profile.start`). Before the ClickHouse
-    migrations: their fence, the provider configuration lock, is a `loom.leases` row, and
-    Postgres's own migrations take no lease."""
+    migrations, check its commit durability (`pg_profile.start`) and add the memory
+    journal's partitions ahead (`pg_journal.prepare`). Before the ClickHouse migrations:
+    their fence, the provider configuration lock, is a `loom.leases` row, and Postgres's
+    own migrations take no lease."""
     from server.core import pg, pg_profile
 
     global SKIPPED_PG_MIGRATIONS
     if pg.enabled():
+        from server.memory.store import pg_journal
+
         await pg_profile.check_recorded_deployment(ch)
         SKIPPED_PG_MIGRATIONS = tuple(f"pg:{name}" for name in await pg_profile.start())
+        # Each commit writes its journal row into its hour's partition: the hours ahead
+        # exist before this process's first commit, whether a worker keeps them or not.
+        await pg_journal.prepare()
 
 
 async def require_storage_authority(ch: Any) -> None:
@@ -465,6 +471,12 @@ def _run_claims_copied(ch: Any, unfinished: Unfinished) -> Step:
     return run_claims_boot.mode_step(ch, unfinished)
 
 
+def _carry_knowledge_uploads(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import uploads_boot
+
+    return uploads_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -473,6 +485,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
+    "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
 }
 
 
@@ -949,19 +962,25 @@ async def start_token_state() -> list[asyncio.Task[None]]:
     signing keyring and the grant watermark at boot and re-reads them on their cadence.
     An issuer's keys are fetched at their first use (`server.auth.issuer_keys`)."""
     from server.auth import keyring, revocation
-    from server.core import grant_cache
+    from server.core import grant_cache, pg, pg_listen
     from server.core.ch import query_tag
 
     with query_tag("revocation.refresh"):
         await revocation.load_at_boot()
     with query_tag("auth.keyring_refresh"):
         await keyring.refresh()
-    with query_tag("grant_cache.poll"):
-        await grant_cache.poll()
+    # Under Postgres the grant watermark is the cache generations' listener.
+    if pg.enabled():
+        await pg_listen.poll()
+        watermark = pg_listen.start()
+    else:
+        with query_tag("grant_cache.poll"):
+            await grant_cache.poll()
+        watermark = grant_cache.start_poll_loop(settings.acl_watermark_poll_seconds)
     return [
         revocation.start_refresh_loop(settings.jwt_revocation_cache_ttl_seconds),
         keyring.start_refresh_loop(),
-        grant_cache.start_poll_loop(settings.acl_watermark_poll_seconds),
+        watermark,
     ]
 
 
@@ -1120,10 +1139,6 @@ async def drain_writes() -> None:
     from server.memory.app import after_write as _after_write
 
     await _after_write.drain(timeout_s=10.0)
-    # Send the queued publications; what misses its lease is the delivery worker's.
-    from server.memory.store import pg_batch
-
-    await pg_batch.drain(timeout_s=5.0)
     # The point-write intents those follows finished, resolved in one flush.
     from server.memory.app import intent_marks as _intent_marks
 
