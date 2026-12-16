@@ -115,7 +115,7 @@ def test_under_postgres_a_user_erasure_takes_an_original_another_s_ended_job_rea
     assert run(SETUP, sql, {**params, **held}) == [{"namespace": "ns", "sha": SHA}]
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, str]]:
-        return []  # no open job or delivery of another writer names it
+        return []  # no open job, delivery or upload of another writer names it
 
     monkeypatch.setattr(pg, "fetch", fetch)
     ch = _Local()

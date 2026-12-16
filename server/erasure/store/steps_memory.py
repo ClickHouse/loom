@@ -1762,9 +1762,9 @@ def _users_own_originals() -> tuple[str, dict[str, Any]]:
     projection left open after it ended holds nothing."""
     from server.core import pg
 
-    holds = "" if pg.enabled() else _OTHERS_UPLOADS_HOLD + _OTHERS_INGESTIONS_HOLD
+    others = "" if pg.enabled() else _OTHERS_UPLOADS_HOLD + _OTHERS_INGESTIONS_HOLD
     held, params = doc_filter_sql("loom.document_blobs", sha="sha")
-    return _USERS_ORIGINALS_HEAD + holds + ")" + held, params
+    return _USERS_ORIGINALS_HEAD + others + ")" + held, params
 
 
 # The catalog rows of those originals, by the pairs bound: reading the subquery

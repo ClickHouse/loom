@@ -596,10 +596,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "memory_embeddings",
                 "shared",
             ),
-            *_seq(
-                "erasure.store.steps_memory.erase_blobs_by_user",
-                "blob_uploads",
-            ),
+            *_seq("erasure.store.steps_memory.erase_blobs_by_user", "blob_uploads"),
         ],
         _ERASE,
     ),
