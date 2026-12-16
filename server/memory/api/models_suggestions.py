@@ -107,7 +107,9 @@ class Suggestion(BaseModel):
 class MemorySuggestionsOutput(BaseModel):
     # The page, newest first.
     suggestions: list[Suggestion] = Field(default_factory=list)
-    # The pending suggestions the filters match, those counted in `hidden` included.
+    # The pending suggestions the filters match, whether or not the caller can read their
+    # rows, so `since` or `workstream` tells a token narrowed to one user whether other
+    # users' captures made such suggestions.
     total: int = 0
     # Send it as `cursor` to read the next page; "" when the list ended.
     next_cursor: str = ""

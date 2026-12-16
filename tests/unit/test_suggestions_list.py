@@ -31,7 +31,7 @@ from server.settings import settings
 ORG, NS = "acme", "team"
 AT = datetime(2026, 11, 20, 9, 0, 0)
 ANA, BO = "human:ana@example.test", "human:bo@example.test"
-# The store's bound on the suggestions a key read answers for each key.
+# A key read answers at most this many suggestions per key asked, in all.
 PER_KEY = store._PER_KEY
 
 
@@ -156,7 +156,7 @@ class World:
         kinds_only: bool = False,
     ) -> list[dict[str, Any]]:
         """As the store answers: every kind suggestion on `keys`, or the newest
-        `PER_KEY` suggestions a key."""
+        `PER_KEY` suggestions per key asked, in all."""
         if not keys:
             return []
         self.reads.append(("kinds" if kinds_only else "keys", list(keys)))
@@ -421,6 +421,28 @@ async def test_needs_kind_survives_many_newer_links_on_the_key(world: World) -> 
     world.rows = [*links, as_hypothesis]
     (s,) = (await page(limit=1)).suggestions
     assert s.needs_kind == [as_hypothesis["id"]]
+
+
+async def test_chain_read_needs_kind_reads_kinds_beyond_its_keys(world: World) -> None:
+    """The chain read's key read holds only suggestions naming the keys it asked for, the
+    newest first: a kind suggestion on the other end, or one past newer links on the key,
+    is read apart."""
+    run, claim = head("m-1", "bench/run-3"), head("m-2", "cache/claim")
+    world.add(run, claim)
+    as_hypothesis = stored(claim, None, PER_KEY + 1, suggested_kind="hypothesis")
+    world.rows = [stored(run, claim, 0, relation="supports"), as_hypothesis]
+    (s,) = await link_suggestions.pending_for_keys(ORG, NS, ["bench/run-3"])
+    assert s.needs_kind == [as_hypothesis["id"]]
+    assert ("kinds", ["cache/claim"]) in world.reads
+    runs = [head(f"r-{n}", f"bench/run-{n}") for n in range(PER_KEY)]
+    world.add(*runs)
+    world.rows = [
+        *(stored(r, claim, n, relation="supports") for n, r in enumerate(runs)),
+        as_hypothesis,
+    ]
+    shown = await link_suggestions.pending_for_keys(ORG, NS, ["cache/claim"])
+    assert len(shown) == PER_KEY
+    assert all(s.needs_kind == [as_hypothesis["id"]] for s in shown)
 
 
 async def test_cursor_advances_past_a_scan_without_a_full_page(

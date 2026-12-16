@@ -319,7 +319,9 @@ SCOPED_OPS = frozenset(
         "memory.statuses",
         # A suggestion is listed only while both its ends lie inside the scope; one that
         # names a row outside it is counted in `hidden` and `total` and never named, and a
-        # key filter keeps only the keys the scope reads.
+        # key filter keeps only the keys the scope reads. `since` and `workstream` narrow
+        # those counts with no scope check, so such a token can test whether another
+        # user's captures used a workstream name.
         "memory.suggestions",
         "memory.timeline",
         # The oldest version and the change counts carry the scope: a caller scoped to

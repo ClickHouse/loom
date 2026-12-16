@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -46,7 +45,6 @@ from server.memory.store import reads
 from server.memory.store.rows import Identity, MemoryRow
 from server.settings import settings
 
-_FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 # A cursor's position is sealed: the last suggestion a page examined may be one the caller
 # cannot read, and its fingerprint hashes that suggestion's keys.
 _POSITION = "suggestions.cursor"
@@ -121,14 +119,20 @@ def _visible(
     return shown, examined
 
 
+def _direction(s: _Shown) -> domain.Direction | None:
+    """Which way a link runs from the row it is listed under; None for a kind suggestion."""
+    if s.target is None:
+        return None
+    return "out" if s.row["memory_key"] == s.row["from_key"] else "in"
+
+
 def _lacking_kinds(s: _Shown) -> list[tuple[MemoryRow, str]]:
     """The ends of an evidence link that do not hold the kind its relation joins, each with
     that kind; none for a kind suggestion or a structural link."""
     kinds = domain.EVIDENCE_KINDS.get(s.row["relation"])
     if kinds is None or s.target is None:
         return []
-    out = s.row["memory_key"] == s.row["from_key"]
-    ends = (s.memory, s.target) if out else (s.target, s.memory)
+    ends = (s.memory, s.target) if _direction(s) == "out" else (s.target, s.memory)
     return [
         (end, kind)
         for end, kind in zip(ends, kinds, strict=True)
@@ -164,7 +168,7 @@ def _suggestion(s: _Shown, me: str | None, kind_rows: Sequence[Mapping[str, Any]
         suggested_kind=r["suggested_kind"],
         suggested_status=r["suggested_status"],
         relation=r["relation"],
-        direction=None if target is None else ("out" if r["memory_key"] == r["from_key"] else "in"),
+        direction=_direction(s),
         target_key=r["target_key"],
         target_excerpt=""
         if target is None or target.sensitivity == "high"
@@ -214,20 +218,34 @@ def _cursor(bound: tuple[str, ...], row: Mapping[str, Any]) -> str:
 
 
 def _after(cursor: str, bound: tuple[str, ...]) -> tuple[datetime, str] | None:
-    """The position (`suggested_at`, fingerprint) a cursor of this list names."""
+    """The position (`suggested_at`, fingerprint) a cursor of this list names. The cursor
+    MAC and the seal are both keyed by the root secret, so a position that opens is one
+    `_cursor` wrote."""
     if not cursor:
         return None
     try:
-        at, fingerprint = json.loads(open_sealed(_POSITION, decode_bound_key(cursor, bound)) or "")
-        if isinstance(at, str) and _FINGERPRINT.fullmatch(fingerprint):
-            return to_naive_utc(datetime.fromisoformat(at)), fingerprint
-    except (ValidationError, ValueError, TypeError):
-        pass
-    raise ValidationError(
-        "cursor is not one memory.suggestions answered for this request; read the first "
-        "page without it",
-        reason="bad_cursor",
-    )
+        position = open_sealed(_POSITION, decode_bound_key(cursor, bound))
+    except ValidationError:
+        position = None
+    if position is None:
+        raise ValidationError(
+            "cursor is not one memory.suggestions answered for this request; read the first "
+            "page without it",
+            reason="bad_cursor",
+        )
+    at, fingerprint = json.loads(position)
+    return to_naive_utc(datetime.fromisoformat(at)), fingerprint
+
+
+async def _listed(
+    org: str, namespace: str, shown: Sequence[_Shown], me: str | None, now: datetime
+) -> list[Suggestion]:
+    """`shown` as the answer lists them, with `needs_kind` filled from one read of the kind
+    suggestions on the ends that lack a kind, whichever keys the caller asked for. No
+    statement when no end lacks one."""
+    lacking = sorted({end.memory_key for s in shown for end, _ in _lacking_kinds(s)})
+    kind_rows = await store.pending_for_keys(org, namespace, lacking, now=now, kinds_only=True)
+    return [_suggestion(s, me, kind_rows) for s in shown]
 
 
 async def _readable_keys(
@@ -275,12 +293,10 @@ async def list_page(
         heads_in_scope(org, namespace, _end_ids(rows), scope),
     )
     shown, examined = _visible(rows, ends, held_seen, input.limit)
-    lacking = sorted({end.memory_key for s in shown for end, _ in _lacking_kinds(s)})
-    kind_rows = await store.pending_for_keys(org, namespace, lacking, now=now, kinds_only=True)
     more = examined < len(rows) or len(rows) == domain.LIST_SCAN
     last = rows[examined - 1] if more else None
     return MemorySuggestionsOutput(
-        suggestions=[_suggestion(s, me, kind_rows) for s in shown],
+        suggestions=await _listed(org, namespace, shown, me, now),
         total=total,
         next_cursor="" if last is None else _cursor(bound, last),
         hidden=examined - len(shown),
@@ -289,13 +305,12 @@ async def list_page(
 
 async def pending_for_keys(org: str, namespace: str, keys: Sequence[str]) -> list[Suggestion]:
     """The live pending suggestions naming one of `keys` at either end that the caller may
-    be shown, newest first. Any other is left out uncounted: the chain read counts the
-    rows the caller cannot read itself. `needs_kind` names the kind suggestions among
-    those read."""
-    rows = await store.pending_for_keys(org, namespace, keys, now=naive_utc_now())
+    be shown, newest first, as the store's key read answers them. Any other is left out
+    uncounted: the chain read counts the rows the caller cannot read itself."""
+    now = naive_utc_now()
+    rows = await store.pending_for_keys(org, namespace, keys, now=now)
     if not rows:
         return []
     held_seen = await capture_review.visible_to(org, namespace)
     ends = await heads_in_scope(org, namespace, _end_ids(rows), request_scope())
-    me = _me()
-    return [_suggestion(s, me, rows) for s in _visible(rows, ends, held_seen)[0]]
+    return await _listed(org, namespace, _visible(rows, ends, held_seen)[0], _me(), now)

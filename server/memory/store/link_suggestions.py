@@ -110,7 +110,7 @@ REJECTION_COLS: Final = (
 )
 _JOB_SELECT: Final = ", ".join(JOB_COLS)
 _SELECT: Final = ", ".join(COLS)
-# not a setting: the newest suggestions one key read answers for each key.
+# not a setting: a key read answers at most this many suggestions per key asked, in all.
 _PER_KEY: Final = 20
 # not a setting: the most suggestions one key read answers.
 _KEYS_READ_CAP: Final = 2000
@@ -447,7 +447,8 @@ async def pending_for_keys(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live pending suggestions naming one of `keys` at either end, newest first, at
-    most `_PER_KEY` a key. With `kinds_only`, every kind suggestion on those keys: a kind's
+    most `_PER_KEY` per key asked in all (`_KEYS_READ_CAP` at most), so a busy key can crowd
+    out a quiet one. With `kinds_only`, every kind suggestion on those keys: a kind's
     fingerprint is its key and kind, so a key holds at most one a kind."""
     if not keys:
         return []

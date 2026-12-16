@@ -2800,7 +2800,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `suggestions` | `list[Suggestion]` | The page, newest first. |
-| `total` | `int` | The pending suggestions the filters match, those counted in `hidden` included. |
+| `total` | `int` | The pending suggestions the filters match, whether or not the caller can read their rows, so `since` or `workstream` tells a token narrowed to one user whether other users' captures made such suggestions. |
 | `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
 | `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one whose text changed since the suggestion was made; they are never named. |
 
