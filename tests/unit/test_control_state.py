@@ -1643,3 +1643,80 @@ async def test_a_bound_out_delete_lands_late_and_its_result_is_collected(
     assert await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=1.0), timeout=1.0) == 1
     assert "f:k1" in deleted
     assert not any("never retrieved" in str(w.message) for w in recwarn)
+
+
+# — the sweep term fails closed (review 4947581275 P2-1): an omitted term is NO_TERM,
+# which matches no row, so a leader-only sweep can never silently delete unfenced.
+
+
+async def test_a_sweep_without_a_term_deletes_nothing_on_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`sweep_dead()` omitting `term` runs the Postgres delete fenced by NO_TERM: the
+    token is None, no lease row holds a NULL token, and the sweep tombstones nothing —
+    the fail-open default (an unfenced delete) is gone."""
+    from server.core import election_fence, pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    row = {"key": "f:k", "rev": 1, "gen": "g1", "by": "x", "body": {"dead": True}}
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchrow(sql: str, *args: Any) -> Any:
+        sent.append((sql, args))
+        if sql.startswith("SELECT"):
+            return dict(row)
+        # the fence: unfenced, or a token that holds the lease row. NO_TERM is fenced
+        # with a NULL token, which matches no lease row: the UPDATE matches nothing.
+        unfenced, token = args[5], args[6]
+        if not unfenced and token is None:
+            return None
+        row["rev"] += 1
+        row["body"] = dict(cs.TOMBSTONE_BODY)
+        return {"rev": row["rev"]}
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        return [dict(row)] if not cs.is_tombstone(row["body"]) else []
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg_control_state.pg, "fetch", fetch)
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: PgControlState())
+    cs.register_dead("f:", lambda doc: _true())
+
+    assert await cs.sweep_dead() == 0, "a sweep with no term deleted a row"
+    assert any("loom.leases" in sql for sql, _ in sent), "the delete lost its fence"
+    fenced = [
+        (sql, args) for sql, args in sent if "loom.leases" in sql and sql.startswith("UPDATE")
+    ]
+    assert fenced, "the sweep delete did not carry the term fence"
+    assert fenced[0][1][6] is None, "NO_TERM must send a NULL token"
+    assert row["body"] == {"dead": True}, "the row must stay live"
+
+    # an explicit NO_TERM behaves the same, and UNFENCED is the intentional unfenced sweep.
+    assert await cs.sweep_dead(term=election_fence.NO_TERM) == 0
+    assert row["body"] == {"dead": True}
+    assert await cs.sweep_dead(term=election_fence.UNFENCED) == 1
+    assert cs.is_tombstone(row["body"]), "an explicit UNFENCED sweep must still delete"
+
+
+async def test_the_intentional_unfenced_delete_still_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`delete_if(term=None)` — the feature/request path — keeps the unfenced statement,
+    and an explicit `UNFENCED` term deletes unfenced too: only the sweep fails closed."""
+    from server.core import election_fence, pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchrow(sql: str, *args: Any) -> Any:
+        calls.append((sql, args))
+        return {"rev": 2}
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    state = PgControlState()
+    assert await state.delete_if("f:k", 1, "g1") is True
+    assert await state.delete_if("f:k", 2, "g1", term=election_fence.UNFENCED) is True
+    assert calls[0][0] == pg_control_state.TOMBSTONE_UPDATE, "the feature path stays unfenced"
+    # UNFENCED rides the fenced statement with its unfenced arg true: the fence is true
+    # for an unfenced term, so the delete still lands without reading any lease token.
+    assert calls[1][0] == pg_control_state.TOMBSTONE_UPDATE_FENCED
+    assert calls[1][1][5] is True and calls[1][1][6] is None

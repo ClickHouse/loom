@@ -140,8 +140,10 @@ class PgControlState:
         """Tombstone while the row is at `rev` and `gen`. A sweep's delete (a captured
         `term`) is additionally fenced by that term in the same statement: when the term
         has ended, the fence matches no row and the read-back decides — a live key (the
-        new leader's) answers False, the row stays live. A feature's delete (no captured
-        term) is not leader-only code and stays unfenced."""
+        new leader's) answers False, the row stays live. A feature's delete is not
+        leader-only code and passes `election_fence.NO_TERM` (nothing to fence) or
+        `election_fence.UNFENCED` (`on` mode's term), which keeps the unfenced
+        statement."""
         write_deadline.check("a control-state delete")
         args: tuple[Any, ...] = (key, rev, gen, TOMBSTONE_BODY, TOMBSTONE_BODY)
         if term is None:

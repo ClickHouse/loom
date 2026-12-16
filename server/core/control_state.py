@@ -62,7 +62,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from server.core import pg, write_deadline
+from server.core import election_fence, pg, write_deadline
 from server.core.errors import OverloadedError
 
 log = logging.getLogger(__name__)
@@ -399,8 +399,12 @@ class KeeperControlState:
         """Post a tombstone at `rev + 1` with the same `gen` while the key is at `rev` and
         `gen`, keeping the replaced value's `by` so the tombstone names the write it
         superseded; True when it is gone (tombstoned by this write or an earlier one).
-        `term` fences nothing here: the Keeper write is atomic with its znode-version test
-        in the same multi-op, and there is no Postgres row for a term to fence."""
+        `term` fences nothing here, and that is a capability limit, not a covered case:
+        under ClickHouse-only authority the election has no token to carry
+        (`SupervisorLease.token` is always None), so there is no term to put in a fence,
+        and the znode-version CAS cannot distinguish two terms whose handover left this
+        key unchanged. If Keeper ever gains a term token, the sweep delete needs its own
+        fence."""
         from server.core.ch import checked_attempts
 
         params = {
@@ -557,7 +561,7 @@ async def sweep_dead(
     *,
     max_docs: int = SWEEP_DEAD_MAX_DOCS,
     budget_s: float = SWEEP_DEAD_BUDGET_S,
-    term: Any = None,
+    term: Any = election_fence.NO_TERM,
 ) -> int:
     """Delete the dead documents of every registered feature, at the revision and incarnation
     read (a key written meanwhile is left for the next sweep); the number deleted. The leader
@@ -587,7 +591,12 @@ async def sweep_dead(
     leader's `election_fence.Term`, captured by the beat that started this sweep) is passed
     to every `delete_if`: on the Postgres backend the tombstone UPDATE carries the term's
     fence in its own WHERE, so a sweep whose term has ended — a former leader's detached
-    pass — matches no row and cannot tombstone a key the new leader holds live."""
+    pass — matches no row and cannot tombstone a key the new leader holds live. The
+    sweep is leader-only code, so an omitted term fails closed: the default is
+    `election_fence.NO_TERM`, whose token matches no row, and the sweep deletes nothing
+    on the Postgres backend. A sweep that intentionally deletes without an election
+    term passes its term explicitly: `election_fence.UNFENCED` deletes unfenced (the
+    feature path's shape), and `delete_if(term=None)` stays the feature/request path."""
     global _sweep_cursor, _sweep_registry
     if _DEAD is not _sweep_registry:
         _sweep_registry = _DEAD
