@@ -640,7 +640,13 @@ covers it gets the generic "cannot access" message
 classification cannot be read, access is denied.
 
 - Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
-  caller cannot read. `code.repos` returns readable metadata only when its authorization
+  caller cannot read. `admin.users` lists no grant, request or owner of a restricted
+  namespace the caller cannot read, and answers a call that names one as a call that
+  names a namespace with no members. Every call runs the listing again, a call repeated
+  with one idempotency key included, so each call that names one the caller can read
+  writes its audit row. When the restricted set cannot be read it lists no user, and
+  `degraded` names `identity: restricted_unread`.
+  `code.repos` returns readable metadata only when its authorization
   gate admits the repository. It can also return permitted join, access-request or adoption
   metadata with `readable: false`, and one for each repository with an active directory
   row where the caller holds a grant or request; those rows omit populated index counts

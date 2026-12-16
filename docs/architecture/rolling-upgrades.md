@@ -6956,7 +6956,32 @@ full stop covers it.
      retires it with a 422 `bad_cursor`, after which a client reads the first page again.
      A rollback leaves nothing behind. The mixed-version gate does not check this rule.
 
-359. **History rules for a call addressed by a row's id** (no migration): N asks the
+359. **A distilled event disputes nothing** (no migration): N lands the `conflict` or
+     `refines` verdict of an event `observe_extract` writes (source trace
+     `observe.extract:event:…`) `clear` with no peers (`memory_stage.disputes_nothing`),
+     so neither the event nor its peers are marked `conflicted`; its revision probes no
+     restatement, and it owes the conflict resolver no judgement. N-1 still marks both
+     for the events it writes, and the conflict resolver judges those rows as before. A
+     rollback changes no data. `tests/unit/test_memory_stage.py` and
+     `tests/integration/test_conflicts_stage.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+360. **`admin.users` and the restricted namespaces the caller may not read** (no
+     migration): N's `admin.users` leaves out the memberships of the restricted
+     namespaces the caller may not read (their grants, requests and owner rows, in the
+     page, `total` and the counts) and answers a call that names one as a call that names
+     a namespace with no members. For a call that names one the caller may read, N writes
+     the `namespace.restricted_access` audit row. N runs the handler for a call repeated
+     with one idempotency key: it neither stores nor reads an answer of the op in
+     `loom.idempotency`. With the restricted set unread, N lists no user and names
+     `identity: restricted_unread` under `degraded`. A call is answered by the build of
+     the replica it reaches, so each of these holds for every call once every replica
+     runs N. The cursor scope is the same on both builds, so a cursor of either resumes
+     on the other. Nothing else is stored, and the audit rows are ordinary ones: a
+     rollback needs no step. `tests/unit/test_admin_users_restricted_namespace.py` checks
+     N's side, and the mixed-version gate does not check this rule.
+
+361. **History rules for a call addressed by a row's id** (no migration): N asks the
      rules of the namespace that holds the row, or that a copy writes to, in the op's
      handler. They hold for these calls, and `policy.decisions` lists them, once every
      replica runs N. Nothing is stored in a new shape, and a rollback needs no step.

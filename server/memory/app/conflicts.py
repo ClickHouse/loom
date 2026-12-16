@@ -223,8 +223,8 @@ async def same_key_mark(
     so the resolver judges the pair (as bulk writes do). Not under `newest_wins`, which
     retires the older row itself, nor `append_only`, nor for the anonymous user
     (`keys_held_elsewhere`), nor for a row judged alone (a definition, requirement,
-    hypothesis or experiment), whose key is its identity, nor for an undecided row, which
-    disputes nothing. One query; fail-open."""
+    hypothesis or experiment), whose key is its identity, nor for an undecided row or a
+    distilled event, which disputes nothing. One query; fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.store.conflict_resolver import OWED_MARK
 
@@ -233,8 +233,8 @@ async def same_key_mark(
         return mark
     if judged_alone(memory_row):
         return None  # its key is its identity: nothing to judge
-    if memory_stage.row_stage(memory_row) == "undecided":
-        return None  # an undecided row disputes nothing: nothing to judge
+    if memory_stage.disputes_nothing(memory_row):
+        return None  # an undecided row or a distilled event: nothing to judge
     try:
         ch = get_client()
         policy = policy or await namespace_conflict_policy(org, namespace, ch=ch)
