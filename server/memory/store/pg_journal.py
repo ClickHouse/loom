@@ -27,7 +27,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
-from server.core import pg, unconfirmed
+from server.core import election_fence, pg, unconfirmed
 from server.memory.store.pg_memory import JOURNAL_COLUMNS
 
 log = logging.getLogger(__name__)
@@ -328,8 +328,12 @@ async def _drop(conn: Any, name: str) -> bool:
 
 async def trim_redactions(keep: timedelta) -> int:
     """Delete the redaction rows older than `keep`, the journal's horizon: ClickHouse's
-    history holds those redactions by then. How many it deleted."""
+    history holds those redactions by then. How many it deleted. Leader-only: fenced by the
+    workers election's term."""
     done = await pg.execute(
-        "DELETE FROM loom.memory_redactions WHERE redacted_at < now() - $1::interval", keep
+        "DELETE FROM loom.memory_redactions WHERE redacted_at < now() - $1::interval "
+        f"AND {election_fence.fence(2, 3)}",
+        keep,
+        *election_fence.fence_args(),
     )
     return int(done.split()[-1])

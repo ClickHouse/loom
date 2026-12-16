@@ -13,7 +13,7 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import pg
+from server.core import election_fence, pg
 from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
 from server.observability import pg_pipeline
@@ -625,9 +625,11 @@ async def test_the_redaction_rows_past_the_horizon_are_deleted(
 
     monkeypatch.setattr(pg, "execute", execute)
     assert await pg_journal.trim_redactions(timedelta(hours=25)) == 3
+    # Fenced: a test runs in no term, which sends no token.
     assert seen == [
         (
-            "DELETE FROM loom.memory_redactions WHERE redacted_at < now() - $1::interval",
-            (timedelta(hours=25),),
+            "DELETE FROM loom.memory_redactions WHERE redacted_at < now() - $1::interval "
+            f"AND {election_fence.fence(2, 3)}",
+            (timedelta(hours=25), False, None),
         )
     ]
