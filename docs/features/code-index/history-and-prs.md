@@ -58,6 +58,13 @@ and from the trailer. Which clients begin a run at all is in the runs page's
 | `loom.code_backport_gaps`     | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                                                                                                                                                                  |
 | `loom.code_run_links`         | the commits runs made and the pull requests they resolved to, one row a commit                                     | `run.progress` and `run.complete`; the `code_pr_history` worker resolves pending commits to merged PRs and records the runs a PR's `Loom-Run:` trailer names ([commits and pull requests](../runs.md#commits-and-pull-requests)) |
 
+A PR's linked issues are the issues its description closes in the entry's repository: a
+closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved),
+then `#123`, or `owner/name#123` or `https://github.com/owner/name/issues/123` when
+`owner/name` is the entry's `repo`, in any case. An entry whose `repo` is
+`host/owner/name` links `#123` alone. A reference with no keyword before it, or inside a
+fenced block or a code span, links nothing.
+
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
 so "what changed on 2.4" reads the 2.4 namespace. A Forgejo entry's first sync starts

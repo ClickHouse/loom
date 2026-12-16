@@ -21,6 +21,7 @@ from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.lang_go import go_dir_scope
 from server.code.domain.extract.lang_rust import module_scope_rust
 from server.code.domain.extract.treesitter import lang_for_path
+from server.code.domain.markdown_code import FENCED, TICKED
 from server.code.domain.python_names import import_forms
 
 _TICKS = re.compile(r"`([^`\n]{3,160})`")
@@ -234,12 +235,10 @@ class Span(NamedTuple):
     receiver: str = ""
 
 
-# what quotes code and names none: a fenced block (an unclosed one runs to the end), a
-# URL, a quoted string (an apostrophe inside a word opens none)
-_FENCED = re.compile(r"^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", re.M | re.S)
+# what quotes code and names none: a fenced block (`FENCED`), a URL, a quoted string (an
+# apostrophe inside a word opens none)
 _URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s`]+")
 _QUOTED = re.compile(r"\"[^\"\n]*\"|(?<!\w)'[^'\n]+'(?!\w)")
-_TICKED = re.compile(r"`([^`\n]+)`")
 _TICKED_NAME = re.compile(rf"\s*({IDENT.pattern})(?:\(\))?\s*")
 # what joins a name to something longer when it touches it: a path, a flag, an anchor,
 # an assignment, an address, a quote
@@ -280,9 +279,9 @@ def code_spans(text: str) -> tuple[list[Span], list[tuple[int, int]]]:
         return " " * len(m[0])
 
     masked = _mask_pytest_nodes(text or "")
-    for rx in (_FENCED, _URL, _QUOTED):
+    for rx in (FENCED, _URL, _QUOTED):
         masked = rx.sub(blank, masked)
-    masked = _TICKED.sub(ticked, masked)
+    masked = TICKED.sub(ticked, masked)
     for rx in (_QUALIFIED, _DOTTED_CALL, _EMPTY_CALL):
         found.extend(
             _span(m.start(), m[0]) for m in rx.finditer(masked) if not _joined(masked, *m.span())
