@@ -99,13 +99,20 @@ def test_a_reference_in_code_links_no_issue(body: str) -> None:
 
 
 def test_what_hides_a_reference_ends_where_markdown_ends_it() -> None:
-    """A backtick fence's info string holds no backtick, so "```a```" is a code span, and
-    a `<!--` inside a code span opens no comment: the text after either is read."""
+    """A backtick fence's info string holds no backtick, so "```a```" is a code span.
+    Whichever of a fence, a code span or a comment opens first hides the others inside
+    it: a `<!--` inside a code span opens no comment, and a fence or a backtick inside a
+    comment hides nothing after the comment. A nested list item indented four spaces is
+    no code block."""
     assert linked_issues("```make check``` passes.\nFixes #12") == [12]
     assert linked_issues("```make check```\nFixes #12\n```") == [12]
     assert linked_issues("~~~ a`b\nFixes #12\n~~~\nFixes #13") == [13]
     assert linked_issues("`<!--` opens a comment.\nFixes #12 <!-- note -->") == [12]
     assert linked_issues("<!-- note -->\nFixes #12 <!-- note -->") == [12]
+    assert linked_issues("<!--\n```\n-->\nFixes #12\n") == [12]
+    assert linked_issues("<!-- a ` b -->Fixes #12 ` c") == [12]
+    assert linked_issues("a <!-- b\n```\nFixes #12\n```\nFixes #13") == [13]
+    assert linked_issues("- Changes:\n\n    - Fixes #12\n") == [12]
 
 
 def test_strip_pr_template_keeps_prose_and_drops_boilerplate() -> None:

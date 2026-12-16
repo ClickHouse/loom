@@ -38,7 +38,7 @@ from collections.abc import Iterable
 from typing import Final
 
 from server.code.domain.extract.tokenize import code_tokens
-from server.code.domain.markdown_code import without_code
+from server.code.domain.markdown_code import without_code_or_comments
 from server.core.hashing import as_valid_unicode
 from server.core.html_comments import drop_comments
 from server.memory.domain.decision_statement import collapse_ws
@@ -103,12 +103,13 @@ _MAX_ISSUES = 20
 def linked_issues(body: str, *, repo: str = "") -> list[int]:
     """Issue numbers the body closes in `repo` (`owner/name`), first-seen order,
     de-duplicated, at most 20. A reference that names a repository counts when it names
-    `repo`, ignoring case; with no `repo` only `#123` counts. A reference inside code or
-    an HTML comment closes nothing, as on GitHub. Code goes first, so a `<!--` quoted in a
-    code span opens no comment."""
+    `repo`, ignoring case; with no `repo` only `#123` counts. A reference inside a fenced
+    block that opens a line, a code span on one line or an HTML comment closes nothing,
+    whichever of them opens first; one in an indented code block or a fence inside a
+    blockquote is read."""
     own = repo.lower()
     out: list[int] = []
-    for m in LINKED_ISSUE_RE.finditer(drop_comments(without_code(body or ""))):
+    for m in LINKED_ISSUE_RE.finditer(without_code_or_comments(body or "")):
         named = m["url"] or m["slug"]
         if named is not None and named.lower() != own:
             continue

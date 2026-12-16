@@ -63,7 +63,8 @@ closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, re
 then `#123`, or `owner/name#123` or `https://github.com/owner/name/issues/123` when
 `owner/name` is the entry's `repo`, ignoring case. An entry whose `repo` is
 `host/owner/name` links `#123` alone. A reference with no keyword before it, or inside a
-fenced block, a code span or an HTML comment, links nothing.
+fenced block, a code span or an HTML comment, links nothing; one in an indented code block
+or in a fence inside a blockquote still links.
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
