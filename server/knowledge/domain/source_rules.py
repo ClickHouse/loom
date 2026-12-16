@@ -88,7 +88,7 @@ class Rule:
         """The rule in words, as the dashboard and the CLI list it."""
         v = self.value
         if self.kind == "title_contains":
-            return f"Title contains {v.get('text', '')!r}"
+            return f"Title contains '{v.get('text', '')}'"
         if self.kind == "participant":
             return f"Attended by {next(iter(v.values()), '')}"
         if self.kind == "meeting":
@@ -103,9 +103,8 @@ class Rule:
 
 @dataclass(frozen=True, slots=True)
 class Matched:
-    field: (
-        str  # topic | title | first_line | participant | meeting_id | starts_at | thread | address
-    )
+    # topic | title | first_line | participant | meeting_id | starts_at | thread | address
+    field: str
     text: str  # the matched field's value, at most MATCHED_CHARS characters
 
 

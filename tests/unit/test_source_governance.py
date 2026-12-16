@@ -594,11 +594,17 @@ def _drive_docs(w: GovWorld, *titles: str) -> KnowledgeSource:
     return src
 
 
+def _rule_change(
+    w: GovWorld, src: KnowledgeSource, change_id: str, rule_id: str, **kw: Any
+) -> None:
+    w.change(src, change_id, cause="rule", next_={"rule_id": rule_id}, **kw)
+    w.changes[-1]["rule_id"] = rule_id
+
+
 def test_an_applied_rule_change_sweeps_the_rules_matches(w: GovWorld) -> None:
     src = _drive_docs(w, "Salary review", "Salary bands", "Roadmap")
     rule_id = w.rule(src, "title_contains", {"text": "salary"})
-    w.change(src, "pc_1", cause="rule", next_={"rule_id": rule_id})
-    w.changes[-1]["rule_id"] = rule_id
+    _rule_change(w, src, "pc_1", rule_id)
     _pass(w)
     assert w.change_state("pc_1") == "applied"
     assert w.live(src) == ["https://drive/2"]
@@ -607,13 +613,74 @@ def test_an_applied_rule_change_sweeps_the_rules_matches(w: GovWorld) -> None:
     assert detail["swept_rules"] == [rule_id] and detail["rule_removed"] == {rule_id: 2}
 
 
+def test_an_applied_rule_change_settles_on_the_pass_after_its_rule_is_swept(
+    w: GovWorld,
+) -> None:
+    """Fails when settling an applied rule change cancels another id's candidates, or
+    fails the source's visit, instead of cancelling the change's own."""
+    src = _drive_docs(w, "Salary review", "Salary bands", "Roadmap")
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    _rule_change(w, src, "pc_1", rule_id)
+    w.candidates["pc_1"] = 2
+    _pass(w)  # applies pc_1 and sweeps its rule; pc_1 joins `unsettled`
+    assert w.detail(src)["swept_rules"] == [rule_id] and w.cancelled == []
+    assert w.detail(src)["unsettled"] == ["pc_1"]
+    tally, ctx = _pass(w)
+    assert ctx.failures == [] and w.cancelled == ["pc_1"]
+    assert tally.candidates_cancelled == 2 and w.detail(src)["unsettled"] == []
+
+
+def test_a_rule_change_after_a_settled_retention_id_cancels_its_own_candidates(
+    w: GovWorld,
+) -> None:
+    src = _drive_docs(w, "Salary review")
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    w.change(src, "pc_1", state="applied", changed_ago=timedelta(days=9))  # retention
+    _rule_change(w, src, "pc_2", rule_id, state="applied", changed_ago=timedelta(minutes=30))
+    w.row(src, pass_at=_ago(minutes=1), unsettled=["pc_1", "pc_2"], swept_rules=[rule_id])
+    w.candidates.update({"pc_1": 1, "pc_2": 3})
+    tally, ctx = _pass(w)
+    assert ctx.failures == [] and w.cancelled == ["pc_1", "pc_2"]
+    assert tally.candidates_cancelled == 4 and w.detail(src)["unsettled"] == []
+
+
+def test_an_applied_rule_change_whose_sweep_is_cut_waits(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gov, "REMOVALS_PER_SOURCE", 1)
+    src = _drive_docs(w, "Salary review", "Salary bands")
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    _rule_change(w, src, "pc_1", rule_id, state="applied", changed_ago=timedelta(days=1))
+    w.row(src, pass_at=_ago(minutes=1), unsettled=["pc_1"])
+    _pass(w)
+    assert len(w.removed()) == 1 and w.cancelled == []
+    assert w.detail(src)["unsettled"] == ["pc_1"]
+
+
 def test_a_pending_rule_change_is_not_swept_before_its_hour(w: GovWorld) -> None:
     src = _drive_docs(w, "Salary review")
     rule_id = w.rule(src, "title_contains", {"text": "salary"})
-    w.change(src, "pc_1", cause="rule", due_in=timedelta(minutes=30))
-    w.changes[-1]["rule_id"] = rule_id
+    _rule_change(w, src, "pc_1", rule_id, due_in=timedelta(minutes=30))
     _pass(w)
     assert w.removals == [] and w.live(src) == ["https://drive/0"]
+
+
+def test_a_rule_whose_pending_change_lands_after_the_rules_read_is_not_swept(
+    w: GovWorld,
+) -> None:
+    """set_rules writes the change before the rule, so the pass reads rules first: a rule
+    it reads is never without the change that holds back its deletion."""
+    src = _drive_docs(w, "Salary review")
+    w.retention(src, 365)  # governed for its retention, which deletes nothing yet
+    landed: list[str] = []
+
+    def confirm_lands() -> None:  # the change first, then the rule, as set_rules writes
+        _rule_change(w, src, "pc_1", "r_1", due_in=timedelta(minutes=59))
+        landed.append(w.rule(src, "title_contains", {"text": "salary"}))
+
+    w.before["read rules"] = confirm_lands
+    _pass(w)
+    assert landed == ["r_1"] and w.removals == [] and w.live(src) == ["https://drive/0"]
 
 
 def test_a_rule_saved_with_no_match_sweeps_what_a_turn_wrote_since(w: GovWorld) -> None:

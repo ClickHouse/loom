@@ -1506,7 +1506,8 @@ the source never fetches an item it matches. A rule matches by kind:
 - `meeting` (a Zoom series by its meeting ID) and `occurrence` (one day of it in a time
   zone, read as a UTC window).
 - `document`: one stored copy by its address, or a Drive or Slack link the server
-  resolves to it (`unknown_document` when none of the source's copies has it).
+  resolves to it (`unknown_document` when no document of the namespace has that address
+  or link, `not_a_copy` when the document it names is not a live copy of this source).
 
 ```bash
 loom sources rules add --namespace legal --name board-calls --title-contains "[privileged]" --dry-run

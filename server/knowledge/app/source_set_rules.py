@@ -1,14 +1,15 @@
 """knowledge.source.set_rules — one source's exclusion rules, previewed, confirmed and
 added or removed (docs/architecture/source-governance.md).
 
-A rule fetches nothing from the moment it is saved: its row is written before any
-candidate or change. A rule that matches stored items deletes them for good an hour
-after the confirm (a pending change `cancel_pending` stops), a `document` rule at once;
-adding one needs a dry run's `preview_sha256` and the source's name in `confirm`, and
-removing any rule needs the name. Every scan, count and hash is read outside the
-namespace's sources lease; under it the op re-reads the rules and the change rows,
-compares them with what the plan read and writes (`preview_stale` when they moved). A
-held document is no reason to refuse a rule: its deletion is deferred on the hold.
+A rule fetches nothing from the moment it is saved: its row is written under the lease,
+after the pending change that holds back its deletion and before any candidate. A rule
+that matches stored items deletes them for good an hour after the confirm (a pending
+change `cancel_pending` stops), a `document` rule at once; adding one needs a dry run's
+`preview_sha256` and the source's name in `confirm`, and removing any rule needs the
+name. Every scan, count and hash is read outside the namespace's sources lease; under it
+the op re-reads the rules and the change rows, compares them with what the plan read and
+writes (`preview_stale` when they moved). A held document is no reason to refuse a rule:
+its deletion is deferred on the hold.
 """
 
 from __future__ import annotations
@@ -65,6 +66,7 @@ from server.knowledge.domain.source_controls import (
     merge_blocked,
     new_pass_id,
     restored_sentence,
+    rule_removed_sentence,
     utc_instant,
 )
 from server.knowledge.domain.source_rules import (
@@ -121,10 +123,9 @@ async def handle_knowledge_source_set_rules(
         raise source_controls._change_unreadable(state)
     if not input.dry_run:
         await source_rules.require_rules_fleet()
-    resolved = await _resolve_documents(src, input.add)
-    parsed = [_parsed(src, i, r) for i, r in enumerate(resolved)]
+    parsed = await _resolve_documents(src, [_parsed(src, i, r) for i, r in enumerate(input.add)])
     removed = [_existing(src, ruleset, rows, bad, rid) for rid in input.remove]
-    added, duplicates = _without_duplicates(parsed, ruleset)
+    added, duplicates = _without_duplicates(parsed, ruleset, input.remove)
     if len(ruleset.rules) + len(bad) - len(removed) + len(added) > MAX_RULES:
         raise BadConfigError(_LIMIT, reason="rule_limit")
     if src.kind == "recording" and any(a.kind == "participant" for a in added):
@@ -197,27 +198,29 @@ async def _rule_rows(src: KnowledgeSource) -> list[dict[str, Any]]:
         return await store.read_active(src.org, src.namespace, [src.name])
 
 
-async def _resolve_documents(src: KnowledgeSource, add: Sequence[RuleInput]) -> list[RuleInput]:
-    """Each `document` value's address, as sent: a stored address or a Drive or Slack
-    link, resolved to the stored address, so only the address is stored and matched."""
-    asked = {
-        i: r.value.get("address", "").strip() for i, r in enumerate(add) if r.kind == "document"
-    }
-    wanted = [v for v in asked.values() if v]
-    if not wanted:
-        return list(add)
-    found = await source_ops.document_addresses_in(src.org, src.namespace, wanted)
-    out = list(add)
-    for i, value in asked.items():
-        address = found.get(value) if value else None
-        if address is None:
-            raise BadConfigError(
-                f"add[{i}]: no document {domain.shown(value)} in {src.namespace!r}",
-                reason="unknown_document",
-                index=i,
-            )
-        out[i] = add[i].model_copy(update={"value": {"address": address}})
-    return out
+async def _resolve_documents(src: KnowledgeSource, rules: Sequence[Rule]) -> list[Rule]:
+    """Each parsed `document` rule's value, a stored address or a Drive or Slack link,
+    resolved to the stored address in one read, so only the address is stored and
+    matched; `unknown_document` when no document of the namespace has it."""
+    asked = [str(r.value["address"]) for r in rules if r.kind == "document"]
+    if not asked:
+        return list(rules)
+    found = await source_ops.document_addresses_in(src.org, src.namespace, asked)
+    return [_resolved(src, r, found) if r.kind == "document" else r for r in rules]
+
+
+def _resolved(src: KnowledgeSource, rule: Rule, found: Mapping[str, str | None]) -> Rule:
+    value = str(rule.value["address"])
+    address = found.get(value)
+    if address is None:
+        i = _index(rule)
+        raise BadConfigError(
+            f"add[{i}]: no document {domain.shown(value)} in {src.namespace!r}",
+            reason="unknown_document",
+            index=i,
+        )
+    _, stored, keys = parse_rule(src.kind, rule.kind, {"address": address}, rule.note)
+    return replace(rule, value=stored, match_keys=keys)
 
 
 def _parsed(src: KnowledgeSource, i: int, r: RuleInput) -> Rule:
@@ -246,12 +249,13 @@ def _existing(
 
 
 def _without_duplicates(
-    added: Sequence[Rule], ruleset: RuleSet
+    added: Sequence[Rule], ruleset: RuleSet, removing: Sequence[str]
 ) -> tuple[list[Rule], dict[int, str]]:
-    """The added rules no stored rule (or earlier added one) already says, and {index:
-    the id that says it} of the others."""
+    """The added rules no stored rule the call keeps (or earlier added one) already says,
+    and {index: the id that says it} of the others."""
+    gone = set(removing)
     seen: dict[tuple[str, tuple[str, ...]], str] = {
-        (r.kind, r.match_keys): r.rule_id for r in ruleset.rules
+        (r.kind, r.match_keys): r.rule_id for r in ruleset.rules if r.rule_id not in gone
     }
     kept: list[Rule] = []
     duplicates: dict[int, str] = {}
@@ -313,7 +317,7 @@ async def _under_lease(
         fresh_rules, fresh_bad = source_rules.decoded(again, await _rule_rows(again))
         fresh = await read_state(again)
         if (fresh_rules.versions, tuple(fresh_bad), fresh.fingerprint()) == planned:
-            # Rule rows first: they keep matching items out from now (Gate.recheck).
+            # Under the lease: the rules keep matching items out from now (Gate.recheck).
             written, changes, cancelled, keyed = await _write_rules(
                 src, added, removed, fresh, matches, held
             )
@@ -448,8 +452,8 @@ async def _refusal_on_rules(
     if not fresh.changes_readable:
         return source_controls._change_unreadable(fresh)
     ruleset, _ = source_rules.decoded(src, await _rule_rows(src))
-    resolved = await _resolve_documents(src, input.add)
-    added, _ = _without_duplicates([_parsed(src, i, r) for i, r in enumerate(resolved)], ruleset)
+    parsed = await _resolve_documents(src, [_parsed(src, i, r) for i, r in enumerate(input.add)])
+    added, _ = _without_duplicates(parsed, ruleset, input.remove)
     docs = [a for a in added if a.kind == "document"]
     scanned = [a for a in added if a.kind != "document"]
     matches = await source_rules.stored_matches(src, scanned) if scanned else StoredMatches()
@@ -483,10 +487,13 @@ async def _write_rules(
     held: HeldSet,
 ) -> tuple[list[Rule], list[Change], list[str], StoredMatches]:
     """The added rules under their `r_<n>` ids and the removed ones blanked, in one
-    insert; then each added rule's pending change (one with matches or partial items,
-    other than a `document` rule) and each removed rule's pending change cancelled, in
-    one insert. At most six statements. Answers the written rules, the opened changes,
-    the cancelled change ids and `matches` keyed by the written ids."""
+    insert, between two change inserts: before it each added rule's pending change (one
+    with matches or partial items, other than a `document` rule), after it each removed
+    rule's pending change cancelled. A change whose rule is not active deletes nothing,
+    so a write that fails part way deletes nothing early, and governance, which reads
+    rules before changes, never sees a rule without the change that holds it back. At
+    most seven statements. Answers the written rules, the opened changes, the cancelled
+    change ids and `matches` keyed by the written ids."""
     actor, now = writer_actor(), utc_now()
     written: list[Rule] = []
     if added:
@@ -496,11 +503,6 @@ async def _write_rules(
             for k, r in enumerate(added)
         ]
     keyed = matches.keyed({a.rule_id: w.rule_id for a, w in zip(added, written, strict=True)})
-    version = await store.rules_next_version(src.org, src.namespace, src.name)
-    await store.insert(
-        [store.rule_row(src, w, actor=actor, version=version) for w in written]
-        + [store.removed_from_read(src, r.row, actor=actor, version=version) for r in removed]
-    )
     opened = [
         w
         for w in written
@@ -517,16 +519,24 @@ async def _write_rules(
             _rule_change(src, f"pc_{n + k}", w, keyed.of_rule_id(w.rule_id), held, actor, now)
             for k, w in enumerate(opened)
         ]
-    if changes or to_cancel:
-        cversion = await controls_store.change_next_version(src.org, src.namespace)
+    cversion = (
+        await controls_store.change_next_version(src.org, src.namespace)
+        if changes or to_cancel
+        else 0
+    )
+    if changes:
         await controls_store.insert_changes(
             [controls_store.change_row(src, c, version=cversion) for c in changes]
-            + [
-                controls_store.change_row(
-                    src, replace(c, state="cancelled", changed_at=now), version=cversion
-                )
-                for c in to_cancel
-            ]
+        )
+    version = await store.rules_next_version(src.org, src.namespace, src.name)
+    await store.insert(
+        [store.rule_row(src, w, actor=actor, version=version) for w in written]
+        + [store.removed_from_read(src, r.row, actor=actor, version=version) for r in removed]
+    )
+    if to_cancel:
+        cancelled = [replace(c, state="cancelled", changed_at=now) for c in to_cancel]
+        await controls_store.insert_changes(
+            [controls_store.change_row(src, c, version=cversion) for c in cancelled]
         )
     return written, changes, [c.change_id for c in to_cancel], keyed
 
@@ -726,8 +736,7 @@ def _not_before(at: str, cutoff: datetime) -> bool:
 def _removal_sentence(removed: Sequence[RemovedRule]) -> str:
     if not removed:
         return ""
-    readable = [r.rule.label() for r in removed if r.rule is not None]
-    parts = [f"The rule {label!r} is removed." for label in readable]
+    parts = [rule_removed_sentence(r.rule.label()) for r in removed if r.rule is not None]
     if any(r.rule is None for r in removed):
         parts.append(f"{UNREADABLE_LABEL} was removed; add it again if it is still needed.")
     return " ".join(parts)
@@ -757,7 +766,11 @@ async def _answer(
             bad,
             gov_detail=gov.detail if gov is not None and gov.source_id == src.source_id else {},
             sync_detail=domain.json_object(sync.get("detail", "")),
-            changes=state.changes,
+            pending={
+                c.rule_id: c.change_id
+                for c in state.changes
+                if c.cause == "rule" and c.state == "pending"
+            },
         ),
         previews=list(previews),
         would_delete=would_delete,
@@ -800,8 +813,9 @@ async def _cancel(
     state: SourceState,
     change_id: str,
 ) -> tuple[Change | UnreadableChange, str]:
-    """Under the lease: the change cancelled, the rule removed and blanked, the change in
-    `unsettled`, a full sync requested so what the rule kept out comes back."""
+    """Under the lease: the rule removed and blanked, then the change cancelled (a change
+    whose rule is gone deletes nothing, so a failure between the two is safe), the change
+    in `unsettled`, a full sync requested so what the rule kept out comes back."""
     bad = next((c for c in state.unreadable_changes if c.change_id == change_id), None)
     if bad is not None:
         await source_controls._cancel_unreadable(src, state, bad)
@@ -827,14 +841,15 @@ async def _cancel(
     if row is not None:
         ruleset, _ = source_rules.decoded(src, [row])
         label = ruleset.rules[0].label() if ruleset.rules else UNREADABLE_LABEL
-    if change.state == "cancelled":
-        return change, label  # its candidates are cancelled again: a retry finishes the job
-    await source_controls._write_change_state(src, change, "cancelled")
+    if change.state == "cancelled" and row is None:
+        return change, label  # a retry: its candidates are cancelled again after the lease
     if row is not None:
         version = await store.rules_next_version(src.org, src.namespace, src.name)
         await store.insert(
             [store.removed_from_read(src, row, actor=writer_actor(), version=version)]
         )
+    if change.state != "cancelled":
+        await source_controls._write_change_state(src, change, "cancelled")
     await source_controls._add_unsettled(src, (change.change_id,))
     await source_ops.request_full_turn(src)
     return change, label

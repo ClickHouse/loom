@@ -3,7 +3,8 @@ sources, controls, change and exclusion rule rows by version, governance rows, s
 states, the documents of each source with their heads and turn-map headers, legal holds,
 leases and the removal funnel.
 Every statement a fake answers is logged in `GovWorld.sent`, with the source or
-namespace it read, so a test can count what a pass sends. Used by
+namespace it read, so a test can count what a pass sends, and in `GovWorld.leased` under
+each take of the sources lease, so a test can count what a write sends while it holds it. Used by
 `tests/unit/test_source_governance.py` and `tests/unit/test_purge_throughput.py`."""
 
 from __future__ import annotations
@@ -63,6 +64,7 @@ class Doc:
     title: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
     revision: int = 1
+    content_cut: bool = False  # the page statement read only the head of its content
 
     def seen_at(self) -> datetime | None:
         return self.page_time or self.item_time
@@ -87,6 +89,8 @@ class GovWorld:
     failing: set[str] = field(default_factory=set)  # sources whose page read raises
     candidates: dict[str, int] = field(default_factory=dict)  # change id -> open candidates
     sent: list[tuple[str, str]] = field(default_factory=list)  # (statement, what it read)
+    leased: list[list[str]] = field(default_factory=list)  # statements, per lease take
+    lease_held: bool = False
     removals: list[dict[str, Any]] = field(default_factory=list)  # privacy_remove calls
     cancelled: list[str] = field(default_factory=list)  # cancel_candidates ids, in order
     recorded: list[dict[str, Any]] = field(default_factory=list)  # removal metrics
@@ -251,6 +255,8 @@ class GovWorld:
 
     def _log(self, statement: str, what: str = "") -> None:
         self.sent.append((statement, what))
+        if self.lease_held:
+            self.leased[-1].append(statement)
         hook = self.before.pop(statement, None)
         if hook is not None:
             hook()
@@ -290,6 +296,7 @@ class GovWorld:
             }
 
         async def update_states(org: str, ns: str, deltas: Any, **_: Any) -> dict[str, Any]:
+            w._log("read states", ns)  # the store re-reads the rows, then writes them
             w._log("update states", ns)
             out = {}
             for name, (source_id, delta) in deltas.items():
@@ -363,8 +370,12 @@ class GovWorld:
             row = w.newest(w.controls, "source_name").get((org, ns, name))
             return int(row["version"]) if row is not None else 0
 
-        async def next_version(*_: Any, **__: Any) -> int:
-            return max((r["version"] for r in [*w.controls, *w.changes]), default=0) + 1
+        def next_version(statement: str) -> Callable[..., Any]:
+            async def answer(*_: Any, **__: Any) -> int:
+                w._log(statement)
+                return max((r["version"] for r in [*w.controls, *w.changes]), default=0) + 1
+
+            return answer
 
         async def insert_controls(rows: Any, **_: Any) -> None:
             w._log("insert controls")
@@ -441,7 +452,12 @@ class GovWorld:
 
         @asynccontextmanager
         async def sources_lease(org: str, ns: str, **_: Any) -> AsyncIterator[None]:
-            yield
+            w.leased.append([])
+            w.lease_held = True
+            try:
+                yield
+            finally:
+                w.lease_held = False
 
         async def read_sync(src: KnowledgeSource) -> dict[str, str]:
             w._log("read sync state", src.name)
@@ -499,6 +515,25 @@ class GovWorld:
             w._log("insert rules")
             w.rules += list(rows)
 
+        async def document_notes(org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
+            w._log("document notes", ns)
+            return [
+                dict(r)
+                for (o, n, _), r in w.newest(w.rules, "rule_id").items()
+                if (o, n) == (org, ns)
+                and r["kind"] == "document"
+                and r["state"] == "active"
+                and r["note"]
+            ]
+
+        async def write_notes(org: str, ns: str, rows: Any, **_: Any) -> None:
+            if not rows:
+                return
+            await rules_next_version()
+            w._log("insert rules")
+            version = w.version()
+            w.rules += [{**dict(row), "note": note, "version": version} for row, note in rows]
+
         async def stored_items(org: str, ns: str, tag: str, **kw: Any) -> list[Any]:
             w._log("stored items", tag)
             found = sorted(
@@ -514,7 +549,7 @@ class GovWorld:
 
         def stored(d: Doc) -> gov_store.StoredItem:
             md = {"source_item_type": d.item_type, **d.metadata}
-            return gov_store.StoredItem(d.uri, d.title, d.revision, md, "", False)
+            return gov_store.StoredItem(d.uri, d.title, d.revision, md, "", d.content_cut)
 
         async def stored_copies(org: str, ns: str, tag: str, uris: Any, **_: Any) -> dict[str, Any]:
             w._log("stored copies", tag)
@@ -562,8 +597,8 @@ class GovWorld:
             (store_controls, "read_controls", read_controls),
             (store_controls, "read_changes", read_changes),
             (store_controls, "controls_version", controls_version),
-            (store_controls, "controls_next_version", next_version),
-            (store_controls, "change_next_version", next_version),
+            (store_controls, "controls_next_version", next_version("controls version next")),
+            (store_controls, "change_next_version", next_version("change version next")),
             (store_controls, "insert_controls", insert_controls),
             (store_controls, "insert_changes", insert_changes),
             (store_controls, "controls_in_force", controls_in_force),
@@ -583,6 +618,8 @@ class GovWorld:
             (store_rules, "next_rule_no", next_rule_no),
             (store_rules, "rules_next_version", rules_next_version),
             (store_rules, "insert", insert_rules),
+            (store_rules, "document_notes", document_notes),
+            (store_rules, "write_notes", write_notes),
             (gov_store, "stored_items", stored_items),
             (gov_store, "stored_copies", stored_copies),
             (store_controls, "next_change_no", next_change_no),

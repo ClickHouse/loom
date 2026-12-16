@@ -3726,6 +3726,77 @@ def test_a_meet_export_is_written_with_its_marker_turns_and_other_docs_without(
     assert world.turn_maps["https://docs.example.com/document/d/doc1/edit"] is None
 
 
+def rules_in_force(
+    monkeypatch: pytest.MonkeyPatch, kind: str, *rules: tuple[str, dict[str, str]]
+) -> list[dict[str, Any]]:
+    """Every turn's gate reads `rules` as r_1, r_2, … at rules version 1, and the
+    kept-items rows a turn inserts are what the next turn's gate reads. Answers the rows."""
+    from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
+
+    parsed = []
+    for n, (rule_kind, value) in enumerate(rules, 1):
+        k, stored, keys = parse_rule(kind, rule_kind, value, "")
+        parsed.append(Rule(f"r_{n}", k, stored, keys, "", "", datetime(2026, 12, 1, tzinfo=UTC)))
+    kept: list[dict[str, Any]] = []
+
+    async def rules_version(src: KnowledgeSource) -> int:
+        return 1
+
+    async def rules_of(src: KnowledgeSource) -> Any:
+        return RuleSet(tuple(parsed), kind=src.kind)
+
+    async def insert(rows: Any, **_: Any) -> None:
+        kept.extend(rows)
+
+    async def read(org: str, ns: str, name: str, source_id: str, **kw: Any) -> dict[str, Any]:
+        since = kw.get("since")
+        return {
+            r["item_id"]: (r["item_time"], r["reason"])
+            for r in kept
+            if since is None or r["item_time"] >= since
+        }
+
+    monkeypatch.setattr(source_gate.source_rules, "rules_version", rules_version)
+    monkeypatch.setattr(source_gate.source_rules, "rules_of", rules_of)
+    monkeypatch.setattr(source_gate.store, "insert_kept_items", insert)
+    monkeypatch.setattr(source_gate.store, "read_kept_items", read)
+    return kept
+
+
+def test_a_meet_export_naming_a_rules_attendee_is_read_once_and_never_written(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the export's attendees are not judged before the write, or when the
+    next full listing fetches the export again."""
+    kept = rules_in_force(monkeypatch, "gdrive", ("participant", {"speaker_name": "Speaker A"}))
+    world.files = [
+        _file("meet1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+    ]
+    world.file_answers["meet1"] = httpx.Response(200, text=MEET_EXPORT)
+    asyncio.run(source_sync.run_sync())
+    doc1 = "https://docs.example.com/document/d/doc1/edit"
+    assert [i.source_uri for i, _ in world.upserts] == [doc1]
+    assert [(r["item_id"], r["reason"]) for r in kept] == [("meet1", "r_1")]
+    assert _detail(world)["kept_out"] == {"r_1": {"meet1": "2026-01-01T00:00:00Z"}}
+    assert sum("/meet1/" in r.url.path for r in world.requests) == 1  # its one export
+    world.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert _listings(world) and not any("/meet1/" in r.url.path for r in world.requests)
+    assert [i.source_uri for i, _ in world.upserts] == [doc1]
+    assert _detail(world)["kept_out"] == {"r_1": {"meet1": "2026-01-01T00:00:00Z"}}
+
+
+def test_a_meet_export_is_written_when_no_rule_names_its_attendees(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = rules_in_force(monkeypatch, "gdrive", ("participant", {"speaker_name": "Speaker C"}))
+    world.files = [_file("meet1", DOCS, "2026-01-01T00:00:00.000Z")]
+    world.file_answers["meet1"] = httpx.Response(200, text=MEET_EXPORT)
+    asyncio.run(source_sync.run_sync())
+    assert [i.source_uri.split("/")[-2] for i, _ in world.upserts] == ["meet1"] and kept == []
+
+
 def test_a_meet_export_whose_turns_cannot_be_placed_reads_section() -> None:
     f = _file("meet1", DOCS, "2026-01-01T00:00:00.000Z")
     item = source_sync._meet_export(f, "u", MEET_EXPORT.replace("\n", "\r\n"), {"text_sha256": "x"})

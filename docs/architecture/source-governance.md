@@ -107,7 +107,10 @@ Adding a rule that deletes needs the name in `confirm` and the hash, as a retent
 does; removing a rule needs the name. The confirm writes the rule under the sources lease,
 from a fresh read of the rules and changes, and opens one pending change per matching
 rule (cause `rule:<rule id>`), which waits the hour; `cancel_pending` with its id removes
-that rule and deletes nothing. A `document` rule deletes its copy at once, or defers it
+that rule and deletes nothing. A rule's pending change is written before the rule's row,
+and a removed rule's row before its change is cancelled; the governance pass reads rules
+before changes. A change whose rule is not active deletes nothing, so a write that fails
+part way, or a pass that reads between two writes, never deletes before the hour ends. A `document` rule deletes its copy at once, or defers it
 when a legal hold covers the copy, and its note is the document's title, the only place
 an admin later reads which document it names.
 
@@ -125,7 +128,7 @@ From the moment a rule is saved the sync never fetches what it matches:
 The governance pass's rule leg deletes the stored matches of each rule whose change has
 applied, decided on the document's head, through the document funnel; a held match is
 deferred, and the `("*", "rule")` evaluator removes it when the hold is released if the
-rule still matches. The table is deleted with the namespace and never by a user erasure:
+rule that matched is still active on the source. The table is deleted with the namespace and never by a user erasure:
 a rule that names a person is what keeps that person's meetings out. A speaker erasure
 rewrites a document rule's note that names the person (`retitle_document_notes`), since
 the copy that carried the title is usually purged before it runs. A rule row this build

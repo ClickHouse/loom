@@ -545,7 +545,6 @@ def _rules_view(
     view.rule_counts = source_rules.rule_counts(ruleset, bad)
     view.excluded_items = source_rules.excluded_items(ruleset, sync)
     if admin:
-        changes = [c for p in view.pending_changes if (c := _pending_rule(p)) is not None]
         view.rules = source_rules.rule_outs(
             ruleset,
             bad,
@@ -553,30 +552,12 @@ def _rules_view(
             if state is not None and state.source_id == src.source_id
             else {},
             sync_detail=sync,
-            changes=changes,
+            pending={
+                p.cause.removeprefix("rule:"): p.id
+                for p in view.pending_changes
+                if p.cause.startswith("rule:")
+            },
         )
-
-
-def _pending_rule(p: PendingChange) -> Change | None:
-    """A pending rule change of the view, as rule_outs reads it (its id and rule id)."""
-    if not p.cause.startswith("rule:"):
-        return None
-    rule_id = p.cause.removeprefix("rule:")
-    return Change(
-        change_id=p.id,
-        source_id="",
-        cause="rule",
-        rule_id=rule_id,
-        state="pending",
-        deletes_at=p.deletes_at,
-        documents=p.documents,
-        by_type={},
-        previous={},
-        next={},
-        confirmed_by="",
-        created_at=p.deletes_at,
-        changed_at=p.deletes_at,
-    )
 
 
 def _unread_view(src: KnowledgeSource) -> GovernanceView:

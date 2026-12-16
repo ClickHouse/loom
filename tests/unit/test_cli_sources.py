@@ -689,7 +689,12 @@ def test_rules_add_dry_run_prints_the_full_hash_and_a_command_that_reads_back(
         }
     ]
     assert "Exclusion rule for board-calls: Title contains '[privileged]'" in out
-    assert "Matches 2 stored transcripts:" in out and "Board prep [privileged]" in out
+    assert "Matches 2 stored transcripts:" in out
+    assert 'Board prep [privileged]     matched topic "Board prep [privileged]"' in out
+    assert (
+        "  Would delete 2 transcripts and 12 decisions mined only from them, for good, 1 hour "
+        "after you confirm." in out
+    )
     (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
     assert apply.startswith("loom sources rules add --namespace legal --name board-calls ")
     assert HASH in apply
@@ -699,6 +704,28 @@ def test_rules_add_dry_run_prints_the_full_hash_and_a_command_that_reads_back(
         "confirm": NAME,
         "preview_sha256": HASH,
     }
+
+
+def test_rules_add_dry_run_says_one_of_each_count_in_the_singular(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    preview = {"index": 0, "kind": "title_contains", "matches": 2, "sample": []}
+    would = _would(1) | {"decisions_deleted": 1, "decisions_kept": 1, "documents_on_hold": 1}
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect(kind="gdrive")],
+            knowledge_source_set_rules=[_rules_answer(previews=[preview], would_delete=would)],
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "add", "--title-contains", "it's", "--dry-run")
+    assert code == 0
+    assert "Exclusion rule for board-calls: Title contains 'it's'" in out
+    assert (
+        "  Would delete 1 document and 1 decision mined only from it, for good, 1 hour after "
+        "you confirm." in out
+    )
+    assert "  1 document is on legal hold and is deleted when the hold is released." in out
+    assert "  1 decision a person kept stays, marked 'Source gone'." in out
 
 
 @pytest.mark.parametrize(

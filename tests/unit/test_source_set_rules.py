@@ -29,6 +29,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceSetRulesInput
 from server.knowledge.app import document_removals, source_controls, source_rules
 from server.knowledge.app import source_set_rules as op
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.app import decision_lineage
@@ -178,6 +179,104 @@ def test_a_recording_title_rule_matches_the_topic_of_the_turn_map_header(w: GovW
     assert preview.unchecked.count == 1 and preview.unchecked.reason == "no_topic"
 
 
+# ---- stored items that stand for several parts ----
+
+
+def _parts(monkeypatch: pytest.MonkeyPatch, parts: dict[str, list[ItemMeta]]) -> None:
+    """A part builder for gdrive's `slack_channel_day` items: each address's parts, ()
+    for an address it does not know (no turn map at the item's revision)."""
+    from server.knowledge.store import discussion_turns
+
+    async def no_maps(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    def build(*, uri: str, **_: Any) -> tuple[ItemMeta, ...]:
+        return tuple(parts.get(uri, ()))
+
+    monkeypatch.setattr(discussion_turns, "turn_maps_many", no_maps)
+    monkeypatch.setitem(
+        source_rules.STORED_PART_METAS,
+        "gdrive",
+        source_rules.StoredPartMetas(frozenset({"slack_channel_day"}), build),
+    )
+
+
+def _part(uri: str, n: int, email: str, first_line: str = "a message") -> ItemMeta:
+    return ItemMeta(
+        item_id=f"{uri}#{n}",
+        address=uri,
+        item_type="slack_thread",
+        item_time=NOW,
+        title="",
+        first_line=first_line,
+        participant_emails=(email,),
+        participants_known=True,
+    )
+
+
+def _days(w: GovWorld, *uris: str) -> KnowledgeSource:
+    src = w.source(NAME, kind="gdrive")
+    for uri in uris:
+        w.doc(src, uri, 3, item_type="slack_channel_day", title=uri)
+    return src
+
+
+ANA = {"kind": "participant", "value": {"email": "ana@acme.com"}}
+
+
+def test_parts_decide_a_match_a_partial_item_and_an_unchecked_one(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an item some of whose parts match is removed whole, when one with no
+    parts counts as a match, or when it moves the hash."""
+    parts = {
+        "day/a": [_part("day/a", 0, "ana@acme.com"), _part("day/a", 1, "ana@acme.com")]
+        + [_part("day/a", 2, "ben@acme.com")],
+        "day/b": [_part("day/b", n, "ana@acme.com") for n in range(2)],
+    }
+    _parts(monkeypatch, parts)
+    _days(w, "day/a", "day/b", "day/c")  # day/c: no parts
+    dry = call(add=[ANA], dry_run=True)
+    (preview,) = dry.previews
+    assert (preview.matches, preview.partial) == (1, 1)
+    assert (preview.unchecked.count, preview.unchecked.reason) == (1, "no_participant_data")
+    assert [(s.title, s.matched_field, s.matched_text) for s in preview.sample] == [
+        ("day/a", "participant", "ana@acme.com"),
+        ("day/b", "participant", "ana@acme.com"),
+    ]
+    assert "over_half" in preview.warnings  # 2 of 3 items, partial ones counted
+    assert dry.would_delete.documents == 1
+    digest = dry.would_delete.preview_sha256
+    del w.docs["day/c"]  # an item with no parts is in no hash
+    assert call(add=[ANA], dry_run=True).would_delete.preview_sha256 == digest
+    parts["day/a"][2] = _part("day/a", 2, "ana@acme.com")  # day/a now matches whole
+    again = call(add=[ANA], dry_run=True).would_delete
+    assert again.documents == 2 and again.preview_sha256 != digest
+
+
+def test_a_rule_whose_only_hits_are_partial_still_asks_and_opens_a_change(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _parts(monkeypatch, {"day/a": [_part("day/a", 0, "ana@acme.com"), _part("day/a", 1, "x@y.z")]})
+    _days(w, "day/a")
+    with pytest.raises(ValidationError) as e:
+        call(add=[ANA])
+    assert e.value.extra["code"] == "CONFIRM_REQUIRED"
+    (change,) = _confirm(add=[ANA]).pending_changes
+    assert change.documents == 0 and w.removed() == []
+
+
+def test_a_title_rule_on_parts_past_the_read_head_is_unchecked(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _parts(monkeypatch, {"day/a": [_part("day/a", 0, "x@y.z"), _part("day/a", 1, "x@y.z", "")]})
+    _days(w, "day/a")
+    w.docs["day/a"].content_cut = True
+    (preview,) = call(add=[_title("salary")], dry_run=True).previews
+    assert preview.matches == preview.partial == 0
+    assert (preview.unchecked.count, preview.unchecked.reason) == (1, "text_not_read")
+
+
 # ---- refusals ----
 
 
@@ -324,8 +423,37 @@ def test_an_address_no_stored_document_has_is_refused_before_any_lease(w: GovWor
     _drive(w)
     doc = {"kind": "document", "value": {"address": "https://drive.google.com/file/d/X/view"}}
     with pytest.raises(BadConfigError) as e:
-        call(add=[_title("salary"), doc], dry_run=True)
+        call(add=[_title("salary"), doc], confirm=NAME)
     assert (e.value.to_detail()["reason"], e.value.to_detail()["index"]) == ("unknown_document", 1)
+    assert w.leased == [] and w.rules == []
+
+
+def test_a_document_value_is_refused_by_its_shape_before_it_is_resolved(w: GovWorld) -> None:
+    _drive(w)
+    good = {"kind": "document", "value": {"address": "https://drive/2"}}
+    bad = {"kind": "document", "value": {"address": "https://drive/1", "title": "x"}}
+    with pytest.raises(BadConfigError) as e:
+        call(add=[good, bad], dry_run=True)
+    assert (e.value.to_detail()["reason"], e.value.to_detail()["index"]) == ("value", 1)
+    assert w.count("document addresses") == 0
+
+
+@pytest.mark.parametrize("where", ["another source", "a tombstone"])
+def test_a_document_that_is_no_live_copy_of_the_source_is_refused(w: GovWorld, where: str) -> None:
+    _drive(w)
+    if where == "another source":
+        other = w.source("other", kind="gdrive", n=2)
+        w.doc(other, "https://other/9", 3, item_type="other_document")
+        w.addresses["https://drive.google.com/file/d/9/view"] = "https://other/9"  # type: ignore[attr-defined]
+        value = "https://drive.google.com/file/d/9/view"
+    else:
+        w.docs["https://drive/2"].deleted = True  # in its restore window: still resolves
+        w.addresses["https://drive/2"] = "https://drive/2"  # type: ignore[attr-defined]
+        value = "https://drive/2"
+    doc = {"kind": "document", "value": {"address": value}}
+    with pytest.raises(BadConfigError) as e:
+        call(add=[_title("salary"), doc], dry_run=True)
+    assert (e.value.to_detail()["reason"], e.value.to_detail()["index"]) == ("not_a_copy", 1)
 
 
 def test_a_transcript_document_rule_offers_its_meeting_series(w: GovWorld) -> None:
@@ -335,6 +463,127 @@ def test_a_transcript_document_rule_offers_its_meeting_series(w: GovWorld) -> No
     for address, meeting in (("zoom://a", "84512345678"), ("zoom://b", "84512345679")):
         doc = {"kind": "document", "value": {"address": address}}
         assert call(add=[doc], dry_run=True).previews[0].meeting_id == meeting
+
+
+def test_each_added_rule_moves_from_its_provisional_id_to_the_id_it_is_written_under(
+    w: GovWorld,
+) -> None:
+    src = _drive(w)
+    for n in range(6):
+        w.rule(src, "title_contains", {"text": f"topic {n}"})  # r_1 … r_6
+    doc = {"kind": "document", "value": {"address": "https://drive/2"}}
+    out = _confirm(add=[_title("salary"), doc])
+    assert [p.rule_id for p in out.previews] == ["r_7", "r_8"]
+    (change,) = out.pending_changes
+    assert change.cause == "rule:r_7"
+    assert w.candidates_of == [(change.id, ["https://drive/0", "https://drive/1"])]  # type: ignore[attr-defined]
+    (removal,) = w.removals
+    assert (removal["uris"], removal["rule_id"]) == (["https://drive/2"], "r_8")
+
+
+def test_an_added_rule_a_kept_rule_says_is_not_written_and_names_that_rule(
+    w: GovWorld,
+) -> None:
+    src = _drive(w)
+    for text in ("topic 1", "topic 2", "salary"):
+        w.rule(src, "title_contains", {"text": text})  # salary is r_3
+    doc = {"kind": "document", "value": {"address": "https://drive/2"}}
+    out = _confirm(add=[_title("Salary"), doc])
+    assert [p.rule_id for p in out.previews] == ["r_3", "r_4"]
+    assert out.pending_changes == [] and w.candidates_of == []  # type: ignore[attr-defined]
+    (removal,) = w.removals
+    assert (removal["uris"], removal["rule_id"]) == (["https://drive/2"], "r_4")
+
+
+def test_a_rule_removed_and_added_again_in_one_call_is_added(w: GovWorld) -> None:
+    """Fails when the added rule is dropped as a duplicate of the rule the same call
+    removes, which would leave the source with no rule."""
+    src = _drive(w)
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    dry = call(add=[_title("salary")], remove=[rule_id], dry_run=True)
+    assert dry.previews[0].rule_id == "" and dry.previews[0].matches == 2
+    out = _confirm(add=[_title("salary")], remove=[rule_id])
+    assert [r.rule_id for r in out.rules] == ["r_2"] and out.rules[0].pending_change == "pc_1"
+
+
+# ---- write order and the lease ----
+
+
+def _rule_change(w: GovWorld, src: KnowledgeSource, change_id: str, rule_id: str) -> None:
+    w.change(src, change_id, cause="rule", due_in=timedelta(minutes=50), next_={"rule_id": rule_id})
+    w.changes[-1]["rule_id"] = rule_id
+
+
+def test_a_confirm_writes_under_one_lease_in_fifteen_statements(w: GovWorld) -> None:
+    """Two rules added (one with matches), one removed with its pending change, one
+    unreadable row left. The new rule's change is written before the rule rows, the
+    removed rule's cancel after them; the full sync request is one sync-state read and
+    write. A dry run takes no lease."""
+    src = _drive(w)
+    gone = w.rule(src, "title_contains", {"text": "budget"})
+    _rule_change(w, src, "pc_1", gone)
+    w.rule(src, "title_contains", {"text": "forecast"})
+    w.rules[-1]["kind"] = "future_kind"  # r_2: unreadable, left in place
+    body = {"add": [_title("salary"), _title("planning")], "remove": [gone]}
+    digest = call(dry_run=True, **body).would_delete.preview_sha256
+    assert w.leased == []
+    out = call(confirm=NAME, preview_sha256=digest, **body)
+    assert [p.rule_id for p in out.previews[:2]] == ["r_3", "r_4"]
+    (leased,) = w.leased
+    assert leased == [
+        "source",
+        "read rules",
+        "read controls",
+        "read changes",
+        "next rule number",
+        "change number",
+        "change version next",
+        "insert changes",  # r_3's pending change
+        "rules version next",
+        "insert rules",  # r_3, r_4 and r_1 removed
+        "insert changes",  # pc_1 cancelled
+        "read states",
+        "update states",  # pc_1 into `unsettled`
+        "read sync state",
+        "write sync state",  # the full sync request
+    ]
+    assert w.change_state("pc_1") == "cancelled" and w.change_state("pc_2") == "pending"
+
+
+def test_a_confirm_whose_rule_write_fails_leaves_a_change_with_no_rule(w: GovWorld) -> None:
+    src = _drive(w)
+    digest = call(add=[_title("salary")], dry_run=True).would_delete.preview_sha256
+
+    def down() -> None:
+        raise RuntimeError("the insert failed")
+
+    w.before["insert rules"] = down
+    with pytest.raises(RuntimeError):
+        call(add=[_title("salary")], confirm=NAME, preview_sha256=digest)
+    assert w.active_rules(ORG, "legal", src.name) == []  # nothing to sweep
+    assert w.change_state("pc_1") == "pending"  # applies to no rule: deletes nothing
+
+
+def test_a_cancel_writes_under_one_lease_in_twelve_statements(w: GovWorld) -> None:
+    _drive(w)
+    _confirm(add=[_title("salary")])
+    w.leased.clear()
+    call(cancel_pending="pc_1")
+    (leased,) = w.leased
+    assert leased == [
+        "source",
+        "read rules",
+        "read controls",
+        "read changes",
+        "rules version next",
+        "insert rules",  # the rule removed first
+        "change version next",
+        "insert changes",  # then the change cancelled
+        "read states",
+        "update states",
+        "read sync state",
+        "write sync state",
+    ]
 
 
 # ---- removal ----
@@ -381,6 +630,17 @@ def test_an_unreadable_rule_is_removed_only_when_named_with_the_name(w: GovWorld
     assert "add it again" in out.removed
 
 
+def test_removing_one_of_two_unreadable_rules_leaves_the_block(w: GovWorld) -> None:
+    src = _drive(w)
+    for text in ("salary", "budget"):
+        w.rule(src, "title_contains", {"text": text})
+        w.rules[-1]["kind"] = "future_kind"
+    w.sync[(ORG, "legal", NAME)] = {"blocked": ["exclusion_rules_unreadable"]}
+    out = call(remove=["r_1"], confirm=NAME)
+    assert [(r.rule_id, r.kind) for r in out.rules] == [("r_2", "unreadable")]
+    assert w.sync[(ORG, "legal", NAME)]["blocked"] == ["exclusion_rules_unreadable"]
+
+
 # ---- cancel ----
 
 
@@ -401,6 +661,85 @@ def test_a_cancel_removes_the_rule_and_deletes_nothing(w: GovWorld) -> None:
     with pytest.raises(NotFoundError) as missing:
         call(cancel_pending="pc_99")
     assert missing.value.to_detail()["reason"] == "change_not_found"
+
+
+def test_a_cancel_whose_rule_write_fails_removes_the_rule_on_retry(w: GovWorld) -> None:
+    """Fails when a failed cancel leaves its change cancelled and its rule active: the
+    next governance pass would sweep the rule and delete what the admin cancelled."""
+    src = _drive(w)
+    _confirm(add=[_title("salary")])
+
+    def down() -> None:
+        raise RuntimeError("the insert failed")
+
+    w.before["insert rules"] = down
+    with pytest.raises(RuntimeError):
+        call(cancel_pending="pc_1")
+    assert w.change_state("pc_1") == "pending"  # the rule is written first, and failed
+    out = call(cancel_pending="pc_1")
+    assert out.rules == [] and w.active_rules(ORG, "legal", src.name) == []
+    assert w.change_state("pc_1") == "cancelled"
+    assert out.removed == "The rule \"Title contains 'salary'\" is removed."
+    again = call(cancel_pending="pc_1")  # its rule row is gone: no label to name
+    assert again.removed == "The rule is removed."
+
+
+def test_a_cancelled_change_whose_rule_is_still_active_removes_the_rule(w: GovWorld) -> None:
+    src = _drive(w)
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    _rule_change(w, src, "pc_1", rule_id)
+    w.changes[-1]["state"] = "cancelled"
+    out = call(cancel_pending="pc_1")
+    assert out.rules == [] and w.active_rules(ORG, "legal", src.name) == []
+    assert out.removed == "The rule \"Title contains 'salary'\" is removed."
+
+
+# ---- a speaker erasure's retitle of document rules' notes ----
+
+
+def _noted(w: GovWorld) -> KnowledgeSource:
+    src = _drive(w)
+    w.rule(src, "document", {"address": "https://drive/0"}, note="1:1 with Ana Lima")
+    w.rule(src, "document", {"address": "https://drive/1"}, note="Roadmap")
+    w.rule(src, "title_contains", {"text": "Ana Lima"})
+    return src
+
+
+def _notes(w: GovWorld, src: KnowledgeSource) -> dict[str, str]:
+    return {r["rule_id"]: r["note"] for r in w.active_rules(ORG, "legal", src.name)}
+
+
+def test_retitle_rewrites_the_notes_it_answers_for_under_one_lease(w: GovWorld) -> None:
+    src = _noted(w)
+    asked: list[tuple[str, str]] = []
+
+    def retitle(address: str, note: str) -> str | None:
+        asked.append((address, note))
+        return "1:1 with a person" if "Ana" in note else None
+
+    n = asyncio.run(source_rules.retitle_document_notes(ORG, "legal", retitle))
+    assert n == 1 and asked == [
+        ("https://drive/0", "1:1 with Ana Lima"),
+        ("https://drive/1", "Roadmap"),
+    ]
+    assert _notes(w, src) == {"r_1": "1:1 with a person", "r_2": "Roadmap", "r_3": ""}
+    (leased,) = w.leased
+    assert leased == ["document notes", "rules version next", "insert rules"]
+
+
+def test_retitle_writes_nothing_when_no_note_changes(w: GovWorld) -> None:
+    src = _noted(w)
+    w.rules[1]["value"] = "not json"  # no address to retitle by: kept
+    n = asyncio.run(source_rules.retitle_document_notes(ORG, "legal", lambda a, note: note))
+    assert n == 0 and w.leased == [["document notes"]]
+    assert _notes(w, src)["r_1"] == "1:1 with Ana Lima"
+
+
+def test_retitle_cuts_a_long_note(w: GovWorld) -> None:
+    src = _noted(w)
+    asyncio.run(source_rules.retitle_document_notes(ORG, "legal", lambda a, note: "x" * 300))
+    notes = _notes(w, src)
+    assert len(notes["r_1"]) == 200 and notes["r_1"].endswith("…")
 
 
 # ---- audit ----

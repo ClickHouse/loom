@@ -20,7 +20,7 @@ from server.core.errors import OverloadedError, RuleUncheckableError
 from server.knowledge.api.models_sources import RuleOut, RuleSample
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
-from server.knowledge.domain.source_controls import Change, Item, utc_instant
+from server.knowledge.domain.source_controls import Item, utc_instant
 from server.knowledge.domain.source_rules import (
     MATCHED_CHARS,
     NOTE_CHARS,
@@ -197,16 +197,14 @@ def rule_outs(
     *,
     gov_detail: Mapping[str, Any],
     sync_detail: Mapping[str, Any],
-    changes: Sequence[Change],
+    pending: Mapping[str, str],
 ) -> list[RuleOut]:
-    """Every active rule with its counts, by rule number; a rule this build cannot read
-    as kind `unreadable` with no value. Namespace admins only."""
+    """Every active rule with its counts and its pending change (`pending`: rule id →
+    change id), by rule number; a rule this build cannot read as kind `unreadable` with
+    no value. Namespace admins only."""
     removed = _ints(gov_detail.get("rule_removed"))
     kept = _kept_counts(sync_detail)
     unchecked = _ints(sync_detail.get("kept_unchecked"))
-    pending = {
-        c.rule_id: c.change_id for c in changes if c.cause == "rule" and c.state == "pending"
-    }
     out = [
         RuleOut(
             rule_id=r.rule_id,
@@ -251,10 +249,6 @@ class StoredMatches:
     total: int = 0  # stored items scanned
     next_after: str = ""  # where a scan `stop` cut resumes; '' when it ran to the end
     meeting_ids: dict[str, str] = field(default_factory=dict)  # a document rule's series
-
-    @classmethod
-    def empty(cls) -> StoredMatches:
-        return cls()
 
     def all_uris(self) -> set[str]:
         return {i.uri for items in self.matches.values() for i in items}
@@ -356,7 +350,7 @@ async def stored_matches(
     rule the items it removes whole, those it removes some parts of, the first SAMPLE
     samples and what it cannot decide. `stop()` is asked between pages; a cut scan
     answers `next_after`. One page statement, and one map or header read, a page."""
-    out = StoredMatches.empty()
+    out = StoredMatches()
     if not rules:
         return out
     ruleset = RuleSet(tuple(rules), kind=src.kind)

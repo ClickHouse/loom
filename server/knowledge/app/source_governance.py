@@ -254,6 +254,11 @@ class _Read:
 
 
 async def _read(org: str, ns: str, names: Sequence[str]) -> _Read:
+    # Rules before changes: set_rules writes a rule's pending change before the rule's
+    # row, so a rule read here finds its pending change in the read after it; and it
+    # removes a rule's row before cancelling its change, so a rule whose change reads
+    # cancelled is gone from the rule leg's re-read. Neither is swept early.
+    rules = await _rules_or_none(org, ns, names)
     return _Read(
         controls=await store_controls.read_controls(org, ns, names),
         changes=await store_controls.read_changes(
@@ -261,7 +266,7 @@ async def _read(org: str, ns: str, names: Sequence[str]) -> _Read:
         ),
         states=await gov_store.read_states(org, ns, names),
         held=await _held_or_none(org, ns),
-        rules=await _rules_or_none(org, ns, names),
+        rules=rules,
     )
 
 
@@ -835,9 +840,10 @@ async def _settle(
         if known is not None and known.state == "pending":
             continue  # a cancel the namespace read has not seen yet
         if known is not None and known.state == "applied" and known.cause == "rule":
-            if swept is None or known.rule_id not in swept.done:
-                if known.changed_at >= now - SETTLE_AFTER:
-                    continue
+            swept_now = swept is not None and known.rule_id in swept.done
+            if not swept_now and known.changed_at >= now - SETTLE_AFTER:
+                continue
+            target = cid
         elif known is not None and known.state == "applied":
             if not (leg_done or known.changed_at < now - SETTLE_AFTER):
                 continue

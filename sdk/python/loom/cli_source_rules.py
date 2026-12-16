@@ -190,7 +190,7 @@ def rule_label(rule: Mapping[str, Any]) -> str:
     value = rule.get("value")
     v = {str(k): _line(x) for k, x in value.items()} if isinstance(value, Mapping) else {}
     if kind == "title_contains":
-        return f"Title contains {v.get('text', '')!r}"
+        return f"Title contains '{v.get('text', '')}'"
     if kind == "participant":
         return f"Attended by {next(iter(v.values()), '')}"
     if kind == "meeting":
@@ -221,6 +221,12 @@ def occurrence_window(day: str, zone: str) -> str:
 
 def _nouns(kind: str) -> tuple[str, str]:
     return ITEM_NOUNS.get(kind, ("stored document", "stored documents"))
+
+
+def _item_nouns(kind: str) -> tuple[str, str]:
+    """`_nouns` without "stored": what a deletion counts."""
+    one, many = _nouns(kind)
+    return one.removeprefix("stored "), many.removeprefix("stored ")
 
 
 # ---------------------------------------------------------------- the rule asked for
@@ -290,37 +296,45 @@ def _sample_lines(preview: Mapping[str, Any]) -> list[str]:
         when = f" · {_when(s.get('item_time'))}" if s.get("item_time") else ""
         field = _line(s.get("matched_field") or "")
         text = _line(s.get("matched_text") or "")
-        out.append(f"    {_line(s.get('title') or '')}{when}     matched {field} {text!r}")
+        out.append(f'    {_line(s.get("title") or "")}{when}     matched {field} "{text}"')
     return out
 
 
-def _would_lines(would: Mapping[str, Any], *, now: bool, title: str) -> list[str]:
-    deleted = int(would.get("decisions_deleted") or 0)
-    decisions = f"{'at least ' if would.get('decisions_exact') is False else ''}{deleted}"
+def _decisions(would: Mapping[str, Any]) -> str:
+    """`5 decisions`, `1 decision`, `at least 5 decisions`: what a deletion takes along."""
+    words = _plural(int(would.get("decisions_deleted") or 0), "decision")
+    return f"at least {words}" if would.get("decisions_exact") is False else words
+
+
+def _would_lines(would: Mapping[str, Any], *, kind: str, now: bool, title: str) -> list[str]:
     held = int(would.get("documents_on_hold") or 0)
     documents = int(would.get("documents") or 0)
     lines: list[str] = []
     if now:
         if documents:
             lines.append(
-                f"  Would delete {title!r} and {decisions} decisions mined only from it, for "
+                f"  Would delete '{title}' and {_decisions(would)} mined only from it, for "
                 "good, now."
             )
         if held:
             lines.append("  It is on legal hold: Loom deletes it for good when no hold covers it.")
     else:
+        one, many = _item_nouns(kind)
         if documents:
+            them = "it" if documents == 1 else "them"
             lines.append(
-                f"  Would delete {_plural(documents, 'document')} and {decisions} decisions "
-                "mined only from them, for good, 1 hour after you confirm."
+                f"  Would delete {_plural(documents, one, many)} and {_decisions(would)} mined "
+                f"only from {them}, for good, 1 hour after you confirm."
             )
         if held:
+            verb = "is" if held == 1 else "are"
             lines.append(
-                f"  {_plural(held, 'document')} on legal hold are deleted when the hold is "
-                "released."
+                f"  {_plural(held, one, many)} {verb} on legal hold and {verb} deleted when the "
+                "hold is released."
             )
     if kept := int(would.get("decisions_kept") or 0):
-        lines.append(f"  {_plural(kept, 'decision')} a person kept stay, marked 'Source gone'.")
+        stays = "stays" if kept == 1 else "stay"
+        lines.append(f"  {_plural(kept, 'decision')} a person kept {stays}, marked 'Source gone'.")
     return lines
 
 
@@ -366,7 +380,7 @@ def add_preview_lines(
         if warning == "name_only":
             shown = (rule.get("value") or {}).get("speaker_name", "")
             lines.append(
-                f"  Matches anyone shown as {_line(shown)!r}. Use an email to match one person."
+                f"  Matches anyone shown as '{_line(shown)}'. Use an email to match one person."
             )
         elif warning == "over_half":
             lines.append(
@@ -375,7 +389,7 @@ def add_preview_lines(
             )
     would = answer.get("would_delete") or {}
     title = _first_title(preview)
-    lines += _would_lines(would, now=rule.get("kind") == "document", title=title)
+    lines += _would_lines(would, kind=kind, now=rule.get("kind") == "document", title=title)
     flags = rule_flags(args)
     expires = ""
     if deletes(answer):
@@ -409,19 +423,14 @@ def add_answer_lines(
         would = answer.get("would_delete") or {}
         if int(would.get("documents_on_hold") or 0):
             return [
-                f"Added rule {rule_id}. {title!r} is on legal hold and is deleted for good when "
+                f"Added rule {rule_id}. '{title}' is on legal hold and is deleted for good when "
                 "the hold is released."
             ]
-        return [f"Added rule {rule_id} and deleted {title!r} for good."]
+        return [f"Added rule {rule_id} and deleted '{title}' for good."]
     changes = [c for c in answer.get("pending_changes") or [] if isinstance(c, Mapping)]
     if changes:
         change = changes[0]
-        one, many = _nouns(kind)
-        noun = _plural(
-            int(change.get("documents") or 0),
-            one.removeprefix("stored "),
-            many.removeprefix("stored "),
-        )
+        noun = _plural(int(change.get("documents") or 0), *_item_nouns(kind))
         cancel = rules_command(
             "cancel", namespace, name, args, "--cancel-pending", str(change.get("id") or "")
         )
