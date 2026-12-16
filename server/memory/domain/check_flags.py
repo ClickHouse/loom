@@ -75,7 +75,8 @@ _NUMBER: Final = re.compile(rf"(?<![^\W_])(?:{_DATE}|{_TIME}|{_RANGE}|{_WORDS})(
 _CAPITALISED: Final = re.compile(r"[A-Z][\w'-]+(?:[ \t]+[A-Z][\w'-]+)*")
 _WORD: Final = re.compile(r"[^\W\d_]+")
 _RUN_WORD: Final = re.compile(r"\S+")
-# Words of a generic speaker label ("Speaker 1", "Unknown speaker"): never a name.
+# Words of a generic speaker label ("Speaker 1", "Unknown speaker"): never a name. A label
+# whose words of two or more letters are all of these names nobody (`_generic_label`).
 _GENERIC_LABEL_WORDS: Final = frozenset({"speaker", "unknown", "guest", "host", "participant"})
 # A sentence ends at one of these; the next word starts one.
 _SENTENCE_END: Final = (".", "!", "?", "\n")
@@ -102,6 +103,13 @@ class _Text(NamedTuple):
     start: int  # where its words start: after a quote's speaker label
 
 
+class _Speakers(NamedTuple):
+    """The speaker labels and participant names as flags read them."""
+
+    names: re.Pattern[str] | None  # each name and its words
+    generic: re.Pattern[str] | None  # each label that names nobody ("Speaker 2")
+
+
 class _Span(NamedTuple):
     category: str
     start: int
@@ -126,19 +134,23 @@ def check_flags(
     FLAGS_MAX, one per (category, folded text), by CATEGORY_ORDER, then FIELDS_ORDER,
     then position. A flag's time is its quote's turn, else the outcome quote's."""
     entity_set = frozenset(entities)
-    names = _name_pattern(tuple(sorted({s.strip() for s in speakers if s.strip()})))
+    people = _speaker_patterns(tuple(sorted({s.strip() for s in speakers if s.strip()})))
     term_pattern, near = _glossary(tuple(dict.fromkeys(t.strip() for t in terms if t.strip())))
     # A word's near term, once per word: a decision's words repeat.
     suggested: dict[str, str] = {}
     found: list[tuple[tuple[int, int, int, int], _Text, _Span]] = []
     for t in _texts(fields, quotes, speakers):
+        labels = _matches(people.generic, t)
         spans = [
             *_numbers(t),
-            *_names(t, names, entity_set),
+            *_names(t, people.names, entity_set),
             *_near_terms(t, near, suggested),
             *_terms(t, term_pattern),
         ]
         for s in spans:
+            # A generic label's words name nobody and say no number: "2" in "Speaker 2".
+            if any(s.start < end and start < s.end for start, end in labels):
+                continue
             rank = (
                 CATEGORY_ORDER.index(s.category),
                 FIELDS_ORDER.index(t.field),
@@ -270,6 +282,11 @@ def _flag(t: _Text, s: _Span, text: str, quotes: Sequence[Quote]) -> CheckFlag:
         said_at=timed.said_at if timed else None,
         suggestion=s.suggestion,
     )
+
+
+def _matches(pattern: re.Pattern[str] | None, t: _Text) -> list[tuple[int, int]]:
+    """Where `pattern` matches the text's words."""
+    return [m.span() for m in pattern.finditer(t.text, t.start)] if pattern else []
 
 
 def _numbers(t: _Text) -> list[_Span]:
@@ -435,22 +452,37 @@ def _osa(a: str, b: str, cap: int) -> int:
 
 
 @lru_cache(maxsize=16)
-def _name_pattern(speakers: tuple[str, ...]) -> re.Pattern[str] | None:
-    """Each speaker label and participant name, and each of its words of two or more
-    letters, as whole words in any case; the longest first, so a full name wins over its
-    words. A run's documents share their speakers, so it is built once per run."""
-    names = set(speakers)
-    names.update(
+def _speaker_patterns(speakers: tuple[str, ...]) -> _Speakers:
+    """`names`: each speaker label and participant name that names somebody, and each of
+    its words of two or more letters that is no generic label word, a full name winning
+    over its words. `generic`: each label that names nobody (`_generic_label`). A run's
+    documents share their speakers, so both are built once per run."""
+    generic = [s for s in speakers if _generic_label(s)]
+    named = [s for s in speakers if not _generic_label(s)]
+    words = (
         w
-        for s in speakers
+        for s in named
         for w in _WORD.findall(s)
         if len(w) >= 2 and w.casefold() not in _GENERIC_LABEL_WORDS
     )
-    if not names:
-        return None
+    return _Speakers(_phrase_pattern({*named, *words}), _phrase_pattern(generic))
+
+
+def _generic_label(label: str) -> bool:
+    """A label that names nobody: its words of two or more letters are all generic label
+    words ("Speaker 2", "Speaker A", "Unknown speaker", "SPEAKER_00")."""
+    words = [w for w in _WORD.findall(label) if len(w) >= 2]
+    return bool(words) and all(w.casefold() in _GENERIC_LABEL_WORDS for w in words)
+
+
+def _phrase_pattern(phrases: Iterable[str]) -> re.Pattern[str] | None:
+    """Each phrase as whole words in any case, its spaces matching any run of spaces or
+    tabs; the longest first, so a phrase wins over a shorter one it starts with."""
     alternatives = "|".join(
-        r"[ \t]+".join(map(re.escape, n.split())) for n in sorted(names, key=len, reverse=True)
+        r"[ \t]+".join(map(re.escape, p.split())) for p in sorted(phrases, key=len, reverse=True)
     )
+    if not alternatives:
+        return None
     return re.compile(rf"(?<![\w])(?:{alternatives})(?![\w])", re.IGNORECASE)
 
 
@@ -465,12 +497,7 @@ def _glossary(terms: tuple[str, ...]) -> tuple[re.Pattern[str] | None, _Near]:
             term = (position, folded, written, frozenset(folded))
             by_shape.setdefault((folded[0], len(folded)), []).append(term)
     near = _Near(frozenset(f for f, _w in single), {k: tuple(v) for k, v in by_shape.items()})
-    if not terms:
-        return None, near
-    alternatives = "|".join(
-        r"[ \t]+".join(map(re.escape, t.split())) for t in sorted(terms, key=len, reverse=True)
-    )
-    return re.compile(rf"(?<![\w])(?:{alternatives})(?![\w])", re.IGNORECASE), near
+    return _phrase_pattern(terms), near
 
 
 __all__ = [

@@ -618,6 +618,7 @@ checks the marked words. Each flag has one `category`:
 | `term`      | a term or alias the namespace's glossary defines                                                                                                                                                                                                                |
 | `term_near` | a word close in spelling to a glossary term of four or more letters that is neither the term nor an inflection of it (`caching` is the term `cache`); `suggestion` holds the term as the glossary writes it, so `Russia` beside the term `Rusk` suggests `Rusk` |
 
+A generic speaker label such as `Speaker 2` or `Unknown speaker` names nobody, so no flag marks its words or its number.
 A decision carries at most 10 flags: numbers first, then names, near terms and terms, each text once per category.
 A flag names its `field` (`outcome`, `scenario`, `reasoning`, `alternatives`, or `quote` with its `quote_index`) and
 the characters it marks there (`char_start`, `char_end`). `offset_ms` and `said_at` are the time of its quote's turn;
@@ -645,11 +646,11 @@ Check the name Russia at 12:34 into the recording, it may be Rusk
 
 A cut of a section or of the whole pack never prints a decision's line without its check lines: it leaves out both.
 
-In the dashboard, a meeting decision's quote marks the flagged words, a flag on the outcome or another field where the
-quote holds the same words, and under it the **Check flags** row holds one
-button per flagged text, as in the Review queue's rows and the memory drawer: "18 · number", "Russia · name · may be
-'Rusk'", with where to listen ("0:05 into recording 2 of 2"). A button brings the marked words into view. A reviewed
-flag reads "checked". **Confirm** on a decision with open flags first asks: "Confirming marks 2 check flags as
+In the dashboard, a meeting decision's quote marks each flagged text: a quote flag's own characters, and for a flag on
+the outcome or another field the first place past the speaker's label where the quote holds the same words. Under it,
+the **Check flags** row holds one button per flagged text, as in the Review queue's rows and the memory drawer: "18 ·
+number", "Russia · name · may be 'Rusk'", with where to listen ("0:05 into recording 2 of 2"). A button brings the
+marked words into view. A reviewed flag reads "checked". **Confirm** on a decision with open flags first asks: "Confirming marks 2 check flags as
 checked: 18 · number, Russia · name · may be 'Rusk'. Check them against the quote and the recording first."
 `loom review show` prints the same `Check …` lines as agent text, and `loom review list` sums them up as
 `check flags: 18(number) Russia(name, may be Rusk)`.

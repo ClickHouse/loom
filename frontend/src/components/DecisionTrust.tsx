@@ -196,7 +196,7 @@ export function DecisionQuoteView({
 }) {
   const ids = useQuoteIds(memoryId);
   if (flags.length === 0) return <SaidBy quote={quote} origin={origin} />;
-  const spans = flagSpans(ids.flags, flags, quote.text);
+  const spans = flagSpans(ids.flags, flags, quote);
   return (
     <>
       <figure className="m-0 mt-2 text-sm">

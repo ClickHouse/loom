@@ -233,7 +233,7 @@ describe("CheckFlagChips", () => {
 
   it("brings a span into view, or the quote when the flag has none on screen", async () => {
     const seek = vi.fn();
-    const spans = flagSpans("flag-m1", FLAGS, SAID);
+    const spans = flagSpans("flag-m1", FLAGS, later);
     render(<CheckFlagChips flags={FLAGS} spans={spans} quoteId="quote-m1" onSeek={seek} />);
     await userEvent.click(screen.getByRole("button", { name: /^18% · number/ }));
     expect(seek).toHaveBeenLastCalledWith("flag-m1-1");

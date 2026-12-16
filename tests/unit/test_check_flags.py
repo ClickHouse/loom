@@ -101,6 +101,14 @@ def test_a_generic_speaker_label_names_nobody() -> None:
     assert marked(flags("The speaker agreed", speakers=["Speaker 1"]), "name") == []
 
 
+def test_a_generic_speaker_label_flags_neither_a_name_nor_its_number() -> None:
+    found = flags(
+        "Speaker 2 owns the rollout at 18% with Speaker A, then Unknown Speaker and SPEAKER_00 review it",
+        speakers=["Speaker 2", "Speaker A", "Unknown speaker", "SPEAKER_00"],
+    )
+    assert marked(found) == ["18%"]
+
+
 def test_a_capitalised_run_the_entity_graph_types_is_a_name() -> None:
     found = flags("Roll out in Russia first", entities=["russia"])
     assert marked(found, "name") == ["Russia"]

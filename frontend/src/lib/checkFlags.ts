@@ -1,4 +1,4 @@
-import type { DecisionCheckFlag } from "../api";
+import type { DecisionCheckFlag, DecisionQuote } from "../api";
 
 // A meeting decision's check flags as people read them: one chip per marked text, its
 // category from the flag that is not a near-term match ("Russia · name · may be 'Rusk'"),
@@ -71,17 +71,24 @@ export function flagNote(flags: DecisionCheckFlag[]): string {
   return `check flag: ${kind}${suggestion ? `, may be ${suggestion}` : ""}`;
 }
 
-/** The flagged spans of quote `quoteIndex`'s words (`text`), by start, an overlapping span
- *  dropped, each in the wrapper `<idPrefix>-<n>`. A flag on that quote marks its own
- *  characters; any other marks the first place the quote holds its text as whole words,
- *  case and whitespace aside, since a text the outcome repeats is flagged on the outcome
- *  alone. Offsets count code points, as the server's do. */
-export function flagSpans(idPrefix: string, flags: DecisionCheckFlag[], text: string, quoteIndex = 0): FlagSpan[] {
+/** The flagged spans of the outcome quote's words, by start, an overlapping span dropped,
+ *  each in the wrapper `<idPrefix>-<n>`. A flag on that quote (index 0) marks its own
+ *  characters; any other marks the first place the quote's words, past the speaker's
+ *  label, hold its text as whole words, case and whitespace aside, since a text the
+ *  outcome repeats is flagged on the outcome alone. Offsets count code points, as the
+ *  server's do. */
+export function flagSpans(
+  idPrefix: string,
+  flags: DecisionCheckFlag[],
+  quote: Pick<DecisionQuote, "text" | "speaker">,
+): FlagSpan[] {
+  const { text } = quote;
   const length = Array.from(text).length;
+  const from = wordsStart(quote);
   const byRange = new Map<string, Omit<FlagSpan, "id">>();
   for (const f of flags) {
-    const own = f.field === "quote" && f.quote_index === quoteIndex;
-    const [start, end] = own ? [f.char_start, f.char_end] : (wordsAt(text, f.text) ?? [0, 0]);
+    const own = f.field === "quote" && f.quote_index === 0;
+    const [start, end] = own ? [f.char_start, f.char_end] : (wordsAt(text, f.text, from) ?? [0, 0]);
     if (start >= end || end > length) continue;
     const key = `${start}:${end}`;
     const span = byRange.get(key) ?? { start, end, flags: [] };
@@ -98,15 +105,27 @@ export function flagSpans(idPrefix: string, flags: DecisionCheckFlag[], text: st
   return spans;
 }
 
-/** Where `text` first holds `words` as whole words, in any case, a whitespace run matching
- *  any other: [start, end) in code points; undefined when it does not. */
-function wordsAt(text: string, words: string): [number, number] | undefined {
+/** Where a quote's words start, in UTF-16 units: past a leading "<speaker>: " label that
+ *  names its speaker, which the server finds no flag in (`check_flags._texts`); else 0. */
+function wordsStart({ text, speaker }: Pick<DecisionQuote, "text" | "speaker">): number {
+  const label = /^\s*([^:\n]{1,80}):\s/u.exec(text);
+  if (!label) return 0;
+  const key = textKey(label[1]);
+  return key && key === textKey(speaker) ? label[0].length : 0;
+}
+
+/** Where `text` first holds `words` as whole words at or past UTF-16 unit `from`, in any
+ *  case, a whitespace run matching any other: [start, end) in code points; undefined when
+ *  it does not. */
+function wordsAt(text: string, words: string, from: number): [number, number] | undefined {
   const parts = words
     .split(/\s+/)
     .filter(Boolean)
     .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   if (parts.length === 0) return undefined;
-  const found = new RegExp(`(?<![\\p{L}\\p{N}_])${parts.join("\\s+")}(?![\\p{L}\\p{N}_])`, "iu").exec(text);
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${parts.join("\\s+")}(?![\\p{L}\\p{N}_])`, "giu");
+  pattern.lastIndex = from;
+  const found = pattern.exec(text);
   if (!found) return undefined;
   const start = Array.from(text.slice(0, found.index)).length;
   return [start, start + Array.from(found[0]).length];

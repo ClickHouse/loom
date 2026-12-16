@@ -356,8 +356,7 @@ function QueueRowView({
   const when = marked ? (mark?.at ?? null) : row.item.item_time;
   const uri = row.item.source_uri;
   const ids = useQuoteIds(row.memory_id);
-  const quoted = row.quote && row.sensitivity !== "high" ? row.quote.text : "";
-  const spans = flagSpans(ids.flags, row.check_flags, quoted);
+  const spans = row.quote && row.sensitivity !== "high" ? flagSpans(ids.flags, row.check_flags, row.quote) : [];
   return (
     <li className="rounded border border-border p-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
