@@ -73,6 +73,7 @@ class _FakeTransport:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         self.paths.append(op_path)
+        self.payloads.append(payload)
         return {}
 
     async def post_with_meta(
