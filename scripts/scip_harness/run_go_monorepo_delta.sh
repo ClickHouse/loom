@@ -2,8 +2,9 @@
 # Go compiler tier for a Go repository, one module or many: one scip-go
 # run per `go.mod` directory, each converted with `--path-prefix <dir>` so the
 # delta's paths are repository-relative (the parser tier's), then uploaded as
-# its own batch (or written to DELTA_OUT_DIR/<dir with / as __>.json; the root
-# module, prefix "", to DELTA_OUT_DIR/.json).
+# its own batch (or written to DELTA_OUT_DIR/<dir>.json, each byte of <dir> outside
+# `A-Za-z0-9._+@~-` written `%XX`, so `a/b` is `a%2Fb.json`; the root module, prefix "",
+# to DELTA_OUT_DIR/.json).
 #
 #   upload mode    run_go_monorepo_delta.sh <checkout> <loom_url> <org> <namespace>
 #   DELTA_OUT_DIR  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> --full <head>
@@ -189,7 +190,10 @@ run_module() {
     return 0
   fi
   if [[ -n "${DELTA_OUT_DIR:-}" ]]; then
-    DELTA_OUT="$DELTA_OUT_DIR/${prefix//\//__}.json" convert_delta "${args[@]}" | tail -1 || return 1
+    # The module's token with `/` as `%2F` too, which reads back as this directory alone
+    local name
+    name=$(dir_token "$prefix")
+    DELTA_OUT="$DELTA_OUT_DIR/${name//\//%2F}.json" convert_delta "${args[@]}" | tail -1 || return 1
   else
     convert_delta "${args[@]}" | tail -1 || return 1
   fi

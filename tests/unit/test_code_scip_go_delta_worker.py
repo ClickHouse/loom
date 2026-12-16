@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
+import urllib.parse
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -72,6 +73,25 @@ def _host(monkeypatch, tmp_path: Path) -> tuple[Path, Path]:
     monkeypatch.setattr(w.settings, "code_scip_go_bin_dir", str(tools))
     monkeypatch.setattr(w.settings, "code_scip_go_path", "scip-go")
     return checkout, bare
+
+
+def _built(out_dir: Path, head: str, modules: list[str], log: str) -> Unmasked:
+    """`log` as the harness prints it over `modules` (every module when empty), with the
+    delta of each of them it prints as `done <dir>` written first, as the harness writes it."""
+    for line in log.splitlines():
+        module = line.removeprefix("done ")
+        if module != line and (not modules or module in modules):
+            name = "" if module == "." else urllib.parse.quote(module, safe="")
+            delta = {"delta_version": 1, "commit": head, "files": []}
+            (out_dir / f"{name}.json").write_text(json.dumps(delta))
+    return Unmasked(log.encode())
+
+
+def _harness(log: str) -> AsyncMock:
+    """A harness that prints `log` over the modules it is given (`_built`)."""
+    return AsyncMock(
+        side_effect=lambda co, base, head, out, modules, cfg: _built(out, head, modules, log)
+    )
 
 
 def test_modules_for_window_maps_paths_to_their_nearest_module() -> None:
@@ -485,7 +505,7 @@ async def _one_pass(monkeypatch, tmp_path: Path, state: dict[str, str], log: str
     _host(monkeypatch, Path(tempfile.mkdtemp(dir=tmp_path)))  # each pass its own host dirs
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
-        return Unmasked(log.encode())
+        return _built(out_dir, head, modules, log)
 
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
@@ -611,7 +631,7 @@ async def _passes(
 
         async def fake_harness(co, base, head, out_dir, modules, cfg, log=log):
             calls.append((base, head, modules))
-            return Unmasked(log.encode())
+            return _built(out_dir, head, modules, log)
 
         monkeypatch.setattr(w, "git", AsyncMock())
         monkeypatch.setattr(w, "_run_harness", fake_harness)
@@ -656,7 +676,7 @@ async def test_a_module_that_failed_in_a_window_runs_again_from_that_windows_bas
     assert json.loads(state["scip_commit_go_retry"]) == {"svc": "a" * 40}
     # the branch moves, touching only `lib`: `svc` still runs from `a`, `lib` from `b`
     state["git_head"] = "c" * 40
-    calls = await _passes(monkeypatch, tmp_path, state, ["done\n"], ["lib/a.go"])
+    calls = await _passes(monkeypatch, tmp_path, state, ["done lib\ndone svc\n"], ["lib/a.go"])
     assert calls == [("a" * 40, "c" * 40, ["svc"]), ("b" * 40, "c" * 40, ["lib"])]
     assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
     assert state["scip_commit_go_retry"] == "" and state["scip_commit_go"] == "c" * 40
@@ -765,7 +785,7 @@ async def test_a_module_that_cannot_be_fetched_runs_again_with_a_module_that_fai
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
         calls.append((base, head, modules))
-        return Unmasked("".join(logs[m] for m in modules).encode())
+        return _built(out_dir, head, modules, "".join(logs[m] for m in modules))
 
     _host(monkeypatch, tmp_path)
     monkeypatch.setattr(w, "git", AsyncMock())
@@ -804,6 +824,8 @@ async def _marking_pass(
     fetch a dependency (`unavailable`) or is a retry from `a` whose run is held (`held`).
     `dirs` lists the modules (default: those three). The repository, and the state keys
     and marks in the order written."""
+    from server.code.app.index import scip_delta
+
     logs = {
         "ok": "done svc\n",
         "unchanged": "skip svc (no Go change in window)\n",
@@ -813,7 +835,8 @@ async def _marking_pass(
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
         ran = modules or ["lib", "svc", "svc/sub"]  # a full run: every module
-        return Unmasked("".join(logs[svc] if m == "svc" else f"done {m}\n" for m in ran).encode())
+        log = "".join(logs[svc] if m == "svc" else f"done {m}\n" for m in ran)
+        return _built(out_dir, head, modules, log)
 
     async def held(repo, cfg, watermark, base, target, result, shape):
         return svc == "held" and base == "a" * 40
@@ -853,6 +876,9 @@ async def _marking_pass(
     _host(monkeypatch, tmp_path)
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(
+        scip_delta, "apply_delta", AsyncMock(return_value=scip_delta.ScipApplyStats())
+    )
     monkeypatch.setattr(w, "refusal_held", held)
     monkeypatch.setattr(w, "_module_dirs", dirs or AsyncMock(return_value=_MODULES))
     window = _CHANGED if changed is None else changed
@@ -1071,6 +1097,110 @@ async def test_a_retry_whose_build_fails_again_keeps_the_marks_of_its_base(
     await _marking_pass(monkeypatch, tmp_path, state, "broken", {"svc/old.go"})
     assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{'a' * 40}"}
     assert json.loads(state["scip_commit_go_retry"]) == {"svc": "a" * 40}
+
+
+def _marked_repo(state: dict[str, str]) -> AsyncMock:
+    """`_stateful_repo` whose stale marks are the `scip_stale:` keys of `state`."""
+
+    async def marks(org, ns, tier, *, value=""):
+        prefix = f"scip_stale:{tier}:"
+        return {
+            k.removeprefix(prefix)
+            for k, v in state.items()
+            if k.startswith(prefix) and v and (not value or v == value)
+        }
+
+    async def set_states(org, ns, values):
+        state.update(values)
+
+    repo = _stateful_repo(state)
+    repo.scip_stale_marks.side_effect = marks
+    repo.scip_revision_marks.return_value = {}
+    repo.set_states.side_effect = set_states
+    return repo
+
+
+@pytest.mark.asyncio
+async def test_a_retry_ends_the_marks_and_the_retry_only_of_the_modules_whose_output_it_read(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """`a/b`, `a__b` and `c` retry from `a`. The harness exits 0 and prints `a/b` and `a__b`
+    as built, but leaves only `a__b`'s delta, as when both wrote one name, and skips `c`
+    with no Go change: `a__b`'s and `c`'s marks and retries end, while `a/b` keeps its mark
+    and its retry and fails the tier, as a module that did not build does."""
+    from server.code.app.index import scip_delta
+    from server.code.domain.index import tier_health
+
+    base, target = "a" * 40, "c" * 40
+    modules = ["a/b", "a__b", "c"]
+    state = {
+        "git_head": target,
+        "scip_commit_go": target,
+        "scip_commit_go_retry": json.dumps(dict.fromkeys(modules, base)),
+        **{f"scip_stale:go:{m}/main.go": f"unbuilt:{base}" for m in modules},
+    }
+
+    async def fake_harness(co, base_, head, out_dir, selected, cfg):
+        files = [{"path": "a__b/main.go", "symbols": [], "edges": []}]
+        delta = {"delta_version": 1, "commit": head, "files": files}
+        (out_dir / "a__b.json").write_text(json.dumps(delta))
+        return Unmasked(b"done a/b\ndone a__b\nskip c (no Go change in window)\n")
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=modules))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["a/b/main.go"]))
+    monkeypatch.setattr(
+        scip_delta, "apply_delta", AsyncMock(return_value=scip_delta.ScipApplyStats())
+    )
+    monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
+    repo = _marked_repo(state)
+    repo.scip_covered_paths.return_value = ["a/b/main.go"]
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    assert res.modules_indexed == 1
+    assert _marks(state) == {
+        "scip_stale:go:a/b/main.go": f"unbuilt:{base}",
+        "scip_stale:go:a__b/main.go": "",
+        "scip_stale:go:c/main.go": "",
+    }
+    assert json.loads(state["scip_commit_go_retry"]) == {"a/b": base}
+    record = tier_health.parse("go", state["tier_health:go"])
+    assert record.failing and record.kind == "module" and "a/b" in record.error
+
+
+@pytest.mark.asyncio
+async def test_a_full_run_owes_no_module_its_harness_leaves_out(monkeypatch, tmp_path: Path):
+    """A full run lists the modules itself and leaves out a directory that is not UTF-8,
+    which the worker's listing reads with a replacement character: that module holds no
+    rows and could not run by name, so it is not retried and fails nothing. It ends no
+    mark either, while the module whose delta the run read ends its own."""
+    from server.code.app.index import scip_delta
+    from server.code.domain.index import tier_health
+
+    left_out = "svc/n\ufffd"
+    state = {
+        "git_head": "b" * 40,
+        "scip_commit_go": "",
+        **{f"scip_stale:go:{m}/a.go": "unbuilt:" for m in ("svc", left_out)},
+    }
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", _harness("done svc\n"))
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc", left_out]))
+    monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
+    p1, p2 = _patched(_marked_repo(state), [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    assert not res.errors and res.modules_indexed == 1
+    assert not state.get("scip_commit_go_retry") and state["scip_commit_go"] == "b" * 40
+    assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
+    assert _marks(state) == {
+        "scip_stale:go:svc/a.go": "",
+        f"scip_stale:go:{left_out}/a.go": "unbuilt:",
+    }
 
 
 @pytest.mark.asyncio
@@ -1965,7 +2095,7 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
 ) -> None:
     """A window that changes no Go file, whose only module fails to build, or whose module
-    builds without a delta applies nothing, but the pass still writes and ends marks
+    builds an empty delta applies nothing, but the pass still writes and ends marks
     (`_mark_unbuilt`, `_end_unbuilt`, `mark_uncovered`): it claims the tier's rows first,
     so a batch of the entry waits from there to the move, and a batch that moved the
     watermark after the pass read it, before the window's read or during the build,
@@ -2009,7 +2139,8 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
     async def harness(co, base, head, out_dir, modules, cfg):
         if case == "superseded in build":
             versions[w.WATERMARK] = 2  # a batch published while the pass built
-        return Unmasked(b"done a\n" if built else b"skip a: scip-go failed: exit 1\n")
+        log = "done a\n" if built else "skip a: scip-go failed: exit 1\n"
+        return _built(out_dir, head, modules, log)
 
     async def marks(repo_, org, ns, tier, commit, **_):
         a_batch_applies("move's marks")
@@ -2049,6 +2180,8 @@ async def test_a_watermark_written_after_a_clear_still_retires_the_kept_deletion
     full from the cleared watermark and lists none. The next pass that moves the watermark
     retires the window from each kept commit, and from the batch's in its full run, and
     then no pass owes them."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
     older = "o" * 40
     _host(monkeypatch, tmp_path)
     state = {"git_head": _T, w.WATERMARK: _B, w.DELETED_SINCE: json.dumps([older])}
@@ -2063,17 +2196,17 @@ async def test_a_watermark_written_after_a_clear_still_retires_the_kept_deletion
         windows.append((base, head))
         return [f"a/gone-{base[0]}.go"]
 
-    applied = AsyncMock()
+    applied = AsyncMock(return_value=ScipApplyStats())
     monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
     monkeypatch.setattr(w, "git", AsyncMock())
-    monkeypatch.setattr(w, "_run_harness", AsyncMock(return_value=Unmasked(b"done a\n")))
+    monkeypatch.setattr(w, "_run_harness", _harness("done a\n"))
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
     monkeypatch.setattr(w, "_changed_paths", changed)
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
     await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
     retired = [(_B, _T), (older, _T)] if detail else [(older, _T)]
     assert sorted(windows) == retired
-    deletions = sorted(c.args[3].deleted_files[0] for c in applied.await_args_list)
+    deletions = sorted(p for c in applied.await_args_list for p in c.args[3].deleted_files)
     assert deletions == [f"a/gone-{base[0]}.go" for base, _ in retired]
     assert state[w.DELETED_SINCE] == "" and state[w.WATERMARK] == _T
 
@@ -2269,6 +2402,8 @@ async def test_a_kept_window_the_bare_clone_cannot_read_stays_owed_and_a_read_on
     """Of the commits `DELETED_SINCE` holds, the pass retires the windows its bare clone
     can read and keeps the others, whether the watermark is at the target already or
     moves to it."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
     older = "o" * 40
     _host(monkeypatch, tmp_path)
     state = {
@@ -2286,11 +2421,11 @@ async def test_a_kept_window_the_bare_clone_cannot_read_stays_owed_and_a_read_on
             raise w.BaseUnknown("shallow")
         return ["a/gone.go"]
 
-    applied = AsyncMock()
+    applied = AsyncMock(return_value=ScipApplyStats())
     monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "restamp_current", AsyncMock())
-    monkeypatch.setattr(w, "_run_harness", AsyncMock(return_value=Unmasked(b"done a\n")))
+    monkeypatch.setattr(w, "_run_harness", _harness("done a\n"))
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
     monkeypatch.setattr(w, "_changed_paths", changed)
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)

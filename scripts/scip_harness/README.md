@@ -143,7 +143,11 @@ A single-module repository is the case of one `go.mod` at the root: that
 module's directory is `.`, its path prefix is empty, and in `DELTA_OUT_DIR`
 mode its delta is written to `.json`. A module below the root is converted
 with `--path-prefix <dir>`, so the delta's paths are repository-relative like
-the parser tier's and the two tiers fold.
+the parser tier's and the two tiers fold. Its delta is `<dir>.json`, each byte
+of `<dir>` outside `A-Za-z0-9._+@~-` written `%XX` (`a/b` is `a%2Fb.json`,
+`a__b` is `a__b.json`), so the name reads back as the one directory that wrote
+it. The worker takes a module as built only once it read that delta, or a
+`skip <dir> (…)` line for a module with nothing to build.
 
 ```bash
 go install github.com/scip-code/scip-go/cmd/scip-go@v0.2.7   # the image's version; the module moved from sourcegraph/

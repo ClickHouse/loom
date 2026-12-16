@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -630,7 +631,7 @@ def test_a_module_directory_ending_in_a_newline_is_still_indexed(tmp_path: Path)
         text=True,
     )
 
-    out = tmp_path / "out" / f"{module}.json"
+    out = tmp_path / "out" / "line%0A.json"
     assert out.exists(), "the module under a name ending in a newline was skipped"
     delta = json.loads(out.read_text())
     assert [f["path"] for f in delta["files"]] == [f"{module}/x.go"]
@@ -714,7 +715,7 @@ def test_a_module_directory_is_matched_literally_in_its_window(
         (w.repo / d / "go.mod").write_text("module example.com/m\n")
         (w.repo / d / "pkg" / "x.go").write_text("package pkg\n")
     w.base = _commit(w.repo, "add the modules")
-    out = tmp_path / "out" / f"{module}.json"
+    out = tmp_path / "out" / f"{urllib.parse.quote(module, safe='')}.json"
 
     with (w.repo / sibling / edited).open("a") as f:
         f.write("// edited\n")  # a comment in a .go file or a go.mod

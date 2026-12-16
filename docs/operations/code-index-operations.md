@@ -2124,8 +2124,12 @@ run retires and which read stale, as the fast tier's rows of them are gone. A de
 from a retried module's base holds that module's run only: the window's modules still run
 and the watermark moves on. Each refused run is held at its target; a pass with several
 holds runs the rest. A held module is still owed, and the unreachable modules of its pass
-stay owed with it, running again on every pass until it builds. The watermark moves past
-the changes of a module the pass did not build (failed, unreachable or held), so each
+stay owed with it, running again on every pass until it builds. A module counts as built
+once the pass read its delta, or the harness's line that it had nothing to build. One the
+pass ran by name that the output accounts for neither way fails the tier and runs again
+as a failed one does; in a full run, whose harness lists the modules itself, such a module
+only keeps its marks. The watermark moves past the changes of a module the pass did not
+build (failed, unreachable, held, or run by name and not accounted for), so each
 changed Go file of that module that holds compiler rows (in a full run, or when the window
 changed the module's own `go.mod` or `go.sum`, each file of the module that does) is marked
 stale, as a skipped document is, and answers name it in `scip_stale_files`. The mark ends

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from server.code.app.index.output_mask import Unmasked
+from server.code.workers import scip_go_delta as w
 
 _SCRIPT = (
     Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_go_monorepo_delta.sh"
@@ -38,11 +39,16 @@ while [[ $# -gt 0 ]]; do [[ "$1" == --output ]] && : >"$2"; shift; done
 """
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-# The path filter runs for real; the converter's last argument is the delta it writes.
+# The path filter runs for real; the converter's last argument is the delta it writes,
+# which holds the module's path prefix.
 case "${1-}" in
   *utf8_paths.py) exec "$REAL_PYTHON" "$@" ;;
 esac
-printf '{}\\n' >"${!#}"
+out=${!#}
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == --path-prefix ]] && printf '%s' "$2" >"$out"
+  shift
+done
 """
 
 
@@ -65,8 +71,14 @@ def _repo(tmp_path: Path, members: list[str]) -> Path:
     return repo
 
 
+def _commit(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
 def _run(
-    tmp_path: Path, repo: Path, extra_env: dict[str, str] | None = None
+    tmp_path: Path, repo: Path, extra_env: dict[str, str] | None = None, base: str = "--full"
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -97,7 +109,7 @@ def _run(
     env.pop("MODULES_FILE", None)
     env.update(extra_env or {})
     proc = subprocess.run(
-        ["bash", str(_SCRIPT), str(repo), "--full", _git(repo, "rev-parse", "HEAD")],
+        ["bash", str(_SCRIPT), str(repo), base, _git(repo, "rev-parse", "HEAD")],
         env=env,
         check=False,
         capture_output=True,
@@ -129,7 +141,34 @@ def test_a_module_directory_ending_in_a_newline_is_indexed(tmp_path: Path) -> No
     proc, indexed = _run(tmp_path, repo)
     assert proc.returncode == 0, proc.stderr
     assert _indexed_dirs(indexed, repo) == [".", "svc/api", weird]
-    assert (tmp_path / "deltas" / "svc__e\n.json").exists()
+    assert (tmp_path / "deltas" / "svc%2Fe%0A.json").read_text() == weird
+
+
+def test_each_module_writes_its_delta_under_a_name_no_other_directory_has(
+    tmp_path: Path,
+) -> None:
+    """`a/b` and `a__b` both change in one window and run one after the other: with `/`
+    written as `__`, both deltas were `a__b.json`, the second overwrote the first, and the
+    worker ended both modules' marks and retries with one delta read. The name is the
+    directory with each byte outside `A-Za-z0-9._+@~-` written `%XX`, `%` and `/` included,
+    so it reads back as the one directory that wrote it."""
+    modules = ["a/b", "a__b", "a%2Fb", "a b"]
+    repo = _repo(tmp_path, modules)
+    base = _git(repo, "rev-parse", "HEAD")
+    for m in modules:
+        (repo / m / "main.go").write_text("package main\n\nfunc main() { println() }\n")
+    _commit(repo, "edit")
+    proc, indexed = _run(tmp_path, repo, base=base)
+    assert proc.returncode == 0, proc.stderr
+    assert _indexed_dirs(indexed, repo) == sorted(modules)
+    deltas = {p.name: p.read_text() for p in (tmp_path / "deltas").glob("*.json")}
+    assert deltas == {
+        "a%2Fb.json": "a/b",
+        "a__b.json": "a__b",
+        "a%252Fb.json": "a%2Fb",
+        "a%20b.json": "a b",
+    }
+    assert {w._delta_module(Path(name)) for name in deltas} == set(modules)
 
 
 def test_selected_modules_reach_the_harness_nul_separated(tmp_path: Path) -> None:
@@ -220,6 +259,8 @@ def test_a_failed_go_file_listing_fails_the_run_where_an_empty_one_skips(
     if listing == "empty":
         assert proc.returncode == 0, proc.stderr
         assert "skip svc/api (0 go files)" in proc.stdout
+        # the worker reads the module as accounted for, with nothing to build
+        assert Unmasked(os.fsencode(proc.stdout)).nothing_to_build() == ["svc/api"]
     else:
         assert proc.returncode != 0
         assert "svc/api: git ls-files of its Go files failed" in proc.stderr, proc.stderr

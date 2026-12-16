@@ -353,6 +353,17 @@ def failed_dir(line: str) -> str:
     return urllib.parse.unquote(found.group(1), errors="surrogateescape")
 
 
+_NOTHING_TO_BUILD = re.compile(r"skip (\S+) \((?:\d+ go files|no Go change in window)\)")
+
+
+def nothing_to_build_dir(line: str) -> str | None:
+    """The module dir of the Go harness's line for a module it had nothing to build in,
+    `skip <dir> (<n> go files)` or `skip <dir> (no Go change in window)`, read back as
+    `failed_dir` reads one; None for any other line."""
+    found = _NOTHING_TO_BUILD.fullmatch(line)
+    return urllib.parse.unquote(found.group(1), errors="surrogateescape") if found else None
+
+
 def module_failures(text: str) -> list[str]:
     """The module lines in `text`, without `skip `."""
     return [line[5:] for line in text.splitlines() if is_module_line(line)]

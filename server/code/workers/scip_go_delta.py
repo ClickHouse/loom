@@ -59,6 +59,7 @@ import os
 import posixpath
 import sys
 import tempfile
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -771,8 +772,6 @@ async def _build(
             unfetched.update((m, base) for m in unreachable_dirs if m in selected)
             skipped_dirs = {*broken_dirs, *unreachable_dirs}
             not_built = skipped_dirs & selected
-            if not_built:
-                unbuilt[base] = not_built
             if foreign := len(skipped_dirs - selected):
                 logger.warning(
                     "code_scip_go_delta: %s: %d module names in the harness output are not "
@@ -781,19 +780,33 @@ async def _build(
                     foreign,
                 )
             paths = await asyncio.to_thread(_deltas, out_dir, len(expected))
+            # A module is built once its delta is read, or once the harness had nothing to
+            # build in it: a harness that exits 0 has not shown that each delta is there.
+            built = set(log.nothing_to_build())
             for path in paths:
                 delta = await open_tier_delta(repo, cfg, WATERMARK, base, target, path, shape)
                 stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
                 del delta  # free this module's paths before the next one is read
                 result.modules_indexed += 1
+                built.add(module := _delta_module(path))
                 logger.info(
                     "code_scip_go_delta: %s module %s applied %s",
                     cfg.namespace,
-                    path.stem.replace("__", "/"),
+                    module,
                     stats.model_dump(),
                 )
             applied += len(paths)
-            await _end_unbuilt(repo, cfg, checkout, base, target, selected - not_built)
+            # The harness runs each module it is named or fails, so a named one it did not
+            # account for is owed from this base, as a failed one is. A full run lists the
+            # modules itself and leaves out a directory that is not UTF-8, which holds no
+            # rows and could not run again by name: there such a module only ends no mark.
+            if modules and (missing := selected - built - not_built):
+                still_failing.update(dict.fromkeys(missing, base))
+                failed.extend(f"{m}: the harness wrote no delta for it" for m in sorted(missing))
+                not_built |= missing
+            if not_built:
+                unbuilt[base] = not_built
+            await _end_unbuilt(repo, cfg, checkout, base, target, (built & selected) - not_built)
     # A failed or held module's record names the unreachable ones too: they run again
     # with it, so a retry that builds it alone cannot clear their note.
     if held or failed:
@@ -954,6 +967,13 @@ def _deltas(out_dir: Path, most: int) -> list[Path]:
                 if len(found) > most:
                     raise RuntimeError(f"Go harness wrote more deltas than its {most} module(s)")
     return sorted(found)
+
+
+def _delta_module(path: Path) -> str:
+    """The module dir whose delta `path` is: `run_go_monorepo_delta.sh` names it `<dir>.json`
+    with each byte of the dir outside `A-Za-z0-9._+@~-` written `%XX`, '.' for the root
+    module's `.json`."""
+    return urllib.parse.unquote(path.name.removesuffix(".json"), errors="surrogateescape") or "."
 
 
 async def _run_harness(
