@@ -7117,12 +7117,12 @@ full stop covers it.
      takes as none. **Rollback** is safe: the rows and records N retired are ordinary
      superseded rows and records. The mixed-version gate does not check this rule.
 
-369. **Exclusion rules wait for the whole fleet** (migration 259,
+369. **Exclusion rules wait for the whole fleet** (migration 260,
      `knowledge_source_rules`): N-1 reads no exclusion rule, so a sync turn it runs
      fetches and writes an item a rule excludes. Every rule write
      (`knowledge.source.set_rules` that writes, and `knowledge.source.add` with `rules`)
      answers 503 `OVERLOADED` with `retry_after_s` 30 until every live replica runs
-     migration 259 (`machines.fleet_at`); a dry run is answered. N-1 has no `set_rules`
+     migration 260 (`machines.fleet_at`); a dry run is answered. N-1 has no `set_rules`
      route, which the dashboard, the SDKs and the SDK CLI report as not supported, and
      names `rules` of an add in `ignored_args`, which the server CLI reports as not added.
      The governance pass's rule leg and the `("*", "rule")` release evaluator are N's: an

@@ -549,6 +549,7 @@ __all__ = [
     "StoredItemMeta",
     "StoredMatches",
     "StoredPartMetas",
+    "copies_matched",
     "decoded",
     "excluded_items",
     "item_of",

@@ -1751,7 +1751,7 @@ async def sync_item(
     if bound := run.cut_by():
         turn.mark(TurnMark.PASS_BOUND, bound=bound)
         return False
-    if (kept := await _rechecked(src, f, uri, turn, meta)) is not None:
+    if (kept := await _rechecked(src, f, uri, prior, turn, meta)) is not None:
         return kept
     run.left -= 1
     outcome = await fetch_and_write()
@@ -1771,7 +1771,12 @@ async def sync_item(
 
 
 async def _rechecked(
-    src: KnowledgeSource, f: dict[str, Any], uri: str, turn: TurnResult, meta: ItemMeta | None
+    src: KnowledgeSource,
+    f: dict[str, Any],
+    uri: str,
+    prior: dict[str, str] | None,
+    turn: TurnResult,
+    meta: ItemMeta | None,
 ) -> bool | None:
     """The gate's check just before the fetch, its rules reread when their version moved:
     None to fetch; True when a rule keeps the item out (recorded, skipped); False when
@@ -1783,7 +1788,7 @@ async def _rechecked(
         return False
     if not reason or (gate := source_gate.current()) is None:
         return None
-    gate.kept(reason, meta or source_gate.meta_of(src, f, uri))
+    gate.kept(reason, meta or source_gate.meta_of(src, f, uri), prior=_stale_copy(f, prior))
     file_id = str(f["id"])
     turn.waits.pop(file_id, None)
     turn.skipped += 1
@@ -1802,20 +1807,26 @@ def _gate_keeps(
     meta: ItemMeta | None,
 ) -> bool:
     """Whether the turn's gate keeps the listed item `f` out (past the source's
-    retention): recorded in `kept_out`, its waits and checks records dropped. An
-    unchanged item, which `sync_item` skips right after, is checked as not final, since
-    nothing is written for it."""
+    retention, or matched by an exclusion rule): recorded in `kept_out`, its waits and
+    checks records dropped. An unchanged item, which `sync_item` skips right after, is
+    checked as not final, since nothing is written for it."""
     if (gate := source_gate.current()) is None:
         return False
     item = meta or source_gate.meta_of(src, f, uri)
     final = src.kind not in source_gate.DESCRIBED_LATER and not unchanged
     if not (reason := gate.check(item, final=final)):
         return False
-    revision = str(f.get("modifiedTime") or "")
-    gate.kept(reason, item, prior=prior if prior and prior["source_revision"] != revision else None)
+    gate.kept(reason, item, prior=_stale_copy(f, prior))
     turn.waits.pop(str(f["id"]), None)
     _forget_held(turn, str(f["id"]))
     return True
+
+
+def _stale_copy(f: dict[str, Any], prior: dict[str, str] | None) -> dict[str, str] | None:
+    """The stored copy of `f` when it is at another revision: a rule that keeps the item
+    out notes it for governance (`rule_stale`), since no write replaces it."""
+    revision = str(f.get("modifiedTime") or "")
+    return prior if prior and prior["source_revision"] != revision else None
 
 
 async def sync_file(

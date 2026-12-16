@@ -20,12 +20,12 @@ are purged is [decision lineage](decision-lineage.md#purge); legal holds are
 
 ## Tables
 
-| Table                         | Key                                                                 | Holds                                                                                                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `knowledge_source_controls`   | `(org, namespace, source_name)`, RMT(version)                       | a served source's retention, its scope, the explicit scope the person sent, a recording source's `recording_links` switch, and the source id it was written for       |
-| `knowledge_source_changes`    | `(org, namespace, source_name, change_id)`, RMT(version)            | each confirmed change: its cause, state (`pending`, `cancelled`, `applied`), when it applies, the values it sets and keeps, its counts by item type, who confirmed it |
-| `knowledge_source_kept_items` | `(org, namespace, source_name, item_id)`, RMT(version), TTL 90 days | items a gdrive source fetched once, recognized as past retention and kept out, with their item time, so the next full listing does not fetch them again               |
-| `knowledge_source_rules`      | `(org, namespace, source_name, rule_id)`, RMT(version)              | each exclusion rule: its kind, typed value, normalized match keys, note, state (`active`, `removed`), who added and removed it, and the source id it was written for  |
+| Table                         | Key                                                                 | Holds                                                                                                                                                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `knowledge_source_controls`   | `(org, namespace, source_name)`, RMT(version)                       | a served source's retention, its scope, the explicit scope the person sent, a recording source's `recording_links` switch, and the source id it was written for                                                                      |
+| `knowledge_source_changes`    | `(org, namespace, source_name, change_id)`, RMT(version)            | each confirmed change: its cause, state (`pending`, `cancelled`, `applied`), when it applies, the values it sets and keeps, its counts by item type, who confirmed it                                                                |
+| `knowledge_source_kept_items` | `(org, namespace, source_name, item_id)`, RMT(version), TTL 90 days | items a recording or gdrive source read to recognize and kept out: past retention, or under the id of the rule that matched after `describe` or an export's parse; with their item time, so a later listing does not read them again |
+| `knowledge_source_rules`      | `(org, namespace, source_name, rule_id)`, RMT(version)              | each exclusion rule: its kind, typed value, normalized match keys, note, state (`active`, `removed`), who added and removed it, and the source id it was written for                                                                 |
 
 The controls are their own tables and not fields of the source's `options_json`. Every
 writer of a source row rewrites `options_json` whole, and a build a release behind would
@@ -130,15 +130,18 @@ From the moment a rule is saved the sync never fetches what it matches:
   (`rule_stale`), which removes that copy.
 
 The governance pass's rule leg deletes the stored matches of each rule whose change has
-applied, decided on the document's head, through the document funnel; a held match is
+applied, decided on the document's head, through the document funnel. A held match is
 deferred under a record that names the rule, the last that swept it when two match, and
-the `("*", "rule")` evaluator removes it when the hold is released if a rule of the
-source still matches it. The table is
-deleted with the namespace and never by a user erasure: a rule that names a person is
-what keeps that person's meetings out. A speaker erasure rewrites a document rule's note
-that names the person (`retitle_document_notes`), since the copy that carried the title
-is usually purged before it runs. A rule row this build cannot decode blocks the source
-(`exclusion_rules_unreadable`) until a removal names it with `confirm`.
+the `("*", "rule")` evaluator removes it when the hold is released while the rule its
+record names is active, or, once that rule is gone, when another rule of the source
+whose change has applied matches the copy. The table is deleted with the namespace and
+never by a user erasure: a rule that names a person is what keeps that person's meetings
+out. A speaker erasure rewrites a document rule's note that names the person
+(`retitle_document_notes`), since the copy that carried the title is usually purged
+before it runs. A rule row this build cannot decode blocks the source
+(`exclusion_rules_unreadable`) until a removal names it with `confirm`. An occurrence
+key's UTC window is not compared when a row is decoded: it comes from the time-zone
+database, which an update can move, and the match computes it from the value.
 
 Source details' **Excluded** is the one list of what a source excludes: the restorable
 exclusions with **Let back in**, then each rule by number with what it deleted and
@@ -255,11 +258,11 @@ For each source, under its turn lease:
    revision under a swept rule (`rule_stale`) is removed, and its entry leaves the sync
    state.
 4. Settle each of the row's `unsettled` ids: an applied rule change once its rule is
-   swept or no longer active (removed, or never written); another applied change once the visit's legs have finished (a short page, or
-   nothing to apply); either once it is more than 8 days old; a cancelled change, or an
-   id whose change row no longer reads, at once. Its candidate records are cancelled
-   once, by the change id (a Zoom store check's by its check id), and the id leaves the
-   row. A change still pending is left.
+   swept or no longer active (removed, or never written); another applied change once
+   the visit's legs have finished (a short page, or nothing to apply); either once it is
+   more than 8 days old; a cancelled change, or an id whose change row no longer reads,
+   at once. Its candidate records are cancelled once, by the change id (a Zoom store
+   check's by its check id), and the id leaves the row. A change still pending is left.
 5. Write the counts, and clear or set `blocked`.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
@@ -379,8 +382,8 @@ source controls (`set_retention` that writes, an add with `retention` or
 `recording_links`, an update of `recording_links`) answers `OVERLOADED` with
 `retry_after_s` 30 until every live replica runs migration 254; a dry run is answered.
 The governance worker runs on the leader only. The rule is
-[rolling upgrades](rolling-upgrades.md) rule 334. Migration 259 adds the rules table,
-and every rule write waits for it the same way (rule 363).
+[rolling upgrades](rolling-upgrades.md) rule 334. Migration 260 adds the rules table,
+and every rule write waits for it the same way (rule 367).
 
 ## Memory authorities
 

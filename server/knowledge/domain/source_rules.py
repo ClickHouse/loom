@@ -31,7 +31,7 @@ from server.memory.domain.lineage import item_time_of, item_type_of
 
 # The migration that creates the rules table; tests/unit/test_source_rules.py ties it to
 # the file.
-SOURCE_RULES_MIGRATION = 259
+SOURCE_RULES_MIGRATION = 260
 MAX_RULES = 100  # not a setting: the set_rules op's wire contract, per source
 MAX_RULE_CHANGES = 20  # not a setting: the wire contract, per list per call
 NOTE_CHARS = 200  # not a setting: the wire contract
@@ -310,9 +310,20 @@ def canonical(kind: str, value: Mapping[str, str]) -> dict[str, Any]:
     return {"kind": kind, "value": dict(sorted(value.items()))}
 
 
+def _same_keys(kind: str, stored: tuple[str, ...], parsed: tuple[str, ...]) -> bool:
+    """Whether `stored` are the keys `parse_rule` writes for the value. An occurrence key's
+    UTC window comes from the time-zone database, which an update or another build's copy
+    can move, so only its meeting id is compared: the match computes the window from the
+    value, and a rule never turns unreadable over data derived from it."""
+    if kind != "occurrence":
+        return stored == parsed
+    return len(stored) == 1 and stored[0].split(":", 2)[:2] == parsed[0].split(":", 2)[:2]
+
+
 def decode_rule(row: Mapping[str, Any], *, source_kind: str) -> Rule:
-    """One active rule row; RulesUnreadable for a kind this build does not read, a value
-    that is no JSON object of strings, or keys `parse_rule` would not write."""
+    """One active rule row, its keys as this build parses its value; RulesUnreadable for
+    a kind this build does not read, a value that is no JSON object of strings, or keys
+    `parse_rule` would not write (an occurrence's window aside, `_same_keys`)."""
     try:
         kind, note = str(row["kind"]), str(row.get("note") or "")
         raw = row["value"]
@@ -327,13 +338,13 @@ def decode_rule(row: Mapping[str, Any], *, source_kind: str) -> Rule:
         parsed_kind, stored, expected = parse_rule(source_kind, kind, value, note)
     except BadConfigError as e:
         raise RulesUnreadable(f"the rule does not parse: {e.extra.get('reason', '')}") from None
-    if keys != expected or stored != value:
+    if not _same_keys(parsed_kind, keys, expected) or stored != value:
         raise RulesUnreadable("the stored keys are not the value's")
     return Rule(
         rule_id=str(row["rule_id"]),
         kind=parsed_kind,
         value=stored,
-        match_keys=keys,
+        match_keys=expected,
         note=note,
         created_by=str(row.get("created_by") or ""),
         created_at=utc_instant(created_at),

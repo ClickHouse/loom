@@ -4406,6 +4406,26 @@ def test_sync_item_skips_before_the_fetch_an_item_a_rule_saved_mid_turn_matches(
     assert gate.kept_now == {"r_1": {"p1": "2026-12-01T00:00:00Z"}}
 
 
+def test_a_rule_saved_mid_turn_notes_the_items_copy_at_another_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No write replaces the stored copy of an item the recheck keeps out, so governance
+    is told to remove it (`rule_stale`)."""
+    src = KnowledgeSource(ORG, NS, "docs", "notion", "id-docs")
+    gate, _ = _ruled_gate(monkeypatch, src)
+    run, turn = _new_item_turn(monkeypatch)
+    f = {"id": "p1", "name": "Salary review", "modifiedTime": "2026-12-01T00:00:00.000Z"}
+    older = {"source_revision": "2026-11-01T00:00:00.000Z", "source_uri": "https://n/p1"}
+
+    async def _fetch() -> str:
+        raise AssertionError("an item a rule matches is never fetched")
+
+    with source_gate.bound(gate):
+        sync = source_sync.sync_item(src, f, "https://n/p1", older, run, turn, _fetch)
+        assert asyncio.run(sync)
+    assert gate.rule_stale == {"https://n/p1": "r_1"} and turn.skipped == 1
+
+
 def test_sync_item_fails_the_turn_when_the_rules_cannot_be_reread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

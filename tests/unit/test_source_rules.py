@@ -237,10 +237,26 @@ def test_a_stored_row_decodes_when_its_keys_are_its_values() -> None:
     assert (rule.rule_id, rule.match_keys, rule.created_at) == ("r_4", ("t:salary",), NOW)
 
 
+_OCCURRENCE = {"meeting_id": "84512345678", "date": "2026-12-20", "timezone": "Europe/Berlin"}
+
+
+def test_an_occurrence_row_decodes_whatever_window_its_key_holds() -> None:
+    """The key's window comes from the time-zone database, which an update can move; the
+    rule still reads, under this build's keys, and matches on its value."""
+    shifted = "o:84512345678:2026-12-19T22:00:00Z:2026-12-20T22:00:00Z"
+    rule = decode_rule(_row("occurrence", _OCCURRENCE, [shifted]), source_kind="recording")
+    assert rule.match_keys == ("o:84512345678:2026-12-19T23:00:00Z:2026-12-20T23:00:00Z",)
+    ruleset = RuleSet((rule,), kind="recording")
+    at = datetime(2026, 12, 20, 22, 30, tzinfo=UTC)  # 23:30 in Berlin, past the key's window
+    assert ruleset.excludes(_meta(meeting_id="84512345678", starts_at=at)) == "r_4"
+
+
 @pytest.mark.parametrize(
     "row",
     [
         _row("title_contains", {"text": "Salary"}, ["t:other"]),  # keys not the value's
+        _row("occurrence", _OCCURRENCE, ["o:84599999999:x:y"]),  # another meeting's key
+        _row("occurrence", _OCCURRENCE, ["o:84512345678:x:y", "m:84512345678"]),  # two keys
         _row("future_kind", {"x": "y"}, ["x:y"]),  # a kind this build does not read
         {**_row("title_contains", {"text": "Salary"}, ["t:salary"]), "value": "not json"},
         _row("title_contains", {"text": "Salary"}, ["t:salary"], created_at="yesterday"),
@@ -249,7 +265,7 @@ def test_a_stored_row_decodes_when_its_keys_are_its_values() -> None:
 )
 def test_a_row_this_build_cannot_read_is_unreadable_never_no_rule(row: dict[str, Any]) -> None:
     with pytest.raises(RulesUnreadable):
-        decode_rule(row, source_kind="gdrive")
+        decode_rule(row, source_kind="recording")
 
 
 # ---- matching ----
