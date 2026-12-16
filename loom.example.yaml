@@ -1730,6 +1730,7 @@ settings:
   # entry's hours of work never starve the next or the walk. 0 = the bootstrap legs may
   # take it all. [restart]
   # code_ingest_walk_leg_share: 0.5
+
   # CPU-bound extraction jobs (call names, edge resolution, call guards, chunking)
   # running in threads at once on one running event loop (one gate per loop; workers
   # multiply that number across processes). More threads do not make a file faster, they
