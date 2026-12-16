@@ -25,7 +25,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.app import run_links
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
@@ -37,6 +37,9 @@ from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.workers import leader, pass_context
 from server.workers.status import log_pass_errors, record_pass
+
+if TYPE_CHECKING:
+    from server.clients.github import MergedPR
 
 logger = logging.getLogger("loom.workers.code_pr_history")
 
@@ -434,11 +437,12 @@ async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
     return prs
 
 
-async def merged_pr(cfg: Any, number: int) -> Any:
-    """PR `number` of the entry from its PR source (a `MergedPR`), or None when it is not
-    merged. Raises the client's `GitHubError`."""
+async def merged_pr(cfg: Any, number: int) -> MergedPR | None:
+    """PR `number` of the entry from its PR source, or None when it is not merged. Raises
+    the client's `GitHubError`."""
     client, repo = _forge_repo(cfg)
-    return await client.merged_pr(repo, cfg.github_token, number)
+    pr: MergedPR | None = await client.merged_pr(repo, cfg.github_token, number)
+    return pr
 
 
 def no_source_note(cfg: Any) -> str:

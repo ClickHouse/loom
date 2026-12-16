@@ -480,9 +480,9 @@ class ExtractSource:
     # What the PR's unedited Loom block states (`pr_block.block_claims`), and the
     # statements of the team decisions its linked runs recorded; () for a document.
     block_claims: tuple[str, ...]
-    recorded: tuple[str, ...]
-    # The most decisions the run writes or reconciles, counted after the holds (`_held`),
-    # in place of the per-section cap; 0 for no cap.
+    run_statements: tuple[str, ...]
+    # The most decisions of the source its rows hold after the run (`_on_record`), a held
+    # candidate (`_held`) taking no place; it replaces the per-section cap. 0 for no cap.
     max_candidates: int
     # What quotes are located in (`_located`); a PR's quotes are left unlocated.
     located: _Located
@@ -628,7 +628,7 @@ async def extract_document(
             source_class="derived",
             valid_at=None,
             block_claims=(),
-            recorded=(),
+            run_statements=(),
             max_candidates=0,
             located=await _located(org, namespace, source_uri, doc),
         )
@@ -682,6 +682,7 @@ async def extract_source(
         org, t, source, max_per_section, report, known, statements, deleted, read_deadline
     )
     state.edges, state.authors = lineage.edges, lineage.authors
+    state.own_keys = {row.memory_key for row, _record in own if row.status != "rejected"}
     state.reviews = lineage.reviews
     if source.windows and not answered and not report.error:
         report.error = (
@@ -819,11 +820,10 @@ async def _write_kept(
     a stored decision not found gone is not written, under a new key or the key of a
     stored decision not found stated; nor is one that states a decision a person deleted,
     a line of the PR's unedited block or a team decision a run linked to the PR recorded
-    (`_held`), nor one past the source's `max_candidates`, which counts the candidates
-    whose decision a row of this source holds once reconciled."""
+    (`_held`), nor a new one past the source's `max_candidates` (`_on_record`)."""
     written: set[str] = set()
     discoveries = 0
-    on_record = 0
+    on_record = _on_record(source, state)
     # One under the key of a row the text states is reconciled as that row's candidate.
     kept_by = {
         heir: key
@@ -848,8 +848,9 @@ async def _write_kept(
             report.dropped.append(dropped)
             written.add(key)
             continue
-        if source.max_candidates and on_record >= source.max_candidates:
-            reason = f"the pull request already has {source.max_candidates} decisions"
+        cap = source.max_candidates
+        if cap and key not in on_record and len(on_record) >= cap:
+            reason = f"the pull request already has {cap} decisions"
             report.dropped.append(Dropped(section, reason, cand.quote))
             continue
         try:
@@ -890,8 +891,8 @@ async def _write_kept(
             report.races.append(f"{rec.memory_key}: {rec.race} since the run read it")
         if rec.action == "row_changed":
             continue
-        if rec.action not in ("not_ours", "already_recorded"):
-            on_record += 1
+        if rec.action in _HOLDS_A_ROW:
+            on_record.add(rec.memory_key)
         if dry_run and not rec.body.get("files"):
             rec.code_discovery = await _discover_code(org, t, cand, texts, discoveries)
             discoveries += 1
@@ -899,6 +900,31 @@ async def _write_kept(
         if rec.action == "flagged":
             report.flagged.append(rec.memory_key)
     return written
+
+
+# A reconciled candidate's action that leaves a row of this source holding its decision.
+_HOLDS_A_ROW: Final[frozenset[Action]] = frozenset(
+    {
+        "written",
+        "revised",
+        "unchanged",
+        "flagged",
+        "already_flagged",
+        "outcome_known",
+        "reviewer_corrected",
+    }
+)
+
+
+def _on_record(source: ExtractSource, state: _Kept) -> set[str]:
+    """The keys of the rows of this source that `max_candidates` counts before the first
+    write: its own rows still stated or not judged, which stay whether or not a candidate
+    names them (the retire step keeps them), so a new decision never takes a stated row's
+    place. A row found no longer stated takes none: the retire step deletes it, or tags
+    it `source-changed`. Empty with no cap."""
+    if not source.max_candidates:
+        return set()
+    return {k for k in state.own_keys if state.still.get(k) is not False}
 
 
 def _held(
@@ -1497,6 +1523,9 @@ class _Kept:
     # the author of its current content.
     edges: dict[str, LineageEdge] = field(default_factory=dict)
     authors: dict[str, str] = field(default_factory=dict)
+    # Keys of the run's own rows on this source (`_read_own`), less those a person marked
+    # wrong: the source's decisions that `max_candidates` counts.
+    own_keys: set[str] = field(default_factory=set)
     # What people's reviews of the document's decisions forbid the run (`_Lineage`).
     reviews: _ReviewGuards = field(default_factory=lambda: _ReviewGuards())
     # The mined document as the run read it, set before the writes.
@@ -1643,7 +1672,7 @@ async def _candidates(
     # Read only with candidates to compare them to: none of them is the extractor's row.
     others = (
         [(f"{dx.BLOCK_ID_PREFIX}{i}", claim) for i, claim in enumerate(source.block_claims)]
-        + [(f"{dx.RUN_ID_PREFIX}{i}", st) for i, st in enumerate(source.recorded)]
+        + [(f"{dx.RUN_ID_PREFIX}{i}", st) for i, st in enumerate(source.run_statements)]
         + [(f"{dx.DELETED_ID_PREFIX}{i}", d.statement) for i, d in enumerate(deleted)]
     )
     sent = [_sent(source, w) for w in source.windows]
@@ -1815,7 +1844,7 @@ def _record_input(
     reason for is recorded with its outcome as its reasoning, which its statement reads
     as no stated reason. A decision read from a PR description is always proposed."""
     tags = [*source.tags, *([CONSTRAINT_TAG] if cand.is_constraint else [])]
-    if t.row_tag and t.row_tag not in tags:
+    if t.row_tag:
         tags.append(t.row_tag)
     return DecisionRecordInput(
         org=org,

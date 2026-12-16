@@ -305,8 +305,11 @@ def test_a_principals_delete_is_a_tombstone_of_the_live_edges_row_by_no_cascade(
         assert not lineage.deleted_by_principal(_Edge("m1", state), "m1", True, ""), state
 
 
-def test_a_pr_address_is_a_parsed_pr_citation() -> None:
+def test_a_pr_address_has_the_citation_shape() -> None:
     assert lineage.is_pr_address(lineage.pr_citation("github.com/a/b", 7))
     assert not lineage.is_pr_address("design/pr.md")
     # The prefix alone is no PR: such an address reads gone when its document is.
-    assert not lineage.is_pr_address("pr:notes.md")
+    for other in ("pr:notes.md", "pr:a/b/c#07", "pr:a/b/c#d#7", "pr:a/b/c#7\n"):
+        assert not lineage.is_pr_address(other), other
+    # Past PR_NUMBER_MAX it is still an address, which no citation is.
+    assert lineage.is_pr_address(f"pr:github.com/a/b#{2**31}")

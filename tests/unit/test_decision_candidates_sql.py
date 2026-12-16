@@ -16,8 +16,9 @@ from __future__ import annotations
 import pytest
 
 from server.knowledge.app.removal_audit import address_sha256
+from server.memory.domain import lineage
 from server.memory.store import decision_sources
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -298,7 +299,8 @@ async def test_each_arm_selects_a_key_with_work_and_no_other() -> None:
 async def test_a_pr_edge_never_reads_gone() -> None:
     """A PR's description has no document row: its live edge selects neither a served row
     nor one a person deleted, and a row that also cites a gone document is selected by
-    that document's edge alone."""
+    that document's edge alone. A removed document at an address that only starts with
+    `pr:` reads gone."""
     pr = "pr:github.com/acme/shop#7"
     rows = [
         edge("pr_served", pr, "live"),
@@ -309,18 +311,22 @@ async def test_a_pr_edge_never_reads_gone() -> None:
         edge("mixed", "m.md", "live"),
         head("mixed"),
         doc("m.md", gone=True),
+        edge("pr_named", "pr:notes.md", "live"),
+        head("pr_named"),
+        doc("pr:notes.md", gone=True),
     ]
     got = await decision_sources.candidates(
         ORG, NS, [DNS], 2001, rotation=0, ch=LocalCH(*TABLES, *rows)
     )
-    assert [c.memory_key for c in got] == ["mixed"]
-    assert {e.source_uri: e.live for e in got[0].edges} == {pr: True, "m.md": False}
+    assert sorted(c.memory_key for c in got) == ["mixed", "pr_named"]
+    edges = {e.source_uri: e.live for c in got for e in c.edges}
+    assert edges == {pr: True, "m.md": False, "pr:notes.md": False}
 
 
 async def test_a_served_pr_row_is_no_orphan() -> None:
     """M1 (`orphans`) reads a PR's address live as the candidate statement does: a served
     row whose only edge is at a PR, or that also cites a gone document, is no orphan; one
-    whose only document is gone is."""
+    whose only document is gone is, at an address that only starts with `pr:` too."""
     pr = "pr:github.com/acme/shop#7"
     rows = [
         edge("pr_only", pr, "live"),
@@ -331,8 +337,43 @@ async def test_a_served_pr_row_is_no_orphan() -> None:
         edge("gone", "g.md", "live"),
         head("gone"),
         doc("g.md", gone=True),
+        edge("pr_named", "pr:notes.md", "live"),
+        head("pr_named"),
+        doc("pr:notes.md", gone=True),
     ]
-    assert await decision_sources.orphans(ORG, ch=LocalCH(*TABLES, *rows)) == {NS: 1}
+    assert await decision_sources.orphans(ORG, ch=LocalCH(*TABLES, *rows)) == {NS: 2}
+
+
+def test_the_statements_read_a_pr_address_as_python_does() -> None:
+    """`match` with the bound PR_ADDRESS_PATTERN answers `lineage.is_pr_address` on every
+    edge case of the shape."""
+    uris = [
+        "pr:github.com/acme/shop#7",
+        "pr:git.example.org/team/sub/repo#12",
+        f"pr:github.com/a/b#{2**31}",
+        "pr:notes.md",
+        "pr:a/b#7",
+        "pr:github.com//b#7",
+        "pr:github.com/a/b/#7",
+        "pr:github.com/a/b#0",
+        "pr:github.com/a/b#07",
+        "pr:github.com/a/b#",
+        "pr:github.com/a/b#٣",
+        "pr:github.com/a/b#" + "9" * 11,
+        "pr:a/b/c#d#7",
+        "pr:a/b/c#7\n",
+        "pr:a\nb/c/d#7",
+        "pr:hôte/équipe/dépôt#7",
+        "knowledge:x/y#z",
+    ]
+    (row,) = run(
+        [],
+        "SELECT arrayMap(u -> match(u, {pr:String}), {uris:Array(String)}) AS hits",
+        {"pr": lineage.PR_ADDRESS_PATTERN, "uris": uris},
+    )
+    assert dict(zip(uris, map(bool, row["hits"]), strict=True)) == {
+        u: lineage.is_pr_address(u) for u in uris
+    }
 
 
 async def test_fresh_keys_come_first_and_the_rotation_reorders_the_rest() -> None:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -47,6 +48,11 @@ ITEM_TYPES: Final = (
 # The citation of a decision read back from a merged PR's description:
 # `pr:<host>/<owner>/<name>#<n>`.
 PR_CITATION_PREFIX: Final = "pr:"
+# A PR description's address (`is_pr_address`): `pr:`, three or more non-empty path parts
+# and a number with no leading zero. The statements bind it for `match`, whose RE2 reads
+# it as `re` does, so SQL and Python hold one definition.
+PR_ADDRESS_PATTERN: Final = r"^pr:[^/#]+(?:/[^/#]+){2,}#[1-9][0-9]{0,9}$"
+_PR_ADDRESS: Final = re.compile(PR_ADDRESS_PATTERN)
 # item_time_of answers None outside [ITEM_TIME_MIN, ITEM_TIME_MAX): a writer's error.
 ITEM_TIME_MIN: Final = datetime(1970, 1, 1, tzinfo=UTC)
 ITEM_TIME_MAX: Final = datetime(2100, 1, 1, tzinfo=UTC)
@@ -219,27 +225,20 @@ def pr_citation(repo: str, number: int) -> str:
 
 
 def parse_pr_citation(resource_id: str) -> PrCitation | None:
-    """`pr:<host>/<owner>/<name>#<n>` → its parts; None for any other form: no prefix,
-    fewer than three non-empty path parts, or a number that is not 1 to PR_NUMBER_MAX."""
-    if not resource_id.startswith(PR_CITATION_PREFIX):
+    """A PR address (`is_pr_address`) whose number is at most PR_NUMBER_MAX → its parts;
+    None for any other form."""
+    if not is_pr_address(resource_id):
         return None
-    repo, sep, number = resource_id.removeprefix(PR_CITATION_PREFIX).rpartition("#")
-    parts = repo.split("/")
-    # A digit run longer than PR_NUMBER_MAX's is out of range, and int() of one past
-    # 4,300 digits refuses it.
-    digits = number.isascii() and number.isdecimal() and len(number) <= len(str(PR_NUMBER_MAX))
-    if not sep or len(parts) < 3 or not all(parts) or not digits:
-        return None
+    repo, _, number = resource_id.removeprefix(PR_CITATION_PREFIX).rpartition("#")
     n = int(number)
-    return PrCitation(repo, n) if 1 <= n <= PR_NUMBER_MAX else None
+    return PrCitation(repo, n) if n <= PR_NUMBER_MAX else None
 
 
 def is_pr_address(source_uri: str) -> bool:
-    """Whether an edge's address is a PR description's (`parse_pr_citation`). A merged
+    """Whether an edge's address is a PR description's (`PR_ADDRESS_PATTERN`). A merged
     PR's description stays where it is and no knowledge document backs it, so the edge
-    never reads gone. A statement tests the prefix alone: no writer stores another
-    `pr:` address."""
-    return parse_pr_citation(source_uri) is not None
+    never reads gone. A knowledge document stored at such an address reads live too."""
+    return _PR_ADDRESS.fullmatch(source_uri) is not None
 
 
 def pick_cited(candidates: Sequence[str], known: Collection[str]) -> str:

@@ -174,7 +174,7 @@ def _doc_source(uri: str = "doc.md") -> de.ExtractSource:
         source_class="derived",
         valid_at=None,
         block_claims=(),
-        recorded=(),
+        run_statements=(),
         max_candidates=0,
         located=de._Located("", None, "document", None),
     )
@@ -6072,7 +6072,7 @@ async def test_a_document_run_is_unchanged_by_the_split(monkeypatch) -> None:
         "u",
         3,
     )
-    assert (source.files, source.block_claims, source.recorded) == ((), (), ())
+    assert (source.files, source.block_claims, source.run_statements) == ((), (), ())
     assert (source.max_candidates, source.valid_at, source.located.doc_text) == (0, None, DOC)
     assert (kw["max_per_section"], kw["dry_run"]) == (2, False)
     assert [r.action for r in report.records] == ["written"]
@@ -6259,6 +6259,25 @@ async def test_held_candidates_take_no_place_of_the_five(monkeypatch) -> None:
     (inp,) = world.recorded
     assert inp.outcome == "send failed writes to a dead-letter queue"
     assert report.dropped == []
+
+
+@pytest.mark.asyncio
+async def test_a_reread_keeps_at_most_five_rows_citing_the_pr(monkeypatch) -> None:
+    """The PR holds five decisions. A re-read emits a new one first and four of the five,
+    and the fifth is still stated: the stated rows keep their places, the new decision
+    is dropped, and nothing is retired."""
+    stored, (new,) = _retries(5), _retries(6)[5:]
+    world = _pr_world(monkeypatch, [new, *stored[:4]])
+    for c in stored:
+        world.record(_key(c), _same_fields(c), source_resource_id=PR_URI)
+    world.edges = [_pr_edge(r.memory_key, r.memory_id) for r in world.rows]
+    report = await _pr_run()
+    assert report.error == ""
+    assert [r.memory_key for r in report.records] == [_key(c) for c in stored[:4]]
+    assert [d.reason for d in report.dropped] == ["the pull request already has 5 decisions"]
+    assert report.retired == [] and world.deletes == []
+    citing = {r.memory_key for r in world.rows if r.source_resource_id == PR_URI}
+    assert citing == {_key(c) for c in stored}
 
 
 @pytest.mark.asyncio

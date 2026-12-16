@@ -29,7 +29,7 @@ from server.memory.domain.lineage import (
     DECIDABLE_STATUSES,
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
-    PR_CITATION_PREFIX,
+    PR_ADDRESS_PATTERN,
     LineageEdge,
     MemoryKey,
     citation_prefix,
@@ -741,7 +741,7 @@ FROM
     (
         SELECT memory_key, toString(memory_id) AS memory_id, doc_namespace, source_uri, state,
                cause, kept_by, changed_at, judged_version,
-               startsWith(source_uri, {{pr:String}}) AS pr
+               match(source_uri, {{pr:String}}) AS pr
         FROM loom.decision_sources FINAL
         WHERE {_PREFIX} AND state IN ('live', 'refused', 'kept', 'retired')
     ) AS e
@@ -847,7 +847,7 @@ async def candidates(
             "doc_nss": sorted(set(doc_namespaces)),
             "privacy": list(PRIVACY_CAUSES),
             "decidable": list(DECIDABLE_STATUSES),
-            "pr": PR_CITATION_PREFIX,
+            "pr": PR_ADDRESS_PATTERN,
             "rotation": rotation,
             "limit": limit,
         },
@@ -959,7 +959,7 @@ async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
             FROM (
                 SELECT namespace, memory_key, toString(memory_id) AS memory_id,
                        doc_namespace, source_uri, state,
-                       startsWith(source_uri, {{pr:String}}) AS pr
+                       match(source_uri, {{pr:String}}) AS pr
                 FROM loom.decision_sources FINAL
                 WHERE org = {{org:String}} AND agent = '{EXTRACTOR_AGENT}'
                   AND user_id = '-' AND session_id = '-' AND state != 'deleted'
@@ -983,7 +983,7 @@ async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
               AND m.memory_id = k.memory_id
         GROUP BY k.namespace
         SETTINGS join_use_nulls = 0""",
-        {"org": org, "decidable": list(DECIDABLE_STATUSES), "pr": PR_CITATION_PREFIX},
+        {"org": org, "decidable": list(DECIDABLE_STATUSES), "pr": PR_ADDRESS_PATTERN},
     )
     return {str(r["namespace"]): int(r["orphans"]) for r in rows}
 

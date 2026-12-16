@@ -1041,8 +1041,10 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   `[fence line removed]`. The decisions already known, the candidates and the stored
   statements are sent as JSON.
 - **What it writes**: at most 5 decisions a PR, each with an exact quote of its outcome
-  and of at least one reason the support check supports; a candidate it never writes
-  (below) takes none of the 5. A section headed Summary or Background states the PR's
+  and of at least one reason the support check supports. A decision an earlier read wrote
+  that the description still states keeps its place, so a new one past the 5 is dropped;
+  a candidate it never writes (below) takes none of the 5, and neither does a row the
+  description no longer states. A section headed Summary or Background states the PR's
   own decisions, unlike a document's recap. Each goes into the trunk under the
   extractor's identity, undecided (`decision:proposed`), tagged
   `source-kind:pr_description` and the repository's `repo:<id>`, citing
@@ -1059,8 +1061,10 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   them, in others (`not rewritten: deleted by a person`).
 - **A later read**: a PR read again after its description was edited deletes a decision
   it no longer states, or tags it `source-changed` when it is pinned, as a document's run
-  does. A merged PR's description stays where it is, so removing a document never
-  retires a decision the PR also states.
+  does. A description edited below `LOOM_CODE_PR_DECISIONS_MIN_CHARS` is too short to
+  read again, so the decisions an earlier read wrote stay as they are. A merged PR's
+  description stays where it is, so removing a document never retires a decision the PR
+  also states.
 - **During an upgrade**: run `--apply` only once every server runs a build with this
   command. An older build's decision cascade reads a PR's address as a removed document
   and retires the rows read from it

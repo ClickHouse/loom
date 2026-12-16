@@ -207,14 +207,22 @@ knowledge document, so `extract_document` loads a document into an `ExtractSourc
   that key, or one the support check matches to it, writes nothing. A row the cascade
   deleted is written again while the source states it. A pipeline that comes to
   tombstone extractor rows must drop or mark their edges, or its deletes read as a
-  person's. Documents follow the same rule.
+  person's. An extractor of an earlier build tombstoned the row first and dropped the
+  edge after, so where that drop failed the edge stays `live` under the extractor's own
+  tombstone: nothing stored tells it from a person's `memory.delete_version`, and the
+  decision is held as `deleted_by_person` once the source states it again in the same
+  words ([rolling upgrades](rolling-upgrades.md#the-rules), rule 328). Documents follow
+  the same rule.
 - **Never gone.** A merged PR's description stays where it is and no knowledge document
-  backs a `pr:` address (`lineage.is_pr_address`; a statement tests the prefix alone, and
-  no writer stores another `pr:` address). The cascade's candidate statement and its
-  batch, and the M1 check, read such an edge live, so a row with a PR edge is never retired
-  for a removed document, and R4 leaves the PR edge when another hand tombstoned the row,
-  so read-back still tells that delete. `removal_effects` counts a row that also has a
-  PR edge as live elsewhere, with no head read.
+  backs it. An address of the citation's shape (`lineage.PR_ADDRESS_PATTERN`, read by
+  `is_pr_address` and bound for `match` in the statements: `pr:`, three or more non-empty
+  path parts and `#<n>`) reads live: the cascade's candidate statement and its batch,
+  and the M1 check, so a row with a PR edge is never retired for a removed document, and
+  R4 leaves the PR edge when another hand tombstoned the row, so read-back still tells
+  that delete. `removal_effects` counts a row that also has a PR edge as live elsewhere,
+  with no head read. A knowledge document stored at an address of that shape reads live
+  too, so the decisions mined from it stay once it is removed; one at another address
+  that starts with `pr:` (`pr:notes.md`) reads gone as any document does.
 
 ## Source gone
 

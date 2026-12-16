@@ -745,7 +745,7 @@ STORED_NOTE = (
 
 
 PR_STORED_NOTE: Final = (
-    "\nThe stored decisions are of three kinds. Ids that start with decision: were "
+    "\nThe stored decisions are of these kinds. Ids that start with decision: were "
     "recorded from an earlier reading of this description: still_stated is true when the "
     "description still says everything the stored statement says, wording aside, and "
     "false when it changed or no longer says it. Ids that start with block: are decisions "

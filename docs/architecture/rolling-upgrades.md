@@ -6801,7 +6801,15 @@ full stop covers it.
      replica runs N. 1.4 has no cascade, and the first release after it carries the
      cascade and this rule together under a full stop, so no release serves such a build
      beside N; a rollback is the full stop's restore, which holds no row the command
-     wrote. The mixed-version gate does not check this rule.
+     wrote. N tells a person's delete of an extractor row by a tombstone under the row's
+     `live` edge (`lineage.deleted_by_principal`), and its extractor drops the edge
+     before the tombstone. An extractor of a build without this rule (the
+     `loom decisions extract` command or the sync worker) tombstones first and logs a
+     failed edge drop, so such a retire, made before the upgrade or by N-1 during it,
+     leaves that edge `live` under the extractor's own tombstone. N reads it as a
+     person's delete, and holds the decision as `deleted_by_person` once the document
+     states it again in the same words: nothing stored tells the two tombstones apart.
+     The mixed-version gate does not check this rule.
 
 ## What checks them
 

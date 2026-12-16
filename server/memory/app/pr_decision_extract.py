@@ -102,7 +102,7 @@ async def extract_pr(
         source_class=dx.pr_source_class(pr.forge, pr.author_association),
         valid_at=pr.merged_at,
         block_claims=pr.block_claims,
-        recorded=await _run_decisions(org, trunk, pr),
+        run_statements=await _run_decisions(org, trunk, pr),
         max_candidates=dx.PR_MAX_CANDIDATES,
         # Unlocated: the stripped body is no stored text a quote's range could count in.
         located=_Located("", None, "document", merged),
