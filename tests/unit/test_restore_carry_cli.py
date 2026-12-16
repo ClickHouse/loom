@@ -137,25 +137,27 @@ def _store(
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     ch.on("event_type = 'erasure.started'", started or [])
     ch.on("event_type = 'erasure.completed'", sessions or [])
+    held = [
+        {
+            "id": "e-1",
+            "org": "o",
+            "scope_type": "user_id",
+            "scope_value": "u1",
+            "purge": True,
+            "requester": "ops",
+            "urgency": "normal",
+            "mirror_marked": False,
+            "requested_at": "1999-12-31T23:59:00Z",
+            "status": "completed",
+            "completed_at": "2000-01-01T00:00:00Z",
+            "verified_at": "1999-12-31 23:59:30",
+        },
+        *(ledger or []),
+    ]
     ch.on(
         "FROM loom.erasure_requests FINAL WHERE requested_at",
-        [
-            {
-                "id": "e-1",
-                "org": "o",
-                "scope_type": "user_id",
-                "scope_value": "u1",
-                "purge": True,
-                "requester": "ops",
-                "urgency": "normal",
-                "mirror_marked": False,
-                "requested_at": "1999-12-31T23:59:00Z",
-                "status": "completed",
-                "completed_at": "2000-01-01T00:00:00Z",
-                "verified_at": "1999-12-31 23:59:30",
-            },
-            *(ledger or []),
-        ],
+        # The ledger read names its census `census_at` (`_ERASURES`).
+        [{"census_at": r.get("verified_at"), **r} for r in held],
     )
     ch.on("SELECT DISTINCT org FROM (", [{"org": "o"}])
     ch.on(
@@ -2333,10 +2335,11 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     """A session saga whose receipt failed until it was abandoned, or that the ledger
     dropped unfinished, may have deleted turns the record would not name: its started row
     outlives the ledger's, and the export refuses until a request completes for it. A
-    completed row the ledger still holds closes it only when later than its last start
-    by more than the erasure ledger's 60-second clock bound and the row's second: the
-    recovery worker can run again a saga it listed before a run completed it, and that
-    run may delete before its first checkpoint. Another org's is not this export's, and
+    completed row the ledger still holds closes it only when its census is later than its
+    last start by more than the erasure ledger's 60-second clock bound and the census's
+    second: the recovery worker can run again a saga it listed before a run completed it,
+    that run may delete before its first checkpoint, and the run that completed the saga
+    may have taken its census before that start. Another org's is not this export's, and
     a deleted org's goes with its deletion. One run again is closed by another request's
     receipt only from 7 days after its last start."""
 
@@ -2357,9 +2360,9 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
         }
 
     out = tmp_path / "carry.jsonl"
-    # e-1 completed at 00:00:00 in the ledger, past the ledger's clock bound after its
-    # last start.
-    ledger_run = row("e-1", "o", at="1999-12-31 23:58:00.000", last="1999-12-31 23:58:58.900")
+    # e-1 completed at 00:00:00 in the ledger, with a census at 23:59:30 past the ledger's
+    # clock bound after its last start.
+    ledger_run = row("e-1", "o", at="1999-12-31 23:58:00.000", last="1999-12-31 23:58:28.900")
     held = _store(started=[ledger_run, row("e-x", "x")])
     assert asyncio.run(restore_carry.export(held, out, orgs={"o"})) == 0
     capsys.readouterr()
@@ -2386,15 +2389,21 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     assert not out.exists()
     # A run again after the ledger's completed row, which stopped before its first
     # checkpoint: the ledger's row of the saga is the earlier run's. So may be one that
-    # reads as started in the completion's second, or before it within the skew.
-    for last in ("2000-01-01 00:00:05.000", "2000-01-01 00:00:00.400", "1999-12-31 23:59:00.000"):
+    # started after that run's census and before its completed row, or reads as started
+    # in the census's second, or before it within the skew.
+    for last in (
+        "2000-01-01 00:00:05.000",
+        "1999-12-31 23:59:45.000",
+        "1999-12-31 23:59:30.400",
+        "1999-12-31 23:58:30.000",
+    ):
         rerun = _store(started=[row("e-1", "o", at="1999-12-31 23:58:00.000", last=last)])
         assert asyncio.run(restore_carry.export(rerun, out, orgs={"o"})) == 2, last
         assert "e-1 (o " in capsys.readouterr().err
         assert not out.exists()
     (read,) = ch.statements("event_type = 'erasure.started'")
     assert read.kind == "raw_stream"
-    assert read.params == {"since": PROVED.replace(tzinfo=None), "run_days": 7}
+    assert read.params == {"since": PROVED.replace(tzinfo=None), "run_days": 7, "skew": 61}
 
     # A record not whole bounds nothing: every start the log holds is read, from the epoch.
     for changes in ([], [_change(NOW - timedelta(days=2), LANDED, 0, held=0)]):
@@ -3459,8 +3468,12 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     the scope, from 7 days after the start on, when the started saga deletes no more; an
     earlier one, one before then, or another org's does not, and another scope's start is
     no session's. A run again writes another start, which only its own receipt after it
-    closes, or another request's from 7 days after it.
-    A start row as a request writes it is read the same way."""
+    closes, or another request's from 7 days after it. A receipt that names its run
+    closes that run's start; one of another run closes a start only with a census later
+    than it by more than the clocks' skew, so two overlapping runs and one delayed receipt
+    leave the later run's start open. One that names no run, an apply's or an older
+    build's, closes a start no later than its census. A start row as a request writes it
+    is read the same way."""
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import saga
     from server.observability.audit import audit_row
@@ -3477,9 +3490,10 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         org: str = "o",
         kind: str = "session",
         value: str | None = None,
+        **more: str,
     ) -> str:
         shown = value or scope(session)
-        subject = {"erasure_id": erasure_id, "scope_type": kind, "scope_value": shown}
+        subject = {"erasure_id": erasure_id, "scope_type": kind, "scope_value": shown, **more}
         when = datetime.fromisoformat(at).replace(tzinfo=UTC)
         row = audit_row(event, org, "n", "human:a", subject, ts=when)
         return _insert("audit_log", json.dumps(row | {"ts": at}, default=str))
@@ -3538,6 +3552,69 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         audit("erasure.started", "e-22", "2026-01-01 00:31:00", "s15"),
         audit("erasure.started", "e-22", "2026-01-31 00:31:00", "s15"),
         audit("erasure.completed", "e-23", "2026-02-07 00:31:00", "s15"),
+        # Two runs: a's census at 00:00, b's start at 00:12, which deletes a turn written
+        # since and stops, then a's receipt at 00:20.
+        audit("erasure.started", "e-24", "2026-01-02 00:00:00", "s16", run="a"),
+        audit("erasure.started", "e-24", "2026-01-02 00:00:12", "s16", run="b"),
+        audit(
+            "erasure.completed",
+            "e-24",
+            "2026-01-02 00:00:20",
+            "s16",
+            run="a",
+            verified_at="2026-01-02T00:00:00+00:00",
+        ),
+        # The same, then a run c whose census is more than the skew after b's start.
+        audit("erasure.started", "e-25", "2026-01-02 00:00:00", "s17", run="a"),
+        audit("erasure.started", "e-25", "2026-01-02 00:00:12", "s17", run="b"),
+        audit(
+            "erasure.completed",
+            "e-25",
+            "2026-01-02 00:00:20",
+            "s17",
+            run="a",
+            verified_at="2026-01-02T00:00:00+00:00",
+        ),
+        audit("erasure.started", "e-25", "2026-01-02 00:01:00", "s17", run="c"),
+        audit(
+            "erasure.completed",
+            "e-25",
+            "2026-01-02 00:01:20",
+            "s17",
+            run="c",
+            verified_at="2026-01-02T00:01:14+00:00",
+        ),
+        # c's census within the skew of b's start does not close it.
+        audit("erasure.started", "e-26", "2026-01-02 00:00:12", "s18", run="b"),
+        audit("erasure.started", "e-26", "2026-01-02 00:00:30", "s18", run="c"),
+        audit(
+            "erasure.completed",
+            "e-26",
+            "2026-01-02 00:00:40",
+            "s18",
+            run="c",
+            verified_at="2026-01-02T00:01:12+00:00",
+        ),
+        # An apply's receipt names no run: it closes the backup's start before its
+        # census, and not one after it.
+        audit("erasure.started", "e-27", "2026-01-02 00:00:00", "s19", run="a"),
+        audit(
+            "erasure.completed",
+            "e-27",
+            "2026-01-03 00:00:00",
+            "s19",
+            run="",
+            verified_at="2026-01-02T00:00:05+00:00",
+        ),
+        audit("erasure.started", "e-28", "2026-01-02 00:00:10", "s20", run="a"),
+        audit(
+            "erasure.completed",
+            "e-28",
+            "2026-01-03 00:00:00",
+            "s20",
+            run="",
+            verified_at="2026-01-02T00:00:05+00:00",
+        ),
     ]
     setup.append(audit("erasure.started", "e-11", "2025-12-01 00:00:00", "s8"))
     # Written by the request's own writer, in another spelling; closed by a receipt.
@@ -3550,12 +3627,12 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     monkeypatch.setattr(saga.audit, "emit_strict", emit)
     value = '{"session_id":"s9","namespace":"n"}'
     request = ErasureRequestInput(org="o", scope_type="session", scope_value=value, requester="r")
-    asyncio.run(saga.audit_started(request, {"actor": "human:a"}, "e-12", strict=True))  # type: ignore[arg-type]
+    asyncio.run(saga.audit_started(request, {"actor": "human:a"}, "e-12", "e-12", strict=True))  # type: ignore[arg-type]
     row = audit_row("erasure.started", "o", written["namespace"], "human:a", written["subject"])
     setup.append(_insert("audit_log", json.dumps(row | {"ts": "2026-01-01 00:07:00"}, default=str)))
     setup.append(audit("erasure.completed", "e-13", "2026-01-08 00:07:00", "s9"))
     # e-11 is older: its receipt may have left.
-    since = {"since": datetime(2025, 12, 2), "run_days": 7}
+    since = {"since": datetime(2025, 12, 2), "run_days": 7, "skew": 61}
     rows = clickhouse_local.run(setup, restore_carry._SESSIONS_OPEN, since)
     got = [(r["id"], r["org"], r["scope_value"], r["started_at"][:19]) for r in rows]
     assert got == [
@@ -3566,11 +3643,16 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         ("e-17", "p", scope("s11"), "2026-01-01 00:10:00"),
         ("e-18", "o", scope("s12"), "2026-01-01 00:11:00"),
         ("e-20", "o", scope("s14"), "2026-01-01 00:30:00"),
+        ("e-24", "o", scope("s16"), "2026-01-02 00:00:00"),
+        ("e-28", "o", scope("s20"), "2026-01-02 00:00:10"),
+        ("e-26", "o", scope("s18"), "2026-01-02 00:00:12"),
     ]
     (again,) = [r for r in rows if r["id"] == "e-20"]
     assert again["last_started"][:19] == "2026-01-31 00:30:00"
     older = clickhouse_local.run(
-        setup, restore_carry._SESSIONS_OPEN, {"since": datetime(1970, 1, 1), "run_days": 7}
+        setup,
+        restore_carry._SESSIONS_OPEN,
+        {"since": datetime(1970, 1, 1), "run_days": 7, "skew": 61},
     )
     assert [r["id"] for r in older][0] == "e-11"
 

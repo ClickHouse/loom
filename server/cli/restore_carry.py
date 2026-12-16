@@ -297,7 +297,8 @@ _BLACKLIST = (
 # export appends `LIVE_LEDGER` to this `WHERE`.
 _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
-    "requested_at, status, completed_at FROM loom.erasure_requests FINAL WHERE "
+    "requested_at, status, completed_at, verified_at AS census_at "
+    "FROM loom.erasure_requests FINAL WHERE "
 )
 # The session erasures each org completed, by the audit row of their completion, which
 # outlives the ledger's rows. A session saga writes it before its completed row, and fails
@@ -329,13 +330,19 @@ _SESSION_OF = (
 )
 # The session erasures an `erasure.started` row names that no receipt closes: a saga that
 # never completed, or a receipt that was lost. Each run of the saga writes a start before
-# its steps (`saga.run_saga`), so its own `erasure.completed` row closes it from its last
-# start on, and so does another request's of the session from `run_days` after that start
-# on, once the started saga deletes no more: one before then may be followed by its
-# resumed deletes. A run again is not bounded by the first start: an apply's rerun names
-# its own time as the request's (`_rerun`), which its later runs read. A session is its
-# parsed namespace and id, however its scope was spelled; one with no completion row
-# reads as completed at 1970 (`join_use_nulls = 0`). Starts from
+# its steps (`saga.run_saga`), and each start is closed on its own. Its run's own
+# `erasure.completed` row closes it, which names the run (`run`), and so does a receipt
+# of the request whose census found the session empty later than the start by more than
+# the erasure ledger's bound on the clocks' skew (`skew`): a receipt of another run that
+# names a census from before the start does not stand for the deletes that run made
+# after its census. A receipt that names no run, an older build's or an apply's, which ran
+# no step, closes a start no later than its census, or its own time when it names none.
+# So does another request's receipt of the session from `run_days` after the start on,
+# once the started saga deletes no more: one before then may be followed by its resumed
+# deletes. A run again is not bounded by the first start: an apply's rerun names its own
+# time as the request's (`_rerun`), which its later runs read. A session is its parsed
+# namespace and id, however its scope was spelled; one with no completion row reads as
+# completed at 1970 (`join_use_nulls = 0`). Starts from
 # `since`, from where the audit log holds every row (`audit_retention.kept_from`), on, or
 # every start the log holds when its record is not whole: expired rows go at each
 # part's own TTL merge, so a start past it may have left while its saga still deleted
@@ -345,20 +352,26 @@ _SESSION_RECEIPTS = (
     "AND JSONExtractString(subject, 'scope_type') = 'session'"
 )
 _SESSIONS_OPEN = (
-    "SELECT s.id AS id, s.org AS org, s.scope_value AS scope_value, s.started_at AS started_at, "
-    "s.last_started AS last_started "
+    "SELECT id, org, any(scope_value) AS scope_value, min(ts) AS started_at, "
+    "max(ts) AS last_started FROM (SELECT s.id AS id, s.org AS org, s.ns AS ns, "
+    "s.sid AS sid, s.scope_value AS scope_value, s.ts AS ts, "
+    "c.done_at < s.ts + INTERVAL {run_days:UInt32} DAY AND NOT arrayExists("
+    "x -> (s.run != '' AND x.1 = s.run) OR (x.1 = '' AND x.2 >= s.ts) "
+    "OR x.3 >= s.ts + INTERVAL {skew:UInt32} SECOND, r.runs) AS open "
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
-    f"any(JSONExtractString(subject, 'scope_value')) AS scope_value, {_SESSION_OF}, "
-    "min(ts) AS started_at, max(ts) AS last_started FROM loom.audit_log "
+    f"JSONExtractString(subject, 'scope_value') AS scope_value, {_SESSION_OF}, ts, "
+    "JSONExtractString(subject, 'run') AS run FROM loom.audit_log "
     "WHERE event_type = 'erasure.started' AND JSONExtractString(subject, 'scope_type') = "
-    "'session' AND ts >= {since:DateTime64(3)} GROUP BY id, org, ns, sid) AS s "
+    "'session' AND ts >= {since:DateTime64(3)}) AS s "
     f"LEFT JOIN (SELECT org, {_SESSION_OF}, max(ts) AS done_at {_SESSION_RECEIPTS} "
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
     "LEFT JOIN (SELECT org, JSONExtractString(subject, 'erasure_id') AS id, "
-    f"max(ts) AS own_at {_SESSION_RECEIPTS} GROUP BY org, id) AS r "
-    "ON s.org = r.org AND s.id = r.id "
-    "WHERE c.done_at < s.last_started + INTERVAL {run_days:UInt32} DAY "
-    "AND r.own_at < s.last_started ORDER BY started_at SETTINGS join_use_nulls = 0"
+    "groupArray((JSONExtractString(subject, 'run'), ifNull(census, toDateTime64(ts, 6, "
+    "'UTC')), ifNull(census, toDateTime64(0, 6, 'UTC')))) AS runs FROM (SELECT *, "
+    "parseDateTime64BestEffortOrNull(JSONExtractString(subject, 'verified_at'), 6, 'UTC') "
+    f"AS census {_SESSION_RECEIPTS}) GROUP BY org, id) AS r "
+    "ON s.org = r.org AND s.id = r.id) GROUP BY id, org, ns, sid HAVING max(open) "
+    "ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
 # When a process that may have written a session saga's audit rows best effort last beat,
 # on the server's clock as written: a build from the session scope's migration to the
@@ -645,7 +658,7 @@ async def _entries(
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
     for r in erasures:  # each completed: the export refused an unfinished one
-        left = ("status", "completed_at", "verified_at")
+        left = ("status", "completed_at", "verified_at", "census_at")
         scope = {c: v for c, v in r.items() if c not in left}
         scope["requested_at"] = _when(r["requested_at"])
         if r["scope_type"] == "session":
@@ -813,32 +826,37 @@ async def _open_sessions(
     of a session saga writes an `erasure.started` row before any step (`begin_erasure`,
     `run_saga`), and one whose receipt failed until the recovery worker abandoned it, or
     that the ledger dropped unfinished, has no `erasure.completed` row after its last
-    start. Another request's receipt stands for it only once it deletes no more
-    (`_SESSIONS_OPEN`). A completed row the ledger read holds closes it only when it is
-    later than its last start by more than the erasure ledger's bound on the clocks'
-    skew (`LEDGER_CLOCK_MARGIN_S`) and the row's second: the recovery worker can run
-    again a saga it listed before a run completed it, which writes its start, on its own
-    process's clock, and may delete before its first checkpoint. A start older than the
-    id's latest receipt is closed by the read. Each names its org's `state` when the org
-    is not active."""
+    start. A start is closed by its own run's receipt, or one whose census is later than
+    it by more than the erasure ledger's bound on the clocks' skew (`LEDGER_CLOCK_MARGIN_S`
+    and a second), and another request's receipt stands for it only once it deletes no
+    more (`_SESSIONS_OPEN`). A completed row the ledger read holds closes them when its
+    census is that much later than the last start, stored to the second: the recovery
+    worker can run again a saga it listed before a run completed it, which writes its
+    start, on its own process's clock, and may delete before its first checkpoint, and
+    the run that completed it may have taken its census before that start. Each names
+    its org's `state` when the org is not active."""
     from server.cli.instance_export import stream_rows
     from server.core import org_names
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
     from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
 
-    # The export refused an unfinished one: each is completed.
-    completed = {str(r["id"]): _at(r["completed_at"]) for r in held if r["completed_at"]}
+    # The export refused an unfinished one: each is completed, by its last run's census.
+    census = {str(r["id"]): _at(r["census_at"]) for r in held if r["census_at"]}
     skew = timedelta(seconds=LEDGER_CLOCK_MARGIN_S + 1)
 
     def closed(r: dict[str, Any]) -> bool:
-        done = completed.get(str(r["id"]))
+        done = census.get(str(r["id"]))
         return done is not None and done >= _at(r["last_started"]) + skew
 
     # A deleted org's sessions go with its deletion, which an operator runs again after a
     # restore from before it, and no request may name the org to close one. Read from the
     # store, whatever this process's auth settings.
     states = {str(r["org"]): str(r["state"]) for r in await ch.query_all(_ORG_STATES)}
-    params = {"since": to_naive_utc(since), "run_days": SESSION_RUN_DAYS}
+    params = {
+        "since": to_naive_utc(since),
+        "run_days": SESSION_RUN_DAYS,
+        "skew": LEDGER_CLOCK_MARGIN_S + 1,
+    }
     return [
         {**r, "state": states.get(str(r["org"]))}
         async for r in stream_rows(ch, _SESSIONS_OPEN, params)

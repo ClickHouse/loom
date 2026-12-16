@@ -339,7 +339,7 @@ async def begin_erasure(
             # the ledger drops the saga's rows 7 days after its request, and
             # `loom restore-carry export` refuses a session this row names that no
             # receipt closes (`restore_carry._SESSIONS_OPEN`).
-            await audit_started(input, row, erasure_id, strict=True)
+            await audit_started(input, row, erasure_id, erasure_id, strict=True)
         await checkpoint(
             row=row,
             status="in_progress",
@@ -356,14 +356,21 @@ async def begin_erasure(
         raise
 
     if not session:
-        await audit_started(input, row, erasure_id)
+        await audit_started(input, row, erasure_id, erasure_id)
     return input, row, erasure_id, now
 
 
 async def audit_started(
-    input: ErasureRequestInput, row: RequestRow, erasure_id: str, *, strict: bool = False
+    input: ErasureRequestInput,
+    row: RequestRow,
+    erasure_id: str,
+    run_id: str,
+    *,
+    strict: bool = False,
 ) -> None:
-    """The `erasure.started` audit row; `strict` raises when it is not written."""
+    """The `erasure.started` audit row of one run of the saga, `run_id`, which its receipt
+    names too (`_audit_completed`): the first run's is the request's id. `strict` raises
+    when it is not written."""
     emit = audit.emit_strict if strict else audit.emit
     await emit(
         event_type="erasure.started",
@@ -375,6 +382,7 @@ async def audit_started(
             "scope_type": input.scope_type,
             "scope_value": shown_scope(input.scope_type, input.scope_value),
             "requester": input.requester,
+            "run": run_id,
         },
         request_id=erasure_id,
     )
@@ -496,6 +504,9 @@ class _Run:
     resumes_abandoned: bool = False
     # Its `erasure.started` row is written (`run_saga`).
     started: bool = False
+    # The id its start and receipt name (`audit_started`): the request's for the run that
+    # follows `begin_erasure`, a fresh one for a run again.
+    run_id: str = ""
     # The session saga's latest row, the checkpoint `complete_session_carried` wrote or a
     # completed row of an apply: the run runs no step (`_run_steps`).
     carried: erasure_ledger.CarriedHead | None = None
@@ -550,6 +561,7 @@ async def run_saga(
         scope_value=input.scope_value,
         resumes_abandoned=resumes_abandoned,
         started=started,
+        run_id=erasure_id if started else str(uuid.uuid4()),
     )
     left = write_deadline.left_s()
     handoff = write_deadline.HANDOFF_BEFORE_DEADLINE_S
@@ -626,10 +638,10 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     if input.scope_type == "session" and not run.started:
         # A run again deletes the turns written since the last one, and after the ledger's
         # rows leave, the audit log is its only record: a start before any step, which only
-        # a receipt from then on closes (`restore_carry._SESSIONS_OPEN`). After the reopen:
-        # a run that fails here leaves the reopened steps out of its failed row.
+        # its own receipt closes, or a later census (`restore_carry._SESSIONS_OPEN`). After
+        # the reopen: a run that fails here leaves the reopened steps out of its failed row.
         try:
-            await audit_started(input, row, erasure_id, strict=True)
+            await audit_started(input, row, erasure_id, run.run_id, strict=True)
         except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
             log.warning("erasure %s: start not written: %s", erasure_id, error_summary(e))
             return ErasureStepError("audit.started", e)
@@ -778,7 +790,7 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     )
     census = _census(run.verify)
     verified = run.verify.get("verified_at")
-    receipt = (input, row, erasure_id, run.steps, census, run.requested_at, verified)
+    receipt = (input, row, erasure_id, run.steps, census, run.requested_at, verified, run.run_id)
     session = input.scope_type == "session"
     if session:
         # The ledger drops a session saga's rows 7 days after its request, and then the
@@ -827,12 +839,15 @@ async def _audit_completed(
     census: dict[str, int] | None,
     requested_at: datetime,
     verified_at: datetime | None,
+    run_id: str,
     *,
     strict: bool = False,
 ) -> None:
     """The durable receipt is safe for the namespace administrator who reads it. `strict`
     raises when its row is not written. `verified_at` is when the census found the scope
-    empty: a session's turns written after it stay (`restore_carry._erasure`)."""
+    empty: a session's turns written after it stay (`restore_carry._erasure`). `run_id`
+    names the run whose start it closes (`audit_started`); an apply's, which ran no step,
+    names none."""
     receipt: dict[str, Any] = {
         "erasure_id": erasure_id,
         "scope_type": input.scope_type,
@@ -844,6 +859,7 @@ async def _audit_completed(
         # Counts only: a copy of the receipt that outlives the ledger row.
         "census": census,
         "verified_at": as_aware_utc(verified_at).isoformat() if verified_at else None,
+        "run": run_id,
     }
     emit = audit.emit_strict if strict else audit.emit
     await emit(
@@ -886,7 +902,9 @@ async def _complete_carried(
     checkpointed, which ran no step in this store: the row names every step and the census
     time; returns its `completed_at`."""
     requested = row["requested_at"]
-    await _audit_completed(input, row, erasure_id, [], None, requested, verified_at, strict=True)
+    await _audit_completed(
+        input, row, erasure_id, [], None, requested, verified_at, "", strict=True
+    )
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     await checkpoint(
         row=row,
