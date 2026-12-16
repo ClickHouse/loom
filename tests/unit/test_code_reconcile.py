@@ -1712,3 +1712,62 @@ def test_a_heal_attests_only_to_the_tombstones_it_flushed(unwritten):
     assert out.errors == int(unwritten)
     expected = set() if unwritten else {RetiredRow("a.py", "code_files", "", "", "", 7)}
     assert repo.repair_done == expected
+
+
+def test_a_cli_heal_whose_first_seed_read_failed_refuses_to_write(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`loom code reconcile --heal` refuses to heal while the chunk-id seeds were never
+    read: a heal would re-ingest stale paths with branch chunk ids, replacing the ids
+    copied from the base. A failed initial seed read is not permission to write."""
+    import argparse
+
+    from server.cli import code_maintenance
+    from server.code.app.index import gitrepo, id_seed, ingest, reconcile, seed_state
+    from server.code.store import index as code_index
+
+    repo = _Generations()
+    id_seed.reset()  # cold process: no read of the seed documents has succeeded
+
+    async def down() -> dict[str, Any]:
+        raise RuntimeError("seed documents unavailable")
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def head_sha(*_a: Any) -> str:
+        return HEAD
+
+    async def show_file(git_dir, sha, path, max_bytes=0):
+        return b"int x;"
+
+    async def ingest_file(*_a: Any, **_k: Any) -> Any:
+        return _Moved()
+
+    class _Found:
+        stale = ["src/a.cpp"]
+        stale_count, paths_total, commits_distinct, commits_checked = 1, 1, 1, 1
+        commits_failed, truncated, took_ms = 0, False, 1
+
+    async def find(*_a: Any, **_k: Any) -> Any:
+        return _Found()
+
+    monkeypatch.setattr(seed_state, "read_all_versioned", down)
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", _heal_cfg)
+    monkeypatch.setattr(code_maintenance, "connect_declared", nothing)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(gitrepo, "head_sha", head_sha)
+    monkeypatch.setattr(gitrepo, "show_file", show_file)
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    monkeypatch.setattr(reconcile, "find_stale_paths", find)
+    monkeypatch.setattr(reconcile, "resolve_heal_dependents", nothing, raising=False)
+    monkeypatch.setattr("server.code.app.index.denylist.load_denylist", nothing)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", _Emb)
+    args = argparse.Namespace(heal=True, no_fetch=True, max_commits=10, show=0, limit=0)
+
+    # The state store itself can be written; only the seed read failed.
+    assert asyncio.run(code_maintenance._reconcile(args)) == 2
+    assert "chunk-id seed" in capsys.readouterr().err
+    assert not repo.state and not repo.writes, "a heal wrote while the seed was unknown"
+    assert id_seed.unknown()
