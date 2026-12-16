@@ -370,11 +370,18 @@ _REACHED_AT = 1_760_000_000
 _KEEP_ALL = json.dumps({"path_prefixes": [""]})
 
 
-def _ident(wm: object, head: object, bare: object, tier: str = "jvm", keep: str = _KEEP_ALL) -> str:
+def _ident(
+    wm: object,
+    head: object,
+    bare: object,
+    tier: str = "jvm",
+    keep: str = _KEEP_ALL,
+    owner: str = "",
+) -> str:
     """The identity read's fields as the stub `python` takes them: org, namespace,
-    watermark, git_head, bare clone, tier, indexed_at and the keep rules,
+    watermark, git_head, bare clone, tier, owner, indexed_at and the keep rules,
     `|`-separated, an empty field for one the state does not hold."""
-    fields = ("org", "code-x", str(wm), str(head), str(bare), tier, str(_REACHED_AT), keep)
+    fields = ("org", "code-x", str(wm), str(head), str(bare), tier, owner, str(_REACHED_AT), keep)
     return "|".join(fields)
 
 
@@ -499,13 +506,15 @@ def identity(monkeypatch):
     """`identity(entries, state)` gives the identity read `entries` as the configured
     repos and `state` as the store's rows, for `org`/`code-x`; it returns the store."""
 
-    def install(entries, state=None):
+    def install(entries, state=None, *, worker_here=False):
         repo = AsyncMock()
         repo.all_state.return_value = state or {}
         monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
         monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
         monkeypatch.setattr(repo_entries, "configured_repos", lambda: list(entries))
         monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+        # whether the in-process worker runs the tier on this host (on, on Linux)
+        monkeypatch.setattr(scip_jvm_delta, "runs_here", lambda: worker_here)
         monkeypatch.setenv("ORG_ARG", "org")
         monkeypatch.setenv("NS_ARG", "code-x")
         return repo
@@ -554,7 +563,7 @@ def test_the_identity_read_of_a_namespace_without_an_entry_gives_no_tier(identit
 
     exec(_ident_snippet(), {})
 
-    assert capsys.readouterr().out.split("\0")[5:8] == ["", "0", "{}"]
+    assert capsys.readouterr().out.split("\0")[5:9] == ["", "", "0", "{}"]
 
 
 def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(identity, capsys) -> None:
@@ -574,7 +583,7 @@ def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(identity, c
 
     *fields, end = capsys.readouterr().out.split("\0")
     assert end == ""  # every field ends in a NUL
-    org, ns, wm, head, _bare, tier, indexed_at, _keep = fields
+    org, ns, wm, head, _bare, tier, _owner, indexed_at, _keep = fields
     assert (org, ns, wm, head, tier) == ("org", "code-x", "a" * 40, "b" * 40, "jvm")
     assert int(indexed_at) == 1_796_117_405  # 2026-12-01T09:30:05Z
 
@@ -594,7 +603,7 @@ def test_the_identity_read_gives_the_rules_the_apply_keeps_paths_by(identity, ca
 
     exec(_ident_snippet(), {})
 
-    keep = json.loads(capsys.readouterr().out.split("\0")[7])
+    keep = json.loads(capsys.readouterr().out.split("\0")[8])
     assert keep.pop("path_prefixes") == ["app/", "lib/"]
     rules = Denylist(**{k: tuple(v) if isinstance(v, list) else v for k, v in keep.items()})
     assert rules == denylist_for(cfg)
@@ -616,6 +625,85 @@ def test_the_identity_read_keeps_a_field_holding_a_space_whole(identity, capsys)
 
     fields = capsys.readouterr().out.split("\0")
     assert fields[2:6] == ["", "b" * 40, "/srv/bare clones/x.git", "jvm"]
+
+
+@pytest.mark.parametrize(
+    ("worker_here", "producer", "extras", "owner"),
+    [
+        (True, "jvm", (), "worker"),
+        (True, "python", ("jvm",), "worker"),  # a further tier the entry names
+        (False, "jvm", (), ""),  # switched off, or off Linux: the worker skips every pass
+    ],
+)
+def test_the_identity_read_names_the_worker_that_owns_the_tier(
+    identity, capsys, worker_here, producer, extras, owner
+) -> None:
+    """The seventh field is `worker` when the in-process worker runs here and owns the
+    entry's jvm tier, so the upload yields to it; empty otherwise."""
+    identity(
+        [
+            repo_config(
+                org="org", namespace="code-x", scip_producer=producer, scip_extra_producers=extras
+            )
+        ],
+        worker_here=worker_here,
+    )
+
+    exec(_ident_snippet(), {})
+
+    assert capsys.readouterr().out.split("\0")[5:7] == ["jvm", owner]
+
+
+def test_the_identity_read_of_an_entry_naming_no_jvm_tier_names_no_owner(identity, capsys) -> None:
+    """An entry whose producers name another tier gets neither the jvm tier nor an owner,
+    whether the worker runs here or not."""
+    identity([repo_config(org="org", namespace="code-x", scip_producer="python")], worker_here=True)
+
+    exec(_ident_snippet(), {})
+
+    assert capsys.readouterr().out.split("\0")[5:7] == ["", ""]
+
+
+def test_upload_yields_to_the_worker(repos) -> None:
+    """The identity read names the worker as the tier's owner: the upload exits 0 with
+    the yield line last, fetches nothing and builds nothing."""
+    done = _script(
+        repos,
+        FAKE_IDENT=_ident(repos["c1"], repos["c2"], repos["bare"], owner="worker"),
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-1] == (
+        ">> code-x: the code_scip_jvm_delta worker owns the jvm tier — skipping"
+    )
+    assert not Path(str(repos["calls"])).exists()
+    checkout = Path(str(repos["checkout"]))
+    seen = subprocess.run(
+        ["git", "-C", str(checkout), "cat-file", "-e", f"{repos['c2']}^{{commit}}"],
+        capture_output=True,
+        check=False,
+    )
+    assert seen.returncode != 0  # git_head was never fetched
+
+
+def test_upload_runs_when_the_worker_does_not_own(repos) -> None:
+    """An empty owner with the jvm tier: the upload fetches git_head and builds it."""
+    out, calls = _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]))
+    assert "owns the jvm tier" not in out
+    assert "scip-java index" in calls
+    assert f"--commit {repos['c2']}" in calls
+
+
+def test_an_upload_that_does_not_yield_keeps_the_entry_s_rules(tmp_path: Path) -> None:
+    """The keep rules are the ninth field, after the owner: an entry indexing `app/`
+    beside the roots `app` and `tools` builds `app` alone."""
+    work, head = _tree(tmp_path, "rules-work", _java_roots("app", "tools"))
+    r = {"checkout": work, "bin": _bins(tmp_path), "calls": "calls"}
+    keep = json.dumps({"path_prefixes": ["app/"]})
+    done = _script(r, FAKE_IDENT=_ident("", head, "", keep=keep))
+    assert done.returncode == 0, done.stderr
+    assert [line for line in done.stdout.splitlines() if line.startswith(">> jvm build:")] == [
+        ">> jvm build: app (maven)"
+    ]
 
 
 def test_an_upload_fetches_from_a_bare_clone_whose_path_holds_a_space(repos, tmp_path) -> None:
@@ -2471,7 +2559,7 @@ def _maven_skips() -> list[str]:
     return out.split("\0")[:-1]
 
 
-_GOALS = ["--batch-mode", "--no-transfer-progress", "package", "-DskipTests"]
+_GOALS = ["--batch-mode", "--no-transfer-progress", "-U", "package", "-DskipTests"]
 
 
 def _runs(calls: str, tool: str) -> list[list[str]]:

@@ -55,6 +55,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from server.code.app.index import tier_caches
 from server.code.app.index.compiler_tier import (
     BaseUnknown,
     TierDegraded,
@@ -129,11 +130,15 @@ async def run_pass() -> CodeScipGoDeltaResult:
 
 
 def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:
-    """(checkout, bare clone, missing), in a thread. The toolchain is checked here
-    too: the pass skips, never errors, on a host without `go` or scip-go."""
+    """(checkout, bare clone, missing), in a thread. The module cache root and the
+    toolchain are checked here too: the pass skips, never errors, where
+    tier_caches.unsafe_root refuses the root, and on a host without `go` or scip-go."""
     checkout, bare, missing = resolve_checkout(cfg, PRODUCER)
     if missing:
         return checkout, bare, missing
+    root = settings.code_scip_go_modcache
+    if reason := tier_caches.unsafe_root(root, "code_scip_go_modcache"):
+        return checkout, bare, f"code_scip_go_modcache {root}: {reason}"
     if not _which("go", settings.code_scip_go_bin_dir):
         return checkout, bare, "go toolchain not found (code_scip_go_bin_dir)"
     if not _which(settings.code_scip_go_path, settings.code_scip_go_bin_dir):
@@ -507,16 +512,19 @@ def _cache_dirs(cfg: RepoConfig) -> tuple[Path, Path]:
     """(GOMODCACHE, GOPATH) of this entry alone. A shared cache would let one
     repository's job plant module sources another's reuses: go does not re-check
     the sums of what is already in its cache."""
-    entry = Path(settings.code_scip_go_modcache).absolute() / cfg.org / cfg.namespace
+    entry = tier_caches.entry_dir(settings.code_scip_go_modcache, cfg)
     return entry / "mod", entry / "gopath"
 
 
 def _make_cache_dirs(cfg: RepoConfig) -> list[Path]:
-    """The cache directories, created so the sandbox can mount them writable."""
-    dirs = list(_cache_dirs(cfg))
-    for d in dirs:
-        d.mkdir(parents=True, exist_ok=True)
-    return dirs
+    """The cache directories, created so the sandbox can mount them writable, in the
+    entry directory, 0700 and marked tier=go, which the cache sweep removes once no
+    entry names it. An unmarked entry is adopted: this worker made it at that exact
+    path before it marked its entries. One another tier marked is refused (kind
+    permission). Each is a real directory, 0700 (tier_caches.ensure_dir): a link a job
+    left at its path is unlinked, never mounted."""
+    tier_caches.ensure_entry(settings.code_scip_go_modcache, cfg, "go", adopt=True)
+    return [tier_caches.ensure_dir(d) for d in _cache_dirs(cfg)]
 
 
 def _delta_shape(cfg: RepoConfig) -> dict[str, object]:

@@ -5,6 +5,8 @@ build covers. Each case is a committed git repository; the functions read it thr
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import importlib.util
 import os
 import shutil
@@ -1532,3 +1534,101 @@ def test_note_line_fits_the_record(tmp_path: Path) -> None:
         now = datetime(2026, 1, 1, tzinfo=UTC)
         kind = "jvm_not_built" if case == "nothing" else "jvm_partly_built"
         assert tier_health.unavailable(None, "jvm", entries, now, kind=kind).error == entries
+
+
+# ---- the root rules: a note is rebuilt when they rise ------------------------------------
+
+_BEGIN = "# root rules: begin\n"
+_END = "# root rules: end\n"
+
+# ROOT_RULES and the digest of the block it counts. An edit to the block fails
+# test_root_rules_pinned until the new digest is recorded here; raise ROOT_RULES with it
+# when a root an earlier release skipped can now build, or a skip reason changed.
+PINNED = (1, "57ca7ad6144adbcddc505fb22f7e5caefae52c8c54460b98dc2dc833191e3227")
+
+
+def _rules_digest(text: str) -> str:
+    """The sha256 of the text between the root rules' markers."""
+    start = text.index(_BEGIN) + len(_BEGIN)
+    return hashlib.sha256(text[start : text.index(_END, start)].encode()).hexdigest()
+
+
+def test_root_rules_pinned() -> None:
+    rules, digest = PINNED
+    assert jvm_roots.ROOT_RULES == rules
+    assert _rules_digest(_SCRIPT.read_text()) == digest, (
+        "the root rules block of jvm_roots.py changed: record its new digest in PINNED, "
+        "and raise ROOT_RULES with it when a root an earlier release skipped can now "
+        "build or a skip reason changed, so the worker rebuilds the roots its notes name"
+    )
+
+
+def _defined(node: ast.stmt) -> set[str]:
+    """The module-level names a statement defines; an import defines none here."""
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return {node.name}
+    targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+    return {n.id for t in targets if t is not None for n in ast.walk(t) if isinstance(n, ast.Name)}
+
+
+def _free_names(node: ast.stmt) -> set[str]:
+    """The names `node` reads that it does not bind itself: its arguments, assignments,
+    loop and comprehension targets are its own."""
+    names = [n for n in ast.walk(node) if isinstance(n, ast.Name)]
+    bound = {n.id for n in names if isinstance(n.ctx, ast.Store)}
+    for args in (n for n in ast.walk(node) if isinstance(n, ast.arguments)):
+        extra = [a for a in (args.vararg, args.kwarg) if a is not None]
+        bound |= {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs, *extra)}
+    return {n.id for n in names if isinstance(n.ctx, ast.Load)} - bound
+
+
+def _names_outside_the_block(text: str) -> set[str]:
+    """The module-level definitions outside the block that a definition inside it reads."""
+    lines = text.splitlines()
+    begin, end = lines.index(_BEGIN.strip()) + 1, lines.index(_END.strip()) + 1
+    inside: list[ast.stmt] = []
+    outside: set[str] = set()
+    for node in ast.parse(text).body:
+        if begin < node.lineno and (node.end_lineno or node.lineno) < end:
+            inside.append(node)
+        else:
+            outside |= _defined(node)
+    own = set().union(*(_defined(node) for node in inside))
+    return set().union(*(_free_names(node) for node in inside)) & (outside - own)
+
+
+def test_root_rules_block_is_closed() -> None:
+    """Everything a definition in the block reads is defined in it, so the digest covers
+    every rule a root's status depends on."""
+    text = _SCRIPT.read_text()
+    assert _names_outside_the_block(text) == set()
+    # is_resource moved below the block: reactor_langs reads it from outside
+    tree = ast.parse(text)
+    [node] = [n for n in tree.body if getattr(n, "name", "") == "is_resource"]
+    source = ast.get_source_segment(text, node)
+    assert source is not None
+    moved = text.replace(source + "\n", "", 1).replace(_END, _END + "\n" + source + "\n", 1)
+    assert _names_outside_the_block(moved) == {"is_resource"}
+    # a helper after the block that find_roots calls
+    call = "    candidates: dict[str, set[str]] = {}\n"
+    assert call in text
+    helper = text.replace(call, "    candidates: dict[str, set[str]] = _fresh()\n", 1).replace(
+        _END, _END + "\ndef _fresh() -> dict[str, set[str]]:\n    return {}\n", 1
+    )
+    assert _names_outside_the_block(helper) == {"_fresh"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('parts[i + 2] == "resources"', 'parts[i + 2] == "res"'),
+        ('"{*}subprojects/{*}subproject"', '"{*}projects/{*}project"'),
+    ],
+    ids=["is_resource", "reactor_dirs"],
+)
+def test_an_is_resource_edit_fails_the_pin(old: str, new: str) -> None:
+    """An edit to a rule inside the block changes its digest, so test_root_rules_pinned
+    fails on it until the digest, and the rules, are recorded again."""
+    text = _SCRIPT.read_text()
+    assert text.count(old) == 1
+    assert _rules_digest(text.replace(old, new)) != PINNED[1]
