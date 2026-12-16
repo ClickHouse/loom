@@ -861,15 +861,19 @@ const TYPE_NOUNS: Record<string, [string, string]> = {
   other_document: ["document", "documents"],
 };
 
+/** An item type's noun for `n` of it: "meeting transcript", "Slack threads"; an unknown
+ *  type reads as itself. */
+export function typeNoun(type: string, n: number): string {
+  const [one, many] = TYPE_NOUNS[type] ?? [type, type];
+  return n === 1 ? one : many;
+}
+
 /** "214 meeting transcripts and 3 documents": the counts of `byType` above 0; `documents`
  *  documents when none is. */
 export function typedCounts(byType: RetentionByType | null | undefined, documents = 0): string {
   const parts = Object.entries(byType ?? {})
     .filter(([, n]) => typeof n === "number" && n > 0)
-    .map(([t, n]) => {
-      const [one, many] = TYPE_NOUNS[t] ?? [t, t];
-      return `${n} ${n === 1 ? one : many}`;
-    });
+    .map(([t, n]) => `${n} ${typeNoun(t, n as number)}`);
   if (!parts.length) return documentsWord(documents);
   return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }

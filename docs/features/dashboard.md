@@ -2556,6 +2556,24 @@ server reports audit rows it could not write, a notice above the list says "This
 be incomplete."
 ([limits and failure modes](observability/audit.md#limits-and-failure-modes)).
 
+The rows of one automatic pass are one line, at the place of the pass's newest row:
+"214 meeting transcripts deleted for good from `weekly-planning` by the source's
+retention", "3 deletions deferred by a legal hold", "Purged 214 documents". A pass that
+removed documents for two causes, such as retention and an exclusion rule, is two lines.
+The count is of the rows loaded, with "+" while **Load more** can add to it, and
+**Documents** under the line reads the pass back and lists each document by its item
+type, item time and cause, never by its title. **Show previews**, off by default, draws
+the rows of previews too (a retention dialog's Save, a legal hold's coverage check), whose
+number is shown beside it ("12 previews hidden"); they stay stored either way.
+
+An admin of the picked namespace has **Check a document**: give a document's address, or
+a Google Drive or Slack link to it, and the dialog says whether and why it was deleted
+("Deleted for good by the source's retention on Dec 3, 2026, 14:12 UTC, pass
+p_9f2c41d07a3e."), then lists each matching row. A Zoom link names no stored transcript,
+so on a namespace with a recording source **Meeting date** takes the source and the
+meeting's UTC day instead and answers one sentence per transcript of that day
+([checking whether a document was deleted](memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
+
 ### The Review queue
 
 The Review queue's tabs, in tab-bar order:

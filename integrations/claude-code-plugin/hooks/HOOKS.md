@@ -242,6 +242,7 @@ receives on stdout.
 | PostToolUse Edit\|Write\|MultiEdit, in loom-record                                                                                         | loom-blast-radius     | tool_input, cwd, transcript                         | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one); run.intent with the edit's diff headers, while the server serves it, and a line for each other active run that changes the changed symbols, or whose code calls them or is called by them, once per run and symbol (**loom-blast-radius, other runs**)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `LOOM_BLAST_RADIUS=off` (code.impact); `LOOM_RUN_LEDGER=off` (the intent)                                                    |
 | PostToolUse Bash\|PowerShell, in loom-record                                                                                               | loom-test-gate        | tool_input, cwd, transcript                         | JSON additionalContext                              | code.test_gate for each changed file the command names, once per file; not loaded for a command that only reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `LOOM_TEST_GATE=off` or `block`                                                                                              |
 | PostToolUse, PostToolUseFailure Bash, in loom-record                                                                                       | loom-test-report      | tool_input, tool_response, error                    | JSON additionalContext                              | none: reads the result file a pytest run of the command wrote for the session, at most 2 MB, and notes in the session's state what a run of one test file cost; not loaded for a command that starts no test runner                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `LOOM_TEST_REPORT=off`                                                                                                       |
+| PostToolUse Bash\|PowerShell, in loom-record, after a `gh pr create` or `gh pr edit` that ran                                              | loom-pr-offer         | tool_input, tool_response, cwd, session_id          | JSON additionalContext                              | decision.pr_block with the PR's changed paths and, when the session's run holds the PR, its run id; before it, for a `gh pr edit` of the PR whose head is the checkout's branch, run.progress with the PR's number and head branch; an offer once per change of the block's decisions (**loom-pr-offer**)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `LOOM_PR_DECISIONS=off`                                                                                                      |
 | PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd                                                                              | loom-record           | the payload                                         | the one answer of the event's `in loom-record` rows | starts one detached process for the event's `detached` rows, after a tool call only where loom-capture records something of the call or the run's report is due, and runs the event's `in loom-record` rows itself; before a compaction, it runs all of them itself; at Stop, and after a tool call whose report is due, it stamps the run's turn and wait in the session's `run-progress` state and hands the stamp to the detached process; at SessionEnd it removes that state and reads the session's test report once more, for the cost of a run that outlived its command, and removes it; after a shell command it notes its runs and what a slow call took, and at a SessionEnd with no credential it removes the session's command conventions and command cost state (**loom-record, command conventions**, **loom-record, command cost**)                                                                                                                                                                                                                                                                                                                  | each script's own                                                                                                            |
 | PostToolUse, PostToolUseFailure, detached                                                                                                  | loom-capture          | tool_*, session_id, cwd                             | none                                                | observe.record; code.outcome; the recalled-keys stash; run.progress with what the call did (`last_action`: a program, tool or path, never an argument), the checks a shell call ran (**loom-run, checks**), and the commits and pull request it made (**loom-run, commits**), at once after a wait, a Stop, a check, a commit, a push or a pull request, else at most once a minute (`progressDue`, which reads on the host path the marker and, for an edit or a move, the run flags and the intent state), off the record only the wait it clears or the turn it reopens; run.intent with the files the call changed or moved (`git mv`, `git rm`, a directory's files included) that the run has not recorded, at once, while the server serves it; after an answered AskUserQuestion, one decision.record per answered question (**loom-run, asked decisions**); started only for a call it records something of                                                                                                                                                                                                                                                   | no token; `LOOM_RUN_LEDGER=off` (the run's report, intent and decisions); `LOOM_CAPTURE_ASKED_DECISIONS=off` (the decisions) |
 | PreCompact, in loom-record                                                                                                                 | loom-capture          | session_id                                          | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | no token                                                                                                                     |
@@ -275,6 +276,9 @@ own answer. Where no launcher runs, `loom-run` and `loom-capture` stamp the
 run's turn and wait themselves.
 `hooks/loom-flush.mjs` is not wired to an event: the hooks above spawn it
 detached (`lib/flush-job.mjs` holds its job shapes and delivery policy).
+After a save's post it also reads what the save kept, through
+memory.extraction_status_mine and memory.list (**loom-session-memory**,
+below).
 
 ### Host events
 
@@ -397,6 +401,7 @@ record: the run, the code it changes and its usage counters.
 | loom-flush             | memory: every job it delivers is a memory script's                                                                                                                                                                                         |
 | loom-mentor-hint       | memory and code together: a hint names the plane a session is not using                                                                                                                                                                    |
 | loom-namespace-health  | memory                                                                                                                                                                                                                                     |
+| loom-pr-offer          | ledger: the run's PRs, offered in every mode                                                                                                                                                                                               |
 | loom-prompt-pack       | code                                                                                                                                                                                                                                       |
 | loom-prompt-recall     | memory; where code runs, a prompt naming a definition is left to the code index                                                                                                                                                            |
 | loom-prompt-rows       | memory                                                                                                                                                                                                                                     |
@@ -2086,8 +2091,9 @@ they had already run; none had the flag on its first <program> run.` The
   `git commit` (past git's own options, such as `-C`, `-c` and
   `--no-pager`), a `git push` and a `gh pr create` or `gh pr new`, each in
   the directory a `cd` before it, git's `-C` or Codex's `workdir` puts it
-  (a `cd` the shell would expand, such as `cd ~/x` or `cd "$DIR"`, and a
-  `--git-dir` or `--work-tree` call are not read; a Git Bash `/c/work`
+  (a part after a `cd` the shell would expand, such as `cd ~/x` or
+  `cd "$DIR"`, or after a `pushd`, `popd` or PowerShell `Set-Location`, and
+  a `--git-dir` or `--work-tree` call are not read; a Git Bash `/c/work`
   is `C:/work` on Windows). After a commit the hook reads HEAD back, never
   git's output: its full sha, the branch HEAD is on, its subject, redacted
   and then cut to 200 characters, and its committer time, with the branch
@@ -2731,6 +2737,58 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     run.
   - LOOM_TEST_REPORT=off, or the `test_report` option set to false, stops
     all of it from the session's next start.
+- **loom-pr-offer.** After a `gh pr create` or `gh pr edit` that ran
+  (`prCallOf` in lib/run-code.mjs), of a PR in the session's repository
+  (`prNumberOf`: the last PR address the command printed), the agent is
+  offered the PR's Loom decisions block once per change of its decisions
+  (lib/pr-offer.mjs). Claude Code runs it in loom-record only after such a
+  command; Codex starts it after every shell command, and it returns at once
+  for any other.
+  - **The reads.** gh runs from PATH, else from the install directories
+    bin/loom-node searches last for node (Homebrew's among them), which the
+    PATH of an agent started from the Dock lacks: `gh pr view <n>
+--repo <repo> --json
+files,changedFiles,headRefName,headRepositoryOwner` and `gh repo view <repo>
+--json visibility`, side by side, with no shell. gh lists a PR's first 100
+    paths; past them `gh api --paginate --hostname <host>
+repos/<owner>/<name>/pulls/<n>/files?per_page=100` reads the rest, up to
+    3,000, within the budget less 1.5 s kept for the op. A list that comes
+    back short offers nothing: an offer from part of it could place a
+    decision in no block.
+  - **The send.** `decision.pr_block` with the repository, the number, the
+    paths, `pr_files_complete` (false past 3,000) and, when the session's run
+    holds the PR, its `run_id`: a `gh pr create`, which loom-capture's report
+    carries (**loom-run, commits**), or a `gh pr edit` of the PR whose head is
+    the checkout's branch, which this hook reports first (run.progress with
+    `pr_number` and `branch`, waited for). gh names a head by the branch name
+    alone, so the head's owner must also own the repository the branch is
+    pushed to (its push remote, else its origin): a fork's PR from a branch of
+    the same name is not the run's. Neither without the session's begun run,
+    `LOOM_RUN_LEDGER=off` included. No description and no branch: the answer
+    reads the runs linked to the PR and the session's run.
+  - **The offer.** When the answer is not degraded, is for a github.com
+    repository (`forge: "github"`) and its `offer_hash` differs from the one
+    stored for the PR in ~/.loom/pr-decisions.json (with none stored, an empty
+    answer is not offered), the hook stores it (90 days, 0600, the file `loom
+pr decisions` writes too) and adds the offer as additionalContext: the
+    decisions, the helper's command (bin/loom-pr-decisions.mjs through
+    bin/loom-node, `node` on Windows) with `--apply` on a private or internal
+    repository and as the dry run on a public one or one whose visibility gh
+    does not report, and what the agent does with it, a line of its own for
+    each of the three. The session's first offer ends with
+    `LOOM_PR_DECISIONS=off`, through a marker in the temp folder
+    (`loom-pr-offer-<hash>.json`). Every line is from lib/pr-lines.json.
+  - **Silence.** Offers off for the install, a session off the record, no
+    Loom token, a PR of another repository, a failed `gh pr view` or read of
+    the changed paths, a server without the op (404), an answer whose
+    `inactive_because` holds `offers_off` (the repository's maintainers
+    turned them off), a degraded answer, another host than github.com and
+    5 s past its start each end it with no offer and no state written; so does
+    any error. The token check comes before any gh call.
+  - LOOM_PR_DECISIONS=off, then `"pr_decisions": "off"` in
+    ~/.loom/config.json, then the `pr_decisions` option set to false, stops
+    the offers; the `loom-status` line `decisions block offers` names the one
+    in force.
 - **loom-record, command conventions.** A repository can need a flag on a
   command that nothing in it names, such as a type checker that must be run
   without its incremental cache. A session that does not know runs the
@@ -3254,7 +3312,22 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   too: while the server's host drops packets instead of refusing the
   connection (a server name that resolves to an address off the current
   network, a firewall that drops), each memory and brief window handed off is
-  lost until the server answers again. The
+  lost until the server answers again. Each window handed off before the
+  session ends adds a line to the session's notices file
+  (`loom-notices-*.jsonl`, mode 0600, each line under 4 KB): the window's id,
+  trigger, turn count and time, and, from its flusher, the queue id of a
+  deferred reply. A save's flusher, once the post's outcome is known and the
+  lease released, also learns what the save kept: one memory.list of the rows
+  carrying the save's `save:<id>` tag, with the window's own organization,
+  namespace, agent and session id and the rows held for review included,
+  right after an inline reply, once memory.extraction_status_mine (asked every
+  15 seconds) says a deferred batch is done, or every 30 seconds after a post
+  whose outcome is unknown until one finds rows, for at most 10 minutes from
+  the post's answer, each request bounded at 15 seconds. It writes the counts
+  kept and held, the first three titles and the first 20 keys, or why the save
+  failed, or that its outcome could not be learned: at the deadline, or at
+  once for a batch that failed or that the server does not know for the
+  token. SessionEnd removes the file. The
   server keeps the facts of a session's earlier windows
   ahead of a later one's in the session summary; one that predates windows
   writes each window's own, so the summary there holds the last window's
@@ -3379,7 +3452,8 @@ Install-time options (`claude plugin install clickhouse-loom@loom --config key=v
 reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url`, `token`,
 `local_first`, `prompt_pack`, `prompt_recall`, `prompt_context` ([what a prompt
 gets](#what-a-prompt-gets)), `stop_test_gate` (**loom-test-gate**, above),
-`test_report` (**loom-test-report**, above), `native_memory`
+`test_report` (**loom-test-report**, above), `pr_decisions`
+(**loom-pr-offer**, above), `native_memory`
 (**loom-session-start, native memory**, above), `record_sessions`,
 `capture_review`, `user_corrections`, `run_presence` (**loom-run, live
 state**) and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Choose the listing and mode in the complete
