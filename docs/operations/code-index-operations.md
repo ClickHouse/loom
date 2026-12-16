@@ -2103,8 +2103,10 @@ module that fails the tier again, from the base of the window it failed in, unti
 builds, whether or not the branch has moved. The unreachable modules of that pass run
 again with it, so the pass that builds it records them `unavailable` instead of clearing
 the tier. A failing `module` record that no retry key names clears `scip_commit_go`
-(detail `module failure`), so the next passes run every module until one finishes. The
-cleared commit is kept first (`scip_commit_go_deleted_since`), since a full Go run lists
+(detail `module failure`), so the next passes run every module until one finishes. A
+pass that finds an upload's batch moved it since the pass read it clears and builds
+nothing, and the next pass reads the batch's. The cleared commit is kept first
+(`scip_commit_go_deleted_since`), since a full Go run lists
 no deletion: the full run, in that pass or a later one, retires the Go files the branch
 deleted since that commit. So does a pass that finds `scip_commit_go` at the branch head
 already, set there since by an upload's batch or a build one release behind, before it

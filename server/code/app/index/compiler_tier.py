@@ -30,7 +30,9 @@ from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockLost,
     built_from,
+    built_version,
     check_held,
+    claim_tier_rows,
     entry_lock,
     pass_lease,
     tier_rows,
@@ -163,12 +165,15 @@ async def run_tier[R: TierResult](
         try:
             # Its first apply, or its first read of the marks when it applies nothing,
             # claims the tier's compiler rows of the entry, in this process, until the run
-            # ends, before the gc (`tier_rows`).
+            # ends, before the gc (`tier_rows`), and so does the reset of its watermark.
             with tier_rows(watermark, cfg.org, cfg.namespace):
-                ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
-        except BaseUnknown as e:
-            # Not a failure to report: the next run indexes in full.
-            await restart_full(repo, cfg, watermark, e, result.errors)
+                try:
+                    # False: leave the record
+                    ran: bool | None = await run_repo(repo, cfg, result) is not False
+                except BaseUnknown as e:
+                    # Not a failure to report, and no record: the next run indexes in full.
+                    await restart_full(repo, cfg, watermark, e, result.errors)
+                    ran = None
         except TierDegraded as e:
             await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
         except (FileRowsHeld, BuildSuperseded) as e:
@@ -181,7 +186,8 @@ async def run_tier[R: TierResult](
             )
             result.skipped.append(f"{cfg.namespace}: {why}")
         else:
-            await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
+            if ran is not None:
+                await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
         if gc_checkout:
             await gc_tier_checkout(cfg, producer)
 
@@ -654,10 +660,21 @@ async def restart_full(
 ) -> None:
     """Clear a tier's watermark after `BaseUnknown`, so its next run is a
     full index (which also retires rows the new index no longer emits),
-    instead of retrying a window that can never be diffed."""
+    instead of retrying a window that can never be diffed. Under the pass's claim, one
+    version past the row it read before it built (`built_version`), as its move would
+    land: a batch that published since keeps its watermark and batch id, and the pass
+    clears nothing (`claim_tier_rows` raises `BuildSuperseded`)."""
+    await claim_tier_rows(repo, cfg.org, cfg.namespace)
     check_held()
     # `code.index_status` returns the detail: the harness output (host paths) is logged.
-    await repo.set_state(cfg.org, cfg.namespace, watermark_key, "", detail="base unknown")
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        watermark_key,
+        "",
+        detail="base unknown",
+        past=built_version(cfg.org, cfg.namespace),
+    )
     errors.append(f"{cfg.namespace}: {err}; {watermark_key} cleared, the next run indexes in full")
     logger.warning(
         "%s: %s base unknown, %s cleared for a full run",

@@ -82,7 +82,7 @@ from server.code.app.index.compiler_tier import (
     run_tier,
     target_stamp,
 )
-from server.code.app.index.entry_lock import built_from, claim_tier_rows
+from server.code.app.index.entry_lock import built_from, check_unmoved, claim_tier_rows
 from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
     auth_env,
@@ -398,12 +398,18 @@ async def _clear_for_module_failure(
     of the watermark's row, which the pass's move writes past (`_move_watermark`). The
     watermark's commit is added there first: a full run lists no deletion, and the one
     from the cleared watermark, in this pass or a later one, still retires those the
-    branch made since."""
+    branch made since. A batch that moved the watermark since the pass read it keeps it,
+    and the pass clears and builds nothing (`check_unmoved` raises `BuildSuperseded`);
+    the clear lands one version past the row read, so one that publishes after that
+    check keeps its row too, and the pass's claim finds it."""
     if not scip_commit:
         return kept, past
+    await check_unmoved(repo, cfg.org, cfg.namespace)
     kept = sorted({*kept, scip_commit})
     await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, json.dumps(kept))
-    cleared = await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
+    cleared = await repo.set_state(
+        cfg.org, cfg.namespace, WATERMARK, "", detail="module failure", past=past
+    )
     built_from(WATERMARK, cfg.org, cfg.namespace, cleared)  # the row this pass builds from
     return kept, cleared
 

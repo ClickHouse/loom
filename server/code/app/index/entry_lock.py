@@ -315,6 +315,14 @@ def built_from(watermark: str, org: str, namespace: str, version: int) -> None:
         claim.version = version
 
 
+def built_version(org: str, namespace: str) -> int | None:
+    """The version `built_from` recorded for the native pass the current task runs on the
+    entry, which a write of its watermark lands one past (`set_state`'s `past`); None
+    outside such a pass or before it read the row."""
+    claim = _claim.get()
+    return claim.version if claim is not None and claim.key[1:] == (org, namespace) else None
+
+
 async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
     """Take the claim of the native pass the current task runs on the entry, at its first
     apply, or before its first read of the marks when it applies nothing: wait while a
@@ -324,19 +332,47 @@ async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
     built, whose rows and marks the pass's older ones would replace while the batch's
     watermark stays, so the pass applies, marks and moves nothing (`BuildSuperseded`).
     Nothing outside a pass (`tier_rows`), for another entry, or once taken."""
-    from server.core.ch import own_write_reads
-    from server.workers import pass_context
-
     claim = _claim.get()
     if claim is None or claim.taken or claim.key[1:] != (org, namespace):
         return
+    await _batches_done(claim)
+    _writing.add(claim.key)
+    claim.taken = True
+    await _unmoved(repo, claim)
+
+
+async def check_unmoved(repo: CodeRepo, org: str, namespace: str) -> None:
+    """Read the watermark's row again as the claim does (`claim_tier_rows`), after a batch
+    of the tier that holds the entry's rows is done, without taking the claim: for a pass
+    that resets its watermark before it builds (the Go tier's module failure), which lets
+    batches apply while it builds. `BuildSuperseded` when a batch moved it since the pass
+    read it. The reset lands one version past that row (`built_version`), so a batch
+    that publishes after this read keeps its row too, and the claim finds it. Nothing
+    outside a pass (`tier_rows`), for another entry, or once the claim is taken."""
+    claim = _claim.get()
+    if claim is None or claim.taken or claim.key[1:] != (org, namespace):
+        return
+    await _batches_done(claim)
+    await _unmoved(repo, claim)
+
+
+async def _batches_done(claim: _RowsClaim) -> None:
+    """Wait while a batch of this process holds the claim's rows (`batch_held`), the pass
+    stopping at its deadline (`pass_context.check_stop`)."""
+    from server.workers import pass_context
+
     while claim.key in _writing:
         pass_context.check_stop()
         await asyncio.sleep(_POLL_S)
-    _writing.add(claim.key)
-    claim.taken = True
+
+
+async def _unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
+    """`BuildSuperseded` when the watermark's row is past the one the pass built from."""
+    from server.core.ch import own_write_reads
+
     if claim.version is None:
         return
+    org, namespace = claim.key[1:]
     with own_write_reads():
         entry = await repo.get_state_entry(org, namespace, claim.key[0])
     if (version := int((entry or {}).get("version") or 0)) > claim.version:
