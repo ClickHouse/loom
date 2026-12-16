@@ -75,6 +75,7 @@ OpName = Literal[
     "code.coverage_claim",
     "code.diagram",
     "code.draft_doc",
+    "code.draft_targets",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -394,6 +395,7 @@ OpName = Literal[
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
+    "memory.suggestions",
     "memory.sweep_expired",
     "memory.timeline",
     "memory.touch",
@@ -611,6 +613,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.coverage_claim",
     "code.diagram",
     "code.draft_doc",
+    "code.draft_targets",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -930,6 +933,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
+    "memory.suggestions",
     "memory.sweep_expired",
     "memory.timeline",
     "memory.touch",
@@ -1488,6 +1492,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=150,
+    ),
+    "code.draft_targets": OpSpec(
+        "code.draft_targets",
+        "CodeDraftTargetsInput",
+        "CodeDraftTargetsBody",
+        "CodeDraftTargetsOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        False,
+        True,
     ),
     "code.edit_context": OpSpec(
         "code.edit_context",
@@ -5326,6 +5342,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.suggestions": OpSpec(
+        "memory.suggestions",
+        "MemorySuggestionsInput",
+        "MemorySuggestionsBody",
+        "MemorySuggestionsOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
     "memory.sweep_expired": OpSpec(
         "memory.sweep_expired",
         "MemorySweepExpiredInput",
@@ -7715,6 +7743,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {"include_turns": "", "since": "", "until": ""},
+    "session.brief_list": {
+        "branch": "",
+        "key_prefixes": "",
+        "repo": "",
+        "saved_within_days": "",
+        "state": "",
+    },
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
 }
@@ -8704,6 +8739,8 @@ class UseGuidance(TypedDict, total=False):
         list[
             Literal[
                 "diagnostic_only",
+                "evidence_refuted",
+                "not_pursued",
                 "dispute_unresolved",
                 "source_recheck_needed",
                 "code_recheck_needed",
@@ -9617,6 +9654,41 @@ class DraftDocRejection(TypedDict, total=False):
     note: Required[str]
 
 
+class CodeDraftTargetsInput(TypedDict, total=False):
+    "The scopes Explore offers to draft for the file a person views."
+
+    org: NotRequired[str]
+    repo: Required[str]
+    path: Required[str]
+
+
+class CodeDraftTargetsBody(TypedDict, total=False):
+    "The scopes Explore offers to draft for the file a person views."
+
+    org: NotRequired[str]
+    repo: Required[str]
+    path: Required[str]
+
+
+class CodeDraftTargetsOutput(TypedDict, total=False):
+    repo: Required[str]
+    namespace: Required[str]
+    may_draft: Required[bool]
+    targets: NotRequired[list["DraftTarget"]]
+    degraded: NotRequired[list[str]]
+
+
+class DraftTarget(TypedDict, total=False):
+    path: Required[str]
+    kind: Required[Literal["directory", "module"]]
+    files: Required[int]
+    source_uri: Required[str]
+    state: Required[Literal["none", "waiting", "unknown"]]
+    draft_id: NotRequired[str]
+    review_url: NotRequired[str]
+    command: Required[str]
+
+
 class CodeEditContextInput(TypedDict, total=False):
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
@@ -10329,6 +10401,7 @@ class CodeTierHealth(TypedDict, total=False):
     kind: NotRequired[str]
     error: NotRequired[str]
     fix: NotRequired[str]
+    error_line: NotRequired[str]
     failing_since: NotRequired[str]
     last_failed_at: NotRequired[str]
     failed_passes: NotRequired[int]
@@ -17016,6 +17089,7 @@ class TextOwner(TypedDict, total=False):
     link: NotRequired[str]
     source_name: NotRequired[str]
     source_link: NotRequired[str]
+    redraft: NotRequired[str]
 
 
 class CoveringAnchor(TypedDict, total=False):
@@ -20180,6 +20254,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     recording_links: NotRequired[bool]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    time_precision_counts: NotRequired[dict[str, int]]
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
 
@@ -20232,6 +20307,8 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     document_id: NotRequired[str]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
+    item_time: NotRequired[str]
+    time_precision: NotRequired[str]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
@@ -27601,6 +27678,68 @@ class MemoryStatus(TypedDict, total=False):
     superseded_by: NotRequired[str]
 
 
+class MemorySuggestionsInput(TypedDict, total=False):
+    "Pending link and kind suggestions in the caller's read scope, newest first."
+
+    org: Required[str]
+    namespace: Required[str]
+    mine: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    memory_keys: NotRequired[list[str]]
+    workstream: NotRequired[str]
+    count_only: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class MemorySuggestionsBody(TypedDict, total=False):
+    "Pending link and kind suggestions in the caller's read scope, newest first."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    mine: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    memory_keys: NotRequired[list[str]]
+    workstream: NotRequired[str]
+    count_only: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class MemorySuggestionsOutput(TypedDict, total=False):
+    suggestions: NotRequired[list["Suggestion"]]
+    total: NotRequired[int]
+    next_cursor: NotRequired[str]
+    hidden: NotRequired[int]
+
+
+class Suggestion(TypedDict, total=False):
+    id: Required[str]
+    content_sha256: Required[str]
+    type: Required[Literal["kind", "link"]]
+    memory_key: Required[str]
+    memory_excerpt: NotRequired[str]
+    suggested_kind: NotRequired[str]
+    suggested_status: NotRequired[str]
+    relation: NotRequired[str]
+    direction: NotRequired[Optional[Literal["out", "in"]]]
+    target_key: NotRequired[str]
+    target_excerpt: NotRequired[str]
+    target_kind: NotRequired[str]
+    target_status: NotRequired[str]
+    target_set_aside: NotRequired[str]
+    reason: Required[str]
+    quote: NotRequired[str]
+    said_by: Required[Literal["user", "assistant", "mixed"]]
+    said_by_person: NotRequired[str]
+    said_by_you: NotRequired[bool]
+    workstream: NotRequired[str]
+    held: NotRequired[bool]
+    needs_kind: NotRequired[list[str]]
+    suggested_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
 class MemorySweepExpiredInput(TypedDict, total=False):
     "Run one expiry-sweep pass now \u2014 the same pass the"
 
@@ -32684,6 +32823,11 @@ class SessionBriefListInput(TypedDict, total=False):
     mine_only: NotRequired[bool]
     from_session: NotRequired[str]
     limit: NotRequired[int]
+    key_prefixes: NotRequired[list[str]]
+    state: NotRequired[Literal["any", "open", "closed"]]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    saved_within_days: NotRequired[int]
 
 
 class SessionBriefListBody(TypedDict, total=False):
@@ -32697,6 +32841,11 @@ class SessionBriefListBody(TypedDict, total=False):
     mine_only: NotRequired[bool]
     from_session: NotRequired[str]
     limit: NotRequired[int]
+    key_prefixes: NotRequired[list[str]]
+    state: NotRequired[Literal["any", "open", "closed"]]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    saved_within_days: NotRequired[int]
 
 
 class SessionBriefListOutput(TypedDict, total=False):
@@ -32717,6 +32866,14 @@ class SessionBriefSummary(TypedDict, total=False):
     updated_at: NotRequired[Optional[str]]
     age_seconds: NotRequired[int]
     brief_chars: NotRequired[int]
+    repo: NotRequired[str]
+    branches_count: NotRequired[int]
+    branches: NotRequired[list[str]]
+    repos: NotRequired[list[str]]
+    closed_at: NotRequired[Optional[str]]
+    closed_by: NotRequired[str]
+    branch_saved_at: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
 
 
 class SessionBriefSaveInput(TypedDict, total=False):

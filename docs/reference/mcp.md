@@ -16,10 +16,10 @@ and others) with `loom install` or by hand is in
 
 ## Endpoint
 
-| Request                          | Does                                                                                                                                                                |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A notification answers `202` with no body.                              |
-| `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`. |
+| Request                          | Does                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message that is not refused is answered that way with an `id` too. |
+| `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`.                                                                                                                                                                                                          |
 
 Query parameters on the URL select what `tools/list` shows for that connection:
 
@@ -172,8 +172,9 @@ so it writes no row to the request ledger, and nothing bills it, counts it towar
 policy rule or grades it as the agent's use of Loom; it opens no session run either. The
 section is left out when the call is refused or fails, or has not finished 1.5 seconds
 after it started. It is also left out while the same server process holds a recall for
-the same token, client and default namespace from the last five minutes: one still
-running, or one that answered, with memories or without. So a client that opens a
+the same token, agent (the client's name as its slug, or the default agent) and
+default namespace from the last five minutes: one still running, or one that
+answered, with memories or without. So a client that opens a
 session for each tool call pays one pack. A coding plugin's connection (`X-Loom-Client:
 claude-code` or `codex`) gets no section, since the plugin's session-start hook prints
 its own; `server/discover` runs no recall.
@@ -199,7 +200,7 @@ instructions.
 
 | Mode                 | Bearer required on                                                                                                                                           |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `required` (default) | every method except notifications                                                                                                                            |
+| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                  |
 | `discovery_only`     | `tools/call` only; every other method is open                                                                                                                |
 | `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, which is refused |
 
@@ -301,9 +302,15 @@ What a client gets with and without a plugin is in
 ## Sessions and identity
 
 - **Session id.** `initialize` assigns an `Mcp-Session-Id` and every response
-  echoes it. The client's `clientInfo.name` is cached against it and becomes the
+  echoes it. A session id is 1 to 1,024 visible ASCII characters (`0x21` to `0x7E`):
+  a header of any other value is read as no header, on `POST /mcp` and `DELETE /mcp`,
+  so no response echoes it and `initialize` assigns an id as for a client that sent
+  none. The client's `clientInfo.name` is cached against the id and becomes the
   `agent` of later calls, slugified (`Cursor` → `cursor`; absent →
-  `claude-desktop`). The cache is in-process and bounded.
+  `claude-desktop`). A name that is blank or cannot be listed (the rule for a name
+  under [Errors](#errors)) names no client: the session writes as the agent it already
+  has, else the agent its id names, else the default agent. The cache is in-process and
+  bounded.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
@@ -733,7 +740,12 @@ arguments."` followed by each field error, every unknown key with the field
   `NAMESPACE_NOT_ACCESSIBLE`. On a code or tracker namespace, or a shared
   collection (not someone else's personal one), the refusal says how to get access.
   A mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) takes no grant,
-  so its refusal gives the reason HTTP gives and no way in.
+  so its refusal gives the reason HTTP gives and no way in. A `namespace` argument
+  too long to be listed (past the bound of a name under Transport errors) is refused
+  `NAMESPACE_NOT_ACCESSIBLE` on every tool but `loom_search`, which drops the argument,
+  before any grant is read, as `namespace (name not shown) is not in your accessible list.`
+  with no `namespace` field and no `next` step: a namespace is named by its name, at most
+  128 characters.
 - **Transport errors** stay JSON-RPC errors: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request or a
   batch outside 1 to 64 answers 200), method not found `-32601`, unsupported
@@ -751,8 +763,10 @@ arguments."` followed by each field error, every unknown key with the field
   an integer of at most 128 bits written without a fraction or an exponent. The string
   `loom-transport` is the transport's own id: a request must not use it. A request whose
   `id` is outside this rule runs nothing and answers invalid request `-32600` under the
-  id `loom-transport`, the id a parse error also carries. A batch's answers keep request
-  order, so a refusal under that id is paired with its request by its position. An error
+  id `loom-transport`, the id a parse error also carries. A batch's answers keep the order
+  of the entries that get one: every entry but an object with no `id` and a
+  `notifications/initialized` or `notifications/cancelled` message that is not refused. A
+  refusal under that id is paired with its request by its position among them. An error
   names a method, tool, op, org, prompt, resource or protocol version the caller sent only
   when the name is not empty, is valid UTF-8 and is at most 2,046 bytes (the bound of
   [unknown fields](./http-api.md#unknown-and-removed-fields)). A name that cannot be
@@ -766,8 +780,9 @@ Every refusal body with a `code` and every fault's `error.data` also carries `ca
 and `retryable`, as the HTTP envelope does. A tool's refusal text ends with the same class
 in words (`(auth: do not retry unchanged)`), for a host that shows the model only the text;
 `loom_op`'s own refusals carry the fields in their JSON text. A `NAMESPACE_NOT_ACCESSIBLE`
-refusal of a namespace that is not a collection, a mirror or a code store, from a tool that
-is not a code or tracker tool, on a toolset that reaches `loom_op`, also carries a `next` step
+refusal of a namespace whose name can be listed and that is not a collection, a mirror or a
+code store, from a tool that is not a code or tracker tool, on a toolset that reaches
+`loom_op`, also carries a `next` step
 ([errors reference](./errors.md#the-error-envelope-over-http)). Every code, with its
 cause and fix, is in the [errors reference](./errors.md).
 

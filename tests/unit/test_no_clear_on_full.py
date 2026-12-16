@@ -187,6 +187,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/worklist.py::_running": _IN_FLIGHT,
     "server/memory/app/worklist.py::_waiting": _IN_FLIGHT,
     "server/memory/store/usage.py::_IN_FLIGHT": _IN_FLIGHT,
+    "server/memory/workers/observe_extract.py::_backoff": _PRUNED,
     "server/memory/workers/structured_profile.py::_backoff": _PRUNED,
     "server/memory/workers/structured_profile.py::_namespace_backoff": _PRUNED,
     "server/memory/workers/structured_profile.py::_refused": _PRUNED,
@@ -230,6 +231,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/memory/app/decision_cascade.py::_SEEN": (
         "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"
         " one costs one extra backfill"
+    ),
+    "server/knowledge/app/turn_backfill.py::state.failures": (
+        "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"
+        " a dropped one starts its tries again"
     ),
 }
 

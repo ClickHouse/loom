@@ -307,8 +307,9 @@ def test_an_object_in_another_key_order_replaces_nothing_and_restates_the_new_va
         {"memory_type": "definition"},
         {"status": "duplicate"},
         {"status": "proposed"},
+        {"memory_type": "semantic", "source_trace": "observe.extract:event:a>b"},
     ],
-    ids=["undecided", "high", "no-vectors", "definition", "duplicate", "proposed"],
+    ids=["undecided", "high", "no-vectors", "definition", "duplicate", "proposed", "event"],
 )
 def test_revision_probe_is_none_for_a_successor_that_disputes_nothing(
     successor: dict[str, Any],

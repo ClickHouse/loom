@@ -16,10 +16,17 @@
  */
 
 import { AccountClient } from "./account.js";
-import { checkBaseUrl, serverShown } from "./address.js";
+import { checkBaseUrl, checkOpName, serverShown } from "./address.js";
 import { type AssistantChat, assistantChat } from "./assistant.js";
 import { type Capabilities, capabilities as fetchCapabilities } from "./capabilities.js";
-import { DEFAULT_SERVER, LocalCredential, StoredLogin, sameServer, signedInServer } from "./credentials.js";
+import {
+  DEFAULT_SERVER,
+  LocalCredential,
+  loginCommand,
+  StoredLogin,
+  sameServer,
+  signedInServer,
+} from "./credentials.js";
 import { AuthError, LoomError } from "./errors.js";
 import { type KnowledgeFiles, knowledgeFiles } from "./files.js";
 import { OP_BY_NAME, OPS, type OpMap, type OpName, type OpSpec } from "./generated/ops.js";
@@ -90,8 +97,14 @@ export class LoomClient {
     return {};
   }
 
-  /** Call one operation by its dotted name; input and output are typed by `OpMap`. */
-  call<K extends OpName>(name: K, input: OpInput<K>, opts?: CallOptions): Promise<OpOutput<K>> {
+  /**
+   * Call one operation by its dotted name; input and output are typed by `OpMap`.
+   * An op name is two or more parts joined by a dot, each an ASCII letter followed by
+   * ASCII letters, digits and underscores: any other value rejects with a `LoomError`
+   * of category `input` and nothing is sent. `callWithResponse` and `callRaw` hold the same rule.
+   */
+  async call<K extends OpName>(name: K, input: OpInput<K>, opts?: CallOptions): Promise<OpOutput<K>> {
+    checkOpName(name);
     return this.transport.post<OpOutput<K>>(name, input, opts);
   }
 
@@ -100,12 +113,18 @@ export class LoomClient {
    * `requestId` finds the call in the server's ledger, `schemaVersion`,
    * `serverTimingMs` and `rateLimit` are what the server reported.
    */
-  callWithResponse<K extends OpName>(name: K, input: OpInput<K>, opts?: CallOptions): Promise<CallResult<OpOutput<K>>> {
+  async callWithResponse<K extends OpName>(
+    name: K,
+    input: OpInput<K>,
+    opts?: CallOptions,
+  ): Promise<CallResult<OpOutput<K>>> {
+    checkOpName(name);
     return this.transport.postWithMeta<OpOutput<K>>(name, input, opts);
   }
 
   /** Call an op the generated table does not know (a newer server): untyped, no idempotency key. */
-  callRaw<T = unknown>(name: string, input: unknown, opts?: CallOptions): Promise<T> {
+  async callRaw<T = unknown>(name: string, input: unknown, opts?: CallOptions): Promise<T> {
+    checkOpName(name);
     return this.transport.post<T>(name, input, opts);
   }
 
@@ -178,7 +197,8 @@ export function readEnv(opts: LoomClientOptions = {}): TransportOptions {
 function withProfile(opts: Omit<LoomClientOptions, "profile">, profile: string): TransportOptions {
   if (isBrowser()) throw new LoomError("the `profile` option needs Node: a browser has no stored login");
   const server = signedInServer(profile);
-  if (server === undefined) throw new AuthError(`not signed in (profile '${profile}'); run \`loom login\``);
+  if (server === undefined)
+    throw new AuthError(`not signed in (profile '${profile}'); run \`${loginCommand(profile, opts.baseUrl)}\``);
   if (opts.apiKey?.trim() || opts.tokenProvider || (opts.baseUrl && !sameServer(opts.baseUrl, server)))
     throw new LoomError(`profile '${profile}' is a session for ${serverShown(server)}; pass one or the other`);
   return { ...opts, baseUrl: server, apiKey: undefined, tokenProvider: new StoredLogin(profile, server, opts) };

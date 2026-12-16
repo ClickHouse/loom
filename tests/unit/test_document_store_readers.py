@@ -425,6 +425,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
+    # The turn backfill reads a source's stored transcripts to map them: a recording or
+    # Drive source's copies are never withheld.
+    "knowledge.app.turn_backfill._drive_maps": "retirement and sync",
+    "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
@@ -511,8 +515,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
     "through: knowledge.app.search._where",
     "server/knowledge/store/chunks.py": "store",
-    # A recording source's link legs read its documents' addresses, and a confirm counts
-    # its transcripts; a recording source's copies are never withheld.
+    # A recording source's link legs and the turn backfill read its documents' addresses,
+    # a confirm and inspect count its transcripts, and inspect reads the precision of the
+    # documents it lists; a recording or Drive source's copies are never withheld.
     "server/knowledge/store/discussion_turns.py": "retirement and sync, count",
     # A page's keys and sizes are read under its withhold term, and its text for the
     # keys the sizes' statement returned.

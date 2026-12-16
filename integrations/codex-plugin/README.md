@@ -183,7 +183,10 @@ A `loom:` switch typed as a prompt's first line steers one session:
 `loom: off-record` keeps the rest of it out of Loom until `loom: on-record`
 (only the run's mark is sent), `loom: no-recall` answers one prompt without
 recall, `loom: save` hands this session's recent turns to Loom now (the next
-prompt says what was kept), and `loom: help` says where the session stands.
+prompt says what was kept), `loom: save "<sentence>"` keeps one sentence as
+written, as a memory the person said, and answers with its key (the agent is
+told not to carry out the lines after it), and `loom: help` says where the
+session stands.
 Codex cannot block a
 prompt, so `loom-session-switch` tells the agent to reply with the answer,
 and `loom-tool-hold` denies the agent's Loom tool calls while the session is

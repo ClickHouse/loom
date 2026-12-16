@@ -17,6 +17,7 @@ import { Alert } from "../ui/Alert";
 import { Chip } from "../ui/Chip";
 import { ExternalLink } from "../ui/ExternalLink";
 import { LoadingSkeleton } from "../ui/Loading";
+import { DraftFromCode } from "./DraftFromCode";
 
 export type CoveringQuery = { path: string } | { symbol: string };
 
@@ -107,7 +108,8 @@ function Row({ row, here }: { row: CoveringRow; here: string }) {
  * repository, nearest first, read when it mounts. A marked row shows its class and the mark's
  * note as served, and a row coding sessions' hooks do not offer says why. `identity` is the
  * person's own namespace, so that answer reads as their sessions' hook would; `repo` is any
- * of the repository's code namespaces. A server without the read says so.
+ * of the repository's code namespaces. A server without the read says so. A file nothing
+ * covers offers to draft a document of its directory or module (`DraftFromCode`).
  */
 export function DocsCovering({
   identity,
@@ -193,6 +195,10 @@ export function DocsCovering({
               : docsText("ui.covering.empty_symbol", { name: query.symbol }),
           )}
         </p>
+      )}
+      {/* The one dashboard entry point that drafts a document from code: a file nothing covers. */}
+      {rows.length === 0 && !unknown && "path" in query && (
+        <DraftFromCode key={place} org={org} repo={repo} path={query.path} />
       )}
       {rows.length > 0 && (
         <ul ref={list} tabIndex={-1} className="flex flex-col gap-2">

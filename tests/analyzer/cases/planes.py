@@ -1732,6 +1732,34 @@ async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _brief_listing(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """session.brief_list's first read under each filter that adds a range or a join, then
+    the page's sections."""
+    from server.memory.store.session_briefs import ListFilters, listing, sections_for
+
+    filters = {
+        "none": ListFilters(owner_prefix=""),
+        "prefixes": ListFilters(owner_prefix="~u1~", key_prefixes=("work/", "auto/")),
+        "branch": ListFilters(owner_prefix="", repo="org/app", branch="main", saved_within_days=30),
+        "state": ListFilters(
+            owner_prefix="",
+            project="p",
+            agent="a",
+            from_session="s",
+            repo="org/app",
+            saved_within_days=30,
+            state="closed",
+        ),
+    }[c["filters"]]
+    scope = (
+        ReadFilters(scope="own_user", user_id="u1", session_id=None)
+        if filters.owner_prefix
+        else WHOLE_NAMESPACE
+    )
+    await listing(ch, ORG, NS, filters=filters, limit=10, scope=scope)
+    await sections_for(ch, ORG, NS, ["work/x"])
+
+
 async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The two reads every stewardship op derives from: a namespace's newest assignment
     and review per target, and one target's newest rows with the namespace row."""
@@ -2443,6 +2471,26 @@ async def _discussion_turn_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.unlinked_keys(ORG, NS, tag, after="", limit=20, ch=ch)
     await store.source_document_count(ORG, NS, tag, ch=ch)
     await store.topics(ORG, [(NS, "doc://a", 3), ("n2", "doc://b", 1)], ch=ch)
+
+
+async def _discussion_turn_backfill(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The turn backfill's statements: a source's transcripts with no map past a cursor
+    and from the start, their count, the documents' highest version, the source's state
+    read and written; then the precision counts and per-document precisions
+    `knowledge.source.inspect` reads."""
+    from server.knowledge.store import discussion_turns as store
+    from server.knowledge.store import sources
+
+    tag = "source:calls"
+    await store.pending_documents(ORG, NS, tag, after="doc://a", limit=20, ch=ch)
+    await store.pending_documents(ORG, NS, tag, after="", limit=200, ch=ch)
+    await store.pending_count(ORG, NS, tag, ch=ch)
+    await store.source_max_version(ORG, NS, tag, ch=ch)
+    await sources.read_backfill_state(ORG, NS, "discussion_turn_backfill:calls", ch=ch)
+    detail = {"source_id": _UUID, "cursor": "doc://a", "failures": {}, "done_at": 0}
+    await sources.write_backfill_state(ORG, NS, "discussion_turn_backfill:calls", detail, ch=ch)
+    await store.precision_counts(ORG, NS, tag, ch=ch)
+    await store.precisions_of(ORG, NS, ["doc://a", "doc://b"], ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3416,6 +3464,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "discussion_turns.backfill",
+            "server.knowledge.store.discussion_turns",
+            _discussion_turn_backfill,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "waiting_corrections",
             "server.knowledge.store.corrections",
             _waiting_corrections,
@@ -3616,6 +3672,12 @@ def cases() -> list[Case]:
             "server.memory.store.session_briefs",
             _brief_revision,
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
+        ),
+        Case(
+            "session_brief_listing",
+            "server.memory.store.session_briefs",
+            _brief_listing,
+            {"filters": ("none", "prefixes", "branch", "state")},
         ),
         Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
         Case(

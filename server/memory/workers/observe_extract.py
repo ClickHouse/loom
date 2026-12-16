@@ -18,10 +18,12 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
-from server.core import org_registry
+from server.core import ch_params, org_registry
 from server.core.error_summary import error_summary
+from server.core.errors import BACKEND_NOT_NOW
+from server.core.pg import PostgresUnavailableError
 from server.llm import customer
 from server.memory.app.observe_replay import _extract_replay, replay_messages
 from server.memory.domain.observation_tags import (
@@ -34,9 +36,61 @@ from server.memory.domain.trust import subject_of
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import MemoryRow, identity_key, next_version, version_over
 from server.settings import settings
+from server.workers.holds import hold_seconds
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
+
+
+class _Wait(NamedTuple):
+    until: float  # time.monotonic
+    wait: float  # the failure wait the next failure doubles; 0 after a hold alone
+
+
+# A ready session whose distillation failed, or that loaded nothing, waits before a pass
+# takes it again: its rank does not move, so it would take its slot every pass. Kept per
+# process, like structured_profile's backoff: a restart retries at once.
+_backoff: dict[tuple[str, ...], _Wait] = {}
+
+
+# Loom's own stores busy, slow or down, or a stale switch or policy copy (`SwitchUnread`, a
+# BackendUnavailableError): none is the session's doing, and each holds every session
+# alike, so none waits.
+_NOT_THE_SESSIONS = (*BACKEND_NOT_NOW, PostgresUnavailableError, AdmissionContendedError)
+
+
+def _session_key(session: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        str(session.get(k) or "") for k in ("org", "namespace", "agent", "user_id", "session_id")
+    )
+
+
+def _note_failure(session: dict[str, Any]) -> None:
+    key = _session_key(session)
+    last = _backoff.get(key)
+    wait = min(
+        float(settings.observe_extract_backoff_cap_seconds),
+        last.wait * 2
+        if last and last.wait
+        else float(settings.observe_extract_backoff_base_seconds),
+    )
+    _backoff[key] = _Wait(time.monotonic() + wait, wait)
+
+
+def _note_hold(session: dict[str, Any], e: BaseException) -> None:
+    """A held call waits its hold, and the next failure's wait stays as it was."""
+    key = _session_key(session)
+    last = _backoff.get(key)
+    _backoff[key] = _Wait(time.monotonic() + hold_seconds(e), last.wait if last else 0.0)
+
+
+def _waiting() -> list[tuple[str, ...]]:
+    """The sessions still waiting; an entry a cap past its wait is dropped."""
+    now = time.monotonic()
+    cap = settings.observe_extract_backoff_cap_seconds
+    for key in [k for k, w in _backoff.items() if w.until + cap < now]:
+        del _backoff[key]
+    return sorted(k for k, w in _backoff.items() if w.until > now)
 
 
 @dataclass(frozen=True)
@@ -89,8 +143,13 @@ async def find_ready_sessions(
     refused: Sequence[str],
 ) -> list[dict[str, Any]]:
     """Return the (org, namespace, agent, user_id, session_id) tuples that
-    have at least one READY-but-not-DONE episodic observation, newest
-    activity first. One tuple = one extraction batch.
+    have at least one READY-but-not-DONE episodic observation. One tuple = one
+    extraction batch. The slots alternate between the sessions with the fewest
+    pending observations and those whose oldest pending one is oldest: a short
+    session is finished in one slot, and a session that writes faster than a pass
+    distils still moves, since a pass distils its oldest observations first. A
+    session waiting out a failure or a hold is left out before the ranking, so its
+    slot goes to the next session in the same list.
 
     FINAL collapses the RMT so the tag state read is the latest version.
     """
@@ -114,10 +173,18 @@ async def find_ready_sessions(
     # and takes no slot.
     off = sorted(await customer.switched_off_orgs() | set(refused))
     scope += org_registry.ch_refused_sql("org", off, params, "off")
+    for i, some in enumerate(ch_params.chunks(_waiting())):
+        params[f"waiting{i}"] = some
+        scope += (
+            " AND (org, namespace, agent, user_id, session_id) NOT IN "
+            f"{{waiting{i}:Array(Tuple(String, String, String, String, String))}}"
+        )
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id,
-               count() AS n, max(created_at) AS last_at
+               count() AS n, max(created_at) AS last_at,
+               row_number() OVER (ORDER BY n, last_at DESC) AS by_size,
+               row_number() OVER (ORDER BY min(created_at), n) AS by_age
         FROM loom.memory FINAL
         WHERE memory_type = 'episodic'
           AND has(tags, {{obs_tag:String}})
@@ -126,7 +193,7 @@ async def find_ready_sessions(
           AND tombstoned_at IS NULL
           {scope}
         GROUP BY org, namespace, agent, user_id, session_id
-        ORDER BY last_at DESC
+        ORDER BY least(by_size, by_age), by_size
         LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -471,6 +538,7 @@ async def run_pass(
             try:
                 observations = await _load_session_observations(session, cfg, ch)
                 if not observations:
+                    _note_failure(session)  # listed, but every head is done (a mark not delivered)
                     continue
                 with customer.for_org(
                     str(session["org"]),
@@ -479,6 +547,7 @@ async def run_pass(
                     user_id=str(session.get("user_id") or ""),
                 ):
                     distilled = await _distill_session(session, observations)
+                _backoff.pop(_session_key(session), None)
                 result.distilled_sessions.append(distilled)
                 result.written_memories += distilled.written
                 result.observations_consumed += distilled.observations
@@ -492,6 +561,10 @@ async def run_pass(
                     session.get("session_id"),
                 )
                 result.failures.append(f"{type(e).__name__}: {e}")
+                if isinstance(e, customer.GROUP_HOLDS):
+                    _note_hold(session, e)
+                elif not isinstance(e, _NOT_THE_SESSIONS):
+                    _note_failure(session)
                 # Keep going — one bad session shouldn't stop the pass.
         rec.outcome = {
             "distilled_sessions": result.distilled_count,

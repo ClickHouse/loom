@@ -176,6 +176,13 @@ def discussion_kind(doc_metadata: Mapping[str, Any]) -> Kind | Literal[""]:
     return ""
 
 
+# `discussion_kind` as a SQL condition on a stored document row's `metadata`.
+DISCUSSION_DOC_SQL = (
+    "(JSONExtractString(metadata, 'ingested_format') = 'transcript' "
+    "OR JSONExtractString(metadata, 'source_kind') = 'slack')"
+)
+
+
 def loom_titled(doc_metadata: Mapping[str, Any]) -> bool:
     """Whether Loom wrote the document's title: a Zoom transcript of a recording source,
     old or new, never notes by its title (`section_value.is_noise`). A Drive Meet export
@@ -353,6 +360,7 @@ def raw_span(text: str, canonical_start: int, canonical_len: int) -> tuple[int, 
 
 
 __all__ = [
+    "DISCUSSION_DOC_SQL",
     "ITEM_TYPES",
     "KINDS",
     "MAX_HIT_TURNS",
