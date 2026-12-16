@@ -6708,6 +6708,40 @@ def test_pr_block_answers_an_unreadable_repository_as_unindexed(
     assert r.name not in nothing[2].text
 
 
+def test_set_pr_decisions_needs_admin_on_the_trunk(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """`code.repo.set_pr_decisions` takes admin on the repository's trunk: an admin of
+    another namespace of the org, a writer of the trunk and an admin of another org are
+    refused with the gate's 403, and the switch stays as it was. An admin of the trunk is
+    answered (the positive control), with the value the switch holds, so the repository's
+    other tests still get their blocks."""
+    from server.code.app import pr_decisions_state
+
+    r, base = anchored_repo, control_plane_url
+    body = {"org": r.org, "namespace": r.code_ns, "offers": False}
+    refused = {
+        "admin elsewhere": mint_test_token(
+            org=r.org, namespaces=[f"coding-{uuid.uuid4().hex[:6]}"], roles=["admin"]
+        ),
+        "trunk writer": mint_test_token(org=r.org, namespaces=[r.code_ns], roles=["writer"]),
+        "other org": mint_test_token(
+            org=unique_org("leak-other"), namespaces=[r.code_ns], roles=["admin"]
+        ),
+    }
+    for who, token in refused.items():
+        answer = _post(base, token, "code.repo.set_pr_decisions", body)
+        assert answer.status_code == 403, f"{who}: {answer.text[:200]}"
+        assert answer.json()["detail"]["code"] == "AUTH_INSUFFICIENT", f"{who}: {answer.text}"
+    switch = _in_process.run(lambda: pr_decisions_state.read_state(r.org, r.code_ns))
+    assert switch.offers is True
+
+    admin = mint_test_token(org=r.org, namespaces=[r.code_ns], roles=["admin"])
+    kept = _post(base, admin, "code.repo.set_pr_decisions", {**body, "offers": True})
+    assert kept.status_code == 200, kept.text[:200]
+    assert (kept.json()["offers"], kept.json()["previous_offers"]) == (True, True)
+
+
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
 
 _SCOPE_SETTING = "memory_search_default_namespace_scope"
@@ -13044,3 +13078,110 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
         "waiting_on_holds": [in_n, {**in_n, "namespace": r}],
         "holds_partial": False,
     }, both
+
+
+def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A person's words sit in a transcript of namespace A, a decision of namespace B
+    quotes that transcript, and restricted namespace R holds an interview titled with
+    their name. A viewer of A and an admin of B are refused a preview of A, with no
+    identifier or address in the refusal. An admin of A reads A's transcript and counts
+    B's decision without its id, key or outcome. An org admin with no grant on R is
+    refused R, named alone or beside A, with nothing of R's documents in the refusal, and
+    a preview of every namespace leaves R out; R's admin reads the interview (the
+    positive control)."""
+    from server.knowledge.domain.discussion import Participant
+    from tests.integration import _speakers
+
+    org = unique_org("leak-speaker")
+    tag = uuid.uuid4().hex[:6]
+    a, b, r = f"a-{tag}", f"b-{tag}", f"vault-{tag}"
+    vault_admin = f"vera-{tag}@example.com"
+    email = f"ana-{tag}@example.com"
+    ana = Participant("Ana Ruiz", email, "zoom-ana")
+    ben = Participant("Ben Ortiz", f"ben-{tag}@example.com", "zoom-ben")
+    words = f"We ship the export on Friday {tag}."
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(ch_client, org, r, vault_admin)
+
+    async def seed() -> tuple[str, str, str, str]:
+        weekly = _speakers.source(org, a, "Weekly planning", "recording")
+        planning = await _speakers.meeting(
+            weekly,
+            f"Weekly planning {tag}",
+            [("Ana Ruiz", words), ("Ben Ortiz", "Agreed.")],
+            [ana, ben],
+        )
+        key, memory_id = await _speakers.mined(
+            org,
+            b,
+            a,
+            planning,
+            scenario=f"ship date {tag}",
+            speaker="Ana Ruiz",
+            words=words,
+            turn_id=1,
+        )
+        vault = _speakers.source(org, r, "Interviews", "recording")
+        interview = await _speakers.meeting(
+            vault, f"Interview: Ana Ruiz {tag}", [("Ana Ruiz", "I start in March.")], [ana]
+        )
+        return planning, key, memory_id, interview
+
+    planning, key, memory_id, interview = _in_process.run(seed)
+
+    def preview(tok: str, namespaces: list[str]) -> httpx.Response:
+        return httpx.post(
+            f"{control_plane_url}/v1/erasure.speaker_preview",
+            json={"org": org, "namespaces": namespaces, "identifiers": {"emails": [email]}},
+            headers={"Authorization": f"Bearer {tok}"},
+            timeout=90.0,
+        )
+
+    def token(subject: str, namespaces: list[str], roles: list[str]) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=roles, subject=subject, is_service_account=False
+        )
+
+    for tok in (
+        token(f"vic-{tag}@example.com", [a], ["viewer"]),
+        token(f"bea-{tag}@example.com", [b], ["admin"]),
+    ):
+        got = preview(tok, [a])
+        assert got.status_code == 403, got.text[:500]
+        assert got.json()["detail"]["code"] == "AUTH_INSUFFICIENT", got.text[:500]
+        assert email not in got.text and planning not in got.text, got.text[:500]
+
+    got = preview(token(f"ada-{tag}@example.com", [a], ["admin"]), [a])
+    assert got.status_code == 200, got.text[:500]
+    [block] = got.json()["namespaces"]
+    assert [d["source_uri"] for d in block["documents"]] == [planning]
+    assert (block["decisions_quoting"], block["decisions_outside_scope"]) == ([], 1)
+    for secret in (memory_id, key, words, b):
+        assert secret not in json.dumps(block["decisions_naming"]) + json.dumps(
+            block["decisions_quoting"]
+        )
+    assert memory_id not in got.text and key not in got.text, got.text[:500]
+
+    boss = token(f"boss-{tag}@example.com", ["*"], ["org_admin", "admin", "writer"])
+    for named in ([r], [a, r]):
+        got = preview(boss, named)
+        assert got.status_code == 403, (named, got.text[:500])
+        detail = got.json()["detail"]
+        assert detail["code"] == "AUTH_INSUFFICIENT", got.text[:500]
+        assert detail["message"] == f"Previewing an erasure needs admin on {r}.", detail
+        for secret in ("Interview", interview, planning, '"documents"'):
+            assert secret not in got.text, (named, got.text[:500])
+    got = preview(boss, ["*"])
+    assert got.status_code == 200, got.text[:500]
+    everywhere = got.json()
+    assert [n["namespace"] for n in everywhere["namespaces"]] == [a]
+    assert r not in everywhere["unchecked_namespaces"] and r not in got.text, got.text[:500]
+    assert interview not in got.text, got.text[:500]
+
+    got = preview(token(vault_admin, [r], ["admin"]), [r])
+    assert got.status_code == 200, got.text[:500]
+    [vault_block] = got.json()["namespaces"]
+    assert [d["source_uri"] for d in vault_block["documents"]] == [interview]
+    assert [t["source_uri"] for t in vault_block["titles_naming"]] == [interview]

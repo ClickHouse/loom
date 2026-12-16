@@ -4189,6 +4189,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::ErasureListOutput>, crate::CallFailure> {
         self.call("erasure.list", &request, options).await
     }
+    /// Call `erasure.speaker_preview`.
+    pub async fn erasure_speaker_preview(
+        &self,
+        request: crate::ErasureSpeakerPreviewInput,
+    ) -> Result<crate::ErasureSpeakerPreviewOutput, crate::Error> {
+        self.erasure_speaker_preview_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `erasure.speaker_preview` with per-request options and metadata.
+    pub async fn erasure_speaker_preview_with_options(
+        &self,
+        request: crate::ErasureSpeakerPreviewInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ErasureSpeakerPreviewOutput>, crate::CallFailure> {
+        self.call("erasure.speaker_preview", &request, options)
+            .await
+    }
     /// Call `cost.summary`.
     pub async fn cost_summary(
         &self,
@@ -7804,6 +7823,25 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeRepoSetDocumentsOutput>, crate::CallFailure> {
         self.call("code.repo.set_documents", &request, options)
+            .await
+    }
+    /// Call `code.repo.set_pr_decisions`.
+    pub async fn code_repo_set_pr_decisions(
+        &self,
+        request: crate::CodeRepoSetPrDecisionsInput,
+    ) -> Result<crate::CodeRepoSetPrDecisionsOutput, crate::Error> {
+        self.code_repo_set_pr_decisions_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo.set_pr_decisions` with per-request options and metadata.
+    pub async fn code_repo_set_pr_decisions_with_options(
+        &self,
+        request: crate::CodeRepoSetPrDecisionsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoSetPrDecisionsOutput>, crate::CallFailure> {
+        self.call("code.repo.set_pr_decisions", &request, options)
             .await
     }
     /// Call `code.index_errors`.

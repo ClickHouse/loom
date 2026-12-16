@@ -362,7 +362,9 @@ const cleanIngest = (sources: number, extracted: number) =>
 const stage = (total: number) => ({
   total,
   confirmed: total ? 1 : 0,
-  unconfirmed: total ? total - 1 : 0,
+  pinned: total ? 1 : 0,
+  unconfirmed: total ? total - 2 : 0,
+  process_checked: total ? 1 : 0,
   source_changed: 0,
   outcome_known: 0,
 });
@@ -1712,7 +1714,7 @@ describe("Assistant: documents", () => {
     expect(unembedded).not.toHaveTextContent("ingested from a file");
     expect(within(result).queryByText(/checks? did not run/)).toBeNull();
     expect(within(result).getByTestId("docs-decisions-total")).toHaveTextContent(
-      "Decided: 3 (1 confirmed, 2 unconfirmed, 0 source changed, 0 with an outcome) · Proposed: none",
+      "Decided: 3 (1 confirmed, 1 pinned, 1 unconfirmed, 1 checked by a process, 0 source changed, 0 with an outcome) · Proposed: none",
     );
     const decisions = within(result).getByRole("region", { name: "Decisions recorded from documents" });
     expect(within(decisions).getByTestId("exact-names")).toHaveTextContent("decision:proposed");

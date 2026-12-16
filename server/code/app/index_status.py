@@ -33,7 +33,7 @@ from server.code.api.models_status import (
     CodeTierHealth,
     CodeWorkerStatus,
 )
-from server.code.app import groups
+from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
@@ -142,11 +142,18 @@ _SNAPSHOT_EXCLUDE = frozenset(
 )
 _SNAPSHOT_STATE_VALUE_MAX = 1024
 # The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage, the
-# repository's file documents option and what its last pass left); the rest of the map is
-# code.index_status's, which never reads a published row. Slim rows that kept the whole
-# map were still ~10 KiB each.
+# repository's file documents option and what its last pass left, its PR decision
+# switches); the rest of the map is code.index_status's, which never reads a published row.
+# Slim rows that kept the whole map were still ~10 KiB each.
 _SNAPSHOT_STATE_KEYS = frozenset(
-    {"git_head", "bootstrap_stage", "clone_head", repo_documents.STATE_KEY, repo_documents.HEAD_KEY}
+    {
+        "git_head",
+        "bootstrap_stage",
+        "clone_head",
+        repo_documents.STATE_KEY,
+        repo_documents.HEAD_KEY,
+        pr_decisions_state.STATE_KEY,
+    }
 )
 
 

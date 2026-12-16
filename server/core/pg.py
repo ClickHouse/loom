@@ -19,6 +19,7 @@ down, writes and authoritative reads fail closed, never fall back to ClickHouse.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
 import functools
 import json
@@ -388,6 +389,34 @@ def refuse_unstorable(values: Mapping[str, Any]) -> None:
             raise ValidationError(
                 f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store"
             )
+
+
+# A JSON value Loom writes in place of text Postgres cannot store (a NUL character, a lone
+# surrogate): the text's UTF-8 bytes, surrogates kept, in base64.
+ENCODED = "$loom_base64"
+
+
+def keep_text(val: Any) -> Any:
+    """`val` as JSON Postgres can store: text it cannot, in a list or an object's values
+    at any depth, goes in base64 (`ENCODED`). An object's keys are left as they are."""
+    if isinstance(val, str) and unstorable(val):
+        return {ENCODED: base64.b64encode(val.encode("utf-8", "surrogatepass")).decode()}
+    if isinstance(val, list):
+        return [keep_text(v) for v in val]
+    if isinstance(val, dict):
+        return {k: keep_text(v) for k, v in val.items()}
+    return val
+
+
+def restore_text(val: Any) -> Any:
+    """`keep_text`'s value back."""
+    if isinstance(val, dict) and set(val) == {ENCODED}:
+        return base64.b64decode(val[ENCODED]).decode("utf-8", "surrogatepass")
+    if isinstance(val, list):
+        return [restore_text(v) for v in val]
+    if isinstance(val, dict):
+        return {k: restore_text(v) for k, v in val.items()}
+    return val
 
 
 async def init_connection(conn: Any) -> None:

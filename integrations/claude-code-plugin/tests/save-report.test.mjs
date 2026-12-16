@@ -56,7 +56,7 @@ test("an outcome not yet told is due once, then told final", () => {
   assert.deepEqual(first.told, [{ e: "told", id: "a", what: "final", at: T0 + 1000 }]);
   assert.deepEqual(readNotices("s1", { tmp: dir }).at(-1), first.told[0]);
   assertMode(file, 0o600);
-  assert.deepEqual(takeNotices("s1", T0 + 2000, { tmp: dir }), { person: "", agent: "", told: [] });
+  assert.deepEqual(takeNotices("s1", T0 + 2000, { tmp: dir }), { person: "", agent: "", briefs: [], told: [] });
 });
 
 test("pending is said once per save", () => {
@@ -235,7 +235,7 @@ test("titles past 3 add the more count, scoped titles their marker, and a cut ti
 
 test("automatic sends give no line", () => {
   const events = [auto("w1", T0), { e: "queued", id: "w1", queue_id: "q1", at: T0 + 1 }, auto("w2", T0 + 10)];
-  assert.deepEqual(dueNotices(events, T0 + 10 * 3600_000), { person: "", agent: "", told: [] });
+  assert.deepEqual(dueNotices(events, T0 + 10 * 3600_000), { person: "", agent: "", briefs: [], told: [] });
 });
 
 test("a torn line is skipped", () => {
@@ -285,14 +285,45 @@ test("withDueNotices puts the due lines after the prompt's own and skips the sav
   assert.deepEqual(withDueNotices("s2", started, opts), {
     person: `Loom: saving. ${KEPT_A}`,
     agent: `${KEPT_A} Memory keys: a-k1.`,
+    briefs: [],
   });
-  assert.deepEqual(withDueNotices("s2", started, opts), { person: "Loom: saving.", agent: "" });
+  assert.deepEqual(withDueNotices("s2", started, opts), { person: "Loom: saving.", agent: "", briefs: [] });
   // Claude Code shows the person's line to the person alone; off the record, no keys.
   const claude = { ...opts, agentKeys: false, personToAgent: true };
   appendNotice(file, done("b", 0));
-  assert.deepEqual(withDueNotices("s2", started, claude), { person: "Loom: saving.", agent: "Loom: saving." });
+  assert.deepEqual(withDueNotices("s2", started, claude), {
+    person: "Loom: saving.",
+    agent: "Loom: saving.",
+    briefs: [],
+  });
   const none = "Loom: nothing new to keep from your save.";
-  assert.deepEqual(withDueNotices("s2", { person: "", agent: "" }, claude), { person: none, agent: none });
+  assert.deepEqual(withDueNotices("s2", { person: "", agent: "" }, claude), { person: none, agent: none, briefs: [] });
+});
+
+test("a brief event is delivered once as agent context", () => {
+  const dir = tmp();
+  const file = noticesPath("s3", { tmp: dir });
+  const brief = (id, text) => ({ e: "brief", id, key: "work/ledger-move", text, at: T0 });
+  appendNotice(file, brief("brief:1", "Loom workstream brief work/old-one (revision 2, saved 1 minute ago)."));
+  appendNotice(file, brief("brief:2", "Loom workstream brief work/ledger-move (revision 3, saved 1 minute ago)."));
+  const opts = { now: T0 + 1000, tmp: dir, personToAgent: true };
+  // Off the record the brief waits.
+  const off = withDueNotices("s3", { person: "", agent: "" }, { ...opts, agentKeys: false });
+  assert.deepEqual(off, { person: "", agent: "", briefs: [] });
+  // The newest only: the session has left the workstream of an older one, which is told unshown.
+  const first = withDueNotices("s3", { person: "Loom: this session continues ledger-move.", agent: "" }, opts);
+  assert.deepEqual(first.briefs, ["Loom workstream brief work/ledger-move (revision 3, saved 1 minute ago)."]);
+  assert.equal(first.person, "Loom: this session continues ledger-move.", "the person reads no brief");
+  assert.deepEqual(
+    readNotices("s3", { tmp: dir })
+      .filter((e) => e.e === "told")
+      .map((e) => [e.id, e.what]),
+    [
+      ["brief:1", "final"],
+      ["brief:2", "final"],
+    ],
+  );
+  assert.deepEqual(withDueNotices("s3", { person: "", agent: "" }, opts), { person: "", agent: "", briefs: [] });
 });
 
 test("appendNotice cuts titles before dropping an oversized line, measured in UTF-8 bytes", () => {

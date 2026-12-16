@@ -195,6 +195,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.repo.set_pr_decisions": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.repo.set_source": (
         "sdk_method",
         "dashboard",
@@ -449,6 +453,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "erasure.request": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "erasure.speaker_preview": (
         "sdk_method",
         "dashboard",
     ),
@@ -1601,6 +1609,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "session.brief_close": (
         "sdk_method",
         "sdk_example",
+        "plugin_hook",
     ),
     "session.brief_delete": (
         "sdk_method",

@@ -465,6 +465,19 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await document_purge.purge_page(ORG, "loom.document_parses", None, held_ns=[NS], ch=ch)
 
 
+async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The anchor reconcile's reads of the parse records: each record's currency, which
+    reads whether its frontmatter names decisions; the list rows' counts, `decisions`
+    link warnings among them; and the page of version-6 records naming decisions that the
+    decision links gate's opening re-parses, from the start and after a key."""
+    from server.knowledge.store import document_parses as P
+
+    await P.currency(ORG, [(NS, "doc://a")], ch=ch)
+    await P.page_parses(ORG, {(NS, "doc://a"): ("sha", 1)}, warnings=True, ch=ch)
+    await P.decisions_behind_page(ORG, None, batch=200, version=6, ch=ch)
+    await P.decisions_behind_page(ORG, (NS, "doc://a"), batch=200, version=6, ch=ch)
+
+
 # A purge's step 0 finds one address with one older version, one parse, one chunk
 # version and one dataset, and the original stays needed, so every delete renders.
 _PURGE_ROWS = rows_by_substring(
@@ -871,6 +884,12 @@ def cases() -> list[Case]:
             rows=_relink_rows,
         ),
         Case("workers.retired_purge", "server.knowledge.store.retired_purge", _retired_purge, {}),
+        Case(
+            "workers.parse_currency",
+            "server.knowledge.store.document_parses",
+            _parse_currency,
+            {},
+        ),
         Case(
             "workers.document_purge",
             "server.knowledge.store.document_purge",

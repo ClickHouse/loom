@@ -51,6 +51,14 @@ LOOM_OUTPUT_RE = re.compile(
     r"Loom could not reach the server; nothing was kept|"
     r"Loom: a verbatim save holds at most|Loom: that text looks like it holds a secret|"
     r"Loom: not kept: |"
+    # A work switch's answers, and the brief of the workstream it continues
+    r"Loom: this session continues |Loom: reopened |Loom: this session moves from |"
+    r"Loom: no workstream named |Loom: started workstream |Loom couldn't start |"
+    r"Loom couldn't look up or change workstreams|can't look up or change workstreams|"
+    r"Loom: closed |Loom: this session has no workstream|Loom: this session already continues |"
+    r"Loom: workstreams need a newer|Loom: still saving |"
+    r"Loom could not reach the server, so this session's workstream|"
+    r"Loom workstream brief|exists and is closed \(last saved|For separate work, pick another name|"
     # The session-start attention section's header
     r"## Loom: needs attention|"
     # The native memory line and notice session start prints

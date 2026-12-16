@@ -60,6 +60,9 @@ export interface QueueRow {
   review_refusal_text: Record<string, string>;
   caller_participant: boolean;
   caller_review: string;
+  /** How to use the decision: follow it, validate it as a lead or recheck its source, with
+   *  the reasons. Set on every row; absent from an earlier server. */
+  use_guidance?: { next_step: string; reasons: string[]; review?: string };
 }
 
 export interface ReviewQueuePage {

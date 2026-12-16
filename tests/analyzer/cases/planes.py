@@ -2349,7 +2349,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the review record store (`server.memory.store.decision_reviews`):
-    a decision's records, the upgrade backfill's candidates and namespaces, the keyset
+    a decision's records, the corrections `reviewed_only` serves (S-R5), the upgrade
+    backfill's candidates and namespaces, the keyset
     pages of the reconcile leg and of its reject sweep and its stored state, the deletes
     of a purge and of an upgrade record an erasure reached; then the versions a
     correction's texts are read from."""
@@ -2358,6 +2359,9 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.rows import Identity
 
     await store.records_of(ORG, [(NS, _UUID)], ch=ch)
+    await store.corrected_in_review(
+        ORG, [store.Correction(NS, "k1", _UUID, "human:ana", "a" * 64)], ch=ch
+    )
     await store.attested_without_records(ORG, NS, limit=500, ch=ch)
     await store.namespaces_with_attested_decisions(ORG, ch=ch)
     since = _dt.datetime(2026, 1, 2, 3, 4, 5)
@@ -2371,6 +2375,14 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.leg_state(ORG, ch=ch)
     identity = Identity(org=ORG, namespace=NS, agent=AGENT, user_id="-", session_id="-")
     await history.versions_by_hashes(identity, "k1", ["a" * 64, "b" * 64], ch=ch)
+
+
+async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The grouped count of the undecided decisions read back from merged PRs, per trunk,
+    that `code.repos` shows a maintainer (`code_plane_reads.undecided_pr_decisions`)."""
+    from server.memory.store import code_plane_reads
+
+    await code_plane_reads.undecided_pr_decisions([(ORG, NS), (ORG, "code-x")], ch=ch)
 
 
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2491,6 +2503,36 @@ async def _discussion_turn_backfill(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.write_backfill_state(ORG, NS, "discussion_turn_backfill:calls", detail, ch=ch)
     await store.precision_counts(ORG, NS, tag, ch=ch)
     await store.precisions_of(ORG, NS, ["doc://a", "doc://b"], ch=ch)
+
+
+async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of a speaker preview: the org's namespaces with meetings or chats
+    (S0, never a reserved name on either leg), the heads, live and deleted, whose map at
+    the head's revision names a person key (S1, S1d) and their counts (S1c, S1dc), the
+    namespaces whose maps do (S1m), the unmapped heads (S2), what cannot be checked per
+    source (S3m), the most common labels of the unchecked sources (S4t), the counts and
+    samples of the labels kept (S4), the titles that name the person in one namespace and
+    in several (S5, S5m), the map keys of the heads ClickHouse is still owed (S7), and the
+    labels of the documents an earlier answer listed, deleted ones included."""
+    from server.knowledge.store import documents
+    from server.knowledge.store import speaker_matches as store
+
+    keys = ["email:ana@acme.com", "name:ana ruiz", "slack_id:u0123abc"]
+    needles = {("ana", "ruiz"), ("ana",)}
+    await store.discussion_namespaces(ORG, limit=10_001, ch=ch)
+    await store.candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
+    await store.deleted_candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
+    await store.candidate_count(ORG, NS, keys, deleted=False, ch=ch)
+    await store.candidate_count(ORG, NS, keys, deleted=True, ch=ch)
+    await store.namespaces_matching(ORG, [NS, "n2"], keys, limit=500, ch=ch)
+    await store.pending_uris(ORG, NS, limit=2001, ch=ch)
+    await store.unchecked_counts(ORG, [NS, "n2"], ch=ch)
+    await store.top_labels(ORG, NS, source_tags=["source:calls", ""], per_source=500, ch=ch)
+    await store.label_counts(ORG, NS, ["name:ana r.", "name:ana ruíz"], ch=ch)
+    await store.titles_naming(ORG, NS, needles, limit=200, ch=ch)
+    await store.titles_naming_org(ORG, [NS, "n2"], needles, limit_by=200, ch=ch)
+    await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
+    await documents.head_labels(ORG, NS, ["doc://a"], include_superseded=True, ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3378,6 +3420,14 @@ def cases() -> list[Case]:
     )
     out.append(Case("review_queue", "server.memory.store.review_queue", _review_queue, {}))
     out.append(
+        Case(
+            "undecided_pr_decisions",
+            "server.memory.store.code_plane_reads",
+            _undecided_pr_decisions,
+            {},
+        )
+    )
+    out.append(
         Case("deleted_documents", "server.knowledge.store.deletions", _deleted_documents, {})
     )
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
@@ -3467,6 +3517,14 @@ def cases() -> list[Case]:
             "discussion_turns.backfill",
             "server.knowledge.store.discussion_turns",
             _discussion_turn_backfill,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "speaker_matches",
+            "server.knowledge.store.speaker_matches",
+            _speaker_matches,
             {},
         )
     )

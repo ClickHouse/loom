@@ -130,6 +130,23 @@ def _no_usage_meter_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _decision_links_closed() -> Iterator[None]:
+    """The decision links gate reads closed, with no fleet read and nothing cached
+    between tests; a test that links decisions opens it with
+    `monkeypatch.setattr(decision_gate, "links_open", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import decision_gate
+
+    async def closed() -> bool:
+        return False
+
+    real = decision_gate.links_open
+    decision_gate.links_open = closed  # type: ignore[assignment]
+    yield
+    decision_gate.links_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_vector_index_state() -> Iterator[None]:
     """A knowledge write asks which namespaces have a vector index, and the answer is
     kept per org for a cache period: without this a test would be served the state
