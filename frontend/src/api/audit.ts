@@ -1,7 +1,3 @@
-// The memories Loom retired on its own. Its own module so the sidebar's Review queue badge
-// can import it statically: a module rides in one chunk, and importing anything from
-// admin.ts would pull all of it into the index. The audit-log read, which only pages call,
-// is in auditLog.ts, so it loads with them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
@@ -99,11 +95,8 @@ export async function listAutoResolved(
   return { rows: out, next_cursor: page.next_cursor ?? null };
 }
 
-/** Whether the Auto-resolved tab has a row to show, from the 50 newest retirement records
- *  in one call. A token narrowed to a session, or to its own user without a pin, is
- *  refused; any other token pinned to one user (`read_user_id`) sees only that user's rows
- *  of them, so older rows in its scope do not show the entry. The sidebar shows the Review
- *  queue for it when there is no open conflict. */
+/** The tab appears if the caller can read any of the 50 newest retirement records.
+ *  Checking for a row needs no status lookup. */
 export async function hasAutoResolved(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts = {},

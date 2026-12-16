@@ -8,6 +8,7 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   acceptResolverSuggestions,
+  storedToken,
   type ResolverAcceptItem,
   type ResolverAcceptResult,
   listConflicts,
@@ -73,13 +74,10 @@ import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
+import { hasAutoResolved } from "../../api/audit";
 import { canCall } from "../../lib/canCall";
-import {
-  sharedHasAutoResolved,
-  sharedReviewCount,
-  sharedSkillDraftCount,
-  sharedUpstreamProbe,
-} from "../../lib/sharedReads";
+import { memoryReadLimits } from "../../lib/readScope";
+import { shared, sharedReviewCount, sharedReviewDraftCounts, sharedUpstreamProbe } from "../../lib/sharedReads";
 import { useRowNav } from "../../lib/useRowNav";
 import {
   acceptAdds,
@@ -305,8 +303,10 @@ export function ReviewQueue() {
   // Shown to every role. One below admin sees what the shared list needs, and the list is
   // not read; the panel reads the names whose definitions differ for a viewer and up.
   const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
-  // A role that decides on a skill draft: the first count asks how many wait only for it.
-  const decidesSkills = canCall("skill.decide", role, whoami);
+  // The worklist counts the whole namespace, even when the conflict count can be scoped.
+  const { readScope } = memoryReadLimits(storedToken(), whoami);
+  const decidesSkills = !readScope && canCall("skill.decide", role, whoami);
+  const decidesDocuments = canCall("knowledge.draft_decide", role, whoami);
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
   // rewrites the address in place, which draws nothing: the count draws the page again.
   const term = useUrlParam("term");
@@ -353,16 +353,19 @@ export function ReviewQueue() {
       }
       if (!decidesSkills) return;
       // The number the sidebar's badge reads, so the page and the sidebar share one read.
-      sharedSkillDraftCount({ org: identity.org, namespace: identity.namespace })
-        .then((waiting) => {
+      sharedReviewDraftCounts(
+        { org: identity.org, namespace: identity.namespace },
+        { skills: decidesSkills, documents: decidesDocuments },
+      )
+        .then(({ skillDrafts }) => {
           if (!live()) return;
           // A tab picked while the count was out stays.
-          if (waiting && picks.current === quiet.picks) setTab("skills");
+          if (skillDrafts && picks.current === quiet.picks) setTab("skills");
           setQuiet(null);
         })
         .catch(() => {});
     },
-    [quiet, scopeKey, decidesSkills, meetings],
+    [quiet, scopeKey, decidesSkills, decidesDocuments, meetings],
   );
   // A link or browser history can change the tab without remounting the page. An address
   // that asks for none leaves the tab as it is.
@@ -493,8 +496,9 @@ export function ReviewQueue() {
         setAutoOpened(false);
         return;
       }
-      // The same question the sidebar asks, so the page and the sidebar share one read.
-      sharedHasAutoResolved({ org: identity.org, namespace: identity.namespace })
+      shared(`auto_resolved:${scopeKey}`, 25_000, () =>
+        hasAutoResolved({ org: identity.org, namespace: identity.namespace }),
+      )
         .then((found) => {
           if (live()) setProbedAuto({ found, scope: scopeKey });
         })
@@ -794,6 +798,30 @@ export function ReviewQueue() {
 // ─── Conflicts panel ───────────────────────────────────────────────────
 
 const CONFLICT_PAGE = 50;
+
+// A fresh zero answers the page too. If the count takes longer than the loading
+// indicator, read the rows independently so a slow count cannot hold up a decision.
+async function firstConflictPage(
+  scope: { org: string; namespace: string },
+  count: Promise<ReviewCounts> | null,
+  signal: AbortSignal,
+) {
+  if (count) {
+    let timer: number | undefined;
+    const slow = new Promise<null>((resolve) => {
+      timer = window.setTimeout(() => resolve(null), 300);
+    });
+    try {
+      const answer = await Promise.race([count.catch(() => null), slow]);
+      if (answer?.total === 0) return { rows: [], next_before_version: null };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+  signal.throwIfAborted();
+  return listConflicts(scope, { limit: CONFLICT_PAGE, signal });
+}
+
 // Why a restater whose `conflict_with` the read scope cut offers no decision.
 const CUT_PEER_REASON =
   "It names a memory outside your read scope, which a decision may change. Decide it with a token that reads the whole namespace.";
@@ -840,8 +868,8 @@ function ConflictsPanel({
   // them: the refetch runs through the namespace-keyed effect, so a reply that lands after
   // a namespace switch is dropped.
   const [reload, setReload] = useState(0);
-  // The rows flagged for restating a value another row replaced: read with the queue.
-  const restates = useRestates(identity.org, identity.namespace, reload);
+  // A cursor keeps the namespace flags in use while the next page replaces the last row.
+  const restates = useRestates(identity.org, identity.namespace, rows?.length || next !== null ? reload : null);
   const rowsOnlyReload = useRef<number | null>(null);
   const resolverGeneration = useRef(0);
   const resolverLive = useRef<() => boolean>(() => false);
@@ -920,11 +948,13 @@ function ConflictsPanel({
       setUnsettled(new Set());
       const goneHere = new Set<string>();
       readsOut.current.add(goneHere);
-      listConflicts({ org: identity.org, namespace: identity.namespace }, { limit: CONFLICT_PAGE, signal })
+      const scope = { org: identity.org, namespace: identity.namespace };
+      const count = rowsOnlyReload.current === reload ? null : sharedReviewCount(scope, true);
+      firstConflictPage(scope, count, signal)
         .then((r) => {
           if (live()) {
             setRows(r.rows.filter((c) => undecided(c) && !goneHere.has(c.memory_id)));
-            setNext(r.next_before_version);
+            setNext(r.next_before_version ?? null);
             setIndex(0);
             setReason("");
           }
@@ -933,11 +963,11 @@ function ConflictsPanel({
           if (live()) setError(e);
         })
         .finally(() => readsOut.current.delete(goneHere));
-      if (rowsOnlyReload.current === reload) return;
+      if (!count) return;
       const countHere = { taken: 0, stale: false };
       countsOut.current.add(countHere);
       // Shared with the sidebar's badge, which takes this count instead of asking again.
-      sharedReviewCount({ org: identity.org, namespace: identity.namespace }, true)
+      count
         .then((r) => {
           if (!live()) return;
           if (!countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
@@ -1032,7 +1062,7 @@ function ConflictsPanel({
         const have = new Set(prev.map((c) => c.memory_id));
         return [...prev, ...r.rows.filter((c) => !have.has(c.memory_id) && !goneHere.has(c.memory_id) && undecided(c))];
       });
-      setNext(r.next_before_version);
+      setNext(r.next_before_version ?? null);
     } catch (e) {
       toastError("Couldn't load more conflicts", e, { read: true });
     } finally {
@@ -1051,7 +1081,7 @@ function ConflictsPanel({
     );
   }
   // Emptied with more past it: the reload is reading them, so the queue is loading, not empty.
-  if (rows === null || (rows.length === 0 && next !== null))
+  if (rows === null || restates === null || (rows.length === 0 && next !== null))
     return (
       <>
         <BacklogSummary backlog={backlog} />

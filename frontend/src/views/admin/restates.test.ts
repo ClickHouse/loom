@@ -1,5 +1,5 @@
-import { renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AuditEntry, ConflictRow } from "../../api";
 import { NO_RESTATES, RESTATES_EVENT, restateNoteOf, restateOf, restatesFrom, useRestates } from "./restates";
 
@@ -8,7 +8,7 @@ vi.mock("../../api", async (importOriginal) => {
   return { ...actual, listAuditLog: vi.fn() };
 });
 
-import { listAuditLog } from "../../api";
+import { listAuditLog, REQUEST_TIMEOUT_MS } from "../../api";
 
 // The Review queue's reading of `memory.restates_flagged` audit rows: which flag is a
 // restater's newest, and when the row is decided as a restatement (allow or contract,
@@ -181,10 +181,23 @@ describe("useRestates", () => {
     vi.mocked(listAuditLog).mockReset();
   });
 
+  it("reads flags only once the queue has rows and forgets them when it empties", async () => {
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [event(S, "staging_deploy_day", [item()])] });
+    const { result, rerender } = renderHook(({ hasRows }) => useRestates("acme", "ops", hasRows ? 0 : null), {
+      initialProps: { hasRows: false },
+    });
+    expect(listAuditLog).not.toHaveBeenCalled();
+    rerender({ hasRows: true });
+    await waitFor(() => expect(result.current?.get(R)?.successorId).toBe(S));
+    rerender({ hasRows: false });
+    expect(result.current).toBe(NO_RESTATES);
+    expect(listAuditLog).toHaveBeenCalledTimes(1);
+  });
+
   it("reads the namespace's restate rows once", async () => {
     vi.mocked(listAuditLog).mockResolvedValue({ rows: [event(S, "staging_deploy_day", [item()])] });
     const { result } = renderHook(() => useRestates("acme", "ops", 0));
-    await waitFor(() => expect(result.current.get(R)?.successorId).toBe(S));
+    await waitFor(() => expect(result.current?.get(R)?.successorId).toBe(S));
     expect(listAuditLog).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listAuditLog).mock.calls[0][0]).toEqual({ org: "acme", namespace: "ops" });
     expect(vi.mocked(listAuditLog).mock.calls[0][1]).toMatchObject({
@@ -199,17 +212,53 @@ describe("useRestates", () => {
     const { result, rerender } = renderHook(({ ns, reload }) => useRestates("acme", ns, reload), {
       initialProps: { ns: "ops", reload: 0 },
     });
-    await waitFor(() => expect(result.current.get(R)?.successorId).toBe(S));
+    await waitFor(() => expect(result.current?.get(R)?.successorId).toBe(S));
     let answer: (page: { rows: AuditEntry[] }) => void = () => {};
     vi.mocked(listAuditLog).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     rerender({ ns: "ops", reload: 1 });
     await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2));
-    expect(result.current.get(R)?.successorId).toBe(S); // the reload has not answered
+    expect(result.current?.get(R)?.successorId).toBe(S); // the reload has not answered
     answer({ rows: [event(T, "release_day", [item()])] });
-    await waitFor(() => expect(result.current.get(R)?.successorId).toBe(T));
+    await waitFor(() => expect(result.current?.get(R)?.successorId).toBe(T));
     vi.mocked(listAuditLog).mockReturnValueOnce(new Promise(() => {}));
     rerender({ ns: "dev", reload: 1 });
+    expect(result.current).toBeNull();
+  });
+
+  it("releases a stalled queue even when the browser lacks AbortSignal.any", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("AbortSignal", { timeout: () => new AbortController().signal });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+    vi.mocked(listAuditLog).mockImplementation(
+      (_id, opts) =>
+        new Promise((_resolve, reject) => {
+          const signal = opts?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    const { result } = renderHook(() => useRestates("acme", "ops", 0));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listAuditLog).toHaveBeenCalledTimes(1);
+    expect(result.current).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    });
     expect(result.current).toBe(NO_RESTATES);
+  });
+
+  it("cancels an unfinished read on navigation", async () => {
+    vi.mocked(listAuditLog).mockReturnValueOnce(new Promise(() => {}));
+    const { unmount } = renderHook(() => useRestates("acme", "ops", 0));
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(1));
+    const signal = vi.mocked(listAuditLog).mock.calls[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    unmount();
+    expect(signal?.aborted).toBe(true);
   });
 
   it("gives NO_RESTATES when the read fails", async () => {

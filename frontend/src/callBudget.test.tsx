@@ -224,8 +224,7 @@ const BUDGET: Record<
     mine: [memoryRow(NS), memoryRow("factory"), memoryRow("bench")],
     allow: { "/v1/task.counts": 1 },
   },
-  // The queue reads its rows and counts them fresh; the sidebar's badge takes that count
-  // instead of asking again. The restate flags are one audit read.
+  // A fresh zero answers the sidebar and the queue without a page or restatement flags.
   "Review queue + Sidebar": {
     render: () => (
       <>
@@ -235,12 +234,11 @@ const BUDGET: Record<
     ),
     view: "admin:review_queue",
     allow: {
-      "/v1/conflicts.list": 2,
-      "/v1/audit.list": 1,
+      "/v1/conflicts.list": 1,
       "/v1/learnings.list": 1,
       "/v1/conflicts.allowlist_list": 1,
       "/v1/memory.auto_retirements": 1,
-      "/v1/skill.list": 1,
+      "/v1/namespace.worklist": 1,
       "/v1/cost.budget_status": 1,
       "/v1/agents.connected": 1,
       // Whether upstream notes wait: one events-only health read the tab and the dot share.
@@ -262,10 +260,8 @@ const BUDGET: Record<
     // The task inbox bell asks for counts once per two minutes.
     allow: {
       "/v1/conflicts.list": 1,
-      // Fifty retirement records: whether the Review queue's Auto-resolved tab has anything.
-      "/v1/memory.auto_retirements": 1,
-      // The Review queue badge's count of the skill drafts that wait: a number, no rows.
-      "/v1/skill.list": 1,
+      // One worklist read counts both kinds of drafts for the Review queue badge.
+      "/v1/namespace.worklist": 1,
       "/v1/cost.budget_status": 1,
       "/v1/agents.connected": 1,
       // The Review queue's upstream dot, on the agents badge's ticks.
@@ -323,7 +319,7 @@ describe("call budget: each page asks each question once on load", () => {
       const pinnedUser = read_scope === "own_user" && read_user_pinned;
       expect(calls().has("/v1/memory.list")).toBe(pinnedUser);
       expect(calls().has("/v1/conflicts.list")).toBe(pinnedUser);
-      expect(calls().has("/v1/memory.auto_retirements")).toBe(pinnedUser);
+      expect(calls().has("/v1/memory.auto_retirements")).toBe(false);
       expect(calls().has("/v1/cost.budget_status")).toBe(true);
       for (const op of ["memory.health", "skill.list", "namespace.worklist", "agents.connected"]) {
         expect(calls().has(`/v1/${op}`), op).toBe(false);

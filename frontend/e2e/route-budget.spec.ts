@@ -11,10 +11,7 @@ test.beforeAll(({ browser }, testInfo) => warmUp(browser, testInfo));
 
 const LCP_BUDGET_MS = 2000;
 const LONG_TASK_BUDGET_MS = 1500;
-// The most a route reads is 15 times, the sidebar's Auto-resolved probe, its count of the
-// skill drafts that wait and the Runs rail badge's read included: Library, Review queue,
-// Guardrails and Usage read that many. The budget is that ceiling, so one more read on any
-// of those routes fails here.
+// The sidebar counts skill and document drafts together and reads the Runs badge.
 const CALL_BUDGET = 15;
 
 // A read a route makes exactly once on load: none means the page did not read what it
