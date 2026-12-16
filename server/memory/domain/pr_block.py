@@ -117,7 +117,7 @@ START_RE = re.compile(
 )
 _END_LOOSE = re.compile(r"<!-- loom:decisions-end\b[^\n]*")
 # HTML ends a comment at the first `-->` or `--!>`, and GitHub shows the text after it.
-# Loom writes `-->` alone on a line, so a block it rendered parses as before.
+# Loom writes `-->` alone on a line and a run id holds no `>`: a rendered block closes there.
 _CLOSE = re.compile(r"--!?>")
 _OPEN_CHARS: Final = len("<!--")
 # One fold. Its lines between the summary and the key line never start a fold, so a fold

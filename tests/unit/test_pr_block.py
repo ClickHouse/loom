@@ -359,11 +359,16 @@ def test_the_block_ends_where_html_ends_its_end_comment(end: str, runs: tuple[st
     assert pb.splice(body, rendered, found).body == f"a\n{rendered.text}{after}"
 
 
-def test_an_end_comment_that_runs_into_another_comment_is_broken() -> None:
+@pytest.mark.parametrize(
+    "other",
+    ["<!-- TOOL_SUMMARY -->", "<!-- TOOL_SUMMARY\n-->"],
+    ids=["one_line", "close_on_its_own_line"],
+)
+def test_an_end_comment_that_runs_into_another_comment_is_broken(other: str) -> None:
     """With its `-->` lost, the end comment runs, for HTML too, to another comment's close.
     The forge hides the text up to it, so the strip drops it, but the block is not taken
     whole: a splice would delete the other comment's opener."""
-    end = "<!-- loom:decisions-end\nLoom-Run: cc-1\n\nMy notes\n<!-- TOOL_SUMMARY -->"
+    end = f"<!-- loom:decisions-end\nLoom-Run: cc-1\n\nMy notes\n{other}"
     body = f"a\n{_start()}\nx\n{end}\nsummary\n<!-- /TOOL_SUMMARY -->\n"
     found = pb.find_block(body)
     assert found == pb.Broken("bad_start")
