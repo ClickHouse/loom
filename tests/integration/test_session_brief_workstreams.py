@@ -259,16 +259,17 @@ async def test_a_deleted_and_recreated_name_reads_open(desk: _Desk, ch_client: A
     assert gone["deleted"], gone
 
     await desk.save(key, "feat/new", "second try")
-    # Restamp the tombstone, still below the new head, with the new head's created_at, as
-    # a delete and a re-create in one millisecond store it.
+    # Copy the tombstone's revision restamped with the new head's created_at, as a delete
+    # and a re-create in one millisecond store it. The revisions are a plain MergeTree, so
+    # no merge removes the row copied, and the head is left as it is.
     ch_client.command(
         """
-        INSERT INTO loom.session_briefs
+        INSERT INTO loom.session_brief_revisions
         SELECT * REPLACE (
             (SELECT created_at FROM loom.session_briefs FINAL
              WHERE org = {org:String} AND namespace = {ns:String} AND brief_key = {key:String}
             ) AS updated_at)
-        FROM loom.session_briefs
+        FROM loom.session_brief_revisions
         WHERE org = {org:String} AND namespace = {ns:String} AND brief_key = {key:String}
           AND tombstoned_at IS NOT NULL
         """,

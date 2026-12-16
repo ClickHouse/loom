@@ -483,7 +483,12 @@ class _MemCH:
             groups: dict[tuple[str, str, str], dict[str, Any]] = {}
             for r in self.revisions:
                 k, at = r["brief_key"], r["updated_at"]
-                if k not in since or at < since[k] or r["branch"] in ("", "HEAD"):
+                if (
+                    k not in since
+                    or at < since[k]
+                    or r["tombstoned_at"] is not None
+                    or r["branch"] in ("", "HEAD")
+                ):
                     continue
                 g = groups.setdefault(
                     (k, r["repo"], r["branch"]),
