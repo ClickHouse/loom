@@ -89,9 +89,19 @@ func shownAddress(raw string) string {
 	return u.String()
 }
 
+// locationHeaderReason is how the HTTP client's reason starts for a redirect whose
+// Location header it cannot parse.
+const locationHeaderReason = "failed to parse Location header "
+
+// errLocationHeader is the reason shown for such a redirect. It holds no part of the
+// header.
+var errLocationHeader = errors.New("failed to parse Location header of a redirect")
+
 // shownRequestError returns a copy of a *url.Error whose URL is shown by shownAddress,
 // and any other error as given. The copy keeps Op and Err, so Unwrap, Timeout,
 // errors.Is and errors.As answer as on the original, which belongs to the HTTP client.
+// The one reason it does not keep is the HTTP client's for a Location header it cannot
+// parse: errLocationHeader stands for it, and no error is under either.
 func shownRequestError(err error) error {
 	failure, ok := err.(*url.Error)
 	if !ok {
@@ -99,6 +109,9 @@ func shownRequestError(err error) error {
 	}
 	shown := *failure
 	shown.URL = shownAddress(failure.URL)
+	if strings.HasPrefix(failure.Err.Error(), locationHeaderReason) {
+		shown.Err = errLocationHeader
+	}
 	return &shown
 }
 

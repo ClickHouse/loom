@@ -12,6 +12,9 @@ func TestAnAddressIsShownByItsSchemeHostPortAndPath(t *testing.T) {
 		{"http://loom.example/a%2Fb/v1/memory.get", "http://loom.example/a%2Fb/v1/memory.get"},
 		{"http://[::1]:7777/v1/memory.get", "http://[::1]:7777/v1/memory.get"},
 		{"http://other.example/next?key=word", "http://other.example/next"},
+		// The scheme is shown in lower case, and an escaped line break stays escaped.
+		{"HTTP://ci:made-up@loom.example/v1/memory.get?key=word", "http://loom.example/v1/memory.get"},
+		{"http://loom.example/a%0Ab/v1/memory.get", "http://loom.example/a%0Ab/v1/memory.get"},
 		// An "@" is left once the user information is cut: what stands before it
 		// cannot be told from a path.
 		{"http://ci:8080/up@loom.example/v1/memory.get", placeholder},

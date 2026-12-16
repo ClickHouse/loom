@@ -93,6 +93,7 @@ func resolveCredentials(cfg Config, baseURL, path string) (string, string, *stor
 	if explicit && !found {
 		return baseURL, "", nil, authInvalid("profile is not signed in; run loom login")
 	}
+	given := baseURL
 	if explicit {
 		if strings.TrimSpace(cfg.APIKey) != "" || cfg.BaseURL != "" && !sameCredentialServer(cfg.BaseURL, entry.Server) {
 			return baseURL, "", nil, authInvalid("profile conflicts with explicit APIKey or BaseURL")
@@ -106,7 +107,9 @@ func resolveCredentials(cfg Config, baseURL, path string) (string, string, *stor
 		return baseURL, "", &storedSession{path: path, profile: profile, server: baseURL, now: time.Now}, nil
 	}
 	if explicit {
-		return baseURL, "", nil, authInvalid("invalid profile server")
+		// A refused stored server is not the client's address, so a call returns this
+		// error and not the address option's.
+		return given, "", nil, authInvalid("invalid profile server")
 	}
 	return baseURL, "", nil, nil
 }
