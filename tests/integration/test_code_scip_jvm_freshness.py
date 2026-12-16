@@ -3,7 +3,9 @@ fast tier held at the commit the build indexed. The watermark's time is when the
 tier reached that commit (the delta's `indexed_at`, which the harness reads with
 git_head), and a row the fast tier wrote at that commit is current whatever its
 second: a file it rewrote for a later commit while the build ran reads as stale once
-the build's delta applies, through the apply worker, on the read the callers use."""
+the build's delta applies, through the apply worker, on the read the callers use. The
+rebuild a higher root-rules release starts keeps that time, so the same file still reads
+as stale until the rebuild applies."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol
 from server.code.domain.index.state import written_at
 from server.code.store.index import CodeRepo
 from server.code.workers import scip_apply
+from server.code.workers import scip_jvm_delta as w
 from server.core.ch import get_client
 from server.workers import pass_context
 from tests.integration._resources import unique_org
@@ -104,3 +107,38 @@ async def test_a_file_the_fast_tier_rewrote_while_the_jvm_build_ran_reads_stale(
     later = ScipDelta(delta_version=3, commit=B, indexed_at=indexed_at + 60, files=[])
     assert (await _upload_and_apply(org, ns, later)).batches_applied == 1
     assert await repo.scip_stale_paths(org, ns, [OLD, SAME, CHANGED]) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_keeps_the_watermark_time(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rebuild a higher root-rules release starts clears the watermark's commit and
+    keeps its time: a file the fast tier rewrote after the noted pass's commit still
+    reads as stale until the rebuild's own delta applies."""
+    org, ns = unique_org("scip-jvm-rebuild"), "code-jvm-rebuild"
+    cfg = repo_config(org=org, namespace=ns)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
+    await get_client().connect()
+    repo = CodeRepo()
+    path = "core/src/main/java/A.java"
+    reached_a = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=10)
+    _files(ch_client, org, ns, [(path, reached_a - timedelta(minutes=1), A)])
+    await repo.set_state(org, ns, "git_head", A, at=reached_a)
+    indexed_at = written_at((await repo.all_state(org, ns))["git_head"])
+    delta = ScipDelta(
+        delta_version=3,
+        commit=A,
+        indexed_at=indexed_at,
+        files=[ScipFile(path=path, symbols=[ScipSymbol(qualified_name="q", line_start=1)])],
+    )
+    assert (await _upload_and_apply(org, ns, delta)).batches_applied == 1
+    assert (await repo.all_state(org, ns))["scip_commit_jvm"]["updated_at"] == reached_a
+    # the fast tier reads the file's next version after the noted pass
+    _files(ch_client, org, ns, [(path, reached_a + timedelta(minutes=5), B)])
+    assert await repo.scip_stale_paths(org, ns, [path]) == {path}
+
+    await w._rebuild_every_root(repo, cfg, await repo.all_state(org, ns))
+    mark = (await repo.all_state(org, ns))["scip_commit_jvm"]
+    assert (mark["value"], mark["updated_at"]) == ("", reached_a)
+    assert await repo.scip_stale_paths(org, ns, [path]) == {path}

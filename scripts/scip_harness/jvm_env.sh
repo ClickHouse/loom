@@ -6,8 +6,13 @@
 # JVM's own downloads (the Maven wrapper's downloader, coursier) read the
 # http(s).proxyHost system properties. Only the sandbox's relay form is wired
 # (http://127.0.0.1:<port>), and a file is written into HOME only when JVM_OWN_HOME
-# says HOME belongs to this pass.
+# says HOME belongs to this pass. Gradle gets its settings as the gradle.properties of
+# GRADLE_USER_HOME, which the harness always points at a directory the pass owns:
+# no daemon, Kotlin compiled inside the build JVM, the build JVM's options (the
+# repository's own org.gradle.jvmargs, JVM_GRADLE_JVMARGS, with the tier's heap when
+# it sets none), and the relay.
 set -euo pipefail
+JVM_TMP=${JVM_TMP:-${TMPDIR:-/tmp}}
 JVM_PROXY=""
 host=""
 port=""
@@ -31,4 +36,25 @@ elif [[ -n "${HTTPS_PROXY:-}" ]]; then
 fi
 MAVEN_OPTS="${MAVEN_OPTS:+$MAVEN_OPTS }${JVM_PROXY:+$JVM_PROXY }-Duser.home=$HOME"
 export MAVEN_OPTS
+if [[ -n "${GRADLE_USER_HOME:-}" ]]; then
+  # Written every run: a relay or a heap from an earlier run must not outlive it. The
+  # user home's file wins over the repository's, so its jvmargs start from the
+  # repository's value; the single-use build JVM Gradle forks reads no GRADLE_OPTS.
+  mkdir -p "$GRADLE_USER_HOME"
+  jvmargs=${JVM_GRADLE_JVMARGS:-}
+  [[ " $jvmargs" == *" -Xmx"* ]] || jvmargs="${jvmargs:+$jvmargs }-Xmx${JVM_HEAP_MB:-4096}m"
+  jvmargs="$jvmargs -Duser.home=$HOME -Djava.io.tmpdir=$JVM_TMP"
+  {
+    echo "org.gradle.daemon=false"
+    echo "kotlin.compiler.execution.strategy=in-process"
+    printf 'org.gradle.jvmargs=%s\n' "$jvmargs"
+    if [[ -n "$JVM_PROXY" ]]; then
+      printf 'systemProp.http.proxyHost=%s\nsystemProp.http.proxyPort=%s\nsystemProp.https.proxyHost=%s\nsystemProp.https.proxyPort=%s\n' \
+        "$host" "$port" "$host" "$port"
+    fi
+  } >"$GRADLE_USER_HOME/gradle.properties"
+fi
+# the client JVM: the wrapper's download, and the build itself when Gradle does not fork
+GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }${JVM_PROXY:+$JVM_PROXY }-Duser.home=$HOME -Djava.io.tmpdir=$JVM_TMP"
+export GRADLE_OPTS
 exec "$@"

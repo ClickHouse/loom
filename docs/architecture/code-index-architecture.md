@@ -638,7 +638,7 @@ delta gives the same live set.
 | `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
 | `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven root the window touches once, with scip-java where its default reactor holds Java and plain Maven where it holds Scala alone (the SemanticDB compiler plugin writes Scala's documents); a first run indexes the tree. An upload of the same harness, run where the worker does not run, moves the watermark too.                                                                                                                                                                                                                      |
+| `scip-jvm`        | Java, Kotlin, Scala     | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven or Gradle root the window touches once, with scip-java where a Maven root's default reactor holds Java and over a Gradle root's wrapper (Java and Kotlin), and plain Maven where a Maven root holds Scala alone (the SemanticDB compiler plugin writes Scala's documents); a first run indexes the tree. An upload of the same harness, run where the worker does not run, moves the watermark too.                                                                                                                                   |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -650,30 +650,31 @@ watermark.
 The JVM tier's worker, `code_scip_jvm_delta`, is on by default; where it does not run, an
 operator or a CI job can instead run its harness with a writer token, and
 `code_scip_apply` applies the upload. Where it does run, the harness yields to it and
-uploads nothing. A pass of the worker is one repository job: the whole harness, every Maven build
-in it, runs in the tier's checkout, which the worker first moves to the target with a
+uploads nothing. A pass of the worker is one repository job: the whole harness, every Maven
+and Gradle build in it, runs in the tier's checkout, which the worker first moves to the target with a
 forced checkout and `git clean -ffdxq`, each a job of its own. Because that clean removes
 everything git does not track, the worker takes only a checkout it created, one its
 marker in `.git` names, or one at a path Loom derives for the entry, and refuses any other
 tree before touching it. What a pass writes outside the checkout lives in the entry's
 directory under `LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's: the delta, the build's
 `HOME` and each root build's own directory in `work/`, removed after the pass, and `m2/`,
-the Maven repository, and `m2-user/`, the Maven wrapper's distributions
-(`MAVEN_USER_HOME`), kept for the next pass and each mounted into the job on its own, so
-the job never writes the marker beside them. The caches belong to one entry and are
+the Maven repository, `m2-user/`, the Maven wrapper's distributions (`MAVEN_USER_HOME`),
+and `gradle/`, the Gradle user home, kept for the next pass and each mounted into the job
+on its own, so the job never writes the marker beside them. The caches belong to one entry and are
 never shared: a build runs the repository's own code with write access to its caches, and
-Maven does not check again what it finds there, so a shared cache would let one
+neither Maven nor Gradle checks again what it finds there, so a shared cache would let one
 repository plant an artifact another's build runs. A full run empties the directory; the
 mirror round's sweep removes it once no active entry names it, and every one on a host
 where the tier is off, and touches only directories the root's tier marked. The Go tier
 keeps its module caches per entry the same way, under `LOOM_CODE_SCIP_GO_MODCACHE`.
 
-The harness builds each Maven root that owns a changed source (each root that owns a
-source, on a first run) once and whole, its default reactor, each in a directory of its
+The harness builds each Maven or Gradle root that owns a changed source (each root that
+owns a source, on a first run) once and whole, a Maven root's default reactor, each in a directory of its
 own under the pass's work directory that holds its targetroot, its index and, in the
 worker's job mode or a run given `JVM_HEAP_MB`, its JVMs' temporary files. In upload and
 offline runs each build is a sandboxed job of its own, and that directory is the only
-path it writes beside the tree and the Maven repository, so no build reaches the pass's
+path it writes beside the tree, the Maven repository and the Gradle user home, so no
+build reaches the pass's
 lists or another root's index; the index is taken out of it only as a regular file, never
 through a link. In the worker's job mode the whole pass is one repository job, and the
 sandbox around the pass is the boundary. A failed root does not stop the next one, so a
@@ -690,7 +691,16 @@ download lines print last, so the last fixed line has the record's kind. The rec
 the last 600 characters of the output, which hold that line, and it is the record's
 `error_line` and the source of its fix. A root whose nearest `.mvn/jvm.config` (the one
 the mvn launcher reads, at or above the root's directory) sets `-Xmx` keeps the
-repository's heap for Maven's JVM.
+repository's heap for Maven's JVM. A Gradle build's JVMs take their settings from a
+`gradle.properties` the harness writes into the Gradle user home before every build,
+which Gradle reads before the repository's: no daemon, Kotlin compiled inside the build
+JVM, so no JVM outlives the job, and `org.gradle.jvmargs` the root's own value at the
+commit, read from git rather than the tree an earlier build may have changed, with the
+build's `HOME` and temporary directory, and the tier's heap when the root sets none.
+Kotlin names fold with the fast tier's: the converter joins a Kotlin chain with `::`
+under the file's dotted scope, drops the `<Stem>Kt` facade and a companion's own entry,
+and writes no row for a companion's object, class or constructor, which name nothing a
+fast-tier row names.
 
 `scip_to_delta.py` writes `delta_version` 3 for any JVM producer (`scip-jvm`,
 `scip-java`, `jvm`), which a build that applies versions 1 and 2 only refuses instead of
@@ -699,7 +709,7 @@ every other delta file that a worker or `loom code scip-full --apply-delta` read
 as the reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is the
 second the fast tier reached the commit the build indexed, not the second the delta
 applied: an upload names it as `indexed_at`, and the worker reads it from the `git_head`
-row as its pass begins. A Java or Scala file row is current for the tier when the fast
+row as its pass begins. A Java, Kotlin or Scala file row is current for the tier when the fast
 tier wrote it before that second or at that commit, so a file it rewrote while the build
 ran is stale for compiler reads. A JVM batch without `indexed_at` therefore fails before
 the apply, with no row written and no watermark moved, and the converter refuses to

@@ -1109,3 +1109,198 @@ def test_a_retired_java_path_loses_its_compiler_rows_and_keeps_the_fast_tier_s()
         ("code_symbols", "scip"),
     ]
     assert all(row["tombstoned_at"] is not None for _, row in repo.inserted)
+
+
+# ---- Kotlin -------------------------------------------------------------------------------
+
+# scip-java 0.14.2's scheme for the gradle fixture's sources, a package it does not know
+_KT = "scip-java maven . . "
+_ITEM_KT = "app/src/main/kotlin/com/acme/Item.kt"
+_ITEM_SCOPE = "app.src.main.kotlin.com.acme.Item"
+# the definitions scip-java 0.14.2 wrote for the fixture's Item.kt, at their ranges
+_ITEM_DEFS = [
+    ("com/acme/Item#", 2, 6, 10),
+    ("com/acme/Item#`<init>`().", 2, 6, 10),
+    ("com/acme/Item#`<init>`().(id)", 2, 15, 17),
+    ("com/acme/Item#id.", 2, 15, 17),
+    ("com/acme/Item#getId().", 2, 15, 17),
+    ("com/acme/Item#`<init>`(+1).", 3, 4, 27),
+    ("com/acme/Item#price().", 5, 8, 13),
+    ("com/acme/Item#Companion#", 7, 4, 13),
+    ("com/acme/Item#Companion#`<init>`().", 7, 4, 13),
+    ("com/acme/Item#Companion.", 7, 4, 13),
+    ("com/acme/Item#Companion#of().", 8, 12, 14),
+    ("com/acme/Item#Companion#of().(id)", 8, 15, 17),
+]
+
+
+def _kotlin_rows(tmp_path: Path, rel: str, defs) -> list[tuple[str, str, int]]:
+    """(qualified name, kind, line) of each row the definitions in a Kotlin document
+    convert to."""
+    occs = [_occ(_KT + d, line, start, end, 1) for d, line, start, end in defs]
+    (entry,) = _converted(tmp_path, _document(rel, occs))
+    return [(s["qualified_name"], s["kind"], s["line_start"]) for s in entry["symbols"]]
+
+
+def test_kotlin_names_fold_with_the_fast_tier(tmp_path: Path):
+    """The fixture's Item.kt as scip-java 0.14.2 indexes it: the class, its constructors
+    named for it, its members and its companion's under the class, joined with `::` as
+    the fast tier's Kotlin lane spells them. The companion's own class, instance field and
+    constructor name nothing in the source and get no row."""
+    rows = _kotlin_rows(tmp_path, _ITEM_KT, _ITEM_DEFS)
+    assert sorted(set(rows)) == sorted(
+        {
+            (f"{_ITEM_SCOPE}::Item", "class", 3),
+            (f"{_ITEM_SCOPE}::Item::Item", "function", 3),
+            (f"{_ITEM_SCOPE}::Item::id", "field", 3),
+            (f"{_ITEM_SCOPE}::Item::getId", "function", 3),
+            (f"{_ITEM_SCOPE}::Item::Item", "function", 4),
+            (f"{_ITEM_SCOPE}::Item::price", "function", 6),
+            (f"{_ITEM_SCOPE}::Item::of", "function", 9),
+        }
+    )
+    # the fast tier's names for the file, each met by a compiler row
+    fast = {"Item", "Item::Item", "Item::price", "Item::of"}
+    assert {f"{_ITEM_SCOPE}::{n}" for n in fast} <= {name for name, _, _ in rows}
+
+
+@pytest.mark.parametrize("descriptor", ["com/acme/UtilKt#helper().", "com/acme/helper()."])
+def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: str):
+    """A top-level function under the `<Stem>Kt` facade or directly under the package
+    (scip-java 0.14.2's shape) is the file's member."""
+    rows = _kotlin_rows(tmp_path, "app/src/main/kotlin/com/acme/Util.kt", [(descriptor, 2, 4, 10)])
+    assert rows == [("app.src.main.kotlin.com.acme.Util::helper", "function", 3)]
+
+
+@pytest.mark.parametrize(
+    ("rel", "descriptor", "want"),
+    [
+        ("Main.kt", "MainKt#main().", "root.Main::main"),
+        ("Main.kt", "main().", "root.Main::main"),
+        # the limits: names the fast tier spells otherwise, kept as the descriptor has them
+        (_ITEM_KT, "com/acme/ItemKt#slug().", f"{_ITEM_SCOPE}::slug"),
+        (
+            "app/src/main/kotlin/com/acme/Util.kt",
+            "com/acme/Utils#helper().",
+            "app.src.main.kotlin.com.acme.Util::Utils::helper",
+        ),
+        (_ITEM_KT, "com/acme/Item#Factory#of().", f"{_ITEM_SCOPE}::Item::Factory::of"),
+        # a facade only by its file's name: UtilKt in Item.kt is a class of its own
+        (_ITEM_KT, "com/acme/UtilKt#helper().", f"{_ITEM_SCOPE}::UtilKt::helper"),
+        # the suffix in capitals is Kotlin too
+        (
+            "app/src/main/kotlin/com/acme/Up.KT",
+            "com/acme/Up#go().",
+            "app.src.main.kotlin.com.acme.Up::Up::go",
+        ),
+    ],
+)
+def test_kotlin_names(tmp_path: Path, rel: str, descriptor: str, want: str):
+    assert _kotlin_rows(tmp_path, rel, [(descriptor, 0, 4, 8)])[0][0] == want
+
+
+@pytest.mark.parametrize(
+    "descriptor",
+    [
+        "com/acme/UtilKt#",  # the facade class itself
+        "com/acme/Item#Companion#",
+        "com/acme/Item#Companion.",
+        "com/acme/Item#Companion#`<init>`().",
+    ],
+)
+def test_kotlin_symbols_naming_nothing_in_the_source_are_none(descriptor: str):
+    assert c._parse_jvm_chain(descriptor, "kotlin", "Util") is None
+
+
+def test_a_java_companion_or_facade_named_class_keeps_its_name():
+    """The Kotlin rules read Kotlin documents alone: a Java class named `Companion` or
+    `UtilKt` keeps its entry, joined with `.`."""
+    assert c._parse_jvm_chain("com/acme/Item#Companion#of().", "java", "Util") == (
+        "Item.Companion.of",
+        "function",
+    )
+    assert c._parse_jvm_chain("com/acme/UtilKt#helper().") == ("UtilKt.helper", "function")
+
+
+def test_a_root_level_scala_file_takes_the_root_scope():
+    """Scala's lane spells an undotted scope with `root.` in front, as Kotlin's does;
+    Java's keeps it bare."""
+    assert c._jvm_scope("Build.scala") == "root.Build"
+    assert c._jvm_scope("Main.kt") == "root.Main"
+    assert c._jvm_scope("App.java") == "App"
+    assert c._jvm_scope("Main.kt", "mod") == "mod.Main"
+
+
+def test_a_java_reference_to_kotlin_resolves_the_kotlin_definition(tmp_path: Path):
+    """Legacy.java calls Item's constructor and `price`: the edges reach the Kotlin rows
+    under their Kotlin names."""
+    legacy_rel = "app/src/main/java/com/acme/Legacy.java"
+    legacy = (
+        "package com.acme;\n\npublic class Legacy {\n\n    public long cost() {\n"
+        "        return new Item(1).price();\n    }\n}\n"
+    )
+    root = _source(tmp_path, legacy_rel, legacy)
+    item = _document(_ITEM_KT, [_occ(_KT + d, line, s, e, 1) for d, line, s, e in _ITEM_DEFS])
+    calls = [
+        _occ(_KT + "com/acme/Legacy#", *_at(legacy, "Legacy"), 1),
+        _occ(_KT + "com/acme/Legacy#cost().", *_at(legacy, "cost"), 1),
+        _occ(_KT + "com/acme/Item#`<init>`().", *_at(legacy, "Item"), 0),
+        _occ(_KT + "com/acme/Item#price().", *_at(legacy, "price"), 0),
+    ]
+    entries = _converted(tmp_path, item, _document(legacy_rel, calls), root=root)
+    [java] = [e for e in entries if e["path"] == legacy_rel]
+    assert sorted((e["from_qualified_name"], e["to_qualified_name"]) for e in java["edges"]) == [
+        ("app.src.main.java.com.acme.Legacy::Legacy.cost", f"{_ITEM_SCOPE}::Item::Item"),
+        ("app.src.main.java.com.acme.Legacy::Legacy.cost", f"{_ITEM_SCOPE}::Item::price"),
+    ]
+
+
+# a Kotlin file whose `price` calls `helper()` in its one-line body
+_KT_BODY = (
+    "package com.acme\n\nclass Item {\n    fun price(): Long { return helper().toLong() }\n"
+    "    val after = helper()\n}\n"
+)
+
+
+def _kt_edges(tmp_path: Path, src: str, nth: int = 0) -> list[tuple[str, str]]:
+    occs = [
+        _occ(_KT + "com/acme/Item#", *_at(src, "Item"), 1),
+        _occ(_KT + "com/acme/Item#price().", *_at(src, "price"), 1),
+        _occ(_KT + "com/acme/helper().", *_at(src, "helper", nth), 0),
+    ]
+    helper = _document(
+        "app/src/main/kotlin/com/acme/Util.kt", [_occ(_KT + "com/acme/helper().", 2, 4, 10, 1)]
+    )
+    root = _source(tmp_path, _ITEM_KT, src)
+    entries = _converted(tmp_path, _document(_ITEM_KT, occs), helper, root=root)
+    [item] = [e for e in entries if e["path"] == _ITEM_KT]
+    return [(e["from_qualified_name"], e["to_qualified_name"]) for e in item["edges"]]
+
+
+def test_kotlin_reference_inside_a_body_binds(tmp_path: Path):
+    assert _kt_edges(tmp_path, _KT_BODY) == [
+        (f"{_ITEM_SCOPE}::Item::price", "app.src.main.kotlin.com.acme.Util::helper")
+    ]
+
+
+def test_kotlin_reference_after_the_body_binds_nothing(tmp_path: Path):
+    """`val after = helper()` on the class level, after `price`'s closing `}`."""
+    assert _kt_edges(tmp_path, _KT_BODY, nth=1) == []
+
+
+def test_kotlin_non_ascii_definition_line_binds_nothing(tmp_path: Path):
+    """kotlinc counts columns in UTF-16 units, as javac does: a definition line with a
+    character other than ASCII is not read."""
+    src = _KT_BODY.replace(
+        "fun price(): Long { return helper().toLong() }",
+        "fun price(): Long { return helper() + cœur() }",
+    )
+    assert _kt_edges(tmp_path, src) == []
+
+
+def test_kotlin_document_with_a_lone_cr_binds_nothing(tmp_path: Path):
+    """kotlinc ends a line at a lone CR, which the lines read here may number apart: the
+    document binds no fallback edge."""
+    src = _KT_BODY.replace("\n\nclass Item", "\n\rclass Item", 1)
+    assert "\r\n" not in src
+    assert _kt_edges(tmp_path, src) == []

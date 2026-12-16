@@ -555,12 +555,34 @@ def _jvm_module_scope(rel: str, path_prefix: str = "") -> str:
     return f"{prefix}.{scope}" if prefix else scope
 
 
-def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
-    """The descriptor chain of a maven symbol → (dotted type/member chain,
-    shape-kind) or None for skip-worthy symbols: locals aside (the caller
-    filters them), a parameter or type parameter, or a package-only chain.
-    Namespace descriptors carry no chain entry — the document's path scope
-    already holds the package."""
+def _jvm_lang(rel: str) -> str:
+    """A JVM document's language by its extension, whose fast-tier lane its names
+    follow."""
+    low = rel.lower()
+    return "kotlin" if low.endswith(".kt") else "scala" if low.endswith(".scala") else "java"
+
+
+def _jvm_scope(rel: str, path_prefix: str = "") -> str:
+    """A JVM document's scope as its language's fast-tier lane spells it. Java: the path
+    dotted (`_jvm_module_scope`), a root-level file undotted. Kotlin and Scala:
+    `dotted_scope`, `root.` in front of an undotted scope."""
+    scope = _jvm_module_scope(rel, path_prefix)
+    if _jvm_lang(rel) != "java" and "." not in scope:
+        return f"root.{scope}"
+    return scope
+
+
+def _parse_jvm_chain(descriptor: str, lang: str = "java", stem: str = "") -> tuple[str, str] | None:
+    """The descriptor chain of a maven symbol → (type/member chain, shape-kind) or None
+    for skip-worthy symbols: locals aside (the caller filters them), a parameter or type
+    parameter, or a package-only chain. Namespace descriptors carry no chain entry — the
+    document's path scope already holds the package.
+
+    The chain joins as the document's language lane names it (`lang`): Java with `.`;
+    Kotlin with `::`, without the `<stem>Kt` facade class of a file's top-level members
+    (`stem` the file name without its extension) and without a `Companion` after a type,
+    whose members are the class's. A companion object's own symbols (its class, its
+    instance field, its constructor) name nothing in the source: None."""
     matches = list(_TS_DESC_RE.finditer(descriptor))
     if not matches or "".join(match[0] for match in matches) != descriptor:
         return None
@@ -568,31 +590,44 @@ def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
         match.group("param") is not None or match.group("tparam") is not None for match in matches
     ):
         return None
+    kotlin = lang == "kotlin"
     chain: list[str] = []
     shape = ""
     type_name = ""
+    after_type = companion = False
     for match in matches:
         name = match.group("quoted") or match.group("plain")
+        term = match.group("term")
+        if kotlin and after_type and name == "Companion" and term in ("#", "."):
+            after_type, companion = False, True
+            continue
         if match.group("disamb") is not None:
             # a constructor is named for its class: the fast tier's Java lane
             # names constructor_declaration by the class, and the tiers fold
             # by qualified name
+            if name == "<init>" and companion:
+                return None
             if name == "<init>" and type_name:
                 name = type_name
             chain.append(name)
             shape = "function"
-        elif match.group("term") == "/":
+            after_type = companion = False
+        elif term == "/":
             continue
-        elif match.group("term") == "#":
+        elif term == "#":
+            if kotlin and not chain and name == f"{stem}Kt":
+                continue  # the file's facade class
             chain.append(name)
             type_name = name
             shape = "class"
+            after_type, companion = True, False
         else:
             chain.append(name)
             shape = "field"
-    if not chain:
+            after_type = companion = False
+    if not chain or companion:
         return None
-    return ".".join(chain), shape
+    return ("::" if kotlin else ".").join(chain), shape
 
 
 def _kind_names(scip_pb2) -> dict[int, str]:
@@ -614,7 +649,9 @@ def _jvm_prepass(
     out: dict[str, tuple[str, str]] = {}
     exact: dict[str, tuple[str, str]] = {}
     for doc in _stream_documents(data, scip_pb2, skips=skips):
-        scope = _jvm_module_scope(doc.relative_path, path_prefix)
+        scope = _jvm_scope(doc.relative_path, path_prefix)
+        lang = _jvm_lang(doc.relative_path)
+        stem = doc.relative_path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
         table: dict[str, str] = {}
         for si in doc.symbols:
             kind = _JVM_SCIP_KINDS.get(names.get(si.kind, ""), "")
@@ -626,7 +663,7 @@ def _jvm_prepass(
             parts = occ.symbol.split(" ", 4)
             if len(parts) < 5 or parts[0] not in JVM_SCHEMES or parts[1] != JVM_MANAGER:
                 continue
-            chain = _parse_jvm_chain(parts[4])
+            chain = _parse_jvm_chain(parts[4], lang, stem)
             if chain is None:
                 continue
             out.setdefault(parts[4], (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
@@ -982,8 +1019,8 @@ class _OverloadsIncomplete(Exception):
 # JVM producer's lines, in number or in columns. Line ends: `str.splitlines` and every
 # JVM producer agree only on LF and CRLF. After any other character that one of them
 # ends a line at, the split list can number the following lines apart from the
-# producer's: javac and scalameta from 4.9 (semanticdb-scalac's line index) end a line
-# at a lone CR and earlier scalameta does not, Scala 3 also ends one at FF and SU, and
+# producer's: javac, kotlinc and scalameta from 4.9 (semanticdb-scalac's line index) end
+# a line at a lone CR and earlier scalameta does not, Scala 3 also ends one at FF and SU, and
 # `splitlines` at a lone CR, VT, FF, U+001C to U+001E, U+0085, U+2028 and U+2029.
 # Encodings: any other C0 control but tab, which the text read as UTF-8 holds when the
 # compiler decodes its bytes in an encoding that is not ASCII-compatible, UTF-16 or
