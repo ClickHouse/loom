@@ -54,6 +54,7 @@ import {
 } from "../lib/attention.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { teamRulesLine } from "../lib/file-context.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
 import { IDLE_MS, eventId } from "../lib/code-events.mjs";
@@ -1175,6 +1176,24 @@ test("a stalled mirror is said on a connection that carries the checkout, with t
       `^${SCOPE_OWN} Its mirror was last fetched at 2026-09-24T13:17:00Z, so commits since then are not in the index[^\n]*\n$`,
     ),
   );
+});
+
+test("a session whose connection carries a branch of the checkout is told the trunk, where team rules and decisions go", async (t) => {
+  const { home, dir } = checkout(t);
+  const branch = { ...REPOS.repos[0], namespace: "code-x-feat", primary_namespace: "code-x" };
+  const loom = await fakeLoom({ repos: { repos: [branch] } });
+  t.after(loom.close);
+  const started = async (mode) => {
+    const endpoint = pluginEndpoint(loom.url, mode);
+    noteHeaderScope(receiptKey(endpoint), { indexed: true, org: "o", namespace: "code-x-feat" }, { tmp: home });
+    return startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint, LOOM_NAMESPACE: "me" },
+      source: "startup",
+    });
+  };
+  assert.equal(await started("both"), `${teamRulesLine("code-x")}\n\n${SWITCHES_LINE}\n`);
+  // Without the memory plane nothing is written there.
+  assert.equal(await started("code"), "");
 });
 
 /** The headers the plugin's MCP headers helper gives the entry at `endpoint`,

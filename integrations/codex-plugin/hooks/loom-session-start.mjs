@@ -139,7 +139,7 @@ import {
 } from "../lib/attention.mjs";
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey, interactive } from "../lib/capture-review.mjs";
-import { teamRulesLine } from "../lib/file-context.mjs";
+import { teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
 import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
   applyPluginOptions,
@@ -900,8 +900,8 @@ async function indexedBlock(scope, token, { entry, status, remotes, bound, endpo
     [
       quiet ? "" : matchNoteLine(entry, remotes),
       [quiet ? "" : codeScopeLine(hit, { ownEntry }), ...after].filter(Boolean).join(" "),
-      // Team rules are memory the pre-edit lookup delivers.
-      planeEnabled("memory") ? teamRulesLine(hit) : "",
+      // The agent names the trunk on a team rule or decision it writes, so a bound connection hears it too.
+      planeEnabled("memory") ? teamRulesLine(teamRulesNamespace(entry, scope)) : "",
       // No header or instruction names the groups, so a bound connection hears them too.
       groupsLine(status),
     ]

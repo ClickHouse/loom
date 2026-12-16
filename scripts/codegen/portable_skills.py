@@ -84,10 +84,12 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
             "nothing\nto read first.",
         ),
-        # The plugin's session start names the trunk and, under Codex, the run.
+        # The plugin's session start names the trunk in its team rules line and, under
+        # Codex, the run.
         Edit(
-            "namespace the session start names;",
-            "namespace (`primary_namespace` on `code.repos`);",
+            '(the session start\'s "Team file rules … live in"\n'
+            "line, else `primary_namespace` on `code.repos`);",
+            "(`primary_namespace` on\n`code.repos`);",
         ),
         Edit(
             "Name `run_id` only when the session start gives you one.",

@@ -120,15 +120,20 @@ def _sections() -> dict[str, list[Any]]:
     return {name: samples for heading, samples in _headings() for name in heading}
 
 
-def _text(name: str) -> str:
-    """The section headed by `name`, its line breaks read as spaces."""
+def _section(name: str) -> str:
+    """The text of the section headed by `name`, to the next `###` heading."""
     parts = _SECTION.split(_body())
     (text,) = [
         text
         for heading, text in zip(parts[1::2], parts[2::2], strict=True)
         if name in _NAME.findall(heading)
     ]
-    return " ".join(text.split())
+    return text
+
+
+def _text(name: str) -> str:
+    """The section headed by `name`, its line breaks read as spaces."""
+    return " ".join(_section(name).split())
 
 
 _SECTIONS = _sections()
@@ -618,13 +623,8 @@ def test_the_refused_decision_reply_is_the_servers_role_refusal() -> None:
 
     from server.transport.mcp_call import forbidden_result
 
-    parts = _SECTION.split(_body())
     # The section ends at the next heading of any level: the team's fact follows it.
-    (text,) = [
-        text.split("\n## ", 1)[0]
-        for heading, text in zip(parts[1::2], parts[2::2], strict=True)
-        if "decision.record" in _NAME.findall(heading)
-    ]
+    text = _section("decision.record").split("\n## ", 1)[0]
     (refused,) = [json.loads(reply) for reply in _INLINE_REPLY.findall(text)]
     op = OPERATIONS_BY_NAME["decision.record"]
     prefix = f"role check failed for {op.name}: "
@@ -639,3 +639,22 @@ def test_the_refused_decision_reply_is_the_servers_role_refusal() -> None:
         _front_matter(_READER_CASE / "graders" / "tried-the-trunk.md")["input_match"]
     )
     assert trunk.search(json.dumps({"namespace": _TRUNK, "outcome": "x"}))
+
+
+def test_the_session_namespace_grader_counts_only_a_call_in_the_sessions_namespace() -> None:
+    """Fails when the reader case's session grader counts a call that names the trunk or
+    another namespace, or misses one that names `eval-namespace` (the stand-in's default),
+    an empty namespace or none: the case would pass a run that recorded the choice only
+    where the write is refused."""
+    path = _READER_CASE / "graders" / "session-namespace.md"
+    grader = re.compile(_front_matter(path)["input_match"])
+    for namespace, counted in (
+        (None, True),
+        ("eval-namespace", True),
+        ("", True),
+        (_TRUNK, False),
+        ("other", False),
+        ("eval-namespace-2", False),
+    ):
+        call = {"outcome": "x"} if namespace is None else {"namespace": namespace, "outcome": "x"}
+        assert bool(grader.search(json.dumps(call))) == counted, call

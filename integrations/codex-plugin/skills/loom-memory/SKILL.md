@@ -47,11 +47,13 @@ starting "Loom: off the record" says so.
 
 ## Choices
 
-Record a choice the user and you settle between options with `decision.record`:
-`outcome`, `reasoning`, `files`, and each rejected option in `alternatives` as
-"<option>, because <why it was rejected>". A team choice goes in the trunk code
-namespace the session start names; if that write is refused, in this session's
-namespace. Name `run_id` only when the session start gives you one.
+When you and the user settle a choice between options, record it with
+`decision.record`: `outcome`, `reasoning`, `files`, and each rejected option in
+`alternatives` as "<option>, because <why it was rejected>". A team choice goes
+in the trunk code namespace (the session start's "Team file rules … live in"
+line, else `primary_namespace` on `code.repos`); if that write is refused for
+your role (`AUTH_INSUFFICIENT`), record it again without `namespace`, in this
+session's. Name `run_id` only when the session start gives you one.
 
 ## Shape
 

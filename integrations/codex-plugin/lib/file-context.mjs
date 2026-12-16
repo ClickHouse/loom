@@ -542,13 +542,14 @@ export function runLabelHeaders(sessionId, runIdOf = sessionRunId) {
   return runId ? { "x-loom-run-id": runId } : {};
 }
 
-/** The session primer's one line naming where team file rules live, or "". */
-export function teamRulesLine(hit) {
-  const ns = String((hit && (hit.primary_namespace || hit.primaryNamespace)) || "").trim();
+/** The session primer's one line naming the trunk code namespace `ns`
+ *  (teamRulesNamespace) where team file rules and team decisions go, or "". */
+export function teamRulesLine(ns) {
   if (!ns) return "";
   return (
-    `Team file rules for this repository live in "${ns}": a rule the user states for the team ` +
-    `goes there (memory.set with files + tag constraint; every member may write); anything ` +
-    `else stays in your own namespace.`
+    `Team file rules and team decisions for this repository live in "${ns}", its trunk code ` +
+    `namespace: a rule the user states for the team goes there (memory.set with files + tag ` +
+    `constraint; every member may write), and so does a choice settled for the team ` +
+    `(decision.record); anything else stays in your own namespace.`
   );
 }

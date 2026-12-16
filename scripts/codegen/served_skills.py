@@ -81,9 +81,11 @@ SERVED: dict[str, dict[str, Served]] = {
                     "with nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
                     "with nothing\nto read first.",
                 ),
-                (  # the plugin's session start names the trunk and, under Codex, the run
-                    "namespace the session start names;",
-                    "namespace (`primary_namespace` on `code.repos`);",
+                (  # the plugin's session start names the trunk in its team rules line and,
+                    # under Codex, the run
+                    '(the session start\'s "Team file rules … live in"\n'
+                    "line, else `primary_namespace` on `code.repos`);",
+                    "(`primary_namespace` on\n`code.repos`);",
                 ),
                 (
                     "Name `run_id` only when the session start gives you one.",
