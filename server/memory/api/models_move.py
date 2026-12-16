@@ -30,7 +30,9 @@ class MemoryMoveInput(_Identity):
     confidence, validity and provenance pointer unless an override below says
     otherwise; the source row becomes a `status='duplicate'` redirect to it
     (`keep_redirect`, default) or is tombstoned. A source that is already a
-    redirect answers 409 `ALREADY_REDIRECTED`.
+    redirect answers 409 `ALREADY_REDIRECTED`. A requirement, hypothesis, experiment or
+    decision source that holds a kind status or set-aside tag answers 503 `OVERLOADED`
+    (`retry_after_s` 30, nothing written) while a replica runs a build that drops them.
 
     The source's `depends_on` and `derived_from` edges are copied to `to_key` with their
     write times and declaring authors. An edge belongs to a key pair: other live rows at
@@ -54,7 +56,11 @@ class MemoryMoveInput(_Identity):
     )
     memory_type: str | None = Field(default=None, description="Default: the source's.")
     tags: list[str] | None = Field(
-        default=None, description="Default: the source's.", fail_fast=True
+        default=None,
+        description="Default: the source's. Tags under kind-status* and set-aside* come "
+        "only from a requirement, hypothesis, experiment or decision source, never from "
+        "this list.",
+        fail_fast=True,
     )
     entities: list[str] | None = Field(
         default=None, description="Default: the source's.", fail_fast=True

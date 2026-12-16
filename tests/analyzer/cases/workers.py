@@ -653,8 +653,8 @@ async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     await retire_vectors_for_keys([((ORG, NS, "a", "-", "-", "k1"), 7)], ch=ch, bare=c["bare"])
 
 
-async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A decision's record retired with its writer's row, and the record a live writer
+async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A kind's record retired with its writer's row, and the record a live decision writer
     holds; under Postgres, against the live writers the authority holds (one, and none:
     an empty typed array) and by the server's send deadline."""
     from server.core import rmt_carry
@@ -663,7 +663,7 @@ async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     async def _deadline(*_: Any) -> float:
         return 1_700_000_000.0
 
-    real, deadline = pg_memory.live_decision_writers, rmt_carry.measured_send_deadline
+    real, deadline = pg_memory.live_kind_writers, rmt_carry.measured_send_deadline
     rmt_carry.measured_send_deadline = _deadline  # type: ignore[assignment]
     try:
         for live in ([("k1", "a", "-", "-")], []):
@@ -671,11 +671,13 @@ async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
             async def _writers(*_: Any, live: list[Any] = live, **__: Any) -> list[Any]:
                 return live
 
-            pg_memory.live_decision_writers = _writers  # type: ignore[assignment]
-            await records.tombstone_decision_records(ORG, NS, ["k1"], version=7, ch=ch)
+            pg_memory.live_kind_writers = _writers  # type: ignore[assignment]
+            await records.tombstone_kind_records(
+                ORG, NS, ["k1"], schema="hypothesis", version=7, ch=ch
+            )
             await records.live_writer_record(ORG, NS, "k1", ch=ch)
     finally:
-        pg_memory.live_decision_writers = real  # type: ignore[assignment]
+        pg_memory.live_kind_writers = real  # type: ignore[assignment]
         rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
 
 
@@ -854,9 +856,9 @@ def cases() -> list[Case]:
             {},
         ),
         Case(
-            "workers.decision_records",
+            "workers.kind_records",
             "server.memory.store.records",
-            _decision_records,
+            _kind_records,
             {"storage_authority": ("clickhouse", "postgres")},
         ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),

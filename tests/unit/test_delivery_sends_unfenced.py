@@ -312,7 +312,7 @@ async def test_the_publication_lanes_search_documents_go_without_a_fence(
     monkeypatch.setattr("server.core.ch.get_client", lambda: stores)
     monkeypatch.setattr(pg_publish, "publish_rows", none)
     monkeypatch.setattr(pg_publish, "held_document_keys", held)
-    monkeypatch.setattr(pg_publish, "retire_decision_records", none)
+    monkeypatch.setattr(pg_publish, "retire_kind_records", none)
     monkeypatch.setattr(pg_delivery, "_still_heads", heads)
     monkeypatch.setattr(pg_delivery, "_search_documents", documents)
     monkeypatch.setattr(pg_delivery, "_retire_old_vectors", none)

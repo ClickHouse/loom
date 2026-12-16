@@ -5185,6 +5185,7 @@ CREATE TABLE IF NOT EXISTS loom.operator_edges
     `run_id` String DEFAULT '-',
     `created_at` DateTime DEFAULT now(),
     `tombstoned_at` Nullable(DateTime),
+    `declared_at` Nullable(DateTime64(6)) DEFAULT NULL,
     INDEX idx_operator_edges_to to_key TYPE bloom_filter GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(created_at)

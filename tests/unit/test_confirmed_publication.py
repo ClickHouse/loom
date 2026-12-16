@@ -214,7 +214,7 @@ def lane(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("server.memory.app.after_write.index_late_rows", lambda *a, **k: None)
     monkeypatch.setattr(pg_publish, "publish_rows", publish_rows)
     monkeypatch.setattr(pg_publish, "held_document_keys", held)
-    monkeypatch.setattr(pg_publish, "retire_decision_records", nothing)
+    monkeypatch.setattr(pg_publish, "retire_kind_records", nothing)
     monkeypatch.setattr(pg_delivery, "_still_heads", heads)
     monkeypatch.setattr(pg_delivery, "_search_documents", documents)
     monkeypatch.setattr(pg_delivery, "_retire_old_vectors", nothing)

@@ -755,6 +755,40 @@ class ByOwnerName(NoRepository):
         return httpx.Response(200, json={"repos": [row]})
 
 
+@pytest.mark.parametrize(
+    "origin",
+    ["https://git.example/api.git", "ssh://git.example/api.git", "git@git.example:api.git"],
+)
+@pytest.mark.parametrize(
+    "option", [(), ("--json",), ("--refresh",)], ids=("text", "json", "refresh")
+)
+def test_a_checkout_of_a_repository_with_no_document_address_lists_the_namespace(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+    option: tuple[str, ...],
+) -> None:
+    """In a checkout whose origin names a repository the server lists with an empty
+    repository id, `loom docs stale` sends `knowledge.list` with no `repo` and no
+    `code.refresh`, and exits 0 with the text of the same run on a server that lists no
+    repository. Fails when the two runs differ in exit code, text or `knowledge.list`
+    bodies, when the exit code is not 0, when a body names a `repo`, or when either server
+    is sent `code.refresh`."""
+    checkout(tmp_path / "api", origin, {"docs/a.md": "# A\n"})
+    monkeypatch.chdir(tmp_path / "api")
+    runs = []
+    for server in (ByOwnerName(), NoRepository()):
+        wired(server)
+        runs.append((docs(capsys, "stale", *option), server.sent("knowledge.list")))
+        assert server.sent("code.refresh") == []
+    assert runs[0] == runs[1]
+    (code, _, _), listed = runs[0]
+    assert code == 0
+    assert listed and not any("repo" in body for body in listed)
+
+
 def test_an_origin_with_a_login_lists_what_the_same_url_without_it_lists(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
