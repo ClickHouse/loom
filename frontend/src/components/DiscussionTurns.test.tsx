@@ -13,18 +13,11 @@ vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return { ...actual, getKnowledge: vi.fn() };
 });
-vi.mock("../api/knowledgeSources", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../api/knowledgeSources")>();
-  return { ...actual, listKnowledgeSources: vi.fn() };
-});
 import { getKnowledge } from "../api";
-import { listKnowledgeSources } from "../api/knowledgeSources";
-import type { KnowledgeSourceList } from "../lib/knowledgeSources";
 
 afterEach(() => {
   cleanup();
   vi.mocked(getKnowledge).mockReset();
-  vi.mocked(listKnowledgeSources).mockReset();
 });
 
 const CONTENT = "👋 Ana: hello\n\nBen: picking up where we stopped.";
@@ -88,34 +81,26 @@ describe("DiscussionTurns", () => {
   });
 
   it("says a recording source's links are off, and a Zoom link may ask for the passcode", async () => {
-    const sources = (links: boolean) =>
-      ({
-        enabled: true,
-        sources: [{ name: "weekly", kind: "recording", recording_links: links }],
-      }) as unknown as KnowledgeSourceList;
     const off = discussion();
     vi.mocked(getKnowledge).mockResolvedValue(answer({ ...off, turns: [turn()] }));
-    vi.mocked(listKnowledgeSources).mockResolvedValue(sources(false));
-    render(<DiscussionTurns place={PLACE} sourceUri="zoom://m/1" discussion={off} sourceName="weekly" />);
+    render(<DiscussionTurns place={PLACE} sourceUri="zoom://m/1" discussion={off} recordingLinks={false} />);
     expect(await screen.findByText("No link: recording links are off for this source")).toBeInTheDocument();
     cleanup();
     const on = discussion({ recording_link: "https://zoom.us/rec/share/abc" });
     vi.mocked(getKnowledge).mockResolvedValue(answer({ ...on, turns: [turn()] }));
-    vi.mocked(listKnowledgeSources).mockResolvedValue(sources(true));
-    render(<DiscussionTurns place={PLACE} sourceUri="zoom://m/1" discussion={on} sourceName="weekly" />);
+    render(<DiscussionTurns place={PLACE} sourceUri="zoom://m/1" discussion={on} recordingLinks />);
     expect(
       await screen.findByText("People outside the host's Zoom account may be asked for the recording's passcode."),
     ).toBeInTheDocument();
     expect(screen.queryByText(/recording links are off/)).toBeNull();
   });
 
-  it("shows an upload's link with no passcode line and reads no source list", async () => {
+  it("shows an upload's link with no passcode line", async () => {
     const d = discussion({ recording_link: "https://zoom.us/rec/share/abc" });
     vi.mocked(getKnowledge).mockResolvedValue(answer({ ...d, turns: [turn()] }));
     show(d);
     expect(await screen.findByText("Opens at the start.")).toBeInTheDocument();
     expect(screen.queryByText(/passcode/)).toBeNull();
-    expect(listKnowledgeSources).not.toHaveBeenCalled();
   });
 
   it("names the recording a later part's turn is in", async () => {

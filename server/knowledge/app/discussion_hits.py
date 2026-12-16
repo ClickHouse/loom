@@ -306,7 +306,7 @@ def _cited_ends(cited: Sequence[discussion.Turn]) -> tuple[discussion.Turn, ...]
 
 
 def hit_discussion(
-    turn_map: discussion.TurnMap | None, span: CitedSpan, *, all_turns: bool, link_on: bool = True
+    turn_map: discussion.TurnMap | None, span: CitedSpan, *, all_turns: bool, link_on: bool
 ) -> DiscussionHit:
     """The `discussion` of the text `span` cites: the turns it covers (all of them, up to
     `MAX_HIT_TURNS`, with `all_turns`, else the first and last), every speaker among them

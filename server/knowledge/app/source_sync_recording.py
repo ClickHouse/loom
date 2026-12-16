@@ -68,6 +68,7 @@ SETTLE_S = 86400.0  # not a setting: the stores' processing delay, the same on e
 # Bound full listings; older documents stay when an instance is no longer listed.
 ZOOM_LISTING_DAYS = 30  # not a setting: the full listing's history window
 TOPIC_CHARS = 200  # not a setting: a topic's bound in a title and a turn map
+NAME_CHARS = 200  # not a setting: a participant's name's bound in a turn map
 # Maps one statement of the off leg blanks: 10,000 links in 20 batches in one pass.
 LINK_BLANK_BATCH = 500  # not a setting: a bound on one statement
 LINK_FETCHES_PER_TURN = 20  # not a setting: the store's request quota one turn spends on links
@@ -248,7 +249,7 @@ def _participants_of(rows: Sequence[Mapping[str, Any]]) -> tuple[Participant, ..
     email, else by name (`normalize_name`); a row with neither is dropped."""
     people: dict[tuple[str, str], Participant] = {}
     for row in rows:
-        name = str(row.get("name") or "").strip()[:TOPIC_CHARS]
+        name = str(row.get("name") or "").strip()[:NAME_CHARS]
         email = str(row.get("user_email") or "").strip().lower()
         key = ("email", email) if email else ("name", normalize_name(name))
         if key[1]:

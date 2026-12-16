@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { RECORDING_LINKS_OFF } from "../lib/knowledgeSources";
@@ -7,12 +7,14 @@ import { useStore } from "../lib/state";
 import { Documents } from "./Documents";
 
 // The Library's row of a recording source's transcript: a title written before topics
-// reads the meeting's topic first, and with the source's recording links off the row says
-// it has no link. Neither applies to a document another kind of source wrote.
+// reads the meeting's topic first, and with the source's recording links off the row and
+// its preview's turns say it has no link. Neither applies to a document another kind of
+// source wrote.
 
 const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
   listCollections: vi.fn(async (): Promise<unknown> => ({ collections: [], next_cursor: null })),
+  getKnowledge: vi.fn(),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 const sources = vi.hoisted(() => ({ listKnowledgeSources: vi.fn() }));
@@ -95,6 +97,33 @@ describe("Library: a recording source's transcript row", () => {
     expect(screen.getAllByText(RECORDING_LINKS_OFF)).toHaveLength(2);
     // The rows' one place's sources.
     for (const [place] of sources.listKnowledgeSources.mock.calls) expect(place).toEqual(PLACE);
+  });
+
+  // Fails when the preview's turns read the place's source list again: the Library's
+  // other reads of it, made after the rows', answer that the links are on.
+  it("tells the preview's turns that links are off from the rows' source list read", async () => {
+    sources.listKnowledgeSources.mockResolvedValueOnce(listed(false)).mockResolvedValue(listed(true));
+    const discussion = {
+      kind: "meeting",
+      title: ZOOM.title,
+      topic: ZOOM.topic,
+      item_time: "2026-11-03T14:00:00Z",
+      recording_link: null,
+      recording_files: 1,
+      time_precision: "turn",
+      confidence_available: false,
+      low_confidence_spans: [],
+      participants: [],
+      turns: [],
+      next_turns_cursor: null,
+    };
+    api.getKnowledge.mockResolvedValue({ found: true, source_uri: ZOOM.source_uri, content: "Ana: hi", discussion });
+    show();
+    const name = `Weekly sync · ${ZOOM.title}`;
+    await waitFor(() => expect(screen.getAllByText(RECORDING_LINKS_OFF)).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: `Preview ${name}` }));
+    const turns = await screen.findByRole("region", { name: "Turns" });
+    expect(await within(turns).findByText(RECORDING_LINKS_OFF)).toBeInTheDocument();
   });
 
   // Fails when a source whose links are on, or whose list cannot be read, reads as off.

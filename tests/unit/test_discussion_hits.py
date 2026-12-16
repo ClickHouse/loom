@@ -413,7 +413,7 @@ def test_a_found_quote_names_the_turn_it_stands_in(stored: dict[str, Any]) -> No
 
 def _labels(turns: list[Turn], lo: int, hi: int, **over: Any) -> tuple[DiscussionHit, str]:
     tm = _map(turns, **over.pop("map", {}))
-    d = discussion_hits.hit_discussion(tm, _span(lo, hi, **over), all_turns=False)
+    d = discussion_hits.hit_discussion(tm, _span(lo, hi, **over), all_turns=False, link_on=True)
     return d, discussion_hits.evidence_labels(d, source_link=over.get("source_link"))
 
 
@@ -500,7 +500,10 @@ def test_a_link_the_line_prints_elsewhere_is_not_labelled_again() -> None:
 
     def labels(recording_link: str) -> str:
         d = discussion_hits.hit_discussion(
-            _map(_speakers("Ben"), recording_link=recording_link), _span(0, 100), all_turns=False
+            _map(_speakers("Ben"), recording_link=recording_link),
+            _span(0, 100),
+            all_turns=False,
+            link_on=True,
         )
         return discussion_hits.evidence_labels(d, printed_link=rec)
 
@@ -509,9 +512,13 @@ def test_a_link_the_line_prints_elsewhere_is_not_labelled_again() -> None:
 
 
 def test_said_day_falls_back_to_the_item_time() -> None:
-    d = discussion_hits.hit_discussion(None, _span(0, 10, item_time=WHEN), all_turns=False)
+    d = discussion_hits.hit_discussion(
+        None, _span(0, 10, item_time=WHEN), all_turns=False, link_on=True
+    )
     assert discussion_hits.said_day(d) == WHEN.isoformat()
-    bare = discussion_hits.hit_discussion(None, replace(_span(0, 10)), all_turns=False)
+    bare = discussion_hits.hit_discussion(
+        None, replace(_span(0, 10)), all_turns=False, link_on=True
+    )
     assert discussion_hits.said_day(bare) == "" and discussion_hits.evidence_labels(bare) == ""
 
 
@@ -524,7 +531,7 @@ _SAID = "Ben: we ship Rusk, eighteen <units>."
 def _unsure(low_confidence: tuple[tuple[int, int, float, int], ...], **over: Any) -> DiscussionHit:
     turn = _turn(1, start=0, end=len(_SAID), offset_start_ms=754_000, **over.pop("turn", {}))
     tm = _map([turn], low_confidence=low_confidence, confidence_available=True, **over)
-    return discussion_hits.hit_discussion(tm, _span(0, len(_SAID)), all_turns=False)
+    return discussion_hits.hit_discussion(tm, _span(0, len(_SAID)), all_turns=False, link_on=True)
 
 
 def test_the_low_confidence_line_names_each_span_where_it_is_said() -> None:

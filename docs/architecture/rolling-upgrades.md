@@ -6485,8 +6485,8 @@ full stop covers it.
      is a column of the same controls row: an add with `recording_links` and an update of
      it wait on the same gate, and N-1 names `recording_links` of an add in
      `ignored_args` and refuses a links-only update of a recording source with 422
-     `BAD_KIND` (its item plan), which the SDK CLI and the dashboard report as not
-     changed. The gate opens once every replica runs migration 254, and a build that runs
+     `BAD_KIND` (its item plan), which the SDK CLI reports as not changed. The gate
+     opens once every replica runs migration 254, and a build that runs
      the migration but predates the switch passes it: such a replica serves a stored
      recording link without reading the switch, and a sync turn it runs neither blanks
      the links of a source turned off nor adds any, so a link turned off stays readable

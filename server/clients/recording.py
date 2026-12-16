@@ -49,7 +49,7 @@ PARTICIPANT_SCOPES = frozenset(
 # The participants scope docs and messages name.
 PARTICIPANTS_SCOPE_NAMED = "meeting:read:list_past_participants:admin"
 MAX_PARTICIPANTS = 1000  # not a setting: bounds the pages one instance's read takes
-_PARTICIPANTS_PAGE = 300  # the store's largest page
+_PARTICIPANTS_PAGE = 300  # not a setting: the store's largest page
 
 
 @dataclass(frozen=True)

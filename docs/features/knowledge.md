@@ -2227,11 +2227,12 @@ answers `reachable: false` with that summary, and a turn ends `credential_invali
 stored credential can never change the store.
 
 With a scope that reads past meetings' participants
-(`meeting:read:list_past_participants:admin`, or `meeting:read:admin`), each new
-instance stores who joined it: each person's name and email once, up to 1,000. `check`,
-`list` and `inspect` answer `participants: "available"`; without the scope they answer
-`"unavailable"` with the scope in `missing_scope`, the transcript is written with no
-participants, and nothing else changes. A meeting whose participants the store refuses
+(`meeting:read:list_past_participants:admin`, `meeting:read:list_past_participants`,
+`meeting:read:admin` or `meeting:read`), each new instance stores who joined it: each
+person's name and email once, up to 1,000. `check`, `list` and `inspect` answer
+`participants: "available"`; without the scope they answer `"unavailable"` with the
+scope in `missing_scope`, the transcript is written with no participants, and nothing
+else changes. A meeting whose participants the store refuses
 is written without them; one whose participants the store does not answer waits for a
 later pass (`participants_unreadable`) and is never written as having none. After three
 passes without an answer it is given up, and read again after the next completed full

@@ -24,7 +24,7 @@ from server.core.secrets_at_rest import seal
 from server.knowledge.app import discussion_hits, source_probes, source_sync, source_sync_recording
 from server.knowledge.domain import source_fields
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.discussion import CitedSpan, ItemMeta
+from server.knowledge.domain.discussion import CitedSpan, ItemMeta, offset_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.domain.transcripts import Entry, parse_vtt, transcript_markdown
 from server.settings import settings
@@ -916,7 +916,7 @@ def test_a_meeting_stopped_and_started_is_one_document_whose_turns_name_their_fi
         item_time=None,
         link_source=None,
     )
-    hit = discussion_hits.hit_discussion(tm, span, all_turns=False)
+    hit = discussion_hits.hit_discussion(tm, span, all_turns=False, link_on=True)
     assert hit.offset_text == "0:05 into recording 2 of 2"
     assert " offset=2/0:05" in discussion_hits.evidence_labels(hit)
 
@@ -933,6 +933,21 @@ def test_one_speaker_across_the_stop_is_two_turns_and_files_are_numbered_by_star
         ("Ben Ode", 1, 1190000),
         ("Ben Ode", 2, 5000),
     ]
+
+
+def test_a_last_file_with_no_cues_still_counts_among_the_recordings(stores: _Stores) -> None:
+    # Zoom's share page plays the silent segment too: the second file stays "2 of 3".
+    _two_files(stores)
+    stores.files["https://files.zoom.us/rec/download/t3"] = "WEBVTT\n"
+    stores.recordings["rec1"]["recording_files"].append(_file(3, "2026-11-03T14:40:00Z"))
+    tm = asyncio.run(_zoom_source().fetch(_meta())).turn_map
+    assert tm is not None and tm.recording_files == 3
+    last = tm.turns[-1]
+    assert last.offset_start_ms is not None
+    said = offset_text(
+        last.offset_start_ms, tm.time_precision, file=last.recording_file, files=tm.recording_files
+    )
+    assert said == "0:05 into recording 2 of 3"
 
 
 def test_a_file_without_its_start_writes_the_first_alone_and_counts_it(

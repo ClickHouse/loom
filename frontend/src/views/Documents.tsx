@@ -3291,7 +3291,7 @@ export function Documents() {
             sourceUri={previewEntry.source_uri}
             discussion={previewDoc.discussion}
             sourceLink={previewDoc.source_link}
-            sourceName={sourceOfTags(previewEntry.tags)}
+            recordingLinks={recordingSources.get(placeOf(previewEntry).namespace)?.get(sourceOfTags(previewEntry.tags))}
           />
         )}
         <div hidden={pastPanel} className="mt-4 border-t border-border">

@@ -4,7 +4,6 @@ import { type DiscussionDocument, type DiscussionTurn, getKnowledge, type Identi
 import { type LowConfidenceSpan, lowConfidenceLine, offsetText, spanPieces, turnLink } from "../lib/discussion";
 import { cursorFiltersChanged, errorLine } from "../lib/errorWords";
 import { RECORDING_LINKS_OFF, ZOOM_PASSCODE_LINE } from "../lib/knowledgeSources";
-import { useRecordingSources } from "../lib/recordingSources";
 import { MarkedPieces } from "./SpanMark";
 import { Alert } from "./ui";
 import { ExternalLink } from "./ui/ExternalLink";
@@ -18,16 +17,10 @@ interface Props {
   discussion: DiscussionDocument;
   /** The document's link in its store (a Meet export's Drive file). */
   sourceLink?: string | null;
-  /** The source whose copy the document is (`sourceOfTags`); "" for none. */
-  sourceName?: string;
-}
-
-/** A meeting's recording source as the place's source list answers it: whether its
- *  recording links are on; null for a document of no recording source, from a server that
- *  does not say, or when the list cannot be read. */
-function useRecordingSource(place: Pick<Identity, "org" | "namespace">, name: string, meeting: boolean) {
-  const sources = useRecordingSources(place.org, meeting && name ? [place.namespace] : []);
-  return sources.get(place.namespace)?.get(name) ?? null;
+  /** Whether the recording source the document is a copy of has its recording links on,
+   *  as the Library's source lists answer it; absent or null for a document of no
+   *  recording source, from a server that does not say, or when the list cannot be read. */
+  recordingLinks?: boolean | null;
 }
 
 /** The text and fields of the read that answered the first page. Each later page is of the
@@ -47,7 +40,7 @@ const NO_CONFIDENCE = "This store gives no confidence scores.";
 /** The meeting's or chat's turns in the Library preview: who spoke, where in the recording and
  *  when, a page of the server's at a time. The text stays the document's own: each turn shows
  *  its range of it, the words its transcript's vendor scored low marked and listed under it. */
-export function DiscussionTurns({ place, sourceUri, discussion, sourceLink, sourceName = "" }: Props) {
+export function DiscussionTurns({ place, sourceUri, discussion, sourceLink, recordingLinks }: Props) {
   const [served, setServed] = useState<Served | null>(null);
   const [turns, setTurns] = useState<DiscussionTurn[]>([]);
   // Each page serves the spans of its own turns.
@@ -107,7 +100,7 @@ export function DiscussionTurns({ place, sourceUri, discussion, sourceLink, sour
   const meeting = shown.kind === "meeting";
   // A recording source's switch: off says why the turns carry no link; on, its Zoom link
   // may ask people outside the host's account for the passcode.
-  const links = useRecordingSource(place, sourceName, meeting);
+  const links = meeting ? recordingLinks : null;
   const files = shown.recording_files;
   // A meeting's link is the same for every turn, so it is shown once, above the list.
   const shared = meeting && turns.length ? turnLink(turns[0], shown, { source_link: sourceLink }) : null;

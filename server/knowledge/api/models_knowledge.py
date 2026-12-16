@@ -469,7 +469,7 @@ class _SearchHit(BaseModel):
     _char_start: int = PrivateAttr(default=-1)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
     # The recording source whose switch gates the hit's recording link
-    # (`discussion_hits.link_source_of`); None for any other document. Not served.
+    # (`discussion.link_source_of`); None for any other document. Not served.
     _link_source: tuple[str, str] | None = PrivateAttr(default=None)
     # The document's date a search ordered by date sorted this hit by; not served.
     _dated_at: datetime | None = PrivateAttr(default=None)

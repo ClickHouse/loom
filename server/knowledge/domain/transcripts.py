@@ -354,7 +354,8 @@ def recording_turn_map(
 ) -> tuple[str, TurnMap]:
     """A recording's transcript (`transcript_markdown`) and its turn map, at `turn`
     precision. `files` and `file_shifts_ms` (`merge_transcript_files`) place each turn in
-    its own recording file; without them the transcript is one file."""
+    its own recording file and count the files, a file with no cues among them; without
+    them the transcript is one file."""
     layout = layout_transcript(entries, files)
     turns = _turns(
         layout,
@@ -375,7 +376,7 @@ def recording_turn_map(
         turns=turns,
         low_confidence=(),
         confidence_available=False,
-        recording_files=max(files) if files else 1,
+        recording_files=len(file_shifts_ms) or 1,
     )
 
 
