@@ -930,6 +930,16 @@ reads that failed, `links_unread`, `files_unread`, `registry_unread`) and the bl
 that reaches its bound of 2,000 decision rows for one slice of keys counts as failed, so no decision is judged on part
 of its rows. A token narrowed to a read scope is refused.
 
+From a terminal, `loom pr decisions [<n>]` reads the PR with gh, calls `decision.pr_block` with its description, changed
+paths and head branch, and prints the decisions with their dashboard links, the block as reviewers read it, what
+applying adds and removes, and the command that applies it
+([flags and exits](../reference/cli.md#decisions-in-a-pull-request)). That command writes the description with
+`gh pr edit` only while the block's hash is the one the dry run showed (`--expect`), so on a public repository the dry
+run is the one approval, an update that empties the block included. An answer that names a degraded part, a broken
+block or a description with no room is refused in the dry run as with `--apply`. A block edited by hand is replaced
+only with `--overwrite`. With no open PR for the branch, or on Forgejo or another host, the command prints the block to
+paste into the description.
+
 ## Questions
 
 An agent that needs a person's choice asks it with `question.ask`: the question, two to six options and the one it

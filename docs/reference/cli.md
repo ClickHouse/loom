@@ -310,6 +310,52 @@ to `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`. The full procedure, the compiler
 tier and the PR-history backfills are in
 [Code index operations](../operations/code-index-operations.md).
 
+### Decisions in a pull request
+
+```bash
+loom pr decisions             # the open PR of this checkout's branch: a dry run
+loom pr decisions 42 --raw    # PR 42, with the block's Markdown too
+loom pr decisions 42 --repo github.com/acme/shop --apply --expect 9c1e04b7aa21
+```
+
+`loom pr decisions` prints the Loom decisions block of a PR's description, which
+[`decision.pr_block`](../features/tasks-and-decisions.md#decisions-in-pull-requests)
+renders from the decisions of the runs behind the PR. The repository is `--repo`
+(`host/owner/name`), else gh's default repository of a checkout of a github.com
+repository, which a fork's checkout sets to its upstream, else the checkout's origin. On
+github.com, gh reads the PR: the one named, else the open PR whose head is the checkout's
+branch. The runs are the PR's linked runs and the one `--run` names in `--namespace`
+(default: the token's); with neither, your runs on the PR's head branch.
+
+A dry run, the default, prints the decisions with their dashboard links, the block as
+reviewers read it, what applying adds and removes, and the command that applies the
+block. That command adds `--apply` and `--expect` with the block's hash: it writes the
+description with `gh pr edit` only while the block is still the one shown, so on a public
+repository the dry run is what a person approves. A block someone edited by hand is
+shown with a diff and replaced only with `--overwrite`. Text outside the block never
+changes, and a block already current is not written again. With no open PR for the
+branch, or on a host other than github.com (Forgejo included), the command prints the
+block to paste and `--apply` exits 1. `--json` prints the server's answer.
+
+After an apply, or an answer that the PR's block is current, the command stores the
+block's `offer_hash` for the PR in `~/.loom/pr-decisions.json`, which the coding plugins
+read so they offer a PR's block once per change; a run with `--run` stores nothing.
+Entries older than 90 days are dropped.
+
+The exit code:
+
+- 0: the block is shown, applied or already current, or there is nothing to add: the runs
+  recorded no current decision, or every decision is kept private. A private one is named
+  with the `loom memory apply-everywhere` command that lets it in.
+- 1: nothing is written: no run is linked or found on the branch, a part of the decisions
+  could not be read, the description's block is broken or leaves no room, the block
+  changed since the dry run, it was edited by hand, or `--apply` has no PR on github.com
+  to write.
+- 2: the command could not run: no repository you can read, gh missing or not signed in,
+  a failed gh call, no branch to look a PR up by outside a checkout, a PR that gh resolves
+  to another repository, a refusal of the server, or a server that does not serve
+  `decision.pr_block`.
+
 ### Export and import
 
 ```bash
@@ -830,6 +876,8 @@ python scripts/codegen/docs_reference.py
 | `loom guardrails never-save remove` | remove a pattern | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
 | `loom guardrails never-save sweep` | delete the stored memories a pattern matches | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
 | `loom why` | Print why lines of a file exist: the merged pull requests that last changed them, the runs behind each and the decisions linked to the file (`loom why --help`). | `<PATH:L1[-L2]>`, `--repo`, `--at`, `--limit-prs`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom pr` | Preview and apply the Loom decisions block of a pull request's description through gh (`loom pr decisions --help`). |  |
+| `loom pr decisions` | preview or apply the Loom decisions block of a PR | `<number>`, `--repo`, `--apply`, `--expect`, `--overwrite`, `--raw`, `--run`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom catch-up` | Print what merged in a folder, a file or a symbol since your last catch-up there, with the runs behind each pull request (`loom catch-up --help`). | `<SCOPE>`, `--kind`, `--since`, `--until`, `--repo`, `--remember`, `--limit`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom questions` | List the agent questions for you, read one, answer it or dismiss it (`loom questions --help`). | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all` |
 | `loom questions list` | the open questions for you and for anyone (the default) | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all` |
