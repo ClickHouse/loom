@@ -311,42 +311,56 @@ async def _serve(
         for org, ns in [k for k in held if k not in planned]:
             await _give_up(org, ns, result, held)
         await ingest_round_robin(plans, result, commit_budget)
-        legs = (
-            ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
-            ("walk", _walk_leg, [p for p in plans if p.walk]),
-            ("documents", _documents_leg, [p for p in plans if p.documents]),
-        )
-        # The leg after which each entry has no unit left, '' for none after its commits.
-        last_leg = {(p.cfg.org, p.cfg.namespace): "" for p in plans}
-        for leg, _, owing in legs:
-            last_leg.update({(p.cfg.org, p.cfg.namespace): leg for p in owing})
-        finished: set[tuple[str, str]] = set()
-
-        async def finish_leased(plan: RepoPass, leg: str) -> None:
-            key = (plan.cfg.org, plan.cfg.namespace)
-            if key in held and last_leg[key] == leg:
-                await _finish(plan, result, held)
-                finished.add(key)
-
-        for plan in plans:
-            await finish_leased(plan, "")
-        later_legs_owed = any(p.walk or p.documents for p in plans)
-        for leg, run, owing in legs:
-            first_index = leg == "bootstrap"
-            leg_budget = budget
-            if first_index and later_legs_owed:
-                leg_budget = budget.leave(settings.code_ingest_walk_leg_share)
-            ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
-            await _run_leg(
-                result, leg_budget, ordered, leg, run, finish_leased, equal_parts=first_index
-            )
-        # The rest: every entry without a lease, and a leased one a budget cut left a leg.
-        for plan in plans:
-            if (plan.cfg.org, plan.cfg.namespace) not in finished:
-                await _finish(plan, result, held)
+        await _run_legs(result, budget, entries, plans, starts, held)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
         pass_context.set_cursor(result.resume)
+
+
+async def _run_legs(
+    result: CodeIngestResult,
+    budget: PassBudget,
+    entries: list[Any],
+    plans: list[RepoPass],
+    starts: Mapping[str, str],
+    held: dict[tuple[str, str], leases.Lease],
+) -> None:
+    """The bootstrap, walk and documents legs over `plans`, each entry's post-steps and
+    lease release following its last leg (or at the end for a leased entry a budget cut
+    left a leg)."""
+    legs = (
+        ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
+        ("walk", _walk_leg, [p for p in plans if p.walk]),
+        ("documents", _documents_leg, [p for p in plans if p.documents]),
+    )
+    # The leg after which each entry has no unit left, '' for none after its commits.
+    last_leg = {(p.cfg.org, p.cfg.namespace): "" for p in plans}
+    for leg, _, owing in legs:
+        last_leg.update({(p.cfg.org, p.cfg.namespace): leg for p in owing})
+    finished: set[tuple[str, str]] = set()
+
+    async def finish_leased(plan: RepoPass, leg: str) -> None:
+        key = (plan.cfg.org, plan.cfg.namespace)
+        if key in held and last_leg[key] == leg:
+            await _finish(plan, result, held)
+            finished.add(key)
+
+    for plan in plans:
+        await finish_leased(plan, "")
+    later_legs_owed = any(p.walk or p.documents for p in plans)
+    for leg, run, owing in legs:
+        first_index = leg == "bootstrap"
+        leg_budget = budget
+        if first_index and later_legs_owed:
+            leg_budget = budget.leave(settings.code_ingest_walk_leg_share)
+        ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
+        await _run_leg(
+            result, leg_budget, ordered, leg, run, finish_leased, equal_parts=first_index
+        )
+    # The rest: every entry without a lease, and a leased one a budget cut left a leg.
+    for plan in plans:
+        if (plan.cfg.org, plan.cfg.namespace) not in finished:
+            await _finish(plan, result, held)
 
 
 def _without_unread_seeds(repos: list[Any], result: CodeIngestResult) -> list[Any]:
