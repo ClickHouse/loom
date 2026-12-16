@@ -9,9 +9,10 @@ compiles against the main set, so an import is tried under the importing file's 
 the JVM roots beside it and, from a set other than `main`, the main roots. A class lives in
 a file named after it in any of the three languages, the importing file's own first. A
 Scala package's object (`package.scala`) holds members of the package beside its files: a
-Scala import of a lower-case name tries it last, and a wildcard tries the object file of
-what it opens, then the package object of the package it opens. The platforms' own
-packages name no repository file.
+Scala import of a lower-case name tries it last, unless a directory of that name holds
+files (a package, which no package object member may be named like), and a wildcard tries
+the object file of what it opens, then the package object of the package it opens. The
+platforms' own packages name no repository file.
 
 A type name binds repository-wide only to a type declared in a file the name can come from:
 the files its single-type import resolved to; for a name no import binds and no implicit
@@ -243,14 +244,35 @@ def wanted_paths(from_path: str, specs: list[str], lang: str) -> list[str]:
 
 def resolve_imports(from_path: str, specs: list[str], present: set[str], lang: str) -> list[str]:
     """The indexed files the imports name: per specifier, the first of its candidates
-    `present` holds, unless that is the importing file itself; a class of a library
-    resolves to nothing."""
+    `present` holds, unless that is the importing file itself or a package object the
+    name rules out (`_names_package`); a class of a library resolves to nothing."""
     out: dict[str, None] = {}
     for spec in specs:
         hit = next((c for c in candidates(from_path, spec, lang) if c in present), None)
         if hit and hit != from_path:
-            out[hit] = None
+            if lang != "scala" or not _names_package(from_path, spec, hit, specs, present):
+                out[hit] = None
     return list(out)
+
+
+def _names_package(
+    from_path: str, spec: str, hit: str, specs: list[str], present: Collection[str]
+) -> bool:
+    """Whether a Scala name imported by name whose first present candidate is its package's
+    object (`hit`) is a package instead: a directory of its name that one of the file's
+    specifiers names, under any root they try, holds an indexed file. Scala lets no package
+    object declare a member named like a package beside it, so the include would be the
+    wrong file. The live set is scanned only on that hit."""
+    parent, _, name = spec.rpartition("/")
+    if spec.endswith(WILDCARD) or hit != f"{parent}/{_PACKAGE_OBJECT}":
+        return False
+    dirs = tuple(
+        f"{d}/"
+        for s in specs
+        for d in _spec_dirs(from_path, s.removesuffix(WILDCARD))
+        if d.rpartition("/")[2] == name
+    )
+    return any(p.startswith(dirs) for p in present)
 
 
 def _spec_dirs(from_path: str, spec: str) -> list[str]:

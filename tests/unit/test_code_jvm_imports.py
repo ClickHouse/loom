@@ -311,6 +311,19 @@ def test_package_object_and_wildcard_candidates() -> None:
     assert jvm_imports.resolve_imports(SCALA, [f"{pkg}/*"], present, "scala") == [
         f"{pkg}/package.scala"
     ]
+    # a lower-case name that is a package (`import com.acme.model`, its directory holding a
+    # file under any root the file's specifiers try) never resolves to the package object
+    # around it; a member of that object still does
+    acme = "src/main/scala/com/acme"
+    model = [f"{acme}/model", "src/main/java/com/acme/model", "src/main/kotlin/com/acme/model"]
+    for item in (f"{acme}/model/Item.scala", "src/main/java/com/acme/model/Item.java"):
+        present = {f"{acme}/package.scala", item, f"{pkg}/package.scala"}
+        assert jvm_imports.resolve_imports(SCALA, model, present, "scala") == []
+        assert jvm_imports.resolve_imports(SCALA, [*model, f"{pkg}/toPence"], present, "scala") == [
+            f"{pkg}/package.scala"
+        ]
+    present = {f"{acme}/package.scala", f"{pkg}/package.scala"}
+    assert jvm_imports.resolve_imports(SCALA, model, present, "scala") == [f"{acme}/package.scala"]
 
 
 def test_platform_imports_name_nothing() -> None:
