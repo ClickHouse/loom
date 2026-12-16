@@ -1713,16 +1713,14 @@ as its own commit would while the standby is down.
 ### The code-link worker's cursors
 
 Under the Postgres authority the code-link worker reads each namespace's committed revisions
-by `seq` from `memory_revisions` (`server/memory/app/code_link_cursors.py`); ClickHouse-only
-reads the queue `memory_code_link_queue`. The worker's keys are rows of `code_index_state`
+by `seq` from the journal (`server/memory/app/code_link_cursors.py`); ClickHouse-only reads
+the queue `memory_code_link_queue`. The worker's keys are rows of `code_index_state`
 (org `''`, namespace `memory_code_links`), written only under its `code_links/queue` lease:
 
 - `seq/<org>/<namespace>`, the namespace's cursor: the last `seq` read, the parked
   memory-row seqs at or below it still to read, and `at`, a time no unread revision was
   committed more than an hour before. The worker's behind report gives the oldest `at` of
-  the namespaces it left behind as `unread_since`; once the worker reads the
-  hourly-partitioned journal, `at` will bound that read too. It holds seqs and never a
-  memory id.
+  the namespaces it left behind as `unread_since`. It holds seqs and never a memory id.
 - `rescan/<org>/<namespace>` or `rescan/<org>/`, a range of `loom.memory` to read again,
   with the identity its rescan has reached; an entry written again starts from the range's
   start.
@@ -1733,9 +1731,17 @@ scopes and deleted orgs, and writes no cursor above them, so no failover takes b
 cursor has passed. Its pages read the revisions after each cursor, with their heads, in one
 durable transaction, and give each namespace a share of the batch; a share that reads one
 more revision than it processes keeps its cursor at the last one processed, and a short
-share moves the cursor to the generation. The marker, cursor and entry read, the rescan
-pages and the first pass's queue read run under `ch.sequential_reads()`, so whichever
-replica answers sees every key written and every row published before them.
+share moves the cursor to the generation. A share reads the journal rows stamped from an
+hour before its cursor's `at`, since no transaction stays open an hour, to an hour past the
+statement's start, so the read leaves out the partitions outside that span and still finds a
+copy a carry-forward stamped during the pass. It takes the oldest copy of each seq, and
+counts a seq at or below its namespace's floor, which may be read from a carry-forward's
+copy alone, at the earlier of the copy's stamp and its row's `updated_at`, as the link
+watermark counts a delivery's commit, so `at` never moves past an unread revision's commit.
+The page reads each namespace's floor in the same statement as its rows. The marker, cursor
+and entry read, the rescan pages and the first pass's queue read run under
+`ch.sequential_reads()`, so whichever replica answers sees every key written and every row
+published before them.
 
 A cursor is moved past revisions only to its link watermark: one below the namespace's first
 revision whose memory row is owed to ClickHouse and not parked, or its generation when none
@@ -1753,7 +1759,12 @@ moves, so the rows ClickHouse holds below it are read again. A cursor is moved s
   watermark, then records the repositories as seen, so a pass that fails later does not
   start the org's rescan again;
 - the Behind rule, for a namespace whose first unread revision is older than the queue's
-  TTL;
+  TTL, or whose cursor is below its journal floor, so a drop may have taken revisions after
+  it. A drop takes only revisions whose deliveries settled, so ClickHouse holds their rows,
+  and a namespace below its floor is rescanned even when its watermark is not above its
+  cursor, reading on from it. Migration 067 starts each floor at its namespace's generation,
+  so a namespace whose deliveries from before it were still owed at its first page is
+  rescanned once;
 - a rewind, for a cursor above its generation.
 
 A rescan page reads up to a batch of identities in a fixed number of ClickHouse statements:

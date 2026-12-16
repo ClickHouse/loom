@@ -11,7 +11,10 @@ scenario's scripts is explored.
               the next commit takes its seq again. A restore drops the last commit, and
               `loom reconcile --restored postgres --apply` runs before any worker starts.
               Each revision owes its memory row to ClickHouse: the delivery publishes it,
-              or parks it until a retry does.
+              or parks it until a retry does. Each commit writes its journal row, stamped
+              with its start. A drop takes every journal row stamped HORIZON ago or more
+              and raises its namespace's floor to its seq; a row whose delivery is not
+              settled is carried forward instead, a copy stamped at the drop.
   ClickHouse: a published row lands in `loom.memory`, and in the queue through the view
               while the view stands. A read that is not sequentially consistent may miss
               the last part acknowledged before it, and a replica behind on the marker is
@@ -24,10 +27,13 @@ scenario's scripts is explored.
               Otherwise it reads the durable generations. Then it handles a newly
               configured repository and the rewinds, and runs one revision page and one
               rescan page of BATCH each, as a pass whose deadline comes after one page.
-              A page reads the revisions after the cursor up to the generation, bounded
-              as the journal's read is, by `committed_at >= at - MARGIN`. A link reads
-              the memory's durable head; a new repository leaves every link stale. A
-              refused org's cursors and entries hold.
+              A page reads the journal's rows after the cursor up to the generation,
+              stamped no earlier than `at - MARGIN`, and counts a copy's revision at its
+              commit's time. A namespace behind, its first unread revision older than TTL
+              or its cursor below its floor, moves to its watermark when that is above
+              the cursor, and is rescanned; one below its floor is rescanned and reads on
+              otherwise. A link reads the memory's durable head; a new repository leaves
+              every link stale. A refused org's cursors and entries hold.
   erasure:    a namespace erasure removes its memories, revisions and links, raises the
               generation with no revision, and deletes or keeps the cursor.
 Guarantees, once every commit has replicated, every delivery has settled, the org is
@@ -44,11 +50,14 @@ namespace; a cursor written from a generation not yet on the standbys, then a fa
 reconcile that keeps a cursor above its restored generation; a rescan or queue-tail read
 that can miss a part acknowledged before it; a marker read that can miss the marker; a
 refused org whose cursors advance; a journal read bounded by `committed_at >= at` with no
-margin; a rescan that resumes an entry written again from where it had reached; and a
-first pass that leaves out a repository configured after the queue reader's last pass. The
-scenarios also check that a rewrite after a namespace erasure is linked whether the cursor
-is deleted or kept, that a missing view taken as the marker skips nothing, and that a
-first pass stopped before its marker skips nothing when it runs again.
+margin; a rescan that resumes an entry written again from where it had reached; a first
+pass that leaves out a repository configured after the queue reader's last pass; a cursor
+below its journal floor read on as if the journal held every revision after it; one below
+its floor that reads on without a rescan; and a carried-forward revision counted at its
+copy's time. The scenarios also check that a rewrite after a namespace erasure is linked
+whether the cursor is deleted or kept, that a missing view taken as the marker skips
+nothing, that a first pass stopped before its marker skips nothing when it runs again, and
+that a first pass under the floor the journal's migration sets skips nothing.
 """
 
 from __future__ import annotations
@@ -63,6 +72,7 @@ import pytest
 BATCH = 1  # memory_code_links_batch: a page of one namespace, a share of one revision
 MARGIN = 3  # the longest a transaction stays open, and the journal bound's margin
 TTL = 4  # how long the queue keeps a row: the Behind rule's age
+HORIZON = 5  # how long the journal keeps a settled row: past MARGIN, as its drops wait
 PASSES = 12  # the passes after the scripts, enough for every scenario to settle
 
 LOST = "a memory's links are not from its current head"
@@ -86,6 +96,8 @@ class World:
         self.gen: dict[str, int] = {}  # namespace -> its last seq on the primary
         self.durable: dict[str, int] = {}  # namespace -> its last seq on the standbys
         self.revs: dict[tuple[str, int], tuple[int, str, int]] = {}  # -> rid, memory, at
+        self.journal: dict[tuple[str, int], int] = {}  # (namespace, seq) -> its row's stamp
+        self.floor: dict[str, int] = {}  # namespace -> its journal floor
         self.opened: dict[str, int] = {}  # memory -> when its open commit started
         self.owed: dict[tuple[str, int], str] = {}  # (namespace, seq) -> owed or parked
         self.rows: tuple[tuple[str, int], ...] = ()  # loom.memory: (memory, rid)
@@ -101,7 +113,10 @@ class World:
 
     def clone(self) -> World:
         w = copy.copy(self)
-        for name in ("gen", "durable", "revs", "opened", "owed", "cursors", "entries", "links"):
+        for name in (
+            "gen", "durable", "revs", "journal", "floor", "opened", "owed", "cursors",
+            "entries", "links",
+        ):  # fmt: skip
             setattr(w, name, dict(getattr(self, name)))
         return w
 
@@ -124,6 +139,7 @@ def _commit(w: World, mem: str, started: int, durable: bool = True) -> None:
         w.durable[ns] = seq  # replication keeps commit order
     w.rid += 1
     w.revs[(ns, seq)] = (w.rid, mem, started)
+    w.journal[(ns, seq)] = started
     w.owed[(ns, seq)] = "owed"
     w.mems |= {mem}
 
@@ -147,6 +163,27 @@ def _publish(w: World, key: tuple[str, int]) -> None:
         w.queue += ((key[0], mem),)
 
 
+def _trim(w: World) -> None:
+    """A journal drop: each row stamped HORIZON ago or more leaves, its namespace's floor
+    rising to its seq, or is carried forward, a copy stamped now, while its delivery is
+    unsettled."""
+    for (ns, seq), stamp in sorted(w.journal.items()):
+        if stamp <= w.t - HORIZON:
+            w.floor[ns] = max(w.floor.get(ns, 0), seq)
+            if (ns, seq) in w.owed:
+                w.journal[(ns, seq)] = w.t
+            else:
+                del w.journal[(ns, seq)]
+
+
+def _stamp(w: World, v: str, ns: str, seq: int) -> int:
+    """A revision's commit time as the worker counts it: its commit's, from its row's
+    `updated_at` when the journal holds a copy, or with `copy_stamp` its journal row's."""
+    if v == "copy_stamp" and (ns, seq) in w.journal:
+        return w.journal[(ns, seq)]
+    return w.revs[(ns, seq)][2]
+
+
 def _generations(w: World, v: str) -> dict[str, int]:
     """The generation read: each namespace's scope row on the standbys."""
     return dict(w.gen if v == "nondurable_generation" else w.durable)
@@ -163,10 +200,10 @@ def _mark(w: World, v: str, ns: str, g: int, first: bool = False) -> Mark:
     mine = sorted((s, d) for (n, s), d in w.owed.items() if n == ns and s <= top)
     owed = [s for s, d in mine if d == "owed"]
     if owed and not (first and v == "first_pass_at_generation"):
-        wm, owed_at = owed[0] - 1, w.revs[(ns, owed[0])][2]
+        wm, owed_at = owed[0] - 1, _stamp(w, v, ns, owed[0])
     else:
         wm, owed_at = g, None
-    parked = tuple((s, w.revs[(ns, s)][2]) for s, d in mine if d == "parked" and s <= wm)
+    parked = tuple((s, _stamp(w, v, ns, s)) for s, d in mine if d == "parked" and s <= wm)
     return wm, owed_at, () if v == "unlisted_parked" else parked[: BATCH + 1]
 
 
@@ -232,24 +269,29 @@ def _page(w: World, v: str, gens: dict[str, int], clock: int) -> None:
     low = at - (0 if v == "no_margin" else MARGIN)
 
     def readable(s: int) -> bool:
-        r = w.revs.get((ns, s))
-        return r is not None and s <= w.durable.get(ns, 0) and low <= r[2] <= clock
+        stamp = w.journal.get((ns, s))
+        return stamp is not None and s <= w.durable.get(ns, 0) and low <= stamp
 
     took = [s for s, _ in parked[:BATCH] if readable(s)]
     full = len(parked) > BATCH
     news: list[int] = []
-    extra = None
+    extra = first = None
     if not full:
         room = BATCH - len(parked)
-        after = sorted(s for n, s in w.revs if n == ns and seq < s <= g and readable(s))
+        after = sorted(s for n, s in w.journal if n == ns and seq < s <= g and readable(s))
         news, extra = after[:room], (after[room] if len(after) > room else None)
         full = extra is not None
-        if after and w.revs[(ns, after[0])][2] < clock - TTL:  # the Behind rule
-            mark = _mark(w, v, ns, g)
-            target = g if v == "behind_to_generation" else mark[0]
-            if target > seq:
-                _reposition(w, v, ns, mark, target, clock)
-                return
+        first = after[0] if after else None
+    aged = first is not None and _stamp(w, v, ns, first) < clock - TTL  # the Behind rule
+    dropped = v != "floor_ignored" and w.floor.get(ns, 0) > seq
+    if aged or dropped:
+        mark = _mark(w, v, ns, g)
+        target = g if v == "behind_to_generation" else mark[0]
+        if target > seq:
+            _reposition(w, v, ns, mark, target, clock)
+            return
+        if dropped and v != "floor_unscanned":
+            w.entries[ns] = None  # written before the cursor moves
     for s in took + news:
         _link(w, w.revs[(ns, s)][1])
     if not full:
@@ -258,7 +300,7 @@ def _page(w: World, v: str, gens: dict[str, int], clock: int) -> None:
         return
     last = extra if v == "extra_row_passed" else (news[-1] if news else None)
     if last is not None:
-        seq, at = last, w.revs[(ns, last)][2]
+        seq, at = last, _stamp(w, v, ns, last)
     left = parked[BATCH:]
     w.cursors[ns] = (seq, min([at, *(a for _, a in left)]), left)
 
@@ -344,6 +386,7 @@ def _old_reader(w: World) -> None:
 def _erase(w: World, ns: str, keep: bool) -> None:
     for key in [k for k in w.revs if k[0] == ns]:
         del w.revs[key]
+        w.journal.pop(key, None)
         w.owed.pop(key, None)
     w.links.update((m, None) for m in w.mems if m[0] == ns)
     w.rows = tuple(r for r in w.rows if r[0][0] != ns)
@@ -357,6 +400,7 @@ def _erase(w: World, ns: str, keep: bool) -> None:
 def _restore(w: World, v: str) -> None:
     ns, seq = max(w.revs, key=lambda k: w.revs[k][0])
     del w.revs[(ns, seq)]
+    w.journal.pop((ns, seq), None)
     w.owed.pop((ns, seq), None)
     w.gen[ns] = w.durable[ns] = seq - 1
     for n in sorted(w.cursors):  # loom reconcile --restored postgres --apply
@@ -412,9 +456,14 @@ def _apply(w: World, v: str, event: tuple[Any, ...]) -> list[World] | None:
         n.active = kind == "activate"
     elif kind == "age":
         n.t += TTL
+    elif kind == "trim":
+        _trim(n)
+    elif kind == "wait":
+        pass  # a tick alone
     elif kind == "failover":
         for key in [k for k in n.revs if k[1] > n.durable.get(k[0], 0)]:
             del n.revs[key]
+            n.journal.pop(key, None)
             n.owed.pop(key, None)
         n.gen = dict(n.durable)
     elif kind == "restore":
@@ -465,6 +514,20 @@ def _running(*mems: str) -> World:
         _publish(w, (m[0], w.gen[m[0]]))
         _link(w, m)
     w.cursors.update((ns, (g, w.t, ())) for ns, g in w.gen.items())
+    return w
+
+
+def _migrated() -> World:
+    """Before the first pass, past the journal's migration: `a1` committed and published
+    and `a2` committed and owed before the journal began, so the journal holds the boot's
+    copy of `a2` alone, and the floor of `a` stands at its generation."""
+    w = World()
+    _commit(w, "a1", 0)
+    _publish(w, ("a", 1))
+    _commit(w, "a2", 0)
+    w.t = 1
+    w.journal = {("a", 2): w.t}
+    w.floor = {"a": 2}
     return w
 
 
@@ -549,6 +612,36 @@ SCENARIOS: dict[str, tuple[Callable[[], World], tuple[Script, ...]]] = {
         _view_gone,
         ((("age",), ("commit", "a2"), ("publish", "a2")), (("pass",), ("pass",))),
     ),
+    "journal_upgrade": (
+        _migrated,
+        ((("old",), ("pass",), ("pass",)), (("publish", "a2"),), (("drop",),)),
+    ),
+    "dropped": (
+        lambda: _running(),
+        ((("commit", "a1"), ("publish", "a1"), ("age",), ("trim",)), (("pass",), ("pass",))),
+    ),
+    "dropped_owed": (
+        lambda: _running("a1"),
+        (
+            (("commit", "a2"), ("commit", "a3"), ("publish", "a3"), ("age",), ("trim",)),
+            (("pass",), ("pass",)),
+        ),
+    ),
+    "copy": (
+        lambda: _running("a1"),
+        (
+            (
+                ("commit", "a2"),
+                ("age",),
+                ("commit", "a3"),
+                ("wait",),
+                ("wait",),
+                ("wait",),
+                ("trim",),
+            ),
+            (("pass",), ("pass",), ("pass",)),
+        ),
+    ),  # fmt: skip
 }
 
 # Each broken variant, the scenario that shows it and the guarantee it breaks.
@@ -569,6 +662,9 @@ BROKEN = {
     "no_margin": ("journal", LOST),
     "rescan_resumes": ("repository", LOST),
     "first_pass_skips_repositories": ("upgrade_repository", LOST),
+    "floor_ignored": ("dropped", LOST),
+    "floor_unscanned": ("dropped_owed", LOST),
+    "copy_stamp": ("copy", LOST),
 }
 
 

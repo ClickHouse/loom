@@ -1,11 +1,13 @@
 """Under the Postgres authority the code-link worker reads each namespace's revisions by
-seq after its cursor, against a git repository indexed in a live ClickHouse and a Postgres
-database of the test's own. Writes in two namespaces are linked with no queue row; the
-first pass rescans what the queue holds after the old reader's cursor and reads later
-writes by seq; a parked first write is linked from its Postgres head; a namespace whose
-unread revisions are 8 days old is rescanned; a suspended org's write is linked once the
-org is active; and a rewrite after a namespace erasure is linked. The worker's keys live
-in a state namespace of the test's own. Skips without LOOM_CH_HOST or LOOM_PG_DSN."""
+seq from the journal after its cursor, against a git repository indexed in a live
+ClickHouse and a Postgres database of the test's own. Writes in two namespaces are linked
+with no queue row; the first pass rescans what the queue holds after the old reader's
+cursor and reads later writes by seq; a parked first write is linked from its Postgres
+head; a namespace whose unread revisions are 8 days old is rescanned, as is one whose
+unread revision a journal drop took; a revision carried forward counts its commit time,
+not its copy's; a suspended org's write is linked once the org is active; and a rewrite
+after a namespace erasure is linked. The worker's keys live in a state namespace of the
+test's own. Skips without LOOM_CH_HOST or LOOM_PG_DSN."""
 
 from __future__ import annotations
 
@@ -128,8 +130,9 @@ async def _commit(
     committed_at: datetime | None = None,
 ) -> int:
     """A `repo:`-tagged write as a commit stores it: the namespace's next seq, its
-    revision and its head, and the delivery it owes ClickHouse, parked when `parked`; as
-    its publication, when `published`, its `loom.memory` row. Returns its seq."""
+    revision, its journal row and its head, and the delivery it owes ClickHouse, parked
+    when `parked`; as its publication, when `published`, its `loom.memory` row. Returns
+    its seq."""
     from server.code.domain.index.remote import repo_tag
 
     when = committed_at or datetime.now(UTC)
@@ -156,6 +159,7 @@ async def _commit(
             world.org, ns, seq, uuid.UUID(memory_id), version, row["content_sha256"], when,
             payload,
         )  # fmt: skip
+        await _journal_row(conn, world.org, ns, seq, key, memory_id, version, when, payload)
         await conn.execute(
             "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
             "memory_key, memory_id, version, seq, content_sha256, row) "
@@ -170,16 +174,66 @@ async def _commit(
             # a parked delivery has no lease of its own; an owed one is leased
             await conn.execute(
                 "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
-                "lease_until, fenced_until) VALUES ($1, $2, $3, 1, CASE WHEN $4 "
-                "THEN 'infinity'::timestamptz ELSE now() + interval '1 hour' END, now())",
+                "lease_until, fenced_until, committed_at) VALUES ($1, $2, $3, 1, CASE WHEN $4 "
+                "THEN 'infinity'::timestamptz ELSE now() + interval '1 hour' END, now(), $5)",
                 world.org,
                 ns,
                 seq,
                 parked,
+                when,
             )
     if published:
         await world.ch.insert("loom.memory", [row | {"memory_id": uuid.UUID(memory_id)}])
     return int(seq)
+
+
+async def _journal_row(
+    conn: Any, org: str, ns: str, seq: int, key: str, memory_id: str, version: int,
+    when: datetime, row: dict[str, Any],
+) -> None:  # fmt: skip
+    """The journal row of a revision stamped `when`, with the partition of its hour."""
+    from server.memory.store import pg_journal
+
+    hour = when.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    name = pg_journal.partition_name(hour)
+    await conn.execute(
+        f"CREATE TABLE IF NOT EXISTS loom.{name} PARTITION OF loom.memory_journal "
+        f"FOR VALUES FROM ('{hour.isoformat()}') TO ('{(hour + timedelta(hours=1)).isoformat()}')"
+    )
+    await conn.execute(
+        f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+        "VALUES ($1, $2, $3, $4, '-', 'a', '-', $5, $6, $7, 'x', 'test', 'direct', '', $8)",
+        org, ns, seq, when, key, uuid.UUID(memory_id), version, {"row": row, "audit": {}},
+    )  # fmt: skip
+
+
+async def _drop_journal_row(world: World, ns: str, seq: int, *, carry: bool = False) -> None:
+    """A partition drop: the floor rises to `seq` and its journal row leaves, or with
+    `carry` is copied into the current hour first and its delivery pointed at the copy."""
+    async with world.pool.acquire() as conn, conn.transaction():
+        if carry:
+            await conn.execute(
+                f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                f"SELECT {pg_memory.JOURNAL_COLUMNS.replace('committed_at', 'now()')} "
+                "FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND seq = $3",
+                world.org, ns, seq,
+            )  # fmt: skip
+            await conn.execute(
+                "UPDATE loom.memory_deliveries SET committed_at = now() "
+                "WHERE org = $1 AND namespace = $2 AND seq = $3",
+                world.org, ns, seq,
+            )  # fmt: skip
+        await conn.execute(
+            "DELETE FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND seq = $3 "
+            "AND committed_at < now()",
+            world.org, ns, seq,
+        )  # fmt: skip
+        await conn.execute(
+            "INSERT INTO loom.memory_journal_floor (org, namespace, through_seq) "
+            "VALUES ($1, $2, $3) ON CONFLICT (org, namespace) DO UPDATE "
+            "SET through_seq = EXCLUDED.through_seq",
+            world.org, ns, seq,
+        )  # fmt: skip
 
 
 async def _pass(world: World, *, refused: list[str] | None = None) -> Any:
@@ -289,6 +343,34 @@ async def test_a_namespace_behind_is_linked_by_its_rescan(world: World) -> None:
     assert (await _keys(world)).get("backfill") == backfill
 
 
+async def test_a_write_a_journal_drop_took_before_it_was_read_is_linked_by_its_rescan(
+    world: World,
+) -> None:
+    await _pass(world)  # the first pass, of no namespace
+    mid = str(uuid.uuid4())
+    seq = await _commit(world, "notes-a", mid)
+    await _drop_queue_rows(world)
+    await _drop_journal_row(world, "notes-a", seq)
+    await _pass(world)
+    assert await _links(world, mid) == _LINKED
+    assert (await _cursor(world, "notes-a") or {})["seq"] == seq
+
+
+async def test_a_carried_forward_revision_counts_its_commit_time_not_its_copy_s(
+    world: World,
+) -> None:
+    old = datetime.now(UTC) - timedelta(days=3)
+    seq = await _commit(world, "notes-a", str(uuid.uuid4()), published=False, committed_at=old)
+    await _drop_journal_row(world, "notes-a", seq, carry=True)
+    page = await pg_memory.link_page([pg_memory.LinkShare(world.org, "notes-a", 0, seq, 10)])
+    assert page.floors == {(world.org, "notes-a"): seq}
+    (rev,) = page.revisions
+    assert abs(rev.committed_at - old.timestamp()) < 2
+    (mark,), _ = await pg_memory.link_watermarks([(world.org, "notes-a", seq)], 10)
+    assert mark.watermark == seq - 1
+    assert mark.owed_at is not None and abs(mark.owed_at - old.timestamp()) < 2
+
+
 async def test_a_suspended_org_s_write_is_linked_once_it_is_active(world: World) -> None:
     await _pass(world)  # the first pass, of no namespace
     mid = str(uuid.uuid4())
@@ -311,7 +393,7 @@ async def test_a_rewrite_after_a_namespace_erasure_is_linked(world: World) -> No
     # the erasure: Postgres drops the namespace's rows and raises its generation, and the
     # link tables' step deletes its links and the worker's keys of the namespace
     async with world.pool.acquire() as conn, conn.transaction():
-        for table in ("memory_current", "memory_revisions"):
+        for table in ("memory_current", "memory_journal", "memory_revisions"):
             await conn.execute(
                 f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = $2",
                 world.org,

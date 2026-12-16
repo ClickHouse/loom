@@ -44,7 +44,9 @@ def _at(t: float) -> datetime:
 class World:
     """Postgres's revisions, deliveries and heads, and the worker's ClickHouse keys."""
 
+    # the journal: each namespace's seqs and their commit times, and its floor
     revisions: dict[tuple[str, str], dict[int, float]] = field(default_factory=dict)
+    floors: dict[tuple[str, str], int] = field(default_factory=dict)
     generations: dict[tuple[str, str], int] = field(default_factory=dict)
     owed: set[tuple[str, str, int]] = field(default_factory=set)
     parked: set[tuple[str, str, int]] = field(default_factory=set)
@@ -110,23 +112,31 @@ class World:
         return {s: g for s, g in self.generations.items() if s[0] not in self.deleted}
 
     def _page(self, *args: Any) -> list[dict[str, Any]]:
-        rows = []
-        for org, ns, after, through, n in zip(*args[:5], strict=True):
+        """The rows the page statement returns: each share's revisions stamped from an hour
+        before its cursor's `at`, beside its floor, or its floor alone; then its parked
+        seqs."""
+        rows: list[dict[str, Any]] = []
+        for org, ns, after, through, n, at in zip(*args[:6], strict=True):
+            floor = self.floors.get((org, ns), 0)
             revs = self.revisions.get((org, ns), {})
-            seqs = sorted(s for s in revs if after < s <= through)[:n]
-            rows += [self._row(org, ns, s, revs[s], parked=False) for s in seqs]
-        for org, ns, seq in zip(*args[5:], strict=True):
-            if seq in self.revisions.get((org, ns), {}):
-                rows.append(self._row(org, ns, seq, self.revisions[(org, ns)][seq], parked=True))
-        self.rows_read.append(len(rows))
+            seqs = sorted(s for s in revs if after < s <= through and revs[s] >= at - 3600)[:n]
+            got = [self._row(org, ns, s, revs[s], parked=False, floor=floor) for s in seqs]
+            rows += got or [{"org": org, "namespace": ns, "floor": floor, "seq": None}]
+        for org, ns, seq, at in zip(*args[6:], strict=True):
+            revs = self.revisions.get((org, ns), {})
+            if seq in revs and revs[seq] >= at - 3600:
+                rows.append(self._row(org, ns, seq, revs[seq], parked=True, floor=None))
+        self.rows_read.append(sum(r["seq"] is not None for r in rows))
         return rows
 
     @staticmethod
-    def _row(org: str, ns: str, seq: int, at: float, *, parked: bool) -> dict[str, Any]:
+    def _row(
+        org: str, ns: str, seq: int, at: float, *, parked: bool, floor: int | None
+    ) -> dict[str, Any]:
         mid = uuid.UUID(_mid(org, ns, seq))
         return {
             "org": org, "namespace": ns, "seq": seq, "memory_id": mid,
-            "committed_at": _at(at), "parked": parked,
+            "committed_at": _at(at), "parked": parked, "floor": floor,
         }  # fmt: skip
 
     def _mark(self, org: str, ns: str, through: int, limit: int) -> dict[str, Any]:
@@ -620,6 +630,8 @@ async def test_a_namespace_eight_days_behind_moves_to_its_watermark_and_is_resca
     world.commit("o0", "n0")
     world.commit("o0", "n1")
     _handed_over(world)
+    # the worker stopped nine days ago, and a day later revisions were committed
+    world.keys[cursors.seq_key("o0", "n0")] = cursors.SeqCursor(1, NOW - 9 * DAY).to_json()
     world.keys["backfill"] = json.dumps({"done": True})
     world.commit("o0", "n0", n=3, at=NOW - 8 * DAY)
     world.commit("o0", "n0", at=NOW - 60)
@@ -635,6 +647,53 @@ async def test_a_namespace_eight_days_behind_moves_to_its_watermark_and_is_resca
     # the next pass does not reposition it again
     await _pass(world)
     assert "pg:watermarks" not in world.log
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_below_its_journal_floor_moves_to_its_watermark_and_is_rescanned(
+    world: World,
+) -> None:
+    world.commit("o0", "n0")
+    _handed_over(world)
+    world.commit("o0", "n0", n=3)
+    # a drop took seqs 2 and 3, settled, and raised the floor
+    del world.revisions[("o0", "n0")][2], world.revisions[("o0", "n0")][3]
+    world.floors[("o0", "n0")] = 3
+    world.stored = [("o0", "n0", "a", "-", "-", "k2")]
+    await _pass(world)
+    assert world.cursor("o0", "n0").seq == 4  # the watermark: nothing is owed
+    assert _mid("o0", "n0", 4) not in _linked(world)  # left to the rescan
+    assert "ch:rescan o0/n0" in world.log and "rescan/o0/n0" not in world.keys
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_below_its_floor_with_its_next_row_owed_reads_on_and_is_rescanned(
+    world: World,
+) -> None:
+    world.commit("o0", "n0")
+    _handed_over(world)
+    world.commit("o0", "n0", n=2)
+    world.owed.add(("o0", "n0", 2))  # carried forward by the drop, which took seq 3
+    del world.revisions[("o0", "n0")][3]
+    world.floors[("o0", "n0")] = 3
+    world.stored = [("o0", "n0", "a", "-", "-", "k3")]
+    await _pass(world)
+    assert world.log.index("ch:write rescan") < world.log.index("ch:write seq")
+    assert _mid("o0", "n0", 2) in _linked(world)  # read on by seq
+    assert world.cursor("o0", "n0").seq == 3 and "ch:rescan o0/n0" in world.log
+
+
+@pytest.mark.asyncio
+async def test_a_share_reads_the_journal_from_an_hour_before_its_cursor_at(
+    world: World,
+) -> None:
+    world.commit("o0", "n0")
+    _handed_over(world)
+    world.keys[cursors.seq_key("o0", "n0")] = cursors.SeqCursor(1, NOW - 3600).to_json()
+    world.commit("o0", "n0", at=NOW - 3 * 3600)  # stamped before the bound
+    world.commit("o0", "n0", at=NOW - 7200)
+    await _pass(world)
+    assert _linked(world) == {_mid("o0", "n0", 3)}
 
 
 @pytest.mark.asyncio
