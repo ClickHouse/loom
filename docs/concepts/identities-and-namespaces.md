@@ -355,9 +355,10 @@ than `namespace`:
   session names the reader (its working memory and the pack's ledger rows), and those
   sections read the rows of every session.
 - A session-start `context.pack` lists and counts in `out_of_date` only memories inside
-  the scope, reports a coverage gap only when a memory inside the scope names the
-  repository's PRs or issues, and its `instruction` names no `memory.verify`, which is
-  refused under a narrowed scope.
+  the scope, and its `instruction` names no `memory.verify`, which is refused under a
+  narrowed scope. It reports a coverage gap only when a memory inside the scope names
+  the repository's PRs or issues, or when no memory can be checked yet (the org indexes
+  no repository, or the link worker is off).
 - `namespace.inventory` counts memories and runs, and the agents, authors and subjects on
   its memory rows, inside the scope; documents and members namespace-wide (as `knowledge.*`
   and `grants.list` read them), and lists records (one per key, whoever wrote it last)

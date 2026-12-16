@@ -11,6 +11,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import code_links, code_plane_reads
 from tests.unit import clickhouse_local
 from tests.unit.test_event_refs_store import _primary_keys
+from tests.unit.test_event_refs_store import _Recording as _Statements
 
 pytestmark = [
     pytest.mark.skipif(
@@ -181,17 +182,6 @@ async def test_a_linked_memory_is_read_by_its_identity_while_it_holds_the_linked
     served = await code_plane_reads.served_excerpts("o", ["n"], linked, limit=3, ch=ch)
     assert [(r["memory_key"], r["excerpt"]) for r in served] == [("k1", "text of k1")]
     assert served[0]["created_at"]  # when it was first written, for the lesson's `first_written`
-
-
-class _Statements:
-    """A client that keeps each statement with its parameters and returns no rows."""
-
-    def __init__(self) -> None:
-        self.reads: list[tuple[str, dict[str, object]]] = []
-
-    async def query_all(self, sql: str, params: dict[str, object] | None = None) -> list:
-        self.reads.append((sql, dict(params or {})))
-        return []
 
 
 async def test_the_heads_read_stays_inside_the_read_scope() -> None:
