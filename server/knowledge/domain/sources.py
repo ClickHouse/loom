@@ -301,6 +301,19 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
     return src.mirror, source_id_tag(src.source_id)
 
 
+BACKFILL_KEY_PREFIX = "discussion_turn_backfill:"
+
+
+def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
+    """The namespace and `loom.code_index_state` key of the turn backfill's state for
+    `src`: under its namespace by name, or for a mirrored source under its mirror by id,
+    as its sync state, since its cursor and failures name mirror addresses. ValueError as
+    `home`."""
+    namespace, _tag = home(src)
+    who = src.source_id if src.access == MIRRORED_ACCESS else src.name
+    return namespace, BACKFILL_KEY_PREFIX + who
+
+
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
     return {t for t in tags if t.startswith("source:")}
@@ -750,6 +763,17 @@ def mirror_synced(src: KnowledgeSource) -> bool:
     )
 
 
+def turn_mapped(src: KnowledgeSource) -> bool:
+    """Whether `src`'s meeting and chat documents get turn maps, from its sync
+    (`discussion_writes.write_item`) or, for the transcripts an older build wrote, from
+    the turn backfill: a Zoom recording source's transcripts, a Drive source's Meet
+    exports and a Slack source's threads and channel-days. A recording source of a
+    removed provider keeps transcripts that never get one."""
+    if src.kind == "recording":
+        return src.config.get("provider") == "zoom"
+    return src.kind in {"gdrive", "slack"}
+
+
 # `AccessRule.reader_policy`: who reads the copies a source stores
 # (docs/features/knowledge.md, Who reads a source's copies).
 POLICY_COLLECTION_WIDE = "collection_wide"  # every reader of the namespace or collection
@@ -1047,6 +1071,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
+    "BACKFILL_KEY_PREFIX",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
     "CUT_DOCUMENTS",
@@ -1098,6 +1123,7 @@ __all__ = [
     "KnowledgeSource",
     "WorkerSourceHistory",
     "access_rule",
+    "backfill_state_at",
     "channel_ids",
     "check_filters",
     "config_from_items",
@@ -1136,6 +1162,7 @@ __all__ = [
     "sync_of",
     "sync_shown",
     "takes_later_matches",
+    "turn_mapped",
     "unique_items",
     "unknown_keys",
     "unread_file_note",

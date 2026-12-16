@@ -56,6 +56,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import documents
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
+from server.knowledge.store.document_removals import WHERE_MAX
 from server.llm import customer
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
@@ -343,7 +344,6 @@ _DEFERRAL: Mapping[str, tuple[str, str]] = {
     queue.REVOKED: ("copy_expired", RETIREMENT_QUEUE),
     queue.REPORTED: ("store_retired", ""),
 }
-_DEFERRED_PAGE = 10_000  # not a setting: removals_where's longest page
 
 
 @dataclass(slots=True)
@@ -378,10 +378,10 @@ class Deferrals:
                 change_id=self.change_id,
                 source_name=item.name,
                 after=after,
-                limit=_DEFERRED_PAGE,
+                limit=WHERE_MAX,
             ):
                 self.known |= {r.source_uri for r in page}
-                if len(page) < _DEFERRED_PAGE:
+                if len(page) < WHERE_MAX:
                     break
                 after = (page[-1].address_sha256, page[-1].removal_id)
         todo = {u: nos for u, nos in held.items() if u not in self.known}

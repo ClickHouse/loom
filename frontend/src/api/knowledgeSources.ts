@@ -19,9 +19,12 @@ import type {
   KnowledgeSourceRotateResult,
   KnowledgeSourceSyncNowResult,
   PendingChange,
+  RuleOut,
+  RulePreview,
   SourceForm,
   WouldDelete,
 } from "../lib/knowledgeSources";
+import type { RuleInput } from "../lib/sourceRules";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
@@ -49,6 +52,12 @@ export interface KnowledgeSourceUpdateChanges {
   /** A slack source: channels to read again from now, once public again or with the app
    *  back in them; needs `members_notified` as an added channel does. */
   read_again?: string[];
+  /** A recording source: whether citations carry the Zoom share link. Turning them on
+   *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
+   *  that would carry one. */
+  recording_links?: boolean;
+  /** The source's name, confirming a change that exposes content. */
+  confirm?: string;
 }
 
 export interface KnowledgeSourceUpdateResult {
@@ -62,6 +71,8 @@ export interface KnowledgeSourceUpdateResult {
   /** A slack source: its channels and the notice to post. */
   channels?: KnowledgeSourceChannel[];
   notice?: string;
+  /** A recording source: its recording links as now in force. */
+  recording_links?: boolean;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -197,6 +208,43 @@ export interface SetRetentionResult {
  *  failed confirm may have opened its pending change. */
 export function setSourceRetention(id: Ns, name: string, body: SetRetentionBody): Promise<SetRetentionResult> {
   return post("/v1/knowledge.source.set_retention", { ...body, org: id.org, namespace: id.namespace, name });
+}
+
+/** A change of a source's exclusion rules. A rule that deletes stored items, and any
+ *  removal, sends a dry run first, then `confirm` (the source's name), with the dry run's
+ *  `preview_sha256` for a rule that deletes; `cancel_pending` alone stops a rule's pending
+ *  change, removing the rule. */
+export interface SetRulesBody {
+  add?: RuleInput[];
+  remove?: string[];
+  cancel_pending?: string;
+  dry_run?: boolean;
+  confirm?: string;
+  preview_sha256?: string;
+}
+
+export interface SetRulesResult {
+  name: string;
+  /** The source's active rules after the call. */
+  rules: RuleOut[];
+  /** One per added rule, then one per removed rule. */
+  previews: RulePreview[];
+  /** A dry run's counts when an added rule deletes stored items; null otherwise. */
+  would_delete: WouldDelete | null;
+  /** Items a removed rule excluded that the store still lists, read again at the next sync. */
+  returns_now: number;
+  returns_now_exact: boolean;
+  pending_changes: PendingChange[];
+  /** What a removal or a cancel did, as a sentence. */
+  removed: string;
+  changed: boolean;
+  ignored_args?: string[];
+}
+
+/** Adds, previews, removes or cancels a source's exclusion rules (namespace admins). Not
+ *  idempotent: a failed confirm may have written its rule. */
+export function setSourceRules(id: Ns, name: string, body: SetRulesBody): Promise<SetRulesResult> {
+  return post("/v1/knowledge.source.set_rules", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
 /** Changes a source's exclusion list: `add` excludes the documents at these addresses,

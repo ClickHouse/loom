@@ -8,9 +8,10 @@ discovery (`ls-remote` of the branches and PR heads) and leaves what it fetched 
 ClickHouse: each entry's branch tip (`clone_head`), the open PRs' heads
 (`code_gh_items.head_sha`) and the ledger's merges. Each round of the host loop
 fetches, by name, only the refs this mirror holds at another sha, so a current host
-makes no network call. It also clones entries added since, runs `git gc` when due and
-sweeps the mirrors, checkouts and lock files no active entry names. One process per
-host does each mirror's round; every fetch into a mirror holds its fetch lock.
+makes no network call. It also clones entries added since, runs `git gc` when due,
+sweeps the mirrors, checkouts and lock files no active entry names, and sweeps the
+compiler tiers' per-entry cache directories the same way. One process per host does
+each mirror's round; every fetch into a mirror holds its fetch lock.
 
 `history_dir` is the one gate a history read goes through: the mirror when it is
 here, else the `no_git_mirror: …` answer the read degrades to.
@@ -28,9 +29,17 @@ import shutil
 import time
 from collections import Counter
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
-from server.code.app.index import gitrepo, pass_fetch, repo_registry, sandbox, shards
+from server.code.app.index import (
+    gitrepo,
+    pass_fetch,
+    repo_registry,
+    sandbox,
+    shards,
+    tier_caches,
+)
 from server.code.app.index.bootstrap import (
     clone_and_pin,
     history_enabled,
@@ -43,6 +52,7 @@ from server.code.app.index.bootstrap import (
 )
 from server.code.app.index.mirror_locks import fetch_lock_path, partial_mirror, try_lock
 from server.code.app.index.producer_inference import runnable_producers
+from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import repos
 from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
 from server.code.store import index as code_store
@@ -62,8 +72,8 @@ NO_GIT_HISTORY = "no_git_history: this host keeps no git mirrors (LOOM_GIT_HISTO
 NO_ENTRY_MIRROR = "no_git_mirror: the namespace has no repository entry"
 # The random wait before each warm-up clone, so replicas booting together spread out.
 _JITTER_S = 30.0
-# A mirror, checkout or lock file younger than this is never swept (an entry added a
-# moment ago).
+# A mirror, checkout, lock file or tier cache directory younger than this is never swept
+# (an entry added a moment ago).
 _SWEEP_MIN_AGE_S = 600.0
 _GC_MARK = "loom-gc-at"
 _LOCK_SUFFIXES = (".clone-lock", ".fetch-lock", ".gc-lock")
@@ -348,7 +358,8 @@ async def warm_up() -> None:
 
 async def host_round() -> None:
     """One round of the host loop: clone what was added (within the concurrency),
-    fetch and gc each present mirror whose turn it is, then sweep."""
+    fetch and gc each present mirror whose turn it is, then sweep the mirrors and
+    checkouts, then the tiers' cache directories."""
     room = max(1, int(settings.code_mirror_warmup_concurrency))
     with repos.derived_once():  # each entry is asked whether it is restricted
         entries = repos.configured_repos()
@@ -369,6 +380,7 @@ async def host_round() -> None:
                 if held:
                     await gc_if_due(git_dir)
     await sweep()  # derives the entries itself: it reads the errors of that derivation
+    await sweep_caches()
     await _publish_mirror_bytes(entries)
 
 
@@ -585,29 +597,39 @@ async def _publish_mirror_bytes(cfgs: list[Any]) -> None:
 # ---- the sweep ----------------------------------------------------------------
 
 
-async def _named_paths() -> tuple[set[str], set[str]] | None:
-    """(mirrors, checkouts) an active entry names; None when that
-    is not known for sure (the registry unreadable, the operator's JSON broken), so
-    nothing is swept. An entry another Loom instance indexes names neither: what is
-    left from the time this deployment indexed it is swept."""
+async def _active_entries(label: str) -> tuple[list[Any], list[dict[str, Any]]] | None:
+    """The operator's entries and the active registry rows this host keeps; None when
+    they are not known for sure (the registry unreadable, the operator's JSON broken),
+    so the caller removes nothing. An access row's entry uses its own clone, so it is
+    left out. An entry another Loom instance indexes is not among `local_repos`: what is
+    left from the time this deployment indexed it is swept. A workers pod in Postgres
+    mode leaves out the entries it has not kept for the shards' grace, and the rows whose
+    mirror they are: another pod owns them now."""
     cfgs = repos.local_repos()
     if repos.config_error_count():
         return None
     try:
-        # An access row's entry uses its own clone, so its self-service paths name nothing.
         rows = [
             r
             for r in await code_store.CodeRepo().registry_rows()
             if r.get("active") and r.get("row_kind") != "access"
         ]
     except Exception as e:  # noqa: BLE001 — unknown registry: sweep nothing
-        logger.info("mirror sweep skipped: registry unreadable (%s)", e)
+        logger.info("%s skipped: registry unreadable (%s)", label, e)
         return None
-    # A workers pod in Postgres mode drops the mirrors and checkouts of the entries it has
-    # not kept for the shards' grace: another pod owns them now.
     gone = {shards.mirror_key(c) for c in await shards.long_unkept(cfgs)}
     cfgs = [c for c in cfgs if shards.mirror_key(c) not in gone]
     rows = [r for r in rows if repo_registry.git_dir_for(str(r["repo"])) not in gone]
+    return cfgs, rows
+
+
+async def _named_paths() -> tuple[set[str], set[str]] | None:
+    """(mirrors, checkouts) an active entry names (`_active_entries`); None when that is
+    not known for sure, so nothing is swept."""
+    active = await _active_entries("mirror sweep")
+    if active is None:
+        return None
+    cfgs, rows = active
     mirrors = {c.git_dir for c in cfgs} | {repo_registry.git_dir_for(str(r["repo"])) for r in rows}
     # An entry runs the tiers it names and whichever others its tree calls for, so each
     # tier's tree is named but a tier the entry excludes.
@@ -665,6 +687,98 @@ def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -
             removed.append(path)
             logger.info("mirror sweep: removed %s (no active entry names it)", path)
     return removed
+
+
+async def _named_entries() -> set[tuple[str, str]] | None:
+    """(org, namespace) of every active entry (`_active_entries`); None when that is not
+    known for sure, so no cache directory is swept."""
+    active = await _active_entries("cache sweep")
+    if active is None:
+        return None
+    cfgs, rows = active
+    return {(c.org, c.namespace) for c in cfgs} | {
+        (str(r["org"]), str(r["namespace"])) for r in rows
+    }
+
+
+async def sweep_caches() -> list[str]:
+    """Remove the per-entry cache directories (<root>/<org>/<namespace> whose
+    tier_caches.MARKER names the root's tier, under each root of CACHE_ROOTS) that no
+    active entry names, a removed repository's on every host; under a root whose tier is
+    switched off on this host, every such directory. Nothing when the entries are not
+    known for sure, nothing under a root tier_caches.unsafe_root refuses (an overlapping
+    root included), and nothing that another tier or no tier marked. Returns what it
+    removed. One process per host sweeps a root at a time."""
+    named = await _named_entries()
+    if named is None:
+        return []
+    removed: list[str] = []
+    for cache in tier_caches.CACHE_ROOTS:
+        removed += await asyncio.to_thread(_sweep_cache_root, cache, named)
+    return removed
+
+
+def _sweep_cache_root(cache: tier_caches.CacheRoot, named: set[tuple[str, str]]) -> list[str]:
+    """`sweep_caches` for one root, holding its sweep lock: every entry `named` is kept
+    while the root's tier is on here, none once it is off."""
+    root = os.path.abspath(str(getattr(settings, cache.setting)))
+    if why := tier_caches.unsafe_root(root, cache.setting):
+        logger.info("cache sweep: %s (%s) not swept: %s", root, cache.setting, why)
+        return []
+    if not os.path.isdir(root):
+        return []
+    fd = try_lock(os.path.join(root, ".sweep-lock"))
+    if fd is None:
+        return []
+    try:
+        if getattr(settings, cache.switch):
+            return _remove_unnamed(root, cache.tier, named, "no active entry names it")
+        return _remove_unnamed(root, cache.tier, set(), f"{cache.switch} is off on this host")
+    finally:
+        os.close(fd)
+
+
+def _remove_unnamed(root: str, tier: str, keep: set[tuple[str, str]], why: str) -> list[str]:
+    """Remove each <org>/<namespace> directory under `root` that is not in `keep`, whose
+    marker names `tier` and that is older than _SWEEP_MIN_AGE_S, its marker last
+    (tier_caches.remove_entry), then its org directory once that is empty. Links, files
+    and directories another tier or no tier marked stay; a directory the tier cannot
+    remove keeps its marker and is logged, a later sweep tries it again, and the walk
+    goes on."""
+    removed: list[str] = []
+    now = time.time()
+    for org in _real_dirs(root):
+        swept = False
+        for entry in _real_dirs(org.path):
+            path = Path(entry.path)
+            if (org.name, entry.name) in keep or tier_caches.marker_tier(path) != tier:
+                continue
+            try:
+                if now - entry.stat(follow_symlinks=False).st_mtime < _SWEEP_MIN_AGE_S:
+                    continue
+                tier_caches.remove_entry(path)
+            except (OSError, ToolOutputError) as e:
+                logger.warning("cache sweep: %s not removed: %s", path, e)
+                continue
+            swept = True
+            removed.append(entry.path)
+            logger.info("cache sweep: removed %s (%s)", entry.path, why)
+        if swept:
+            with contextlib.suppress(OSError):
+                os.rmdir(org.path)  # an org directory that holds anything else stays
+    return removed
+
+
+def _real_dirs(path: str) -> list[os.DirEntry[str]]:
+    """The directories in `path`, links and files left out, by name; none when it cannot
+    be listed."""
+    try:
+        with os.scandir(path) as found:
+            return sorted(
+                (e for e in found if e.is_dir(follow_symlinks=False)), key=lambda e: e.name
+            )
+    except OSError:
+        return []
 
 
 def _remove_under_lock(path: str, lock: str) -> bool:
@@ -759,5 +873,6 @@ __all__ = [
     "start_warmup",
     "stop_warmup",
     "sweep",
+    "sweep_caches",
     "warm_up",
 ]

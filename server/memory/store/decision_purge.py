@@ -250,7 +250,7 @@ async def unfinished_mutations(
 ) -> dict[str, int]:
     """Unfinished mutations of each table, any writer's; a table with none is absent."""
     rows = await (ch or _default_client()).query_all(
-        "SELECT table, count() AS n FROM system.mutations WHERE database = 'loom'"
+        "SELECT table, count() AS n FROM system.mutations WHERE database = currentDatabase()"
         " AND is_done = 0 AND table IN {tables:Array(String)} GROUP BY table",
         {"tables": list(tables)},
     )

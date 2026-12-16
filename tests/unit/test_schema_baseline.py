@@ -319,7 +319,9 @@ def test_the_journal_files() -> None:
         "256_session_brief_workstreams.sql",
         "257_operator_edges_declared_at.sql",
         "258_memory_suggestions.sql",
-        "259_code_repo_excluded_producers.sql",
+        "259_code_pr_decision_reads.sql",
+        "260_knowledge_source_rules.sql",
+        "261_code_repo_excluded_producers.sql",
     ]
 
 

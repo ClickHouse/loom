@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from server.core.past_time import Coverage
 from server.memory.api.models_common import IdentityName, MemoryType, _Identity
+from server.memory.api.models_decision import RestingDocumentOut
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.domain.past_time import ChangeKind, StartBasis
@@ -106,7 +107,7 @@ class MemoryBacklinksInput(_Identity):
     """What points at one memory: its version chain, the
     digests whose lineage names it, the typed links in and out of it, how
     many evidence turns support it, and the memories that share its
-    entities."""
+    entities. For a decision key, also the documents that rest on it."""
 
     # The memory whose inbound references are read.
     memory_key: str
@@ -159,6 +160,11 @@ class MemoryBacklinksOutput(BaseModel):
     # Other memories sharing an entity with this key, most shared first
     # (up to four shared entities listed per memory).
     related: list[_BacklinkRelated] = Field(default_factory=list)
+    # For a decision key: the documents you can read that rest on it, at most `limit`.
+    resting_documents: list[RestingDocumentOut] = Field(default_factory=list)
+    # How many you can read of the first 1000 documents resting on it, in (namespace,
+    # source_uri) order.
+    resting_documents_total: int = 0
 
 
 class MemoryHistoryInput(_Identity):
@@ -294,7 +300,7 @@ class MemoryChangesInput(BaseModel):
     # session the caller may read.
     session_id: str | None = None
     # Keep the page to these kinds. Default: every kind. `counts` is not narrowed.
-    kinds: list[ChangeKind] = Field(default_factory=list)
+    kinds: list[ChangeKind] = Field(default_factory=list, fail_fast=True)
     # At most this many changes a page, in key order.
     limit: int = Field(default=500, ge=1, le=5000)
     # `next_cursor` of the page before, sent with the same `since`, `until`, `agent`,
@@ -380,7 +386,7 @@ class MemoryTimelineInput(_Identity):
     # identity; empty = no filter.
     entity: str = ""
     # Only memories carrying at least one of these tags; empty = no filter.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Only memories whose key starts with this; empty = no filter.
     memory_key_prefix: str = ""
     # Inclusive lower bound on each event's time (`valid_at`, else when it was written; an
@@ -477,7 +483,7 @@ class MemoryOutcomeRunInput(BaseModel):
     # `positive` records evidence, `negative` harm, `used` reinforcement on each key.
     outcome: Literal["positive", "negative", "used"]
     # The recalled keys to apply the outcome to; empty derives them from `run_id`.
-    memory_keys: list[str] = Field(default_factory=list)
+    memory_keys: list[str] = Field(default_factory=list, fail_fast=True)
     # The run whose recalls supply the keys when memory_keys is empty; "" or "-" names
     # no run.
     run_id: str = ""

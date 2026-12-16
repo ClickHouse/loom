@@ -27,7 +27,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-from server.code.app import run_links
+from server.code.app import pr_decision_queue, run_links
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
 from server.code.domain.index import git_history
 from server.core import org_registry, pg
@@ -59,7 +59,8 @@ _SEARCH_GAP_S = 2.5  # not a setting: GitHub's search limit sets it
 # The newest first-parent commits a git-history entry's first pass lists: a year of the
 # busiest repositories. No pass reads the window's older commits.
 _GIT_LIST_MAX = 20_000  # not a setting: a bound on one listing
-_GIT_BATCH = 100  # commits whose files one `git log --numstat` reads, and one insert writes
+# Commits whose files one `git log --numstat` reads, and one insert writes.
+_GIT_BATCH = 100  # not a setting: a bound on one git call and one insert
 
 
 @dataclass
@@ -76,6 +77,10 @@ class CodePrHistoryResult:
     # ids a trailer named that more than one namespace holds, which link nothing.
     trailer_markers: int = 0
     trailers_ambiguous: int = 0
+    # Merged PR descriptions queued for read-back, and those whose body is the one last
+    # queued, which writes nothing.
+    pr_reads_queued: int = 0
+    prs_unchanged: int = 0
     errors: list[str] = field(default_factory=list)
     note: str = ""
 
@@ -94,6 +99,8 @@ async def run_pass() -> CodePrHistoryResult:
             "links_pending": result.links_pending,
             "trailer_markers": result.trailer_markers,
             "trailers_ambiguous": result.trailers_ambiguous,
+            "pr_reads_queued": result.pr_reads_queued,
+            "prs_unchanged": result.prs_unchanged,
             "cursor": result.cursor,
             "errors": len(result.errors),
             "note": result.note,
@@ -103,6 +110,8 @@ async def run_pass() -> CodePrHistoryResult:
             links_pending=result.links_pending,
             trailer_markers=result.trailer_markers,
             trailers_ambiguous=result.trailers_ambiguous,
+            pr_reads_queued=result.pr_reads_queued,
+            prs_unchanged=result.prs_unchanged,
         )
     return result
 
@@ -239,6 +248,8 @@ async def _backfill_windows(
             continue
         result.trailer_markers += step.trailer_markers
         result.trailers_ambiguous += step.trailers_ambiguous
+        result.pr_reads_queued += step.pr_reads_queued
+        result.prs_unchanged += step.prs_unchanged
         if isinstance(step.error, RateLimited):
             limited.add(cfg.github_token)
             result.note = f"{cfg.label} backfill: {step.error}"
@@ -284,6 +295,9 @@ class WindowStep:
     # What the PRs' `Loom-Run:` trailers wrote, and the run ids several namespaces hold.
     trailer_markers: int = 0
     trailers_ambiguous: int = 0
+    # What the read-back queue took, and the PRs whose body it holds already.
+    pr_reads_queued: int = 0
+    prs_unchanged: int = 0
 
 
 async def walk_window(
@@ -342,9 +356,12 @@ async def walk_window(
             pass_context.check_stop()  # after the reads: a lost lease writes nothing
             # While the full bodies are in hand: the ledger keeps an excerpt.
             marks = await run_links.record_trailers(cfg, read)
+            queued = await pr_decision_queue.enqueue_reads(cfg, read)
             await repo.insert_rows("code_pr_history", rows)
             out.trailer_markers += marks.written
             out.trailers_ambiguous += marks.ambiguous
+            out.pr_reads_queued += queued.queued
+            out.prs_unchanged += queued.unchanged
             out.prs += len(rows)
             wrote(len(rows))
         if not whole:
@@ -691,9 +708,12 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
     # While the full bodies are in hand: the ledger keeps an excerpt.
     marks = await run_links.record_trailers(cfg, prs)
+    queued = await pr_decision_queue.enqueue_reads(cfg, prs)
     await repo.insert_rows("code_pr_history", rows)
     result.trailer_markers += marks.written
     result.trailers_ambiguous += marks.ambiguous
+    result.pr_reads_queued += queued.queued
+    result.prs_unchanged += queued.unchanged
     result.prs_upserted += len(rows)
     if token and settings.code_pr_reviews_enabled and cfg.pr_source == "github":
         result.reviews_upserted += await _sync_reviews(

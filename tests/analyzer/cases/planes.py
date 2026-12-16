@@ -1698,6 +1698,16 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The decisions a document drafted from code lists and counts for its scope, each on
+    its own statement (`scope_decided`, `scope_undecided_count`)."""
+    from server.memory.store import code_plane_reads
+
+    where = {"path": "svc", "exact": "", "prefix": "svc/"}
+    await code_plane_reads.scope_decided(ORG, NS, **where, limit=200, ch=ch)
+    await code_plane_reads.scope_undecided_count(ORG, NS, **where, ch=ch)
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -1720,6 +1730,34 @@ async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     await session_briefs.by_revision(
         ch, ORG, NS, "handoff/example", 1, scope=scope, snapshot=c["snapshot"]
     )
+
+
+async def _brief_listing(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """session.brief_list's first read under each filter that adds a range or a join, then
+    the page's sections."""
+    from server.memory.store.session_briefs import ListFilters, listing, sections_for
+
+    filters = {
+        "none": ListFilters(owner_prefix=""),
+        "prefixes": ListFilters(owner_prefix="~u1~", key_prefixes=("work/", "auto/")),
+        "branch": ListFilters(owner_prefix="", repo="org/app", branch="main", saved_within_days=30),
+        "state": ListFilters(
+            owner_prefix="",
+            project="p",
+            agent="a",
+            from_session="s",
+            repo="org/app",
+            saved_within_days=30,
+            state="closed",
+        ),
+    }[c["filters"]]
+    scope = (
+        ReadFilters(scope="own_user", user_id="u1", session_id=None)
+        if filters.owner_prefix
+        else WHOLE_NAMESPACE
+    )
+    await listing(ch, ORG, NS, filters=filters, limit=10, scope=scope)
+    await sections_for(ch, ORG, NS, ["work/x"])
 
 
 async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2311,7 +2349,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the review record store (`server.memory.store.decision_reviews`):
-    a decision's records, the upgrade backfill's candidates and namespaces, the keyset
+    a decision's records, the corrections `reviewed_only` serves (S-R5), the upgrade
+    backfill's candidates and namespaces, the keyset
     pages of the reconcile leg and of its reject sweep and its stored state, the deletes
     of a purge and of an upgrade record an erasure reached; then the versions a
     correction's texts are read from."""
@@ -2320,6 +2359,9 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.rows import Identity
 
     await store.records_of(ORG, [(NS, _UUID)], ch=ch)
+    await store.corrected_in_review(
+        ORG, [store.Correction(NS, "k1", _UUID, "human:ana", "a" * 64)], ch=ch
+    )
     await store.attested_without_records(ORG, NS, limit=500, ch=ch)
     await store.namespaces_with_attested_decisions(ORG, ch=ch)
     since = _dt.datetime(2026, 1, 2, 3, 4, 5)
@@ -2333,6 +2375,14 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.leg_state(ORG, ch=ch)
     identity = Identity(org=ORG, namespace=NS, agent=AGENT, user_id="-", session_id="-")
     await history.versions_by_hashes(identity, "k1", ["a" * 64, "b" * 64], ch=ch)
+
+
+async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The grouped count of the undecided decisions read back from merged PRs, per trunk,
+    that `code.repos` shows a maintainer (`code_plane_reads.undecided_pr_decisions`)."""
+    from server.memory.store import code_plane_reads
+
+    await code_plane_reads.undecided_pr_decisions([(ORG, NS), (ORG, "code-x")], ch=ch)
 
 
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2435,6 +2485,56 @@ async def _discussion_turn_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.topics(ORG, [(NS, "doc://a", 3), ("n2", "doc://b", 1)], ch=ch)
 
 
+async def _discussion_turn_backfill(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The turn backfill's statements: a source's transcripts with no map past a cursor
+    and from the start, their count, the documents' highest version, the source's state
+    read and written; then the precision counts and per-document precisions
+    `knowledge.source.inspect` reads."""
+    from server.knowledge.store import discussion_turns as store
+    from server.knowledge.store import sources
+
+    tag = "source:calls"
+    await store.pending_documents(ORG, NS, tag, after="doc://a", limit=20, ch=ch)
+    await store.pending_documents(ORG, NS, tag, after="", limit=200, ch=ch)
+    await store.pending_count(ORG, NS, tag, ch=ch)
+    await store.source_max_version(ORG, NS, tag, ch=ch)
+    await sources.read_backfill_state(ORG, NS, "discussion_turn_backfill:calls", ch=ch)
+    detail = {"source_id": _UUID, "cursor": "doc://a", "failures": {}, "done_at": 0}
+    await sources.write_backfill_state(ORG, NS, "discussion_turn_backfill:calls", detail, ch=ch)
+    await store.precision_counts(ORG, NS, tag, ch=ch)
+    await store.precisions_of(ORG, NS, ["doc://a", "doc://b"], ch=ch)
+
+
+async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of a speaker preview: the org's namespaces with meetings or chats
+    (S0, never a reserved name on either leg), the heads, live and deleted, whose map at
+    the head's revision names a person key (S1, S1d) and their counts (S1c, S1dc), the
+    namespaces whose maps do (S1m), the unmapped heads (S2), what cannot be checked per
+    source (S3m), the most common labels of the unchecked sources (S4t), the counts and
+    samples of the labels kept (S4), the titles that name the person in one namespace and
+    in several (S5, S5m), the map keys of the heads ClickHouse is still owed (S7), and the
+    labels of the documents an earlier answer listed, deleted ones included."""
+    from server.knowledge.store import documents
+    from server.knowledge.store import speaker_matches as store
+
+    keys = ["email:ana@acme.com", "name:ana ruiz", "slack_id:u0123abc"]
+    needles = {("ana", "ruiz"), ("ana",)}
+    await store.discussion_namespaces(ORG, limit=10_001, ch=ch)
+    await store.candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
+    await store.deleted_candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
+    await store.candidate_count(ORG, NS, keys, deleted=False, ch=ch)
+    await store.candidate_count(ORG, NS, keys, deleted=True, ch=ch)
+    await store.namespaces_matching(ORG, [NS, "n2"], keys, limit=500, ch=ch)
+    await store.pending_uris(ORG, NS, limit=2001, ch=ch)
+    await store.unchecked_counts(ORG, [NS, "n2"], ch=ch)
+    await store.top_labels(ORG, NS, source_tags=["source:calls", ""], per_source=500, ch=ch)
+    await store.label_counts(ORG, NS, ["name:ana r.", "name:ana ruíz"], ch=ch)
+    await store.titles_naming(ORG, NS, needles, limit=200, ch=ch)
+    await store.titles_naming_org(ORG, [NS, "n2"], needles, limit_by=200, ch=ch)
+    await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
+    await documents.head_labels(ORG, NS, ["doc://a"], include_superseded=True, ch=ch)
+
+
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The worklist's corrections that stopped or whose plan waits: the namespace's, as
     an admin lists them, then one opener's."""
@@ -2490,6 +2590,45 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.update_state(ORG, NS, "calls", source_id=_UUID, delta=StateDelta(), ch=ch)
     await gov.update_states(ORG, NS, {"calls": (_UUID, StateDelta())}, ch=ch)
     await gov.pass_order(ch=ch)
+
+
+async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of a source's exclusion rules: the active rows of some sources,
+    the rules version, the deployment's ruled sources, a namespace's document notes and
+    their rewrite, the next rule number and version, the namespace delete of an erasure;
+    and the governance reads the rules make: a page of stored items (with and without
+    content and parts), stored copies by address (with and without content and parts),
+    turn-map headers, the deferred rule removals of a namespace and the active rule ids
+    across namespaces."""
+    from server.knowledge.store import source_governance as gov
+    from server.knowledge.store import source_rules as store
+
+    tag = "source:calls"
+    await store.read_active(ORG, NS, ["calls", "decks"], ch=ch)
+    await store.active_rule_ids(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
+    await store.rules_version(ORG, NS, "calls", ch=ch)
+    await store.ruled_sources(ch=ch)
+    await store.document_notes(ORG, NS, ch=ch)
+    row = {
+        "source_name": "calls",
+        "rule_id": "r_1",
+        "source_id": _UUID,
+        "kind": "document",
+        "value": '{"address":"zoom://rec/1"}',
+    }
+    await store.write_notes(ORG, NS, [(row, "Weekly sync")], ch=ch)
+    await store.next_rule_no(ORG, NS, "calls", ch=ch)
+    await store.rules_next_version(ORG, NS, "calls", ch=ch)
+    await store.delete_namespaces(ORG, [NS, "n2"], ch=ch)
+    await gov.stored_items(ORG, NS, tag, after="", page=2000, ch=ch)
+    await gov.stored_items(ORG, NS, tag, after="zoom://rec/1", page=2000, content_head=4096, ch=ch)
+    parts = {"part_types": ["slack_channel_day"], "part_head": 65_536}
+    await gov.stored_items(ORG, NS, tag, after="", page=2000, content_head=4096, **parts, ch=ch)
+    await gov.stored_copies(ORG, NS, tag, ["zoom://rec/1"], ch=ch)
+    await gov.stored_copies(ORG, NS, tag, ["zoom://rec/1"], content_head=4096, ch=ch)
+    await gov.stored_copies(ORG, NS, tag, ["zoom://rec/1"], content_head=4096, **parts, ch=ch)
+    await gov.turn_headers(ORG, NS, ["zoom://rec/1"], ch=ch)
+    await gov.deferred_rule_removals(ORG, [NS, "n2"], ch=ch)
 
 
 async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3239,6 +3378,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "scope_decisions.reads",
+            "server.memory.store.code_plane_reads",
+            _scope_decision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "user_corrections.reads",
             "server.memory.store.user_corrections",
             _user_correction_reads,
@@ -3311,6 +3458,14 @@ def cases() -> list[Case]:
         Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
     )
     out.append(Case("review_queue", "server.memory.store.review_queue", _review_queue, {}))
+    out.append(
+        Case(
+            "undecided_pr_decisions",
+            "server.memory.store.code_plane_reads",
+            _undecided_pr_decisions,
+            {},
+        )
+    )
     out.append(
         Case("deleted_documents", "server.knowledge.store.deletions", _deleted_documents, {})
     )
@@ -3398,6 +3553,22 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "discussion_turns.backfill",
+            "server.knowledge.store.discussion_turns",
+            _discussion_turn_backfill,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "speaker_matches",
+            "server.knowledge.store.speaker_matches",
+            _speaker_matches,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "waiting_corrections",
             "server.knowledge.store.corrections",
             _waiting_corrections,
@@ -3428,6 +3599,15 @@ def cases() -> list[Case]:
             "source_controls",
             "server.knowledge.store.source_controls",
             _source_controls,
+            {},
+            rows=versioned,
+        )
+    )
+    out.append(
+        Case(
+            "source_rules",
+            "server.knowledge.store.source_rules",
+            _source_rules,
             {},
             rows=versioned,
         )
@@ -3598,6 +3778,12 @@ def cases() -> list[Case]:
             "server.memory.store.session_briefs",
             _brief_revision,
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
+        ),
+        Case(
+            "session_brief_listing",
+            "server.memory.store.session_briefs",
+            _brief_listing,
+            {"filters": ("none", "prefixes", "branch", "state")},
         ),
         Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
         Case(

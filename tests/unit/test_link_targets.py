@@ -253,6 +253,7 @@ async def test_a_reindexed_source_reads_the_first_revision_of_its_text(world: _W
         "content_sha256": "h3",
         "doc_version": 40,
         "tombstoned_at": None,
+        "names_decisions": 0,
     }
     heads = await link_targets.heads(ORG, [(NS, "kb/a.md")])
     head = heads[(NS, "kb/a.md")]

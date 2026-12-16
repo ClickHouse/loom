@@ -22,6 +22,11 @@ _CODE = "derived from the code index, whose content tables the census reads (cod
 _TRACKER = "a public tracker record or its rollup; no private content"
 _CONFIG = "shapes or refuses writes; holds no content and names no outside target"
 _TRANSIENT = "a short-lived claim or projection in Keeper"
+_SOURCE_CONTROLS = (
+    "a source's retention controls, changes or kept items: settings, ids and counts, no "
+    "content; a row counts only for the source id it was written for, which a later "
+    "owner's source does not carry, and the namespace erasure deletes them"
+)
 
 EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
@@ -33,6 +38,15 @@ EXEMPT: dict[str, str] = {
     "loom.document_removals": (
         "removal records: an address, its hash and a cause, no content; a record acts only "
         "on the doc_ids it removed, and a later owner's documents carry new ones"
+    ),
+    "loom.knowledge_source_controls": _SOURCE_CONTROLS,
+    "loom.knowledge_source_changes": _SOURCE_CONTROLS,
+    "loom.knowledge_source_kept_items": _SOURCE_CONTROLS,
+    "loom.knowledge_source_rules": (
+        "a source's exclusion rules: an admin's typed values and notes, which may name a "
+        "participant or a document's title; a rule applies only to the source id it was "
+        "written for, which a later owner's source does not carry, and the namespace "
+        "erasure deletes them"
     ),
     "loom.legal_holds": (
         "a matter and its targets, no document text; a namespace with an active hold is "
@@ -173,6 +187,12 @@ PG_EXEMPT: dict[str, str] = {
         "a digest's send in flight; a user id, a random token and a lease end, no content"
     ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
+    "loom.chunk_vector_state": (
+        "the method, reset requests and build state of the name's document vector index, "
+        "and the state of its postings; no content, and both are built only from the "
+        "name's own chunks"
+    ),
+    "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
     "loom.job_memories": "which memories a job names; its job's own namespace is read",

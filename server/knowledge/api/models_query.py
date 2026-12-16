@@ -98,7 +98,7 @@ class QueryFilter(BaseModel):
     # take none.
     value: Scalar | None = None
     # The values of in and not_in: at most 1,000, of about 100 KB in all as UTF-8.
-    values: list[Scalar] = Field(default_factory=list, max_length=MAX_FILTER_VALUES)
+    values: list[Scalar] = Field(default_factory=list, max_length=MAX_FILTER_VALUES, fail_fast=True)
 
     @model_validator(mode="after")
     def _values_fit_a_parameter(self) -> QueryFilter:

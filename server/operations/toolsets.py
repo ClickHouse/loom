@@ -52,6 +52,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A person decides a deletion of stored documents; an agent reads the state with
         # knowledge.source.inspect.
         "knowledge.source.set_retention",
+        # A person adds or removes a source's exclusion rules, which delete stored
+        # documents for good; an agent reads the counts with knowledge.source.inspect.
+        "knowledge.source.set_rules",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

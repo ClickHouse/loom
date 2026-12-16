@@ -271,6 +271,23 @@ test("a prompt that is only a switch stops at its first tool call with the perso
   assert.deepEqual([next.cancel, next.context], ["", "PRIMER"]);
 });
 
+test("a verbatim save answers that save is not available, since Cline's prompt hook runs no action", async () => {
+  const tmp = tmpDir();
+  const task = { ...ROOT, taskId: "conv_verbatim" };
+  const { run } = fakeRun({ "loom-session-start.mjs": "PRIMER" });
+  const prompt = 'loom: save "keep ledger row ids"\nfix the parser';
+  await handle("UserPromptSubmit", { ...task, userPromptSubmit: { prompt } }, { tmp, run });
+  // The model has the whole prompt and nothing was kept: the lines after it run, and
+  // the first tool call tells the agent.
+  const found = await handleRaw("PreToolUse", { ...task, preToolUse: { toolName: "read_files" } }, { tmp, run });
+  assert.equal(found.cancel, "");
+  assert.equal(
+    found.context,
+    "Tell the user this line, word for word: Loom: save is not available in this client; nothing was saved.\n\nPRIMER",
+  );
+  found.done();
+});
+
 test("a prompt that is only a switch is not the one recalled: the next prompt is", async () => {
   for (const switches of [["loom: help"], ["loom: off-record", "loom: on-record"]]) {
     const tmp = tmpDir();

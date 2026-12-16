@@ -605,3 +605,73 @@ test("every deferred memory reply writes queued once", async () => {
   await runFlushJob(noNotice, { post: deferred("q5"), cursor: memCursor() });
   assert.deepEqual([inline.events(), refused.events(), fs.existsSync(notice.path)], [[], [], false]);
 });
+
+// --- a save never overtakes this session's queued window -------------------
+
+/** A save job (saveJob) whose session's notices file holds `events` first. */
+function orderedSaveJob(events) {
+  const save = saveJob();
+  save.job.posts[0].body = { ...window, defer: false };
+  for (const ev of events) fs.appendFileSync(save.job.notice.path, `${JSON.stringify(ev)}\n`);
+  return save;
+}
+
+const queued = (queue_id, at = Date.now()) => ({ e: "queued", id: "w0", queue_id, at });
+
+test("a save posts deferred when this session has a queued window pending", async () => {
+  const { job } = orderedSaveJob([queued("q-old", Date.now() - 1_900_000), queued("q0"), queued("q1")]);
+  const { calls, post } = fakePost({
+    "memory.extraction_status_mine": (b) =>
+      answer(200, { batches: b.queue_ids.map((queue_id, i) => ({ queue_id, status: i ? "done" : "running" })) }),
+    "memory.set_from_messages": () => answer(200, { deferred: true, queue_id: "q2" }),
+  });
+  await runFlushJob(job, { post, cursor: memCursor() });
+  assert.deepEqual(
+    calls.map((c) => c.op),
+    ["memory.extraction_status_mine", "memory.set_from_messages"],
+  );
+  // One request, newest first, within the last 30 minutes only, with the save's headers.
+  assert.deepEqual(calls[0].body, { org: "o", namespace: "coding", queue_ids: ["q1", "q0"] });
+  assert.deepEqual([calls[0].headers, calls[0].timeoutMs], [SAVE_HEADERS, 15_000]);
+  assert.equal(calls[1].body.defer, true);
+});
+
+test("a failed status call posts inline", async () => {
+  for (const status of [
+    () => answer(503, { detail: { code: "BACKEND_UNAVAILABLE" } }),
+    () => answer(0, null, "TIMEOUT"),
+  ]) {
+    const { job } = orderedSaveJob([queued("q0")]);
+    const { calls, post } = fakePost({
+      "memory.extraction_status_mine": status,
+      "memory.set_from_messages": () => answer(200, { written: [] }),
+    });
+    await runFlushJob(job, { post, cursor: memCursor() });
+    assert.equal(calls.at(-1).body.defer, false);
+  }
+});
+
+test("a save with nothing queued, or nothing pending, posts inline; an automatic window asks nothing", async () => {
+  const post = (status) =>
+    fakePost({
+      "memory.extraction_status_mine": () => answer(200, { batches: [{ queue_id: "q0", status }] }),
+      "memory.set_from_messages": () => answer(200, { written: [] }),
+    });
+  const none = post("pending");
+  await runFlushJob(orderedSaveJob([]).job, { post: none.post, cursor: memCursor() });
+  assert.deepEqual(
+    none.calls.map((c) => [c.op, c.body.defer]),
+    [["memory.set_from_messages", false]],
+  );
+  const done = post("done");
+  await runFlushJob(orderedSaveJob([queued("q0")]).job, { post: done.post, cursor: memCursor() });
+  assert.equal(done.calls.at(-1).body.defer, false);
+  const automatic = orderedSaveJob([queued("q0")]).job;
+  delete automatic.report;
+  const auto = post("pending");
+  await runFlushJob(automatic, { post: auto.post, cursor: memCursor() });
+  assert.deepEqual(
+    auto.calls.map((c) => c.op),
+    ["memory.set_from_messages"],
+  );
+});

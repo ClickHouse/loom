@@ -681,6 +681,87 @@ public class LoomClientTests
         Assert.IsAssignableFrom<JsonException>(e.InnerException);
     }
 
+    // The shared op name vectors, the file the other clients read: a name the table marks as sent is posted to
+    // /v1/<op>, and any other name is refused with the vector's text before a request is built. A failure names
+    // the vector, never its op.
+    [Fact]
+    public async Task ACallByNameGivesEachSharedOpNameVectorItsOutcome()
+    {
+        var file = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "op_name_vectors.json"));
+        using var document = JsonDocument.Parse(file);
+        var vectors = document.RootElement.GetProperty("vectors").EnumerateArray().ToList();
+        var store = new RecordingStore();
+        (string Name, LoomClient Client)[] clients = [("no store", Client()), ("automatic", ClientWith(store).WithAutomaticCapture())];
+        var failures = new List<string>();
+        var sent = 0;
+
+        foreach (var vector in vectors)
+        {
+            var name = vector.GetProperty("name").GetString()!;
+            var op = vector.GetProperty("op").GetString()!;
+            if (vector.GetProperty("sent").GetBoolean())
+            {
+                sent++;
+                await Client().CallAsync(op);
+                if (_stub.Seen[^1].Method != HttpMethod.Post || _stub.Seen[^1].Url != $"http://loom.test/v1/{op}")
+                {
+                    failures.Add($"{name}: went elsewhere");
+                }
+                continue;
+            }
+            var text = vector.GetProperty("text").GetString()!;
+            foreach (var (label, client) in clients)
+            {
+                if (await WrongOpNameRefusalAsync(client, op, text) is { } wrong)
+                {
+                    failures.Add($"{name}, {label}: {wrong}");
+                }
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+        // A table without rows of both outcomes would pass the loop.
+        Assert.InRange(sent, 1, vectors.Count - 1);
+        Assert.Equal(sent, _stub.Seen.Count);
+        Assert.Equal((0, 0), (store.Reads, store.Marks));
+    }
+
+    // What is wrong with the refusal of `op`, or null. CallAsync is not async: the refusal leaves the call itself.
+    private async Task<string?> WrongOpNameRefusalAsync(LoomClient client, string op, string text)
+    {
+        var before = _stub.Seen.Count;
+        Task<JsonElement> pending;
+        try
+        {
+            pending = client.CallAsync(op);
+        }
+        catch (ArgumentException e)
+        {
+            if (e.GetType() != typeof(ArgumentException))
+            {
+                return $"threw {e.GetType().Name}";
+            }
+            if (e.ParamName != "op" || e.Message != $"{text} (Parameter 'op')")
+            {
+                return "said another text";
+            }
+            if (e.InnerException is not null)
+            {
+                return "has a cause";
+            }
+            return _stub.Seen.Count == before ? null : "was requested";
+        }
+        try
+        {
+            await pending;
+        }
+        catch (Exception e)
+        {
+            return _stub.Seen.Count == before ? $"failed in its task with {e.GetType().Name}" : "was sent";
+        }
+        return _stub.Seen.Count == before ? "returned a task" : "was sent";
+    }
+
     // A send that needed more stack than a small thread has would end the test process here.
     [Fact]
     public async Task TheDeepestArgumentIsSentOnASmallStack()

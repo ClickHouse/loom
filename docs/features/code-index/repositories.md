@@ -460,9 +460,9 @@ entry excludes is noted with how to select it
 | TypeScript/JavaScript | Indexer and package managers included in Docker; native servers run `sh scripts/install-code-toolchains.sh`. Repository dependencies are prepared automatically. | `code_scip_ts_delta`                         |
 | Go                    | `scip-go --version`; `go env` succeeds for every module                                                                                                          | `code_scip_go_delta`                         |
 | Python                | `scip-python --version`; project imports resolve in its environment                                                                                              | `code_scip_py_delta`, then `code_scip_apply` |
-| Java/Scala            | `java -version` (a JDK 17 or later with `javac`), `mvn` and `scip-java` (in the image), on Linux; a `pom.xml` at the root                                        | `code_scip_jvm_delta`, off by default        |
+| Java/Scala            | `java -version` (a JDK 17 or later with `javac`), `mvn` and `scip-java` (in the image), on Linux; a `pom.xml` at the root                                        | `code_scip_jvm_delta`                        |
 
-A `pom.xml` at the repository root infers the JVM tier, whose worker is off by default
+A `pom.xml` at the repository root infers the JVM tier
 ([JVM tier](../../operations/code-index-operations.md#jvm-tier)). For an entry whose
 `scip_producer` is `jvm`, `scip_checkout_dir` is the tier's own tree: the worker
 force-checks it out and cleans it, untracked and ignored files removed, on every pass, so

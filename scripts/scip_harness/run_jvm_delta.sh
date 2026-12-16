@@ -26,6 +26,11 @@
 #                 builds run directly in <checkout>, which the worker moved to
 #                 <head> and cleaned; no worktree, no build-job helper.
 #
+# An upload yields to the in-process worker: where the install whose settings it
+# reads runs the code_scip_jvm_delta worker for the entry (switched on, on Linux,
+# and the worker owns the entry), it prints `>> <namespace>: the code_scip_jvm_delta
+# worker owns the jvm tier — skipping` and exits 0 before it fetches anything.
+#
 # The build commands (mvn, scip-java) run the repository's own build code:
 # they never see LOOM_API_KEY — the writer credential stays with the
 # uploader. A window with no JVM change uploads one empty delta (the
@@ -50,7 +55,12 @@
 #      see this script's environment, so these reach them too: MAVEN_USER_HOME
 #      (the Maven wrapper's distributions), JVM_HEAP_MB (the heap of every JVM
 #      the build starts, default 4096), JVM_OWN_HOME (HOME belongs to this
-#      pass, so jvm_env.sh may write the relay settings there).
+#      pass, so jvm_env.sh may write the relay settings there). JVM_HEAP_MB in an
+#      upload or offline run gives every JVM that heap and a temporary directory in
+#      its build's own directory, as job mode does, replacing an inherited
+#      MAVEN_OPTS: a run by hand builds within the worker's limits. JVM_LOG_DIR
+#      (upload and offline modes): each root's log, the last MiB of its build's
+#      output, is copied there as build-<n>-<root, / as _>.log when the run ends.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -107,8 +117,9 @@ else
   # them; the transport then checks GLOBAL roles), the fast tier's git_head
   # (the commit this pass indexes — the checkout's own HEAD says nothing
   # about it), the entry's bare clone, whether the entry names `jvm` as its
-  # producer or an extra one (an entry that does not gets no pass), and when
-  # the fast tier reached git_head, on the clock of
+  # producer or an extra one (an entry that does not gets no pass), whether the
+  # in-process worker owns the entry (it then runs the tier, and this script
+  # yields), and when the fast tier reached git_head, on the clock of
   # the server process that wrote the fast tier's rows (the one that also
   # stamps code_files.created_at). That time is the delta's indexed_at, which
   # the apply writes as the watermark's time: a file the fast tier rewrites
@@ -133,7 +144,9 @@ async def m():
         externally_indexed,
     )
     from server.code.app.index.denylist import denylist_for
+    from server.code.app.index.producer_inference import worker_owns
     from server.code.app.index.repo_registry import read_registry_or_exit
+    from server.code.workers.scip_jvm_delta import runs_here
     await read_registry_or_exit("run_jvm_delta")
     repo = CodeRepo()
     org = os.environ.get("ORG_ARG") or settings.code_org
@@ -158,7 +171,10 @@ async def m():
     keep = {}
     if cfg:
         keep = {"path_prefixes": list(cfg.path_prefixes), **dataclasses.asdict(denylist_for(cfg))}
-    fields = (org, ns, wm or "", head or "", bare, tier, indexed_at, json.dumps(keep))
+    # the in-process code_scip_jvm_delta worker runs this tier for the entry: this script
+    # yields. Off Linux the worker skips every pass, so an upload there never yields.
+    owner = "worker" if cfg and runs_here() and await worker_owns(repo, cfg, "jvm") else ""
+    fields = (org, ns, wm or "", head or "", bare, tier, owner, indexed_at, json.dumps(keep))
     print(*fields, sep="\0", end="\0")
     await c.disconnect()
 asyncio.run(m())
@@ -166,7 +182,11 @@ PYEOF
   ) >"$WORK/identity"
   mapfile -d '' -t IDENT <"$WORK/identity"
   ORG=${IDENT[0]} NS=${IDENT[1]} BASE=${IDENT[2]} HEAD_SHA=${IDENT[3]}
-  BARE=${IDENT[4]} TIER=${IDENT[5]} INDEXED_AT=${IDENT[6]} KEEP=${IDENT[7]}
+  BARE=${IDENT[4]} TIER=${IDENT[5]} OWNER=${IDENT[6]} INDEXED_AT=${IDENT[7]} KEEP=${IDENT[8]}
+  if [[ "$OWNER" == "worker" ]]; then
+    echo ">> $NS: the code_scip_jvm_delta worker owns the jvm tier — skipping"
+    exit 0
+  fi
   if [[ "$TIER" != "jvm" ]]; then
     echo ">> $NS: the entry names no jvm producer — no jvm tier"
     exit 0
@@ -206,15 +226,16 @@ M2="${JVM_M2:-$WORK/m2}"
 mkdir -p "$M2"
 
 # jvm_opts <tmp>: every JVM of the next build gets a heap and <tmp> as its temporary
-# directory: JVMs read neither TMPDIR nor the job's memory; maxmem reaches the javac
-# Maven forks. It replaces an inherited MAVEN_OPTS, and jvm_env.sh adds user.home and
-# the relay after it. The tier's -Xmx is MAVEN_OPTS's first word, which a root whose
+# directory (JVM_TMP): JVMs read neither TMPDIR nor the job's memory; maxmem reaches the
+# javac Maven forks. It replaces an inherited MAVEN_OPTS, and jvm_env.sh adds user.home
+# and the relay after it. The tier's -Xmx is MAVEN_OPTS's first word, which a root whose
 # nearest .mvn/jvm.config sets its own heap drops.
 jvm_opts() {
-  local tmp=$1 heap=${JVM_HEAP_MB:-4096}
-  mkdir -p "$tmp"
-  export MAVEN_OPTS="-Xmx${heap}m -Djava.io.tmpdir=$tmp -Dmaven.repo.local=$M2 -Dmaven.compiler.maxmem=${heap}m"
-  export SCIP_JAVA_OPTS="-Xmx${heap}m -Djava.io.tmpdir=$tmp"
+  local heap=${JVM_HEAP_MB:-4096}
+  export JVM_TMP=$1
+  mkdir -p "$JVM_TMP"
+  export MAVEN_OPTS="-Xmx${heap}m -Djava.io.tmpdir=$JVM_TMP -Dmaven.repo.local=$M2 -Dmaven.compiler.maxmem=${heap}m"
+  export SCIP_JAVA_OPTS="-Xmx${heap}m -Djava.io.tmpdir=$JVM_TMP"
 }
 
 # run_build <cwd> <work> <command...>: one repository-controlled build step
@@ -420,23 +441,28 @@ record_failure() {
   FAILED_DIRS+=("$1") FAILED_RCS+=("$2") FAILED_LOGS+=("$3") FAILED_WHY+=("${4:-}")
 }
 
-# print_failures: for each failed root in build order, the end of its log, then its one
-# fixed line, which names the root as its build line does. Only the closing line follows
-# the last of them, so it stays inside the output tail the worker classifies, however
-# many roots and modules built.
+# print_failures: for each failed root, the end of its log, then its one fixed line, which
+# `jvm_roots.py failure` writes from the root's exit, its recorded why or its whole log:
+# a download that failed or a build that did, the root, why, and the log's line that says
+# it, with the tree's path dropped. The roots whose build failed come first and those that
+# could not download after them, each in build order, so the last fixed line has the kind
+# the worker reads from the tail. Only the closing line follows it, and a fixed line is at
+# most 450 characters, so the last one stays inside the end of the output a record keeps,
+# however many roots and modules built.
 print_failures() {
-  local i line shown
-  printf '%s\0' "${FAILED_DIRS[@]}" >"$WORK/failed.bin"
-  shown_lines "$WORK/failed.bin" shown
+  local i marker
+  local -a lines=()
   for i in "${!FAILED_DIRS[@]}"; do
-    line=${shown[i]}
-    case ${FAILED_RCS[i]} in
-      152) line+=" (exit 152: a process used its CPU time limit, LOOM_CODE_SANDBOX_CPU_SECONDS)" ;;
-      137) line+=" (exit 137: killed, often out of memory; LOOM_CODE_SCIP_JVM_HEAP_MB, LOOM_CODE_SANDBOX_MEMORY_MB)" ;;
-      *) line+=${FAILED_WHY[i]:+ (${FAILED_WHY[i]})} ;;
-    esac
-    tail -n 40 "${FAILED_LOGS[i]}" >&2
-    echo ">> jvm build failed: $line" >&2
+    lines[i]=$(jvm_roots failure --log "${FAILED_LOGS[i]}" --dir="${FAILED_DIRS[i]}" \
+      --tree "$TREE" --rc "${FAILED_RCS[i]}" --why="${FAILED_WHY[i]}")
+  done
+  for marker in ">> jvm build failed: " ">> jvm dependencies unavailable: "; do
+    for i in "${!lines[@]}"; do
+      if [[ "${lines[i]}" == "$marker"* ]]; then
+        tail -n 40 "${FAILED_LOGS[i]}" >&2
+        echo "${lines[i]}" >&2
+      fi
+    done
   done
 }
 
@@ -457,7 +483,9 @@ build_root_maven() {
   # stays set once the function returns, where `rw` is unset: it clears itself.
   rw=$(mktemp -d)
   trap 'rm -rf "$rw"; trap - RETURN' RETURN
-  if [[ -n "$JVM_JOB" ]]; then jvm_opts "$rw/jtmp"; fi
+  # the worker's heap and a temporary directory in this build's own directory: in job
+  # mode, and in any mode that names a heap, so an offline rerun builds as the worker does
+  if [[ -n "$JVM_JOB" || -n "${JVM_HEAP_MB:-}" ]]; then jvm_opts "$rw/jtmp"; fi
   opts=${MAVEN_OPTS:-}
   # The repository's own heap holds: the mvn launcher reads jvm.config in the nearest
   # .mvn/ at or above the directory it builds in and puts it before MAVEN_OPTS, so the
@@ -472,7 +500,10 @@ build_root_maven() {
     && grep -qE '(^|[[:space:]])-Xmx' "$cfg"; then
     opts=${opts#-Xmx* }
   fi
-  local goals=(--batch-mode --no-transfer-progress package -DskipTests "${MAVEN_SKIPS[@]}")
+  # -U: the worker's local repository outlives the pass, and without it Maven reuses a
+  # miss or a snapshot it cached there until the repository's update interval passes (a
+  # day by default); a release it downloaded stays cached either way
+  local goals=(--batch-mode --no-transfer-progress -U package -DskipTests "${MAVEN_SKIPS[@]}")
   langs=$(jvm_roots langs --root="$dir")
   if [[ " $langs " != *" java "* ]]; then
     # Scala and no Java outside resources: the build writes the payloads, and
@@ -515,6 +546,21 @@ build_root_maven() {
   --list "$CHANGE_LIST" --out "$WORK/built.bin"
 mapfile -d '' -t BUILT <"$WORK/built.bin"
 for ((i = 1; i < ${#BUILT[@]}; i += 2)); do printf '%s\0' "${BUILT[i]}"; done >"$WORK/built_dirs.bin"
+# keep_logs: each root's log, the last MiB of its build's output, into JVM_LOG_DIR as
+# build-<n>-<root, / as _>.log, when the run ends and before WORK goes: how an operator
+# reads a failed build's log, by rerunning the pass by hand. Upload and offline modes
+# only; the worker never sets it.
+keep_logs() {
+  local i n
+  mkdir -p "$JVM_LOG_DIR"
+  for ((i = 1; i < ${#BUILT[@]}; i += 2)); do
+    n=$((i / 2 + 1))
+    if [[ -f "$WORK/build-$n.log" ]]; then
+      cp -- "$WORK/build-$n.log" "$JVM_LOG_DIR/build-$n-${BUILT[i]//\//_}.log"
+    fi
+  done
+}
+if [[ -n "${JVM_LOG_DIR:-}" && -z "$JVM_JOB" ]]; then on_exit keep_logs; fi
 shown_lines "$WORK/built_dirs.bin" BUILT_SHOWN
 for ((i = 0; i < ${#BUILT[@]}; i += 2)); do
   echo ">> jvm build: ${BUILT_SHOWN[i / 2]} (${BUILT[i]})"

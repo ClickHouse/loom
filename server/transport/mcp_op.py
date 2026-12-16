@@ -317,15 +317,21 @@ _INSTEAD: dict[str, str] = {
     "knowledge.legal_hold.update": _LEGAL_HOLD_PERSON,
     "knowledge.legal_hold.release": _LEGAL_HOLD_PERSON,
     "decision.review": (
-        "this needs the user: only a person confirms a decision or withdraws a confirmation. "
-        "Ask them to open the decision in the dashboard, where its panel offers Confirm, or "
-        "to run `loom review show <memory_id>`, naming its memory_id. "
+        "this needs the user: only a person confirms, edits or marks wrong a decision, or "
+        "withdraws their review. Ask them to open the decision in the dashboard, where its "
+        "panel offers Confirm and its Unconfirmed label leads to the review queue, or to run "
+        "`loom review show <memory_id>`, naming its memory_id. "
         f"{_NO_WORKAROUND}"
     ),
     "knowledge.source.set_retention": (
         "only a namespace admin changes a source's retention, with `loom sources retention` "
         "(the SDK CLI), and cancels a pending deletion there or in the dashboard's Library → "
         "Sources: tell the user, and read the retention with knowledge.source.inspect"
+    ),
+    "knowledge.source.set_rules": (
+        "only a person adds or removes a source's exclusion rules, in the dashboard (Privacy "
+        "and retention… → Exclusion rules) or with `loom sources rules` (the SDK CLI): tell "
+        "the user, and read the counts with knowledge.source.inspect"
     ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
@@ -513,10 +519,6 @@ def invalid_request_id(req: dict[str, Any]) -> bool:
     UTF-8 within `_MAX_REQUEST_ID_BYTES` as escaped JSON, nor an integer of at most 128
     bits, or it is the transport's own (`_TRANSPORT_ERROR_ID`), which no request owns.
     Checked before routing or any refusal that repeats the ID."""
-    if "id" not in req:
-        # A request with no `id` member has no ID to bound.
-        return False
-
     request_id = req.get("id")
     if isinstance(request_id, str):
         return (

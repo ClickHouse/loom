@@ -17,9 +17,9 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, cast, get_args
 
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.decision_schema import SCHEMA_FIELDS as DECISION_FIELDS
@@ -37,6 +37,8 @@ STATUS_ON: Final = "kind-status-on:"
 SET_ASIDE: Final = "set-aside:"
 SET_ASIDE_ON: Final = "set-aside-on:"
 SET_ASIDE_NOTE: Final = "set-aside-note:"
+# The `kind-status-by:` value of a status its writer stated.
+WRITER: Final = "writer"
 # A writer owns a family whole or prefix by prefix (`state_writer`); no prefix starts another.
 STATUS_FAMILY: Final = (STATUS, STATUS_BY, STATUS_ON)
 SET_ASIDE_FAMILY: Final = (SET_ASIDE, SET_ASIDE_ON, SET_ASIDE_NOTE)
@@ -48,6 +50,15 @@ KINDS_MIGRATION: Final = 257
 
 # Each reason by its tag value; any other value reads `other`.
 _REASONS: Final[Mapping[str, SetAsideReason]] = {r: r for r in get_args(SetAsideReason)}
+# The words a set-aside label prints for each reason; `other` prints the note's first
+# words instead (`served_label.set_aside_words`). A premise set aside or revised may still
+# be right, so `premise` says it changed, not that it no longer holds.
+REASON_WORDS: Final[Mapping[str, str]] = {
+    "priority": "priorities changed",
+    "constraint": "a constraint",
+    "scope": "out of scope",
+    "premise": "a premise changed",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,14 +275,25 @@ def state_of(memory_type: str, tags: Iterable[str]) -> State | None:
     return State(spec.kind, status, tag_value(tags, STATUS_BY), tag_value(tags, STATUS_ON), aside)
 
 
-def pursuit(state: State | None) -> Pursuit:
-    """Why a row is no longer pursued: `refuted` for a refuted hypothesis, else `set_aside`
-    while it is set aside, else ''."""
+def fields_of(state: Any) -> Mapping[str, Any]:
+    """The fields of a row's state, whichever shape holds it: a `State`, a `KindState`
+    model or the dump of either, its `set_aside` a mapping or None; {} for None."""
     if state is None:
-        return ""
-    if state.kind == "hypothesis" and state.status == "refuted":
+        return {}
+    if isinstance(state, Mapping):
+        return state
+    if is_dataclass(state) and not isinstance(state, type):
+        return asdict(state)
+    return cast(Mapping[str, Any], state.model_dump())
+
+
+def pursuit(state: Any) -> Pursuit:
+    """Why a row (its state in any shape `fields_of` reads) is no longer pursued:
+    `refuted` for a refuted hypothesis, else `set_aside` while it is set aside, else ''."""
+    fields = fields_of(state)
+    if fields.get("kind") == "hypothesis" and fields.get("status") == "refuted":
         return "refuted"
-    return "set_aside" if state.set_aside is not None else ""
+    return "set_aside" if fields.get("set_aside") is not None else ""
 
 
 def state_value(memory_type: str, tags: Iterable[str]) -> Pursuit:

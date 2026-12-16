@@ -808,6 +808,29 @@ test("the upstream part stays only while a kept line carries the upstream label"
   assert.deepEqual(recalled(renderRecall(pack, ["memory:app/idea"]).text), [legend(UPSTREAM_OTHERS), rests]);
 });
 
+// The refuted and set-aside parts, as the server's legend prints them.
+const REFUTED_PART =
+  "refuted: an experiment showed this hypothesis wrong: don't build on it, and read memory.chain before reviving it";
+const SET_ASIDE_PART =
+  "set aside: the team stopped pursuing this for the reason shown, though it may still be right: " +
+  "don't treat it as current, and ask the user before reviving it";
+
+test("the refuted and set-aside parts stay only while a kept line carries the label", () => {
+  const refuted = `- [memory:app/hyp by=human:ana] (refuted by exp:latency-run, 14 Dec) ${JSON.stringify("FINAL reads are slow")}`;
+  const aside = `- [memory:app/kafka by=human:ana] (set aside: a constraint, "infra budget cut", 15 Dec) ${JSON.stringify("Ingest through Kafka")}`;
+  const pack = memories([
+    ["", legend(REFUTED_PART, SET_ASIDE_PART)],
+    ["memory:app/hyp", refuted],
+    ["memory:app/kafka", aside],
+  ]);
+  const out = renderRecall(pack, [], { maxChars: 4000 });
+  assert.deepEqual(recalled(out.text), [legend(REFUTED_PART, SET_ASIDE_PART), refuted, aside]);
+  // The label opens the text, so each line still holds its stored text to the end.
+  assert.deepEqual(out.whole, ["memory:app/hyp", "memory:app/kafka"]);
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/hyp"]).text), [legend(SET_ASIDE_PART), aside]);
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/kafka"]).text), [legend(REFUTED_PART), refuted]);
+});
+
 test("the words upstream changed in a record's own text are no upstream label", () => {
   // The server's label opens with a parenthesis and ends its words with a colon; the
   // record's text follows it as a JSON string.
@@ -1377,6 +1400,35 @@ const AT_PART = "at=: the UTC time on date= when the first cited turn starts";
 const OFFSET_PART =
   "offset=: how far into the recording the first cited turn starts, as m:ss, or as N/m:ss when it is " +
   "in recording file N of a meeting stopped and started, while link= opens the recording at its start";
+
+// The parts that explain an unconfirmed meeting or chat decision and a kept one whose
+// document was removed (server/memory/domain/served_label.py).
+const UNCONFIRMED_PART =
+  "unconfirmed meeting or chat: mined from a meeting or chat and confirmed by no person, so treat it " +
+  "as a lead and cite the speaker and time";
+const SOURCE_GONE_PART =
+  "source_gone=true: the document it was mined from was removed, so its quote can no longer be checked";
+
+test("the unconfirmed and source-gone parts stay only while a kept line carries their labels", () => {
+  const lead =
+    "- [decision:app/store by=loom-decisions date=2026-11-03 speaker=Ana%20Ruiz source_gone=true] " +
+    "(unconfirmed meeting) pick a store";
+  const pack = memories([
+    ["", legend(UNCONFIRMED_PART, SOURCE_GONE_PART, SPEAKER_PART)],
+    ["decision:app/store", lead],
+  ]);
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [
+    legend(UNCONFIRMED_PART, SOURCE_GONE_PART, SPEAKER_PART),
+    lead,
+  ]);
+  // A line with neither label drops both parts.
+  const plain = "- [decision:app/store by=loom-decisions date=2026-11-03 speaker=Ben] pick a store";
+  const none = memories([
+    ["", legend(UNCONFIRMED_PART, SOURCE_GONE_PART, SPEAKER_PART)],
+    ["decision:app/store", plain],
+  ]);
+  assert.deepEqual(recalled(renderRecall(none, []).text), [legend(SPEAKER_PART), plain]);
+});
 
 test("the parts that explain who spoke and when stay while a kept line carries their labels", () => {
   const said =

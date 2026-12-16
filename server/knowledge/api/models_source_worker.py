@@ -213,6 +213,7 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         description="Documents the upstream no longer serves, at most the deployment's "
         "`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more "
         "than 500; one the source holds no copy of is ignored.",
+        fail_fast=True,
     )
 
 

@@ -119,8 +119,9 @@ async def _finish_the_write(
     return rows, bool(older)
 
 
-# Not a setting: a recording source holds a few dozen meetings a day at most, and the
-# clients say when a check reached this many.
+# The documents one day's deletion check reads: a recording source holds a few dozen
+# meetings a day at most.
+# not a setting: CheckDocument.tsx and cli_audit.py hold the same cap to say a check reached it
 MAX_DAY_DOCUMENTS = 100
 
 
@@ -191,7 +192,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         from server.auth.context import current_auth
         from server.identity.app.restricted_access import note_restricted_access
 
-        if not await row_in_scope(input.org, input.namespace):
+        if not await row_in_scope(input.org, input.namespace, files_row=True):
             return AuditListOutput(rows=[], next_cursor=None)
         await note_restricted_access(
             current_auth(),

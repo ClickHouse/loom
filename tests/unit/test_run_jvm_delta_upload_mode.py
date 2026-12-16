@@ -370,11 +370,18 @@ _REACHED_AT = 1_760_000_000
 _KEEP_ALL = json.dumps({"path_prefixes": [""]})
 
 
-def _ident(wm: object, head: object, bare: object, tier: str = "jvm", keep: str = _KEEP_ALL) -> str:
+def _ident(
+    wm: object,
+    head: object,
+    bare: object,
+    tier: str = "jvm",
+    keep: str = _KEEP_ALL,
+    owner: str = "",
+) -> str:
     """The identity read's fields as the stub `python` takes them: org, namespace,
-    watermark, git_head, bare clone, tier, indexed_at and the keep rules,
+    watermark, git_head, bare clone, tier, owner, indexed_at and the keep rules,
     `|`-separated, an empty field for one the state does not hold."""
-    fields = ("org", "code-x", str(wm), str(head), str(bare), tier, str(_REACHED_AT), keep)
+    fields = ("org", "code-x", str(wm), str(head), str(bare), tier, owner, str(_REACHED_AT), keep)
     return "|".join(fields)
 
 
@@ -499,13 +506,15 @@ def identity(monkeypatch):
     """`identity(entries, state)` gives the identity read `entries` as the configured
     repos and `state` as the store's rows, for `org`/`code-x`; it returns the store."""
 
-    def install(entries, state=None):
+    def install(entries, state=None, *, worker_here=False):
         repo = AsyncMock()
         repo.all_state.return_value = state or {}
         monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
         monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
         monkeypatch.setattr(repo_entries, "configured_repos", lambda: list(entries))
         monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+        # whether the in-process worker runs the tier on this host (on, on Linux)
+        monkeypatch.setattr(scip_jvm_delta, "runs_here", lambda: worker_here)
         monkeypatch.setenv("ORG_ARG", "org")
         monkeypatch.setenv("NS_ARG", "code-x")
         return repo
@@ -554,7 +563,7 @@ def test_the_identity_read_of_a_namespace_without_an_entry_gives_no_tier(identit
 
     exec(_ident_snippet(), {})
 
-    assert capsys.readouterr().out.split("\0")[5:8] == ["", "0", "{}"]
+    assert capsys.readouterr().out.split("\0")[5:9] == ["", "", "0", "{}"]
 
 
 def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(identity, capsys) -> None:
@@ -574,7 +583,7 @@ def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(identity, c
 
     *fields, end = capsys.readouterr().out.split("\0")
     assert end == ""  # every field ends in a NUL
-    org, ns, wm, head, _bare, tier, indexed_at, _keep = fields
+    org, ns, wm, head, _bare, tier, _owner, indexed_at, _keep = fields
     assert (org, ns, wm, head, tier) == ("org", "code-x", "a" * 40, "b" * 40, "jvm")
     assert int(indexed_at) == 1_796_117_405  # 2026-12-01T09:30:05Z
 
@@ -594,7 +603,7 @@ def test_the_identity_read_gives_the_rules_the_apply_keeps_paths_by(identity, ca
 
     exec(_ident_snippet(), {})
 
-    keep = json.loads(capsys.readouterr().out.split("\0")[7])
+    keep = json.loads(capsys.readouterr().out.split("\0")[8])
     assert keep.pop("path_prefixes") == ["app/", "lib/"]
     rules = Denylist(**{k: tuple(v) if isinstance(v, list) else v for k, v in keep.items()})
     assert rules == denylist_for(cfg)
@@ -616,6 +625,85 @@ def test_the_identity_read_keeps_a_field_holding_a_space_whole(identity, capsys)
 
     fields = capsys.readouterr().out.split("\0")
     assert fields[2:6] == ["", "b" * 40, "/srv/bare clones/x.git", "jvm"]
+
+
+@pytest.mark.parametrize(
+    ("worker_here", "producer", "extras", "owner"),
+    [
+        (True, "jvm", (), "worker"),
+        (True, "python", ("jvm",), "worker"),  # a further tier the entry names
+        (False, "jvm", (), ""),  # switched off, or off Linux: the worker skips every pass
+    ],
+)
+def test_the_identity_read_names_the_worker_that_owns_the_tier(
+    identity, capsys, worker_here, producer, extras, owner
+) -> None:
+    """The seventh field is `worker` when the in-process worker runs here and owns the
+    entry's jvm tier, so the upload yields to it; empty otherwise."""
+    identity(
+        [
+            repo_config(
+                org="org", namespace="code-x", scip_producer=producer, scip_extra_producers=extras
+            )
+        ],
+        worker_here=worker_here,
+    )
+
+    exec(_ident_snippet(), {})
+
+    assert capsys.readouterr().out.split("\0")[5:7] == ["jvm", owner]
+
+
+def test_the_identity_read_of_an_entry_naming_no_jvm_tier_names_no_owner(identity, capsys) -> None:
+    """An entry whose producers name another tier gets neither the jvm tier nor an owner,
+    whether the worker runs here or not."""
+    identity([repo_config(org="org", namespace="code-x", scip_producer="python")], worker_here=True)
+
+    exec(_ident_snippet(), {})
+
+    assert capsys.readouterr().out.split("\0")[5:7] == ["", ""]
+
+
+def test_upload_yields_to_the_worker(repos) -> None:
+    """The identity read names the worker as the tier's owner: the upload exits 0 with
+    the yield line last, fetches nothing and builds nothing."""
+    done = _script(
+        repos,
+        FAKE_IDENT=_ident(repos["c1"], repos["c2"], repos["bare"], owner="worker"),
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-1] == (
+        ">> code-x: the code_scip_jvm_delta worker owns the jvm tier — skipping"
+    )
+    assert not Path(str(repos["calls"])).exists()
+    checkout = Path(str(repos["checkout"]))
+    seen = subprocess.run(
+        ["git", "-C", str(checkout), "cat-file", "-e", f"{repos['c2']}^{{commit}}"],
+        capture_output=True,
+        check=False,
+    )
+    assert seen.returncode != 0  # git_head was never fetched
+
+
+def test_upload_runs_when_the_worker_does_not_own(repos) -> None:
+    """An empty owner with the jvm tier: the upload fetches git_head and builds it."""
+    out, calls = _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]))
+    assert "owns the jvm tier" not in out
+    assert "scip-java index" in calls
+    assert f"--commit {repos['c2']}" in calls
+
+
+def test_an_upload_that_does_not_yield_keeps_the_entry_s_rules(tmp_path: Path) -> None:
+    """The keep rules are the ninth field, after the owner: an entry indexing `app/`
+    beside the roots `app` and `tools` builds `app` alone."""
+    work, head = _tree(tmp_path, "rules-work", _java_roots("app", "tools"))
+    r = {"checkout": work, "bin": _bins(tmp_path), "calls": "calls"}
+    keep = json.dumps({"path_prefixes": ["app/"]})
+    done = _script(r, FAKE_IDENT=_ident("", head, "", keep=keep))
+    assert done.returncode == 0, done.stderr
+    assert [line for line in done.stdout.splitlines() if line.startswith(">> jvm build:")] == [
+        ">> jvm build: app (maven)"
+    ]
 
 
 def test_an_upload_fetches_from_a_bare_clone_whose_path_holds_a_space(repos, tmp_path) -> None:
@@ -747,7 +835,9 @@ def test_a_root_name_never_breaks_its_build_or_failure_line(tmp_path: Path) -> N
     assert done.returncode == 1
     shown = f"x\\n{scip_jvm_delta.NOTHING_BUILT}y"
     assert f">> jvm build: {shown} (maven)" in done.stdout.splitlines()
-    assert done.stderr.splitlines()[-2] == f">> jvm build failed: {shown}"
+    assert done.stderr.splitlines()[-2] == (
+        f">> jvm build failed: {shown}: [ERROR] COMPILATION ERROR"
+    )
     assert scip_jvm_delta._note(done.stdout + done.stderr) is None
 
 
@@ -801,6 +891,26 @@ def test_a_name_starting_with_a_dash_reaches_each_command_as_a_value(tmp_path: P
     assert " --package-name=-acme:lib --package-version=0.1.0 " in calls
     assert "deleted -lib/src/main/java/A.java" not in calls
     assert "deleted -lib/src/main/scala/B.scala" not in calls
+
+
+def test_a_failed_root_named_with_a_dash_gets_its_fixed_line(tmp_path: Path) -> None:
+    """The failure reader takes a root directory named `-lib` as the value of `--dir`,
+    so the failed root still ends the output on its own fixed line."""
+    work, head = _tree(
+        tmp_path,
+        "dash-failed",
+        {
+            "-lib/pom.xml": _POM.replace("__ARTIFACT__", "lib"),
+            "-lib/src/main/java/A.java": "class A {}\n",
+        },
+    )
+    _bins(tmp_path, scip_java=_failing_in(_FAKE_SCIP_JAVA, "*"))
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-2:] == [
+        ">> jvm build failed: -lib: [ERROR] COMPILATION ERROR",
+        _CLOSING,
+    ]
 
 
 def test_a_failed_identity_read_stops_the_script_before_indexing(repos) -> None:
@@ -917,7 +1027,7 @@ def test_failed_root_continues_and_lines_come_last(tmp_path: Path) -> None:
     done = _offline_pass(tmp_path, work, "--full", head)
     assert done.returncode == 1
     assert done.stderr.splitlines()[-2:] == [
-        ">> jvm build failed: a",
+        ">> jvm build failed: a: [ERROR] COMPILATION ERROR",
         "jvm harness: a build failed — nothing written, the window retries",
     ]
     assert ">> jvm build: a (maven)\n>> jvm build: b (maven)\n" in done.stdout
@@ -1034,7 +1144,7 @@ def test_scala_only_root_failure(tmp_path: Path, left: str) -> None:
     """A Scala-only root's plain Maven build writes its payloads; when it fails, whatever
     it left in target/ (none, or a payload of a part of the build) is converted by no one:
     the pass fails with the root's fixed line, `./` for the repository root, and the
-    watermark holds."""
+    watermark holds. A build that printed nothing gives the line no cause."""
     work, head = _tree(
         tmp_path,
         "scala-root",
@@ -2449,7 +2559,7 @@ def _maven_skips() -> list[str]:
     return out.split("\0")[:-1]
 
 
-_GOALS = ["--batch-mode", "--no-transfer-progress", "package", "-DskipTests"]
+_GOALS = ["--batch-mode", "--no-transfer-progress", "-U", "package", "-DskipTests"]
 
 
 def _runs(calls: str, tool: str) -> list[list[str]]:
@@ -2702,7 +2812,10 @@ def test_no_compiled_java_is_an_empty_index(tmp_path: Path) -> None:
     )
     assert done.returncode == 1
     assert "No SCIP shards found" in done.stderr
-    assert done.stderr.splitlines()[-2:] == [">> jvm build failed: ./", _CLOSING]
+    assert done.stderr.splitlines()[-2:] == [
+        ">> jvm build failed: ./: No SCIP shards found",
+        _CLOSING,
+    ]
 
 
 def _java_root(tmp_path: Path) -> tuple[Path, str]:
@@ -2730,7 +2843,10 @@ def test_scip_java_failure_is_a_build_failure(tmp_path: Path) -> None:
     fake = f'#!/usr/bin/env bash\n{_LOGS}echo "[ERROR] COMPILATION ERROR : A.java"\nexit 1\n'
     done = _failed(tmp_path, fake)
     assert "[ERROR] COMPILATION ERROR : A.java" in done.stderr  # the log's tail
-    assert done.stderr.splitlines()[-2:] == [">> jvm build failed: ./", _CLOSING]
+    assert done.stderr.splitlines()[-2:] == [
+        ">> jvm build failed: ./: [ERROR] COMPILATION ERROR : A.java",
+        _CLOSING,
+    ]
 
 
 def test_no_index_guard(tmp_path: Path) -> None:
@@ -2943,7 +3059,10 @@ def test_nothing_after_the_last_fixed_line_but_the_closing_line(tmp_path: Path) 
     assert done.returncode == 1
     lines = done.stderr.splitlines()
     fixed = [i for i, line in enumerate(lines) if line.startswith(">> jvm build failed:")]
-    assert [lines[i] for i in fixed] == [">> jvm build failed: a", ">> jvm build failed: c"]
+    assert [lines[i] for i in fixed] == [
+        ">> jvm build failed: a: [ERROR] COMPILATION ERROR",
+        ">> jvm build failed: c: [ERROR] COMPILATION ERROR",
+    ]
     assert lines[fixed[-1] + 1 :] == [_CLOSING]
 
 
@@ -2992,3 +3111,165 @@ def test_scala_payloads_only_from_built_roots(tmp_path: Path) -> None:
     converts = [line for line in calls.splitlines() if "--semanticdb-dir" in line]
     assert len(converts) == 1 and "--prefix=svc" in converts[0]
     assert "deleted svc/src/main/scala/S.scala" not in calls
+
+
+# ---- a failed root's fixed line, its log and an offline rerun ---------------------------
+
+_DEPENDENCY_FAILURE = (
+    "[ERROR] Failed to execute goal on project x: Could not resolve dependencies for project "
+    "com.example:x:jar:0.1.0: Could not transfer artifact org.example:lib:jar:2.0 from/to "
+    "central (https://repo.maven.apache.org/maven2): Connection refused"
+)
+
+
+def test_fixed_lines_build_before_dependency(tmp_path: Path) -> None:
+    """The roots whose build failed come first and those that could not download after
+    them, each in build order: the last fixed line, which the record's kind and error
+    line read, is a download's when any root's is, and only the closing line follows."""
+    work, head = _tree(tmp_path, "three-roots", _java_roots("a", "b", "c"))
+    fake = _failing_in(_FAKE_SCIP_JAVA, "a", "c", output=_DEPENDENCY_FAILURE)
+    _bins(tmp_path, scip_java=_failing_in(fake, "b"))
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 1
+    lines = done.stderr.splitlines()
+    fixed = [line for line in lines if line.startswith(">> jvm ")]
+    assert fixed == [
+        ">> jvm build failed: b: [ERROR] COMPILATION ERROR",
+        f">> jvm dependencies unavailable: a: {_DEPENDENCY_FAILURE}",
+        f">> jvm dependencies unavailable: c: {_DEPENDENCY_FAILURE}",
+    ]
+    assert lines[-2:] == [fixed[-1], _CLOSING]
+    # each fixed line follows its own log's tail
+    assert lines[lines.index(fixed[0]) - 1] == "[ERROR] COMPILATION ERROR"
+    assert lines[lines.index(fixed[1]) - 1] == _DEPENDENCY_FAILURE
+    tail = (done.stdout + done.stderr)[-compiler_tier.HARNESS_TAIL_CHARS :]
+    from server.code.domain.index import tier_health
+
+    assert tier_health.classify(tail) == "jvm_dependency"
+
+
+_SIBLING_FAILURE = (
+    "[ERROR] Failed to execute goal on project svc: Could not resolve dependencies for project "
+    "com.acme:svc:jar:1.0: Could not find artifact com.acme:core:jar:1.0-SNAPSHOT in central"
+)
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_missing_artifact_a_tracked_pom_declares_is_a_sibling_line(
+    tmp_path: Path, kept: bool
+) -> None:
+    """An artifact Maven could not find that a pom of the commit declares is the
+    repository's own, built outside the failed root's default build: a build line that
+    names it, never a dependency line. The poms are read from the commit, and a kept list
+    that leaves out the declaring root's sources still keeps its pom."""
+    core_pom = _POM.replace("com.example", "com.acme").replace("__ARTIFACT__", "core")
+    files = {
+        "core/pom.xml": core_pom,
+        "core/src/main/java/Core.java": "class Core {}\n",
+        "svc/pom.xml": _POM.replace("__ARTIFACT__", "svc"),
+        "svc/src/main/java/Svc.java": "class Svc {}\n",
+    }
+    work, head = _tree(tmp_path, "sibling", files)
+    _bins(tmp_path, scip_java=_failing_in(_FAKE_SCIP_JAVA, "svc", output=_SIBLING_FAILURE))
+    env = {"JVM_KEPT": _kept(tmp_path, "svc/pom.xml", "svc/src/main/java/Svc.java")}
+    done = _offline_pass(tmp_path, work, "--full", head, **(env if kept else {}))
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-2:] == [
+        ">> jvm build failed: svc (com.acme:core is built in this repository, not by this "
+        f"root's default build): {_SIBLING_FAILURE}",
+        _CLOSING,
+    ]
+
+
+def test_failure_line_printed(tmp_path: Path) -> None:
+    """The fixed line carries the line of the root's whole log that says why, with the
+    tree's path dropped: it names the file as the repository does, never the host's
+    checkout."""
+    fake = (
+        f"#!/usr/bin/env bash\n{_LOGS}"
+        'for n in $(seq 1 200); do echo "[INFO] step $n"; done\n'
+        "cat <<EOF\n"
+        "[INFO] BUILD FAILURE\n"
+        "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0"
+        ":compile (default-compile) on project r: Compilation failure\n"
+        "[ERROR] $PWD/src/main/java/A.java:[12,9] cannot find symbol\n"
+        "[ERROR]   symbol:   class Foo\n"
+        "[ERROR] -> [Help 1]\n"
+        "[ERROR]\n"
+        "[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n"
+        "EOF\n"
+        "exit 1\n"
+    )
+    done = _failed(tmp_path, fake)
+    line = ">> jvm build failed: ./: [ERROR] src/main/java/A.java:[12,9] cannot find symbol"
+    assert done.stderr.splitlines()[-2:] == [line, _CLOSING]
+    assert f"{tmp_path}" in done.stderr  # the log's own tail names the tree
+
+
+def test_jvm_log_dir_keeps_the_logs(tmp_path: Path) -> None:
+    """JVM_LOG_DIR keeps each root's whole log once the run ends and its work directory is
+    gone; without it nothing is kept, and job mode never keeps one."""
+    work, head = _tree(tmp_path, "nested", _java_roots("a/b"))
+    noisy = _FAKE_SCIP_JAVA.replace(
+        "#!/usr/bin/env bash\n",
+        '#!/usr/bin/env bash\nfor n in $(seq 1 500); do echo "[INFO] line $n"; done\n',
+        1,
+    )
+    _bins(tmp_path, scip_java=_failing_in(noisy, "b"))
+    logs = tmp_path / "logs" / "deeper"
+    done = _offline_pass(tmp_path, work, "--full", head, JVM_LOG_DIR=str(logs))
+    assert done.returncode == 1
+    assert [p.name for p in logs.iterdir()] == ["build-1-a_b.log"]
+    kept = (logs / "build-1-a_b.log").read_text().splitlines()
+    assert kept[0] == "[INFO] line 1" and kept[-1] == "[ERROR] COMPILATION ERROR"
+    assert len(kept) == 501
+    assert not list(tmp_path.glob("tmp.*"))  # WORK is gone
+    shutil.rmtree(tmp_path / "logs")
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 1
+    assert not list(tmp_path.rglob("build-*.log"))
+    job = _job_pass(tmp_path, work, head, JVM_LOG_DIR=str(logs))
+    assert job.returncode == 1
+    assert not (tmp_path / "logs").exists()
+
+
+def test_offline_rerun_gets_the_workers_jvm_options(tmp_path: Path) -> None:
+    """An offline run given JVM_HEAP_MB builds as the worker's job does: the build's JVMs,
+    through the build helper, take that heap and a temporary directory inside the one
+    directory the build may write, in place of an inherited MAVEN_OPTS. Without it the
+    inherited options hold and scip-java gets none."""
+    work, head = _java_root(tmp_path)
+    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
+    unset = ("SCIP_JAVA_OPTS", "JVM_TMP", "JVM_HEAP_MB")
+    done = _harness(
+        tmp_path / "bin",
+        str(work),
+        "--full",
+        head,
+        unset=unset,
+        DELTA_OUT=str(tmp_path / "delta.json"),
+        JVM_HEAP_MB="2048",
+        MAVEN_OPTS="-Xmx512m",
+    )
+    assert done.returncode == 0, done.stderr
+    calls = _calls(tmp_path)
+    [rw] = [Path(c.removeprefix("JVM BUILD WRITABLE ")) for c in calls if "WRITABLE" in c]
+    [(_, maven, scip)] = _opts(tmp_path)
+    assert maven[0] == "-Xmx2048m" and "-Xmx512m" not in maven
+    assert "-Dmaven.compiler.maxmem=2048m" in maven
+    assert f"-Djava.io.tmpdir={rw}/jtmp" in maven
+    assert scip == ["-Xmx2048m", f"-Djava.io.tmpdir={rw}/jtmp"]
+    (tmp_path / "calls").unlink()
+    done = _harness(
+        tmp_path / "bin",
+        str(work),
+        "--full",
+        head,
+        unset=unset,
+        DELTA_OUT=str(tmp_path / "delta.json"),
+        MAVEN_OPTS="-Xmx512m",
+    )
+    assert done.returncode == 0, done.stderr
+    [(_, maven, scip)] = _opts(tmp_path)
+    assert maven[0] == "-Xmx512m" and any(o.startswith("-Dmaven.repo.local=") for o in maven)
+    assert scip == []

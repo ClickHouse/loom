@@ -16,8 +16,7 @@ from __future__ import annotations
 from typing import Literal
 
 import server.memory.store as memory_repo
-from server.auth.authz import row_reach
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.authz import row_in_scope
 from server.core import request_work
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import ValidationError
@@ -51,15 +50,14 @@ UndoRefusal = Literal["", "history_behind", "nothing_to_undo"]
 async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
     """The live head the call names, in a namespace the caller can write; None for one it
     cannot, as for a missing one. A key live under several writers is refused (409
-    AMBIGUOUS_KEY, listing them)."""
+    AMBIGUOUS_KEY, listing them). The check that admits the caller names the namespace of
+    the call's ledger row: by id the one that holds the id, by key the one the call
+    names."""
     if input.memory_id:
         namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
         memory_id = input.memory_id
     else:
-        reach = await row_reach(input.org, input.namespace, Role.WRITER)
-        if reach is None:
-            note_answered_unverified()
-        if not reach:
+        if not await row_in_scope(input.org, input.namespace, Role.WRITER, files_row=True):
             return None
         rows = await live_rows_for_key(
             MemoryUpdateInput(
@@ -130,20 +128,23 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
     return list(before.tags), ""
 
 
-def _not_found() -> MemoryApplyEverywhereOutput:
-    """The op's answer for a memory that is not there. By id it is the answer for an id
+def _not_found(by_id: bool) -> MemoryApplyEverywhereOutput:
+    """The op's answer for a memory that is not there. `by_id` it is the answer for an id
     no namespace holds, so the call's ledger row names no namespace the lookup noted
-    (`request_work.drop_row_namespace`)."""
-    request_work.drop_row_namespace()
+    (`request_work.drop_row_namespace`). By key the row stays in the namespace the
+    handler's check admitted the caller on, whether or not the key exists there."""
+    if by_id:
+        request_work.drop_row_namespace()
     return MemoryApplyEverywhereOutput(applied=False, reason="not_found")
 
 
 def _answer(
-    out: MemoryUpdateByIdOutput, head: MemoryRow, tags: list[str]
+    out: MemoryUpdateByIdOutput, head: MemoryRow, tags: list[str], *, by_id: bool
 ) -> MemoryApplyEverywhereOutput:
-    """The op's answer for the revision `out` that wrote `tags` over `head`."""
+    """The op's answer for the revision `out` that wrote `tags` over `head`, of a call
+    that named the memory `by_id` or by key."""
     if not out.updated:
-        return _not_found()
+        return _not_found(by_id)
     before, branch_before = fact_scope.wire_of(head.tags)
     after, branch_after = fact_scope.wire_of(tags)
     return MemoryApplyEverywhereOutput(
@@ -176,7 +177,7 @@ async def handle_memory_apply_everywhere(
         )
     head = await _resolve(input)
     if head is None:
-        return _not_found()
+        return _not_found(by_id)
     scope, branch = fact_scope.wire_of(head.tags)
     unchanged = MemoryApplyEverywhereOutput(
         applied=False,
@@ -206,4 +207,4 @@ async def handle_memory_apply_everywhere(
         head,
         op=_OP,
     )
-    return _answer(out, head, tags)
+    return _answer(out, head, tags, by_id=by_id)

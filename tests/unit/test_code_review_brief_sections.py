@@ -4598,7 +4598,10 @@ class _DeadlineClock:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("cap", "clock"), [(60.0, _DeadlineClock(0.05)), (0.05, None)])
+@pytest.mark.parametrize(
+    ("cap", "clock"),
+    [(60.0, _DeadlineClock(0.05)), (0.05, None), (0.05, _DeadlineClock(3600.0))],
+)
 async def test_a_brief_that_never_returns_is_cut_and_the_commit_lands(
     monkeypatch: pytest.MonkeyPatch, cap: float, clock: Any
 ) -> None:
@@ -4618,6 +4621,28 @@ async def test_a_brief_that_never_returns_is_cut_and_the_commit_lands(
     )
     assert landed is None and tables == ["code_context_packs"]
     assert (result.packs_built, result.briefs_built, result.briefs_failed) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_brief_at_the_pass_deadline_is_not_started_and_its_reads_stop_when_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no time left the brief is a miss, built on its first read; one that runs sends
+    its reads with `readonly = 2`, so ClickHouse stops what a cut leaves running."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.core import ch
+
+    readonly: list[Any] = []
+
+    async def build_brief(repo: Any, org: str, ns: str, **kw: Any) -> None:
+        readonly.append(ch.statement_settings("SELECT 1").get("readonly"))
+
+    late = ingest_budget.CodeIngestResult()
+    _, tables = await _ingest_one_commit(monkeypatch, build_brief, late, clock=_DeadlineClock(0.0))
+    assert readonly == [] and tables == ["code_context_packs"]
+    assert (late.packs_built, late.briefs_built, late.briefs_failed) == (1, 0, 1)
+    await _ingest_one_commit(monkeypatch, build_brief, ingest_budget.CodeIngestResult())
+    assert readonly == [2]
 
 
 @pytest.mark.asyncio

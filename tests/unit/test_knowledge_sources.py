@@ -81,6 +81,11 @@ class _Store:
         self.leases: list[str] = []
         self.watched: list[str] = []
         self.erasures: list[dict[str, Any]] = []
+        # The turn maps of the meeting and chat documents (counts by precision, and each
+        # document's), and every read of them: (what, org, namespace, tag or uris).
+        self.turn_counts = {"turn": 0, "marker": 0, "section": 0, "pending": 0}
+        self.precisions: dict[str, str] = {}
+        self.turn_reads: list[tuple[Any, ...]] = []
 
     async def inactive_namespaces(self, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
         self.sequential.append(sequential_reads_active())
@@ -130,7 +135,22 @@ class _Store:
         self.states[name] = {"state_value": state_value, "detail": json.dumps(detail)}
 
     async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
-        return [{"source_uri": "https://x/1", "title": "Deck", "source_revision": "r1"}]
+        return [
+            {
+                "source_uri": "https://x/1",
+                "title": "Deck",
+                "source_revision": "r1",
+                "source_modified_at": "2026-03-04T10:00:00Z",
+            }
+        ]
+
+    async def precision_counts(self, org: str, ns: str, tag: str) -> dict[str, int]:
+        self.turn_reads.append(("counts", org, ns, tag))
+        return dict(self.turn_counts)
+
+    async def precisions_of(self, org: str, ns: str, uris: list[str]) -> dict[str, str]:
+        self.turn_reads.append(("precisions", org, ns, tuple(uris)))
+        return {uri: p for uri, p in self.precisions.items() if uri in uris}
 
     async def count_documents(self, org: str, ns: str, tag: str) -> int:
         return self.documents.get(tag.removeprefix("source:"), 0)
@@ -146,6 +166,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(push_store, "get", no_push)
     fake = _Store()
     monkeypatch.setattr(app, "store", fake)
+    monkeypatch.setattr(app.discussion_turns, "precision_counts", fake.precision_counts)
+    monkeypatch.setattr(app.discussion_turns, "precisions_of", fake.precisions_of)
     monkeypatch.setattr(settings, "jwt_secret", "unit-test-root-secret")
 
     async def _no_mirror(src: KnowledgeSource) -> bool:
@@ -598,6 +620,91 @@ def test_inspect_counts_the_decisions_mined_from_the_source_s_documents(
     assert any(n.startswith("knowledge.source.inspect: decision_counts_unread") for n in noted)
 
 
+def test_inspect_counts_a_meeting_source_s_documents_by_their_turn_maps(fake: _Store) -> None:
+    """Fails when the counts or a document's precision are read under another tag or
+    namespace, or when a document's item time is not its upstream modified time."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    fake.turn_counts = {"turn": 0, "marker": 412, "section": 3, "pending": 2}
+    fake.precisions = {"https://x/1": "marker"}
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {"turn": 0, "marker": 412, "section": 3, "pending": 2}
+    [doc] = seen.documents
+    assert (doc.time_precision, doc.item_time) == ("marker", "2026-03-04T10:00:00+00:00")
+    assert fake.turn_reads == [
+        ("counts", ORG, NS, "source:design-decks"),
+        ("precisions", ORG, NS, ("https://x/1",)),
+    ]
+
+
+def test_a_source_without_meeting_or_chat_documents_answers_no_counts(fake: _Store) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    # Every count zero: the source holds no meeting or chat document.
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {}
+    assert [d.time_precision for d in seen.documents] == [""]
+    # A kind whose sync writes no meeting or chat is not read at all.
+    fake.turn_reads.clear()
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="notion")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {} and fake.turn_reads == []
+    # The item time is the document's own, read with no turn map.
+    assert [d.item_time for d in seen.documents] == ["2026-03-04T10:00:00+00:00"]
+
+
+def test_a_recording_source_of_a_removed_provider_answers_no_turn_times(fake: _Store) -> None:
+    """Fails when inspect counts `pending` for transcripts no backfill maps: a recording
+    source of a removed provider keeps its stored transcripts, which never get a map, and
+    the dashboard would say they are being read again forever."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key], kind="recording", config={"provider": "meet", "ids": ["abc-defg-hij"]}
+    )
+    fake.turn_counts = {"turn": 0, "marker": 0, "section": 0, "pending": 7}
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {} and fake.turn_reads == []
+    assert [d.time_precision for d in seen.documents] == [""]
+
+
+def test_an_unread_turn_map_count_leaves_a_note_and_no_counts(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    fake.turn_counts = {"turn": 0, "marker": 412, "section": 0, "pending": 0}
+
+    async def down(*_: Any) -> Any:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(app.discussion_turns, "precisions_of", down)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+
+    async def inspect_noted() -> tuple[Any, list[str]]:
+        degradations.begin()
+        return await app.handle_knowledge_source_inspect(body), degradations.current()
+
+    seen, noted = asyncio.run(inspect_noted())
+    assert seen.time_precision_counts == {}
+    assert [d.time_precision for d in seen.documents] == [""]
+    assert any(n.startswith("knowledge.source.inspect: turn_times_unread") for n in noted)
+
+
+def test_a_caller_not_shown_a_source_s_details_reads_no_turn_times(fake: _Store) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key],
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
+    )
+    fake.turn_counts = {"turn": 0, "marker": 412, "section": 0, "pending": 0}
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {} and fake.turn_reads == []
+
+
 def test_list_and_inspect_answer_a_mirrored_source_without_its_config(fake: _Store) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
@@ -610,6 +717,8 @@ def test_list_and_inspect_answer_a_mirrored_source_without_its_config(fake: _Sto
     # Named, with `config` empty: as a build without items stores it.
     assert [s.name for s in listed.sources] == ["design-decks"] == [seen.name]
     assert listed.sources[0].config == {} and seen.config == {}
+    # A mirror's turn maps are counted for nobody: its documents are the checked sample.
+    assert seen.time_precision_counts == {} and fake.turn_reads == []
 
 
 def test_list_and_inspect_show_a_mirrored_source_s_sync_without_its_counts(
@@ -3250,6 +3359,7 @@ class _Governed:
         self.controls: dict[str, dict[str, Any]] = {}
         self.changes: dict[str, dict[str, Any]] = {}  # by change id
         self.states: dict[str, tuple[str, dict[str, Any]]] = {}
+        self.rules: dict[tuple[str, str], dict[str, Any]] = {}  # (source, rule id) -> newest
         self.sent: list[tuple[str, bool]] = []
         self.order: list[str] = []
         self.cancelled: list[tuple[str, bool]] = []
@@ -3283,6 +3393,17 @@ class _Governed:
             **over,
         }
 
+    def rule(self, src: KnowledgeSource, rule_id: str, text: str) -> None:
+        """An active title rule of the source's live id, as `set_rules` writes it."""
+        from server.knowledge.domain.source_rules import Rule, parse_rule
+        from server.knowledge.store import source_rules as rules_store
+
+        kind, value, keys = parse_rule(src.kind, "title_contains", {"text": text}, "")
+        rule = Rule(rule_id, kind, value, keys, "", "", datetime.now(UTC))
+        self.rules[(src.name, rule_id)] = rules_store.rule_row(
+            src, rule, actor="human:ana@acme.com", version=2
+        )
+
     def pending(self, src: KnowledgeSource, change_id: str, **over: Any) -> None:
         at = datetime.now(UTC).replace(microsecond=0)
         self.changes[change_id] = {
@@ -3312,6 +3433,7 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
     from server.knowledge.domain.source_controls import apply_state_delta
     from server.knowledge.store import source_controls as controls_store
     from server.knowledge.store import source_governance as gov_store
+    from server.knowledge.store import source_rules as rules_store
 
     g = _Governed()
 
@@ -3365,6 +3487,19 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
         g.log("insert states")
         return written
 
+    async def read_rules(org: str, ns: str, names: Any, **_: Any) -> list[dict[str, Any]]:
+        g.log("read rules")
+        return [
+            dict(r)
+            for r in g.rules.values()
+            if r["source_name"] in names and r["state"] == "active"
+        ]
+
+    async def insert_rules(rows: Any, **_: Any) -> None:
+        g.log("insert rules")
+        g.order.append("rules")
+        g.rules.update(((r["source_name"], r["rule_id"]), dict(r)) for r in rows)
+
     async def fleet_at(client: Any, migration: int) -> bool:
         return g.fleet
 
@@ -3391,6 +3526,9 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
         (controls_store, "insert_changes", insert_changes),
         (gov_store, "read_states", read_states),
         (gov_store, "update_states", update_states),
+        (rules_store, "read_active", read_rules),
+        (rules_store, "rules_next_version", next_version),
+        (rules_store, "insert", insert_rules),
         (machines, "fleet_at", fleet_at),
         (source_controls, "is_admin", is_admin),
         (document_removals, "cancel_candidates", cancel_candidates),
@@ -3448,6 +3586,50 @@ def test_an_add_whose_retention_cannot_apply_is_refused_before_any_probe(
 ) -> None:
     with pytest.raises(BadConfigError) as e:
         asyncio.run(app.handle_knowledge_source_add(_add(retention=_retention(30), **kw)))
+    assert e.value.to_detail()["reason"] == reason
+    assert fake.probes == [] and fake.rows == {} and governed.order == []
+
+
+def test_an_add_with_rules_writes_them_before_the_source_row(
+    fake: _Store, governed: _Governed
+) -> None:
+    rules = [{"kind": "title_contains", "value": {"text": "[privileged]"}, "note": "counsel"}]
+    asyncio.run(app.handle_knowledge_source_add(_add(rules=rules)))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    assert governed.order == ["rules", "source"]  # in force before the first sync pass
+    row = governed.rules[("design-decks", "r_1")]
+    assert (row["source_id"], row["kind"], row["note"], row["state"]) == (
+        src.source_id,
+        "title_contains",
+        "counsel",
+        "active",
+    )
+    assert row["match_keys"] == ["t:[privileged]"]
+    listed, inspected = _listed_and_inspected()
+    assert listed.rule_counts == {"title_contains": 1} == inspected.rule_counts
+    assert [r.rule_id for r in inspected.rules or []] == ["r_1"]
+    governed.admin = False
+    listed, inspected = _listed_and_inspected()
+    assert inspected.rule_counts == {"title_contains": 1} and inspected.rules is None
+
+
+@pytest.mark.parametrize(
+    ("kw", "rule", "reason"),
+    [
+        ({}, {"kind": "document", "value": {"address": "https://x/1"}}, "rule_kind"),
+        ({}, {"kind": "title_contains", "value": {"text": "ab"}}, "title_short"),
+        (
+            {"credential_mode": "connected"},
+            {"kind": "title_contains", "value": {"text": "abc"}},
+            "not_governable",
+        ),
+    ],
+)
+def test_an_add_whose_rules_cannot_apply_is_refused_before_any_probe(
+    fake: _Store, governed: _Governed, kw: dict[str, Any], rule: dict[str, Any], reason: str
+) -> None:
+    with pytest.raises(BadConfigError) as e:
+        asyncio.run(app.handle_knowledge_source_add(_add(rules=[rule], **kw)))
     assert e.value.to_detail()["reason"] == reason
     assert fake.probes == [] and fake.rows == {} and governed.order == []
 
@@ -3551,6 +3733,7 @@ DROP_GOVERNANCE_STATEMENTS = (
     + 2  # the cancelled changes: their version and one insert
     + 2  # the controls back to the defaults: their version and one insert
     + 2  # the governance rows: one re-read and one insert
+    + 3  # the exclusion rules: one read, their version and one insert
 )
 
 
@@ -3577,13 +3760,19 @@ def test_dropping_governance_sends_the_same_statements_for_any_count(
     served = _sources(served_count, "served")
     for src in served:
         governed.controls_row(src, 30)
+        governed.rule(src, "r_1", "salary")
         governed.pending(src, f"pc_{src.name}")
         governed.states[src.name] = (src.source_id, {"unsettled": []})
     governed.held = True
     asyncio.run(app._drop_governance(ORG, NS, unserved + served))
     assert len(governed.sent) == DROP_GOVERNANCE_STATEMENTS
-    for table in ("controls", "changes", "states"):
+    for table in ("controls", "changes", "states", "rules"):
         assert governed.count_of(f"insert {table}") == 1
+    # Each served source's rule is written removed and blanked.
+    assert all(
+        (r["state"], r["value"], r["match_keys"], r["note"]) == ("removed", "{}", [], "")
+        for r in governed.rules.values()
+    )
     # Each written row's version is newer than any it replaces.
     assert all(r["version"] > 3 for r in governed.controls.values())
     assert all(r["version"] > 1 for r in governed.changes.values())
@@ -3597,7 +3786,12 @@ def test_dropping_governance_of_sources_with_none_sends_only_the_reads(
     )
     assert governed.sent == []
     asyncio.run(app._drop_governance(ORG, NS, _sources(3, "served")))
-    assert [s for s, _ in governed.sent] == ["read controls", "read changes", "read states"]
+    assert [s for s, _ in governed.sent] == [
+        "read controls",
+        "read changes",
+        "read states",
+        "read rules",
+    ]
 
 
 def test_the_erasure_step_deletes_the_controls_once_every_turn_has_ended(

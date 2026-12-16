@@ -1,9 +1,12 @@
-"""`loom sources`: one source's retention, read, previewed, confirmed and cancelled, and a
-Zoom source's recording links turned on or off.
+"""`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed
+and cancelled, and a Zoom source's recording links turned on or off.
 
   loom sources show --namespace legal --name board-calls
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
   loom sources retention --namespace legal --name board-calls --cancel-pending pc_31
+  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\
+      --dry-run
+  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32
   loom sources links --namespace legal --name board-calls --on
 
 Signs in with the `loom login` session (pip install clickhouse-loom). `show` prints what the
@@ -27,7 +30,7 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
-from loom import cli_output
+from loom import cli_output, cli_source_rules
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import CLI_TEXT, docs_session, on_terminal
 from loom.cli_holds import cause_words
@@ -53,6 +56,18 @@ TYPE_NOUNS: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
         "slack_thread": ("Slack thread", "Slack threads"),
         "slack_channel_day": ("Slack channel day", "Slack channel days"),
         "other_document": ("document", "documents"),
+    }
+)
+# How long a source with no retention of its own keeps its documents, after "kept", by
+# kind: the dashboard's Sources row and Source details say the same (`KEPT_WHILE` in
+# frontend/src/lib/knowledgeSources.ts; tests/unit/test_source_retention_words.py).
+KEPT_WHILE: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "recording": "until someone deletes them in Loom",
+        "gdrive": "while Drive has them",
+        "slack": "while Slack has them",
+        "notion": "while Notion has them",
+        "linear": "while Linear has them",
     }
 )
 UNREADABLE: Final = (
@@ -83,9 +98,9 @@ support it yet, or did not answer; 2 for flags that do not go together.
 """
 _SHOW_HELP: Final = (
     "Print one source's retention, its pending deletions with the commands that stop them, "
-    "and, for namespace admins, the legal holds covering it and the deletions they defer "
-    "(knowledge.source.inspect). Exit 0 when printed; 1 when the server refused the read or "
-    "did not answer."
+    "everything it excludes with each undo, and, for namespace admins, the legal holds "
+    "covering it and the deletions they defer (knowledge.source.inspect). Exit 0 when "
+    "printed; 1 when the server refused the read or did not answer."
 )
 _LINKS_HELP: Final = (
     "Turn a Zoom source's recording links on or off: whether citations of its transcripts "
@@ -117,7 +132,8 @@ EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "sources",
-        help="one source's retention, previewed and confirmed, and a Zoom source's links",
+        help="one source's retention and exclusion rules, previewed and confirmed, and a "
+        "Zoom source's links",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -175,6 +191,7 @@ def add_parser(sub: Any) -> None:
     links.add_argument(
         "--confirm", metavar="NAME", default="", help="the source's name, to turn links on"
     )
+    cli_source_rules.add_parser(cmds, _common)
 
 
 def _common(p: argparse.ArgumentParser) -> None:
@@ -231,6 +248,13 @@ def retention_clause(days: object, scope: object, kind: str) -> str:
     return f"{span} after each document's last change"
 
 
+def no_retention_label(kind: str) -> str:
+    """`No retention: kept while Drive has them`: what keeps the documents of a source with
+    no retention of its own."""
+    kept = KEPT_WHILE.get(kind)
+    return f"No retention: kept {kept}" if kept else "No retention"
+
+
 def command(namespace: str, name: str, args: argparse.Namespace, *flags: str) -> str:
     """A `loom sources retention` command as printed, which runs as printed: the full hash,
     the namespace the command read, and the `--org`, `--server` and `--profile` the run
@@ -242,11 +266,14 @@ def command(namespace: str, name: str, args: argparse.Namespace, *flags: str) ->
 def cancel_command(
     namespace: str, name: str, args: argparse.Namespace, change: Mapping[str, Any]
 ) -> str:
-    """The command that stops a pending change; '' for an exclusion rule's change, which
-    `loom sources retention` does not stop."""
+    """The command that stops a pending change: `loom sources retention` for a retention
+    change, `loom sources rules cancel` for an exclusion rule's."""
+    change_id = str(change.get("id") or "")
     if str(change.get("cause") or "").startswith("rule"):
-        return ""
-    return command(namespace, name, args, "--cancel-pending", str(change.get("id") or ""))
+        return cli_source_rules.rules_command(
+            "cancel", namespace, name, args, "--cancel-pending", change_id
+        )
+    return command(namespace, name, args, "--cancel-pending", change_id)
 
 
 def _stop_line(
@@ -472,13 +499,18 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         if noun
         else f"{_line(name)} in {_line(namespace)}"
     ]
+    days = answer.get("retention_days")
     if answer.get("retention_unreadable"):
         lines.append(_SHOW_UNREADABLE)
-    elif "retention_days" in answer:
-        clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
+    elif isinstance(days, int) and days > 0:
+        clause = retention_clause(days, answer.get("retention_scope"), kind)
         lines.append(f"Retention: {clause}.")
         if unknown := int(answer.get("retention_unknown_time") or 0):
             lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
+    # '' scope for a source that takes none; beside a pending deletion the label would say
+    # two things at once, as the dashboard's `retentionSummary` holds too.
+    elif days == 0 and answer.get("retention_scope") and not answer.get("pending_changes"):
+        lines.append(f"{no_retention_label(kind)}.")
     for change in answer.get("pending_changes") or []:
         if not isinstance(change, Mapping):
             continue
@@ -500,7 +532,7 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         if counts:
             words = ", ".join(f"{cause_words(c, kind)} {n}" for c, n in sorted(counts.items()))
             lines.append(f"Deferred by legal holds: {sum(counts.values())} ({words}).")
-    return lines
+    return lines + cli_source_rules.excluded_lines(answer, namespace, args)
 
 
 async def _show(args: argparse.Namespace, base_url: str | None) -> int:
@@ -635,6 +667,8 @@ async def _links(args: argparse.Namespace, base_url: str | None) -> int:
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom sources`."""
+    if args.sources_cmd == "rules":
+        return cli_source_rules.run(args, base_url)
     if args.sources_cmd == "show":
         return asyncio.run(_show(args, base_url))
     if args.sources_cmd == "links":

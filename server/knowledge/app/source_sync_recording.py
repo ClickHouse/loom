@@ -522,8 +522,13 @@ async def _fetch_and_write(
     `stop`, as `sync.sync_item` expects."""
     try:
         described, rec = await source.describe(meta)
-        # `described` holds the topic and participants: what is judged of the instance
-        # before any transcript file is downloaded.
+        # `described` holds the topic and participants: what a title or participant rule
+        # judges of the instance before any transcript file is downloaded. A match is
+        # remembered, so the next listing skips it with no describe.
+        if (gate := source_gate.current()) is not None and (reason := gate.check(described)):
+            gate.remember(reason, described)
+            result.skipped += 1
+            return "skipped"
         item = source.render(described, rec, await source.download(rec), new=new)
     except NoTranscript:
         if _settled(f):
@@ -592,6 +597,13 @@ def _applied_links(detail: Mapping[str, Any]) -> dict[str, Any]:
         "cursor": "",
         **(stored if isinstance(stored, dict) else {}),
     }
+
+
+async def links_stored(src: KnowledgeSource, detail: Mapping[str, Any]) -> bool:
+    """Whether a map written outside a turn may hold the recording link: the sync state's
+    `detail` says links may be stored, so a turn with links off blanks it, and the switch
+    is on. Off when the controls cannot be read."""
+    return bool(_applied_links(detail)["stored"]) and await _links_on(src)
 
 
 async def _save_links(src: KnowledgeSource, links: dict[str, Any]) -> dict[str, Any]:
@@ -715,6 +727,7 @@ __all__ = [
     "TranscriptOffHost",
     "ZoomDiscussionSource",
     "ZoomRecording",
+    "links_stored",
     "list_recordings",
     "listing_meta",
     "open_session",

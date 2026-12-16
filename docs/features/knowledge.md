@@ -395,7 +395,8 @@ selected resources are read.
 | [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                                                          |
 | [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | writer | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                                                    |
 | [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document; `accept_absent`: accept a held retirement); answers `starts_after`.                  |
-| [`knowledge.source.exclude`](../reference/operations/knowledge.md#knowledgesourceexclude)         | writer | Put documents on the source's exclusion list, or take them off it; a listed document's copy is retired ([below](#excluding-a-document-of-a-source)).          |
+| [`knowledge.source.exclude`](../reference/operations/knowledge.md#knowledgesourceexclude)         | writer | Put documents on the source's exclusion list, or take them off it; a listed document's copy is retired ([below](#excluding-documents-from-a-source)).         |
+| [`knowledge.source.set_rules`](../reference/operations/knowledge.md#knowledgesourceset_rules)     | admin  | Add, preview, remove or cancel the source's exclusion rules; a rule deletes the stored items it matches for good ([below](#exclusion-rules)).                 |
 
 From a terminal, `loom knowledge source check --namespace <ns> --name <source>` runs the
 probe of `knowledge.source.check` and exits 0 only when the source was reached.
@@ -1172,7 +1173,7 @@ An assigned source's `sync.status` says who acts next:
 | `blocked`         | `server_off`                                                              | The connection was turned off for this agent: turn it on, then run `sync_now`.                                                                                                                                                                                         |
 | `blocked`         | `mapping_changed`                                                         | The connection's tools changed or are no longer allowed: check the connection's tool policy, approve the mapping again, then run `sync_now`.                                                                                                                           |
 | `blocked`         | `tool_not_allowed`                                                        | The connection is not allowed for this agent: allow it, then run `sync_now`.                                                                                                                                                                                           |
-| `blocked`         | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-a-document-of-a-source).                                                                                                                 |
+| `blocked`         | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-documents-from-a-source).                                                                                                                |
 | `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Retried by itself, each wait twice the last up to six hours (`sync.next_due_at`); `sync_now` retries at once.                                                                                                                                                          |
 | `revoked`         |                                                                           | Access was withdrawn at the provider. `sync_now` starts no turn: assign the source again.                                                                                                                                                                              |
 
@@ -1398,20 +1399,28 @@ loom sources retention --namespace legal --name board-calls --cancel-pending pc_
 loom sources show --namespace legal --name board-calls
 ```
 
-`loom sources` is the Python SDK's CLI, signed in with `loom login`. The dashboard shows
-each source's retention and pending deletions on its row, with **Cancel** for an admin.
+`loom sources` is the Python SDK's CLI, signed in with `loom login`. A source can start
+with a retention: `loom knowledge source add --retention-days 30` (and
+`--retention-scope`), or **Delete automatically** in the dashboard's add form. In the
+dashboard a namespace admin changes it with **Privacy and retention…** in the source's
+row menu, which previews the counts and asks for the source's name before a change that
+deletes documents. Each source's row shows its retention, or what keeps its documents
+without one while no deletion is pending ("No retention: kept while Drive has them"), and
+its pending deletions, with
+**Cancel** for an admin; Source details summarise the same.
 A document under a legal hold is not deleted until the hold is released; the hold's
 answers count such documents (`conflicts.past_retention`). In Recently deleted, a
 document past its source's retention offers no restore, since the next pass would delete
 it for good.
 
 A source whose retention or legal holds Loom cannot read is `blocked`: it reads, writes
-and deletes nothing until they read again. Saving the retention again rewrites an
-unreadable setting as "no retention"; a sync request checks the holds again. The design,
+and deletes nothing until they read again. Setting the retention again, on or off,
+rewrites an unreadable setting; Loom saves no value the admin did not pick. A sync
+request checks the holds again. The design,
 including the preview hash and the pass, is in
 [source governance](../architecture/source-governance.md).
 
-### Excluding a document of a source
+### Excluding documents from a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
 the document out: the next turn uploads it again. `knowledge.source.exclude`
@@ -1477,6 +1486,52 @@ reads `blocked` with the reason `exclusions_unreadable`. Any call of
 `knowledge.source.exclude` writes the list again from what the call names, which clears
 the state. Removing the source removes its list, and so does deleting its namespace
 or removing the namespace's repository, which retire the source.
+
+#### Exclusion rules
+
+The exclusion list is restorable: a listed document's copy is retired and **Let back in**
+brings it back. An exclusion rule is the permanent form, for what must never be read
+again: a namespace admin adds one with `knowledge.source.set_rules` (`loom sources rules`
+from the SDK CLI, or **Privacy and retention…** in the dashboard), and from that moment
+the source never fetches an item it matches. A rule matches by kind:
+
+- `title_contains`: a title holding the text, 3 to 64 characters, compared without case
+  or punctuation. On a Zoom source it reads the meeting topic only, never Loom's
+  `Meeting <id> <time>` title, so a transcript without a topic is reported as not
+  checked (`no_topic`) and never matched.
+- `participant`: an attendee by email, or by the name shown in the meeting, which
+  matches anyone shown with it (`name_only`). Zoom needs the participants read scope
+  (`RULE_UNCHECKABLE` otherwise); a Drive Meet transcript's attendees are read for the
+  check and never stored.
+- `meeting` (a Zoom series by its meeting ID) and `occurrence` (one day of it in a time
+  zone, read as a UTC window).
+- `document`: one stored copy by its address, or a Drive or Slack link the server
+  resolves to it (`unknown_document` when no document of the namespace has that address
+  or link, `not_a_copy` when the document it names is not a live copy of this source).
+
+```bash
+loom sources rules add --namespace legal --name board-calls --title-contains "[privileged]" --dry-run
+```
+
+The dry run answers what the rule matches among the stored items, with up to 20 samples,
+the items it cannot be decided on and why, and the hash. A rule that matches stored items
+deletes them for good, with the decisions mined only from them, one hour after the
+confirm (`--confirm` with the source's name and `--preview-sha256`); until then the
+pending change's cancel (`loom sources rules cancel --cancel-pending <id>`, or the
+source row's **Cancel**) removes the rule and deletes nothing. A `document` rule deletes
+its copy at once, or when the legal hold that covers it is released. Removing a rule
+needs the source's name and reads again, at the next sync, what it excluded and the
+store still lists (`returns_now`); what it deleted comes back only if the store still
+has it. A preview's `partial` stays 0 in this build: no source here stores an item that
+holds several conversations.
+
+Rules apply to Zoom, Drive, Notion and Linear sources added with a shared credential;
+Slack takes none in this build. `knowledge.source.list` and `inspect` answer every reader
+`rule_counts` and `excluded_items` (items kept out of the store's current listing, by
+rule kind), and a namespace admin `rules` with their values and notes. A rule is deleted
+with the namespace and never by a user erasure, since it is what keeps a person's
+meetings out. The design is in
+[source governance](../architecture/source-governance.md#exclusion-rules).
 
 ### Live reads
 
@@ -2220,6 +2275,24 @@ recording files, and with `include_turns: true` a page of 200 turns and a
 `agent.knowledge.get(uri, include_turns=True)`; `loom docs cat --turns <address>`
 prints each turn's speaker, offset, UTC time and text; the Library's preview lists the
 turns above the extracted text.
+
+**Transcripts stored before turn maps.** A transcript an older build stored has no turn
+map. The `discussion_turn_backfill` worker, on with the sync, reads each such Zoom
+transcript from the store once more, up to 20 a source every 10 minutes, and stores its
+map only when the transcript renders to the stored text exactly (or, for one written from
+its first file alone, when that file does): its text, title, metadata, chunks and the
+decisions citing it never change. A transcript Zoom no longer has keeps its five-minute
+sections as its only times (`time_precision: "section"`), and so does one whose read
+failed on five passes. A refused read (403, 400 or 422) counts one try and stops the
+source's rereads until the next pass, so a credential that lost its recording scope,
+which every recording refuses, loses nothing for many passes (with 30 transcripts
+waiting, none reads `section` before the 121st pass, about 20 hours): rotate it. A Drive
+source's Meet exports get their time markers from their stored text, with no request to
+Google. `knowledge.source.inspect` answers the progress in `time_precision_counts`
+(`turn`, `marker`, `section`, and `pending` for a transcript not reached yet) and each
+listed document's `time_precision` and `item_time`; `loom knowledge source inspect`
+prints them, and the source's details in the dashboard show a **Turn times** line. A
+mirrored source answers no counts.
 
 A credential whose token answer holds any scope that is not `<resource>:read…`, or
 names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `check`
@@ -4114,12 +4187,17 @@ default 20) bounds the listed documents and every finding's samples.
   `loom decisions extract` writes it), per listed document and for the namespace. A
   citation of `doc#v2#Intro` counts for the document `doc#v2`, never for `doc`. Each
   stage is counted apart: `decided`, and `proposed` (a decision recorded with
-  `stage="proposed"`, tagged `decision:proposed`). Within a stage, the rows are counted
-  as confirmed (pinned or attested; for a proposal that backs its wording, not a
-  choice), unconfirmed, tagged `source-changed`, and with a recorded outcome. Rows the
-  extractor wrote into a repository's namespace are not counted. Its `definition` says
-  this in plain words, and its `refs` lists the field, citation format, command, op and
-  tag the definition means.
+  `stage="proposed"`, tagged `decision:proposed`). Within a stage, `total` splits into
+  `confirmed` (a person attested the current content, a correction they confirmed
+  included), `pinned` (pinned, with no person's confirmation; for a proposal a pin backs
+  its wording, not a choice) and `unconfirmed` (the rest), so the three add up to
+  `total`. `process_checked` counts the unconfirmed rows only a service account checked,
+  and `source_changed` and `outcome_known` the rows tagged `source-changed` and those with
+  a recorded outcome. Rows the extractor wrote into a repository's namespace are not
+  counted. Its `definition` says this in plain words, and its `refs` lists the field,
+  citation format, command, op and tag the definition means. The dashboard prints a
+  stage as "Decided: 12 (4 confirmed, 2 pinned, 6 unconfirmed, 1 checked by a process,
+  0 source changed, 1 with an outcome)".
 - **`findings`**: one per check, in the shape of the [audit's
   findings](./namespaces-and-sharing.md#reading-a-namespaces-health), a clean check at
   `info` with count 0. `documents_without_chunks`, `unembedded_chunks` and

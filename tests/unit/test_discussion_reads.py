@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import discussion_reads
+from server.knowledge.app import copy_freshness, discussion_reads
 from server.knowledge.app.document_state import HeadFacts
 
 T = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
@@ -136,3 +136,41 @@ async def test_item_facts_of_no_document_read_nothing(monkeypatch):
     monkeypatch.setattr(discussion_reads.discussion_turns, "item_rows", fail)
     monkeypatch.setattr(discussion_reads.documents_repo, "head_labels", fail)
     assert await discussion_reads.item_facts("acme", "team", []) == {}
+
+
+_SOURCE = "11111111-2222-4333-8444-555555555555"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "held_back",
+    [
+        copy_freshness.Withheld(pairs=frozenset({("team", _SOURCE)})),
+        copy_freshness.Withheld(unread=frozenset({"team"})),
+    ],
+    ids=["past the bound", "stamps unread"],
+)
+async def test_item_facts_leave_out_a_withheld_copy_unread(monkeypatch, held_back):
+    held = f"source-doc:{_SOURCE}/notes"
+    asked: list[list[str]] = []
+
+    async def withheld(org, namespaces, *, ch=None):
+        return held_back
+
+    async def item_rows(org, namespace, uris):
+        asked.append(list(uris))
+        return {}
+
+    async def head_labels(org, namespace, uris):
+        asked.append(list(uris))
+        return {
+            u: {"source_uri": u, "revision": 1, "title": u, "tags": [], "metadata": {}}
+            for u in uris
+        }
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    monkeypatch.setattr(discussion_reads.discussion_turns, "item_rows", item_rows)
+    monkeypatch.setattr(discussion_reads.documents_repo, "head_labels", head_labels)
+    got = await discussion_reads.item_facts("acme", "team", [held, "doc.md"])
+    assert set(got) == {"doc.md"}
+    assert asked == [["doc.md"], ["doc.md"]]

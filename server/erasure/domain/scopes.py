@@ -32,7 +32,15 @@ SESSION_ERASURE_MIGRATION = 205
 # under legal hold from this build on, so an erasure whose scope holds a held document,
 # and the placement of a hold, wait until every live replica runs it (rolling-upgrade
 # rule 327). tests/unit/test_hold_waits_migration.py ties it to the file.
+# not a setting: a migration's number
 HOLD_WAITS_MIGRATION = 253
+
+# The most namespaces one speaker preview searches: the wire contract, as a
+# `namespace_list` erasure's (`NAMESPACE_LIST_MAX`). Not a setting.
+MAX_SPEAKER_NAMESPACES = 500
+# The most documents a speaker preview lists per namespace, live and deleted each. Not a
+# setting.
+MAX_PREVIEW_DOCUMENTS = 1000
 
 # The tables a session saga empties, and the column each keys the session by. The census
 # and the rebuild-copy count both read it, so they cannot disagree on what a session holds.

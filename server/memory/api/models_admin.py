@@ -147,6 +147,7 @@ class ConsolidateApplyCluster(BaseModel):
         min_length=2,
         max_length=1000,
         description="The previewed `members`, each with its key, id and content hash.",
+        fail_fast=True,
     )
 
 

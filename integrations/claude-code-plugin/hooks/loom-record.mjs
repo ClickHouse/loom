@@ -40,10 +40,19 @@
 //       the host had started it, then removes the job file.
 //
 // A prompt's `loom:` switch (lib/session-switches.mjs) is applied first. A
-// prompt that is only a switch, or whose `off-record` could be kept nowhere
-// while the session reads on, is blocked with the person's answer; any other
-// prompt with text after the switch runs on without the switch line, the
-// answer as the systemMessage and the agent's line first in the context.
+// prompt that is only a switch, whose `off-record` could be kept nowhere
+// while the session reads on, or that starts with a verbatim save (`loom:
+// save "<text>"`, even one too long to keep) is blocked with the person's
+// answer; any other prompt with text after the switch runs on without the
+// switch line, the answer as the systemMessage and the agent's line first in
+// the context. A switch that sends something (`loom: save`, `loom: work`, and
+// `loom: help` in a session bound to a workstream) runs its action
+// (lib/switch-actions.mjs), alone on a blocked prompt and otherwise
+// beside the scripts the host waits for, whose waits end inside the host's
+// timeout for the hook. A prompt that reaches the model also carries what the
+// session's earlier saves kept (lib/save-report.mjs), once each, and the
+// brief of a workstream the session just continued, after the switch line,
+// with the scripts' contexts cut to keep the whole within what the host shows.
 // While the session is off the record, and at an `off-record` prompt that
 // runs, the hook starts only the scripts the host waits for that send nothing
 // (`local`), before a compaction none, and a copy only at a prompt and at the
@@ -97,12 +106,18 @@ import { readStdinText } from "../lib/hook-stdin.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
-import { applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
+import { withDueNotices } from "../lib/save-report.mjs";
+import { actionFailedLine, applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
 import { commandText, readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
 import { countsRuns, endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
+
+/** How long a prompt's hook takes at most: 2 s under the 30 s Claude Code
+ *  gives a UserPromptSubmit hook, which hooks.json does not raise; the host
+ *  kills a hook past it with no answer. */
+export const PROMPT_HOOK_ANSWER_MS = 28_000;
 
 /** The scripts each event records with, in the order they start. At
  *  SessionEnd loom-run reads the recalled-key stash before
@@ -273,12 +288,24 @@ export function waitedScripts(event, payload, env = process.env) {
   return waitedRows(event, payload, env).map((row) => row.script);
 }
 
-function run(raw, names, payload, waits) {
+function run(raw, names, payload, waits, opts) {
   return runHooksTogether(
     raw,
     names.map((name) => new URL(`./${name}.mjs`, import.meta.url).href),
     payload,
     waits,
+    opts,
+  );
+}
+
+/** A switch's action (applyPromptSwitch's `action`), its library loaded for it
+ *  alone: its answer, or actionFailedLine's where the library does not load.
+ *  Never rejects. */
+function act(switched, payload) {
+  const scopeOf = () => resolveScope(payload.cwd || process.cwd());
+  return import("../lib/switch-actions.mjs").then(
+    ({ runSwitchAction }) => runSwitchAction(switched, payload),
+    () => ({ person: actionFailedLine(switched.action, { view: switched.view, scopeOf }), agent: "" }),
   );
 }
 
@@ -296,16 +323,21 @@ function records(event, payload, names, off, due) {
  *  block, else the context the scripts add as one context; null when none
  *  answered. A switch's lines (`switched`, from applyPromptSwitch) lead: the
  *  person's as the systemMessage, which the model never sees, so the agent's
- *  line, or the person's where the switch has none, opens the context. The
- *  host shows one systemMessage: the switch's, else the first script's (the
- *  file context's documents-off notice). */
-export function mergedAnswer(event, answers, switched = {}) {
+ *  line, or the person's where the switch has none, opens the context, and
+ *  the workstream briefs due (`switched.briefs`) follow it. Past `maxChars`
+ *  the scripts' contexts go whole, from the last, so a brief reaches the
+ *  agent inline and a recalled-data block keeps its close tag. The host shows
+ *  one systemMessage: the switch's, else the first script's (the file
+ *  context's documents-off notice). */
+export function mergedAnswer(event, answers, switched = {}, { maxChars = Infinity } = {}) {
   const all = (answers || []).filter(Boolean);
   const reasons = all.filter((a) => a.decision === "block" && a.reason).map((a) => a.reason);
   if (reasons.length) return { decision: "block", reason: reasons.join("\n") };
-  const { person, agent } = switched;
-  const texts = [person && (agent || person), ...all.map((a) => a.hookSpecificOutput?.additionalContext)];
-  const context = texts.filter(Boolean).join("\n");
+  const { person, agent, briefs = [] } = switched;
+  const lead = [person && (agent || person), ...briefs].filter(Boolean);
+  const scripts = all.map((a) => a.hookSpecificOutput?.additionalContext).filter(Boolean);
+  while (scripts.length && [...lead, ...scripts].join("\n").length > maxChars) scripts.pop();
+  const context = [...lead, ...scripts].join("\n");
   const answer = context ? { hookSpecificOutput: { hookEventName: event, additionalContext: context } } : null;
   const systemMessage = person || all.find((a) => a.systemMessage)?.systemMessage;
   return systemMessage ? { systemMessage, ...answer } : answer;
@@ -345,12 +377,16 @@ async function hook(script, event, client) {
   const sent = off ? { ...base, loom_off_record: true } : base;
   let job = sent === payload ? raw : JSON.stringify(sent);
   if (switched.block) {
-    // A prompt that is only a switch, or one whose `off-record` could be kept
-    // nowhere while the session reads on: the person reads the answer, and
-    // nothing else runs.
+    // A prompt that is only a switch, one whose `off-record` could be kept
+    // nowhere while the session reads on, or one that starts with a verbatim
+    // save, even one too long to keep: the person reads the answer, and nothing
+    // else runs but the switch's action, which answers it.
     process.stdin.destroy();
-    return printHookAnswer({ decision: "block", reason: switched.person }, () => process.exit(0));
+    const { person } = switched.action ? await act(switched, payload) : switched;
+    return printHookAnswer({ decision: "block", reason: person }, () => process.exit(0));
   }
+  // Not awaited here: the action runs beside the scripts the host waits for.
+  const acted = switched.action ? act(switched, payload) : null;
   // The session's test report goes with the session, whatever else is recorded. A
   // run that had not ended when its command returned wrote the report since: what
   // it cost is read first, for the session's hand-off to memory. The library
@@ -371,7 +407,13 @@ async function hook(script, event, client) {
   const rows = waitedRows(event, payload, process.env, switched.view);
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
-  const waited = names.length ? run(job, names, sent, waits) : null;
+  const prompt = event === "UserPromptSubmit";
+  const waited = names.length
+    ? run(job, names, sent, waits, {
+        alongside: acted,
+        waitCapMs: prompt ? PROMPT_HOOK_ANSWER_MS - process.uptime() * 1000 : Infinity,
+      })
+    : null;
   // The runs of a shell command, failed or not, where the session's commands
   // are counted for the command conventions (`countsRuns`), asked here to
   // leave the library unloaded where they are not. The plane it asks for is
@@ -427,7 +469,16 @@ async function hook(script, event, client) {
     (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
     (await import("../lib/command-cost.mjs")).endCommands(payload.session_id);
   }
-  const answer = mergedAnswer(event, waited ? await waited : [], switched);
+  // The prompt reaches the model: what earlier saves kept is due after its
+  // own lines. The systemMessage is the person's alone, so the agent reads the
+  // person's line where a part has no line of its own.
+  const lines = prompt
+    ? withDueNotices(payload.session_id, acted ? await acted : switched, { agentKeys: !off, personToAgent: true })
+    : switched;
+  // A workstream brief must reach the agent inline: the context stays within
+  // what the host shows whole.
+  const maxChars = lines.briefs?.length ? (await import("../lib/session-start.mjs")).PRIMER_TEXT_MAX : Infinity;
+  const answer = mergedAnswer(event, waited ? await waited : [], lines, { maxChars });
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));
   else process.exit(0);

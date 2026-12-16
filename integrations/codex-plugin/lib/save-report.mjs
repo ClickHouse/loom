@@ -11,7 +11,11 @@
 //   failed  {id, reason, denied?, at}       a save the server refused (denied: a 401
 //                                           or 403) or was never reached
 //   unknown {id, at}                        a save whose outcome could not be learned
-//   told    {id, what, at}                  a line was delivered: "pending" or "final"
+//   brief   {id, key, text, at}             a workstream the session now continues: its
+//                                           brief for the agent (lib/switch-actions.mjs)
+//   told    {id, what, at}                  a line was delivered: "pending" or "final";
+//                                           a brief is also told when the session leaves
+//                                           its workstream first (forgetBriefs)
 // Each line stays under NOTICE_LINE_MAX, so concurrent O_APPEND writes from a
 // hook and a flusher do not interleave. SessionEnd removes the file and the
 // day-old sweep removes one a session left behind.
@@ -36,6 +40,8 @@ export const NOTICE_LINE_MAX = 4_000;
 
 /** The most queue ids one memory.extraction_status_mine takes. */
 export const QUEUE_IDS_MAX = 20;
+/** How far back a save looks for this session's deferred windows it must not overtake. */
+export const ORDER_WINDOW_MS = 1_800_000;
 
 const TITLES_MAX = 3;
 const KEYS_MAX = 20;
@@ -82,9 +88,14 @@ export function appendNotice(file, event) {
 
 /** The events of this session's notices file, each line parsed; a torn or foreign line is skipped. */
 export function readNotices(sid, { tmp } = {}) {
+  return readNoticeFile(noticesPath(sid, { tmp }));
+}
+
+/** The events of the notices file `file`, as readNotices reads them. */
+export function readNoticeFile(file) {
   let text = "";
   try {
-    text = readPrivateFile(noticesPath(sid, { tmp }));
+    text = readPrivateFile(file);
   } catch {
     return [];
   }
@@ -170,7 +181,7 @@ const NONE_LINE = "Loom: nothing new to keep from your save.";
 const PENDING_LINE = "Loom: your save is still being processed; the result comes with a later prompt.";
 const UNCONFIRMED_LINE =
   'Loom could not confirm what your save kept. Search for it, or type loom: save "<sentence>" to keep the key point as written.';
-const failedLine = (reason) =>
+export const failedLine = (reason) =>
   `Loom: the save failed (${reason}). Loom tries those turns again at this session's next capture; type loom: save to retry now.`;
 // A 401 or 403 fails again, so no retry is promised.
 const deniedLine = (reason) => `Loom: the save failed (${reason}); this token cannot save here, so nothing was kept.`;
@@ -220,12 +231,21 @@ const doneOf = (ev) => ({
  * One failed line per prompt: only the oldest due failed save is named, yet
  * every due failed save is told final, so a later refusal due at the same
  * prompt is never reported.
- * @returns {{person: string, agent: string, told: object[]}}
+ * `briefs` holds the text of the newest workstream brief not yet told, for the
+ * agent; an older one is told with it unshown, since the session has moved on
+ * from that workstream. Off the record (`agentKeys` false) the agent gets no
+ * keys and no brief, and a brief waits for a prompt on the record.
+ * @returns {{person: string, agent: string, briefs: string[], told: object[]}}
  */
 export function dueNotices(events, now, { agentKeys = true, skip = new Set() } = {}) {
   const saves = new Map();
   const sentAts = [];
+  const briefs = [];
   for (const ev of events) {
+    if (ev.e === "brief") {
+      briefs.push(ev);
+      continue;
+    }
     if (!saves.has(ev.id)) saves.set(ev.id, { sent: null, queued: false, outcome: null, told: new Set() });
     const s = saves.get(ev.id);
     if (ev.e === "sent") {
@@ -257,13 +277,49 @@ export function dueNotices(events, now, { agentKeys = true, skip = new Set() } =
   const person = sentences.join(" ");
   const agent = person && agentKeys ? person + (keys.length ? ` Memory keys: ${keys.join(", ")}.` : "") : "";
   const told = due.map((d) => ({ e: "told", id: d.id, what: d.kind === "pending" ? "pending" : "final", at: now }));
-  return { person, agent, told };
+  // A brief's `told` events are grouped under its id with the saves'.
+  const owed = agentKeys ? briefs.filter((b) => typeof b.text === "string" && !saves.get(b.id)?.told.size) : [];
+  for (const b of owed) told.push({ e: "told", id: b.id, what: "final", at: now });
+  return { person, agent, briefs: owed.slice(-1).map((b) => b.text), told };
 }
 
-/** dueNotices on this session's file, then a `told` event for each save told. */
+/** dueNotices on this session's file, then a `told` event for each save and brief told. */
 export function takeNotices(sid, now = Date.now(), { agentKeys = true, skip, tmp } = {}) {
   const due = dueNotices(readNotices(sid, { tmp }), now, { agentKeys, skip });
   const file = noticesPath(sid, { tmp });
   for (const ev of due.told) appendNotice(file, ev);
   return due;
+}
+
+/** A `told` event for each workstream brief of this session not yet told:
+ *  the binding moved, so the session has left that workstream. */
+export function forgetBriefs(sid, now = Date.now(), { tmp } = {}) {
+  const events = readNotices(sid, { tmp });
+  const told = new Set(events.filter((ev) => ev.e === "told").map((ev) => ev.id));
+  const file = noticesPath(sid, { tmp });
+  for (const ev of events) {
+    if (ev.e === "brief" && !told.has(ev.id)) appendNotice(file, { e: "told", id: ev.id, what: "final", at: now });
+  }
+}
+
+// A line of several lines (the workstream list) takes the next on a line of its own.
+const joined = (a, b) => [a, b].filter(Boolean).join(a.includes("\n") ? "\n" : " ");
+
+/**
+ * A prompt's answer `lines` ({person, agent, startedId?}) followed by what this
+ * session's earlier saves kept that is due now, leaving out the save
+ * `startedId` names, whose line comes at a later prompt, and the workstream
+ * brief due for the agent (`briefs`). Where the agent never
+ * reads the person's line (`personToAgent`: Claude Code shows it to the person
+ * alone), the agent gets it for each part with no agent line of its own. Call
+ * it only for a prompt that reaches the model: what it returns is told.
+ */
+export function withDueNotices(sid, lines, { agentKeys = true, personToAgent = false, now = Date.now(), tmp } = {}) {
+  const due = takeNotices(sid, now, { agentKeys, skip: new Set([lines.startedId].filter(Boolean)), tmp });
+  const agentOf = (part) => part.agent || (personToAgent ? part.person : "");
+  return {
+    person: joined(lines.person, due.person),
+    agent: joined(agentOf(lines), agentOf(due)),
+    briefs: due.briefs,
+  };
 }

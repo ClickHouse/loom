@@ -49,6 +49,7 @@ class CostSummaryInput(BaseModel):
     group_by: list[GroupDim] = Field(
         default_factory=_default_group_by,
         description="Dimensions to GROUP BY. Defaults to operation-level rollup.",
+        fail_fast=True,
     )
     agent: str | None = None
     # Only this op name (for example 'memory.ask'); None counts every op.
@@ -220,6 +221,7 @@ class CostAgentSummaryInput(BaseModel):
     group_by: list[AgentGroupDim] = Field(
         default=["model"],
         description="Dimensions to GROUP BY. Defaults to a per-model rollup.",
+        fail_fast=True,
     )
     agent: str | None = None
     consumer: str | None = None
