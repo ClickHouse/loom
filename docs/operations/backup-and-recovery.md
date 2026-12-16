@@ -430,6 +430,13 @@ Before a native backup:
      AND modification_time >= '<the time from step 1>'
    ```
 
+With `LOOM_CH_REPLICATED_MERGETREE=true`, steps 2 and 6 read
+`clusterAllReplicas('loom', system.parts)` in place of `system.parts`. A server lists only
+the parts it holds, a patch part reaches the other replicas only when they fetch it, and
+`BACKUP … ON CLUSTER` can copy a table's parts from any replica. The cluster and the
+grants on `system.parts` are the ones [replicated MergeTree
+tables](deployment.md#replicated-mergetree-tables) set up.
+
 The [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies
 the patch parts, and needs no fold.
 

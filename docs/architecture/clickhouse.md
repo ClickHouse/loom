@@ -623,12 +623,11 @@ writes a patch part, under a guard of half the table's
 on a table without the block-number columns a patch part names its rows by
 ([migrations](../development/migrations.md#runner-directives)), and on `memory_embeddings`
 and `chunks` where a patch part turns off the codes-first vector read, it is a tagged
-`ALTER … UPDATE` looked for at the next pass. `BACKUP` copies no patch part, so a native
-backup [folds them first](../operations/backup-and-recovery.md#patch-parts-and-a-native-backup).
-`ch.insert`
+`ALTER … UPDATE` looked for at the next pass. `ch.insert`
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
-holds each table's recorded default, run times and fold.
+holds each table's recorded default, run times and fold. `BACKUP` copies no patch part,
+so a native backup [folds them first](../operations/backup-and-recovery.md#patch-parts-and-a-native-backup).
 
 A metadata-only `MODIFY TTL` leaves each part's recorded expiry as it was, so a namespace
 whose window was shortened keeps rows that automatic TTL merges do not pick.

@@ -6,8 +6,8 @@ an operator secret, only used by SQL ai* functions), and adds three files from
 dev/clickhouse-ci/: two that run its ClickHouse as ClickHouse Cloud runs,
 log_queries_readonly.xml, which pins query logging for every user on the
 default profile, and custom_settings_prefixes.xml, which takes custom
-settings under `custom_`; and backups.xml, the local disk the backup drill
-backs up to."""
+settings under `custom_`; and backups.xml, the local disk
+tests/integration/test_backup_patch_parts.py backs up to and restores from."""
 
 from __future__ import annotations
 

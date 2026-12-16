@@ -8,7 +8,8 @@
 # compose.yaml, the latest release, so CI validates what a default install runs.
 # Three mounts are CI's own: dev/clickhouse-ci/log_queries_readonly.xml and
 # custom_settings_prefixes.xml, each as ClickHouse Cloud runs, and backups.xml,
-# the local disk the backup drill backs up to and restores from.
+# the local disk tests/integration/test_backup_patch_parts.py backs up to and
+# restores from.
 #
 # A second ClickHouse beside a running one (one per worktree) takes its own
 # name and host ports: LOOM_CH_CONTAINER, LOOM_CH_HOST_PORT, LOOM_CH_NATIVE_HOST_PORT.

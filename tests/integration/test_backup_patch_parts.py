@@ -53,7 +53,7 @@ async def scratch(ch: Any) -> AsyncIterator[str]:
     if not await ch.query_one("SELECT name FROM system.disks WHERE name = 'backups'"):
         pytest.skip("this ClickHouse has no 'backups' disk (dev/clickhouse-ci/backups.xml)")
     table = f"backup_it_{uuid.uuid4().hex[:8]}"
-    ddl = (await ch.query_one("SHOW CREATE TABLE loom.documents") or {})["statement"]
+    ddl = (await ch.query_one("SHOW CREATE TABLE loom.documents"))["statement"]
     await ch.execute(ddl.replace("loom.documents", f"loom.{table}", 1))
     try:
         lightweight = await retention_state.lightweight_tables(ch)
@@ -117,13 +117,15 @@ async def test_a_backup_after_the_fold_restores_the_restamped_stamps(ch: Any, sc
     await ch.execute(f"SYSTEM STOP MERGES {table}")
     await _restamp(ch, table, org, 90)
     assert await _days(ch, table) == [90]
-    await ch.execute(f"SYSTEM START MERGES {table}")
 
     # The page's steps. modification_time counts whole seconds: the second between the
     # restamp and step 1 keeps that patch part out of step 6.
     await asyncio.sleep(1)
-    since = (await ch.query_one("SELECT now() AS t") or {})["t"]
+    since = (await ch.query_one("SELECT now() AS t"))["t"]
     assert scratch in await _patched_tables(ch)
+    # Step 4's check tells the unfolded patch apart.
+    assert await _stamps_per_part(ch, table, 0) != await _stamps_per_part(ch, table, 1)
+    await ch.execute(f"SYSTEM START MERGES {table}")
     await ch.execute(f"ALTER TABLE {table} APPLY PATCHES SETTINGS mutations_sync = 2")
     base = await _stamps_per_part(ch, table, 0)
     assert base and base == await _stamps_per_part(ch, table, 1)

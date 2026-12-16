@@ -1,6 +1,6 @@
 <!--
   CI only: a local disk that BACKUP ... TO Disk('backups', ...) and RESTORE read
-  and write, for the backup drill (tests/integration/test_backup_patch_parts.py).
+  and write, for tests/integration/test_backup_patch_parts.py.
 -->
 <clickhouse>
     <storage_configuration>
