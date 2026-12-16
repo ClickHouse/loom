@@ -59,10 +59,10 @@ _PAGE = 1000  # not a setting: a one-time copy's page
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
-def _step(
+def _step[T](
     table: registry_copies.Table,
-    prepare: Callable[[list[dict[str, Any]]], list[Any]],
-    copy: Callable[[Any, list[Any]], Awaitable[int]],
+    prepare: Callable[[list[dict[str, Any]]], list[T]],
+    copy: Callable[[Any, list[T]], Awaitable[int]],
     ch: Any,
 ) -> mode_steps.Step:
     """Walks `table` a page at a time: `prepare` turns a page's rows into what `copy`
