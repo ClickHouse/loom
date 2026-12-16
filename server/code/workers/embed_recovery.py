@@ -340,7 +340,8 @@ async def _recover_table(
     floor = 0 if from_zero else int(_watermark.get(table, 0))
     left_at: int | None = None
     embedded = 0
-    ended = False
+    ended = left = False
+    before = result.provider_unavailable  # the stubs the pass left on the tables before
     for _ in range(2):  # the page, and once more when no answer came after a text it left
         rows, page_floor, ended = await _live_page(
             table, repos, repo, embedder, max_attempts, result, floor=floor
@@ -358,13 +359,15 @@ async def _recover_table(
             result=result,
             refused=refused,
         )
-        if not result.outage.run or result.provider_down or ended:
+        # This table left a stub, and no call was answered after the last one.
+        left = result.outage.run > 0 and result.provider_unavailable > before
+        if not left or result.provider_down or ended:
             break
         repos = [(org, ns) for org, ns in repos if org not in result.unanswered]
         if not repos:
             break
         floor = int(_watermark[table])
-    if left_at is not None and result.outage.run and (ended or result.outage.down):
+    if left_at is not None and left and (ended or result.outage.down):
         _watermark[table] = left_at
     return embedded
 

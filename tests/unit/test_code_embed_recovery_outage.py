@@ -300,6 +300,18 @@ def test_a_chain_cut_short_after_a_text_left_is_not_read_again(
     assert asyncio.run(w.run_pass()).chunks_embedded == 1
 
 
+def test_a_table_that_left_no_stub_keeps_its_watermark(scans: Any) -> None:
+    """The chunks end on a text left unanswered; the summaries' page sends no call (its
+    text is empty), so it left nothing, and its watermark is not put back."""
+    chunk = {**_chunk_stub("n1", 1, 100), "context_text": "def f1()"}
+    summary = {**_summary_stub("n1", 1, 200), "summary": ""}
+    _repo, emb = scans({"code_chunks": [chunk], "code_summaries": [summary]}, [("o", "n1")])
+    emb.down, emb.unanswered = False, ("def f1()",)
+    result = asyncio.run(w.run_pass())
+    assert result.provider_unavailable == 1 and result.failed == 1
+    assert w._watermark == {"code_chunks": 50, "code_summaries": 200}
+
+
 def test_the_watermark_goes_back_only_to_the_page_the_outage_left(
     monkeypatch: pytest.MonkeyPatch, scans: Any
 ) -> None:
