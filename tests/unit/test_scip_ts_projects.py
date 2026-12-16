@@ -701,6 +701,28 @@ def test_an_explicit_member_named_by_a_non_tsconfig_json_selects_itself() -> Non
     ) == ["tsconfig.json", "other"]
 
 
+def test_a_deleted_explicit_member_reads_its_base_config_too() -> None:
+    """Deleting an explicit member's config is that member's own change:
+    HEAD discovery still names the member (the reference resolves to nothing,
+    and a missing directory is still a member), so the pass indexes it, the
+    indexer fails it, and the worker keeps its rows as skipped — unless it
+    was an umbrella at BASE, whose deletion retired the members it expanded:
+    only the full set retires their rows."""
+    projects = ["app/build.json", "other", "libs/core"]
+    deleted = ["app/build.json"]
+    assert select_projects_for_delta(
+        projects, deleted, {"app/build.json": {"include": ["src"]}}
+    ) == ["app/build.json"]
+    assert (
+        select_projects_for_delta(
+            projects,
+            deleted,
+            {"app/build.json": {"files": [], "references": [{"path": "../a"}]}},
+        )
+        == projects
+    )
+
+
 def test_a_hub_that_collapsed_to_a_member_change_selects_every_member(tmp_path: Path) -> None:
     """A hub inside a member that collapsed into a leaf since the last pass
     retired the members it used to expand (discovery walked `[app, a, other]`,
