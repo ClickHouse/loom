@@ -45,7 +45,10 @@ accounts, MCP client setup, the default namespace, the sharing summary) and
 `repr` or a log line: a credential header is one whose name ends in
 `Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case
 (`X-Api-Key`, `Proxy-Authorization`, `X-Auth-Token`), `Idempotency-Key`
-excepted; it is logged as `…` followed by the last four characters of the last
+excepted; a header whose name is not an HTTP token (ASCII letters, digits and
+``!#$%&'*+-.^_`|~``), such as a name that holds a space, a colon or a character
+outside ASCII, is a credential header too; a name is read as given, its ends not
+trimmed. A credential header is logged as `…` followed by the last four characters of the last
 word of its value, and by none when that word is eight characters or fewer; a
 name that ends in `Authorization` keeps its scheme word when it is `Bearer`,
 `Basic` or `Token` in any letter case (`Bearer …1234`), and a `Basic`

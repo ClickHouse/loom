@@ -83,6 +83,40 @@ const SHOWN: Array<[string, string, string]> = [
   ["X-Team", "made-up-team", "made-up-team"],
 ];
 
+/**
+ * A header name at its edges: the case's label, the name, its value and the text a log line
+ * shows for it. The Python and Ruby clients' suites hold the same rows. A name is written
+ * with escapes, and the label is the case's title: a name can hold a character that does
+ * not print.
+ */
+const NAME_ROWS: Array<[string, string, string, string]> = [
+  ["a colon at its end", "X-Api-Key:", "made-up-key-0001", "…0001"],
+  ["a space inside, before another word", "X-Api-Key x", "made-up-key-0001", "…0001"],
+  ["a no-break space at its end", "X-Api-Key\u00a0", "made-up-key-0001", "…0001"],
+  ["an em space at its end", "X-Api-Key\u2003", "made-up-key-0001", "…0001"],
+  ["a zero width space at its end", "X-Api-Key\u200b", "made-up-key-0001", "…0001"],
+  ["a byte order mark at its end", "X-Api-Key\ufeff", "made-up-key-0001", "…0001"],
+  ["a next line character at its end", "X-Api-Key\u0085", "made-up-key-0001", "…0001"],
+  ["a unit separator at its end", "X-Api-Key\u001f", "made-up-key-0001", "…0001"],
+  ["a null character at its end", "X-Api-Key\u0000", "made-up-key-0001", "…0001"],
+  ["a control character at its end", "X-Api-Key\u0001", "made-up-key-0001", "…0001"],
+  ["the empty name", "", "made-up-key-0001", "…0001"],
+  ["another name with a space at its end", "X-Team ", "made-up-team", "…team"],
+  ["another name with a line break at its end", "X-Team\n", "made-up-team", "…team"],
+  ["another name with a colon", "X-Team:", "made-up-team", "…team"],
+  ["another name with a space inside", "X Team", "made-up-team", "…team"],
+  ["another name with a letter outside ASCII", "X-Cl\u00e9", "made-up-team", "…team"],
+  ["a cookie name with a dotted capital I", "COOK\u0130E", "sid=made-up-1", "…up-1"],
+  ["the replay label with a space before it", " Idempotency-Key", "made-up-idem-0001", "…0001"],
+  ["the replay label with a no-break space", "Idempotency-Key\u00a0", "made-up-idem-0001", "…0001"],
+  ["an authorization name with a colon", "Authorization:", "Bearer made-up-token-0001", "…0001"],
+  ["an authorization name with a space at its end", "Authorization ", "Bearer made-up-token-0001", "…0001"],
+  ["an authorization name with a space inside", "Proxy Authorization", "Bearer made-up-token-0001", "Bearer …0001"],
+  ["a Kelvin sign for the K", "X-Api-\u212aey", "made-up-key-0001", "…0001"],
+  ["an underscore name", "x_api_key", "made-up-key-0001", "…0001"],
+  ["every token character", "!#$%&'*+-.^_`|~0aZ", "made-up-team", "made-up-team"],
+];
+
 /** Values a caller written in JavaScript can give a header, none of them text. */
 const NOT_TEXT: Array<[string, unknown]> = [
   ["a number", 12345678901],
@@ -114,6 +148,10 @@ describe("redaction", () => {
     expect(redactHeaderValue(name, value)).toBe(shown);
   });
 
+  it.each(NAME_ROWS)("reads a header name as given: %s", (_, name, value, shown) => {
+    expect(redactHeaderValue(name, value)).toBe(shown);
+  });
+
   it.each(NOT_TEXT)("shows a credential header whose value is %s as … alone", (_, value) => {
     expect(shownFor("X-Api-Key", value)).toBe("…");
     expect(shownFor("Authorization", value)).toBe("…");
@@ -123,6 +161,7 @@ describe("redaction", () => {
     expect(shownFor(5, "made-up-key-0001")).toBe("…");
     expect(shownFor(undefined, "made-up-key-0001")).toBe("…");
     expect(shownFor("X-Team", 5)).toBe(5);
+    expect(shownFor("X-Team:", 5)).toBe("…");
     expect(redactHeaders({ "X-Api-Key": 12345678901, "X-Team": 5 } as unknown as Record<string, string>)).toEqual({
       "X-Api-Key": "…",
       "X-Team": 5,
@@ -224,6 +263,30 @@ describe("Transport logging", () => {
     for (const [, text] of lines) {
       for (const part of ["made-up-first", "sid=made-up-1", "made-up-token"]) expect(text).not.toContain(part);
     }
+  });
+
+  it("shows a header of the headers option whose name is not an HTTP token by its last four characters at debug, and does not send the request", async () => {
+    const { logger, lines } = capture();
+    const sent: string[] = [];
+    const t = new Transport({
+      baseUrl: "http://x",
+      apiKey: "made-up-token-0001",
+      headers: { "X-Api-Key:": "made-up-key-0001" },
+      fetch: async (url: string): Promise<Response> => {
+        sent.push(url);
+        return new Response("{}", { status: 200 });
+      },
+      logger,
+      logLevel: "debug",
+    });
+    await expect(t.post("memory.get", {})).rejects.toThrow(
+      "memory.get: not sent: a header of the headers option holds a character it cannot carry (TypeError)",
+    );
+    expect(sent).toEqual([]);
+    const debug = lines.filter(([l]) => l === "debug").map(([, text]) => text);
+    expect(debug).toHaveLength(1);
+    expect(debug[0]).toContain('"X-Api-Key:":"…0001"');
+    for (const [, text] of lines) expect(text).not.toContain("made-up-key");
   });
 
   it.each(["warn", "off", "debug"] as const)(

@@ -482,6 +482,76 @@ def test_a_log_line_shows_a_header_as_its_row_says(name: str, value: str, shown:
     assert redact_header_value(name, value) == shown
 
 
+# A header name at its edges: the case's label, the name, its value and the text a log
+# line shows for it. The TypeScript and Ruby clients' suites hold the same rows. A name is
+# written with escapes, and the label is the case's id: a name can hold a character that
+# does not print.
+NAME_ROWS = [
+    ("a colon at its end", "X-Api-Key:", "made-up-key-0001", "…0001"),
+    ("a space inside, before another word", "X-Api-Key x", "made-up-key-0001", "…0001"),
+    ("a no-break space at its end", "X-Api-Key ", "made-up-key-0001", "…0001"),
+    ("an em space at its end", "X-Api-Key ", "made-up-key-0001", "…0001"),
+    ("a zero width space at its end", "X-Api-Key​", "made-up-key-0001", "…0001"),
+    ("a byte order mark at its end", "X-Api-Key﻿", "made-up-key-0001", "…0001"),
+    ("a next line character at its end", "X-Api-Key\u0085", "made-up-key-0001", "…0001"),
+    ("a unit separator at its end", "X-Api-Key\u001f", "made-up-key-0001", "…0001"),
+    ("a null character at its end", "X-Api-Key\u0000", "made-up-key-0001", "…0001"),
+    ("a control character at its end", "X-Api-Key\u0001", "made-up-key-0001", "…0001"),
+    ("the empty name", "", "made-up-key-0001", "…0001"),
+    ("another name with a space at its end", "X-Team ", "made-up-team", "…team"),
+    ("another name with a line break at its end", "X-Team\n", "made-up-team", "…team"),
+    ("another name with a colon", "X-Team:", "made-up-team", "…team"),
+    ("another name with a space inside", "X Team", "made-up-team", "…team"),
+    ("another name with a letter outside ASCII", "X-Clé", "made-up-team", "…team"),
+    ("a cookie name with a dotted capital I", "COOKİE", "sid=made-up-1", "…up-1"),
+    (
+        "the replay label with a space before it",
+        " Idempotency-Key",
+        "made-up-idem-0001",
+        "…0001",
+    ),
+    (
+        "the replay label with a no-break space",
+        "Idempotency-Key ",
+        "made-up-idem-0001",
+        "…0001",
+    ),
+    (
+        "an authorization name with a colon",
+        "Authorization:",
+        "Bearer made-up-token-0001",
+        "…0001",
+    ),
+    (
+        "an authorization name with a space at its end",
+        "Authorization ",
+        "Bearer made-up-token-0001",
+        "…0001",
+    ),
+    (
+        "an authorization name with a space inside",
+        "Proxy Authorization",
+        "Bearer made-up-token-0001",
+        "Bearer …0001",
+    ),
+    ("a Kelvin sign for the K", "X-Api-Key", "made-up-key-0001", "…0001"),
+    ("an underscore name", "x_api_key", "made-up-key-0001", "…0001"),
+    ("every token character", "!#$%&'*+-.^_`|~0aZ", "made-up-team", "made-up-team"),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "shown"),
+    [row[1:] for row in NAME_ROWS],
+    ids=[row[0] for row in NAME_ROWS],
+)
+def test_a_log_line_reads_a_header_name_as_given(name: str, value: str, shown: str) -> None:
+    """Fails when a name is trimmed before it is read, when a header whose name is not an
+    HTTP token shows more than a credential header does, or when the rule lacks a token
+    character."""
+    assert redact_header_value(name, value) == shown
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [
@@ -519,6 +589,7 @@ def test_a_log_line_shows_any_other_header_as_given_whatever_its_value() -> None
     type of its value."""
     team: Any = 5
     assert redact_header_value("X-Team", team) == 5
+    assert redact_header_value("X-Team:", team) == "…"
     assert redact_headers({"X-Team": team, "X-Api-Key": team}) == {"X-Team": 5, "X-Api-Key": "…"}
 
 
@@ -544,6 +615,32 @@ async def test_the_debug_line_shows_a_header_under_a_bytes_name_as_an_ellipsis_a
     assert len(debug) == 1 and isinstance(debug[0].args, tuple)
     headers = debug[0].args[-1]
     assert isinstance(headers, dict) and headers[b"X-Api-Key"] == "…"
+    for r in caplog.records:
+        assert "made-up-key" not in r.getMessage() and "made-up-key" not in repr(r.args)
+
+
+async def test_no_record_holds_the_value_of_a_header_whose_name_is_not_an_http_token(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a call with a header name that is not an HTTP token is sent, or when a
+    record of it holds a part of the header's value."""
+    seen: list[httpx.Headers] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.headers)
+        return httpx.Response(200, json={"ok": True})
+
+    t = Transport("http://x", api_key=KEY)
+    _mock(t, handler)
+    with caplog.at_level(logging.DEBUG, logger="loom"), pytest.raises(LoomError) as refused:
+        await t.post_with_meta(
+            "/v1/memory.get", {}, extra_headers={"X-Api-Key:": "made-up-key-0001"}
+        )
+    await t.close()
+    assert str(refused.value) == (
+        "/v1/memory.get: not sent: a header name of extra_headers is not an HTTP token"
+    )
+    assert seen == []
     for r in caplog.records:
         assert "made-up-key" not in r.getMessage() and "made-up-key" not in repr(r.args)
 

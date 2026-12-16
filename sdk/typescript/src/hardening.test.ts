@@ -91,6 +91,28 @@ const OPTION_HEADER_PARTS = [
   "made-up-token",
 ];
 
+/** Forms of the `headers` option that are not an object of header names and values. */
+const UNREAD_HEADERS: Array<[string, unknown]> = [
+  [
+    "an array of pairs",
+    [
+      ["X-Api-Key", "made-up-key-0001"],
+      ["X-Team", "made-up-team"],
+    ],
+  ],
+  ["a Headers object", new Headers({ "X-Api-Key": "made-up-key-0001" })],
+  ["a Map", new Map([["X-Api-Key", "made-up-key-0001"]])],
+  ["a Set", new Set(["X-Api-Key: made-up-key-0001"])],
+  ["a string", "X-Api-Key: made-up-key-0001"],
+  ["a number", 5],
+  ["a function", () => ({ "X-Api-Key": "made-up-key-0001" })],
+  ["false", false],
+];
+const UNREAD_HEADERS_SAID =
+  "headers must be an object of header names and values; " +
+  "an array of pairs, a Headers object, a Map or another iterable is not read";
+const UNREAD_HEADER_PARTS = ["made-up-key", "made-up-team", "X-Api-Key", "X-Team"];
+
 /** Fails when `text` holds one of `parts`. */
 function holdsNone(text: string, parts: string[]): void {
   for (const part of parts) expect(text).not.toContain(part);
@@ -497,6 +519,75 @@ describe("credential hygiene", () => {
       expect(f.calls).toEqual([]);
     },
   );
+
+  it.each(UNREAD_HEADERS)(
+    "does not build a transport or a client with %s as the headers option: the error holds no part of the option",
+    (_, headers) => {
+      const opts = { baseUrl: "http://x", headers: headers as Record<string, string> };
+      for (const build of [() => new Transport(opts), () => new LoomClient(opts)]) {
+        let err: unknown;
+        try {
+          build();
+        } catch (e) {
+          err = e;
+        }
+        expect(err).toBeInstanceOf(LoomError);
+        const refused = err as LoomError;
+        expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
+        expect(refused.message).toBe(`Transport: ${UNREAD_HEADERS_SAID}`);
+        expect(refused.cause).toBeUndefined();
+        holdsNone(inspect(refused, { depth: 5, showHidden: true }), UNREAD_HEADER_PARTS);
+      }
+    },
+  );
+
+  it("stream refuses an array of pairs as its headers before it asks for a token or builds a request", async () => {
+    const f = runtimeFetch();
+    let asked = 0;
+    const token = () => {
+      asked += 1;
+      return "made-up-token-0001";
+    };
+    const t = new Transport({ baseUrl: "http://x", tokenProvider: { token, label: "bot:made" }, fetch: f.fetch });
+    const headers = [["X-Api-Key", "made-up-key-0001"]] as unknown as Record<string, string>;
+    const err = await t.stream(ASSISTANT_ROUTE, {}, { headers }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(LoomError);
+    const refused = err as LoomError;
+    expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
+    expect(refused.message).toBe(`${ASSISTANT_ROUTE}: not sent: ${UNREAD_HEADERS_SAID}`);
+    expect(refused.cause).toBeUndefined();
+    holdsNone(inspect(refused, { depth: 5, showHidden: true }), UNREAD_HEADER_PARTS);
+    expect(f.calls).toEqual([]);
+    expect(asked).toBe(0);
+  });
+
+  it.each([
+    ["a class instance", () => Object.assign(new (class Bag {})(), { "X-Api-Key": "made-up-key-0001" })],
+    ["an object without a prototype", () => Object.assign(Object.create(null), { "X-Api-Key": "made-up-key-0001" })],
+  ])("reads %s as the headers option by its own properties", async (_, make) => {
+    const f = runtimeFetch();
+    const t = new Transport({ baseUrl: "http://x", headers: make() as Record<string, string>, fetch: f.fetch });
+    await t.post("memory.get", {});
+    expect(f.calls.map((c) => c["X-Api-Key"])).toEqual(["made-up-key-0001"]);
+  });
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+  ])("reads %s as the headers option as no headers", async (_, headers) => {
+    const f = runtimeFetch();
+    const t = new Transport({
+      baseUrl: "http://x",
+      headers: headers as unknown as Record<string, string>,
+      fetch: f.fetch,
+    });
+    await t.post("memory.get", {});
+    await t.stream(ASSISTANT_ROUTE, {}, { headers: headers as unknown as Record<string, string> });
+    expect(f.calls.map((c) => Object.keys(c).filter((name) => /^\d+$/.test(name)))).toEqual([[], []]);
+  });
 
   it.each([
     ["whitespace of any kind at its ends", " \tsk-madeup-key\r\n", "Bearer sk-madeup-key"],

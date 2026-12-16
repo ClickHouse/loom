@@ -456,6 +456,13 @@ the server sent):
   end is removed here and kept there, and U+001C to U+001F and U+0085 are kept here and
   removed there, so a key or a token with one of them at an end is sent by one client
   and refused by the other;
+- a `headers` option that is not an object of header names and values (an array of
+  pairs, a `Headers` object, a `Map`, another iterable, or a value that is not an
+  object) is refused when the transport is built, with an `input` `LoomError`, not
+  retryable, whose message holds no part of the option. `Transport.stream` refuses
+  such a `headers` the same way, before it asks for a token and before it sends. A
+  `headers` that is left out, `undefined` or `null` is no headers, and an object is
+  read by its own properties;
 - a request one of whose other headers the runtime's `Headers` refuses is not sent and
   raises an `input` `LoomError`, not retryable, that names the option to fix
   (`onBehalfOf`, `idempotencyKey`, `namespace`, else the `headers` option) and holds no
@@ -549,7 +556,10 @@ call is logged at info, retries at warn, the final failure at error, and the
 request with redacted headers at debug: a header whose name ends in
 `Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case,
 `Idempotency-Key` excepted, is a credential header and shows at most its scheme
-word and the last four characters of its value, and any other header is logged
+word and the last four characters of its value; a header whose name is not an
+HTTP token (ASCII letters, digits and ``!#$%&'*+-.^_`|~``), such as a name that
+holds a space, a colon or a character outside ASCII, is a credential header too;
+a name is read as given, its ends not trimmed. Any other header is logged
 as given. Every request carries `X-Request-Id` (a
 `requestId` that is not 1 to 64 letters, digits, `.`, `_` or `-` is replaced by a
 generated one before sending, with a warning),
