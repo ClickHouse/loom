@@ -522,13 +522,15 @@ def run_postgres_migrations() -> int:
     return run_interruptible(_go())
 
 
-def run_source_states_copy() -> int:
-    """In Postgres mode, `loom migrate`'s last step: the copy of the document sources' sync
-    rows into Postgres that a booting server runs (`source_states_boot`), here with no
-    startup probe to outlast and before any server starts."""
-    from server.core import pg_profile
+def run_postgres_copies() -> int:
+    """In Postgres mode, `loom migrate`'s last step: the copies into Postgres a booting
+    server would run, of the document sources' sync rows (`source_states_boot`) and of the
+    learnings queue (the one-time step `learnings_boot.STEP`), here with no startup probe to
+    outlast and before any server starts."""
+    from server.core import mode_steps, pg_profile
     from server.core.ch import get_client
     from server.knowledge.app import source_states_boot
+    from server.memory.app import learnings_boot
 
     async def _go() -> int:
         ch = get_client()
@@ -537,15 +539,19 @@ def run_source_states_copy() -> int:
         except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
             print(f"  ✗ could not connect to ClickHouse: {e}", file=sys.stderr)
             return 1
+        doing = "the copy of the document source sync states"
         try:
             await pg_profile.check_recorded_deployment(ch)
             copied = await source_states_boot.copy_at_boot(ch)
+            print(f"  ✓ Postgres: {copied} document source sync state(s) copied")
+            doing = "the copy of the learnings queue"
+            await mode_steps.run_once(learnings_boot.STEP, learnings_boot.mode_step(ch))
         except Exception as e:  # noqa: BLE001 — any failure exits with a message
-            print(f"  ✗ the copy of the document source sync states failed: {e}", file=sys.stderr)
+            print(f"  ✗ {doing} failed: {e}", file=sys.stderr)
             return 1
         finally:
             await disconnect(ch)
-        print(f"  ✓ Postgres: {copied} document source sync state(s) copied")
+        print("  ✓ Postgres: the learnings queue copied")
         return 0
 
     return run_interruptible(_go())

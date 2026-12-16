@@ -477,6 +477,13 @@ def _carry_knowledge_uploads(ch: Any, unfinished: Unfinished) -> Step:
     return uploads_boot.mode_step(ch, unfinished)
 
 
+def _learnings_copied(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import learnings_boot
+
+    # No scope is left out: an erasure deletes the ClickHouse rows first (`learnings_boot`).
+    return learnings_boot.mode_step(ch)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -486,6 +493,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
     "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
+    # The learnings queue, whose ClickHouse rows stay.
+    "learnings_copied": _learnings_copied,
 }
 
 
