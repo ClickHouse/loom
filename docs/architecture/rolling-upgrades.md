@@ -6513,10 +6513,11 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names two steps:
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names three steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
-     into Postgres jobs (rule 323), and `run_claims_copied`, which copies the run id
-     claims (rule 343). A step may be added only by a release whose upgrade is a full
+     into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
+     (rule 343), and `queue_carried:knowledge_uploads`, which copies the knowledge
+     uploads (rule 356). A step may be added only by a release whose upgrade is a full
      stop: a process of the build before it would run sagas while the step copies. N is
      the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
      beside N's first boot.
@@ -6916,6 +6917,24 @@ full stop covers it.
      operation, and `memory.get` on the row's key and on the experiment its label names
      is the read. Clients read the two reasons through the open `UseGuidanceReasonsItem`
      enum. Rollback: nothing stored. The mixed-version gate does not check this rule.
+
+356. **Knowledge uploads live in Postgres under the Postgres authority**
+     (`loom.knowledge_uploads`, Postgres migration `061_knowledge_uploads.sql`): N's
+     `knowledge.upload` writes the upload row to Postgres and `knowledge.ingest` reads
+     it there, so a replica reads the upload another replica just wrote. Blob garbage
+     collection keeps a blob an unexpired Postgres upload names, user erasure deletes
+     the user's Postgres uploads and keeps an original another user's upload holds, and
+     the retention sweep deletes an upload 7 days past its expiry. N's first boot runs
+     the step `queue_carried:knowledge_uploads`, which copies the unexpired ClickHouse
+     uploads into Postgres and then deletes every row of the ClickHouse table. N-1
+     writes uploads to ClickHouse alone, where N neither reads nor collects them: N is
+     the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N. Under the ClickHouse authority N writes and reads `loom.knowledge_uploads`
+     in ClickHouse with the statements N-1 runs. A rollback is the full stop's restore;
+     N-1 ignores the Postgres table, and an upload made on N is not found by N-1's
+     ingest. `tests/unit/test_knowledge_uploads_pg.py` and
+     `tests/integration/test_knowledge_uploads_pg.py` check the paths; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 
