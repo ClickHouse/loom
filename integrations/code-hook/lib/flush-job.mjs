@@ -123,7 +123,7 @@ export async function appendInOrder(appends, post, startBy = Infinity) {
  *  name lookup that failed, a send the off-record gate held, no token, a post
  *  that threw before sending (an invalid endpoint), or a server URL or header
  *  Node refused before opening a connection (a base URL with no scheme, a
- *  header value with a newline). */
+ *  header value with a newline or none). */
 export const UNREACHED_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
@@ -137,6 +137,7 @@ export const UNREACHED_CODES = new Set([
   "ERR_INVALID_PROTOCOL",
   "ERR_INVALID_CHAR",
   "ERR_INVALID_HTTP_TOKEN",
+  "ERR_HTTP_INVALID_HEADER_VALUE",
 ]);
 // A TLS handshake that failed: nothing was sent.
 const TLS_FAILURE_RE = /^(CERT_|ERR_TLS_|ERR_SSL_)|SELF_SIGNED|UNABLE_TO_(VERIFY|GET)/;
@@ -152,7 +153,9 @@ const TLS_FAILURE_RE = /^(CERT_|ERR_TLS_|ERR_SSL_)|SELF_SIGNED|UNABLE_TO_(VERIFY
  *             without a Loom error body (a proxy may have forwarded it), a
  *             queue that could not confirm it (EXTRACTION_QUEUE_UNAVAILABLE),
  *             `outcome_unknown`, and every other failure with no answer
- *             (a timeout, a reset)
+ *             (a reset; a timeout, one whose connect never completed too,
+ *             so a server whose packets are dropped loses every window
+ *             until it answers again)
  * @param {WireResult} res
  * @returns {Outcome}
  */

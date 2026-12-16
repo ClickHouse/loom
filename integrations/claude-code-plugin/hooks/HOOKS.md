@@ -3241,13 +3241,18 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   known, so a Stop or PreCompact that finds it held sends nothing and its
   turns join the next window; SessionEnd sends the rest without it. A lease
   whose flusher died is taken over 10 seconds past its request bound. The
-  flusher restores the cursor when the server refused the post (a 4xx, or a
-  5xx with a Loom error code) or was never reached (a refused connection, a
-  failed name lookup or TLS handshake, no token, a server URL or header that
-  Node refused before connecting). A post whose outcome is
-  unknown (no answer in time, a reset, a 5xx without a Loom error body,
-  `EXTRACTION_QUEUE_UNAVAILABLE` or `outcome_unknown`) keeps the moved cursor
-  and is not sent again, since a resend could extract the window twice. The
+  flusher restores the cursor when the server refused the post (a 3xx, which
+  is never followed, a 4xx, or a 5xx with a Loom error code) or was never
+  reached (a refused connection, a failed name lookup or TLS handshake, no
+  token, a server URL or header that Node refused before connecting). A post
+  whose outcome is unknown (no answer in time, a reset, a 5xx without a Loom
+  error body, `EXTRACTION_QUEUE_UNAVAILABLE` or `outcome_unknown`) keeps the
+  moved cursor and is not sent again, since a resend could extract the window
+  twice. A connect that never completes within the bound is no answer in time
+  too: while the server's host drops packets instead of refusing the
+  connection (a server name that resolves to an address off the current
+  network, a firewall that drops), each memory and brief window handed off is
+  lost until the server answers again. The
   server keeps the facts of a session's earlier windows
   ahead of a later one's in the session summary; one that predates windows
   writes each window's own, so the summary there holds the last window's

@@ -6,15 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  UNREADABLE_LEASE_MS,
-  leasePath,
-  readLease,
-  releaseLease,
-  setLeaseWindow,
-  takeLease,
-  waitLease,
-} from "../lib/cursor-lease.mjs";
+import { UNREADABLE_LEASE_MS, leasePath, readLease, releaseLease, takeLease, waitLease } from "../lib/cursor-lease.mjs";
 import { assertMode } from "./host-env.mjs";
 
 // One directory per test, all under one that this process removes on exit.
@@ -32,16 +24,21 @@ test("a free lease is taken and a live one is refused with the holder", () => {
   assert.match(path.basename(first.path), /^loom-memory-lease-[0-9a-f]{12}\.json$/);
   assertMode(first.path, 0o600);
   assert.deepEqual(readLease(first.path), first.lease);
-  assert.deepEqual(
-    { ...first.lease, id: "" },
-    { v: 1, id: "", pid: 7, trigger: "Stop", at: now, from: null, to: null, until: now + 25_000 },
-  );
+  assert.deepEqual({ ...first.lease, id: "" }, { v: 1, id: "", pid: 7, trigger: "Stop", at: now, until: now + 25_000 });
   assert.match(first.lease.id, /^[0-9a-f]{12}$/);
   const second = takeLease("memory", "s1", { trigger: "PreCompact", holdMs: 25_000, now, tmp: dir });
   assert.deepEqual(second, { ok: false, held: first.lease });
   // Another session, or the same session's brief cursor, has a lease of its own.
   assert.equal(takeLease("memory", "s2", { holdMs: 1, now, tmp: dir }).ok, true);
   assert.equal(takeLease("brief", "s1", { holdMs: 1, now, tmp: dir }).ok, true);
+});
+
+test("a take without a positive holdMs throws and writes no lease", () => {
+  const dir = tmp();
+  for (const holdMs of [undefined, 0, -1, Number.NaN, Infinity]) {
+    assert.throws(() => takeLease("memory", "s", { holdMs, tmp: dir }), TypeError);
+  }
+  assert.equal(fs.existsSync(leasePath("memory", "s", { tmp: dir })), false);
 });
 
 test("a lease past its until is taken over", () => {
@@ -133,14 +130,10 @@ test("waitLease polls until the holder releases, within the wait, and holds for 
   assert.equal((await waitLease("memory", "s", { holdMs: 25_000, tmp: dir })).ok, false);
 });
 
-test("setLeaseWindow keeps id, pid, trigger, at and until", () => {
+test("waitLease reads the clock at each try, whatever now a caller passes", async () => {
   const dir = tmp();
-  const now = Date.now();
-  const held = takeLease("memory", "s", { trigger: "Stop", holdMs: 25_000, now, tmp: dir, pid: 9 });
-  assert.equal(setLeaseWindow(held.path, held.lease.id, { from: 120, to: 480 }), true);
-  assert.deepEqual(readLease(held.path), { ...held.lease, from: 120, to: 480 });
-  assertMode(held.path, 0o600);
-  // Not ours: unchanged.
-  assert.equal(setLeaseWindow(held.path, "000000000000", { from: 0, to: 1 }), false);
-  assert.deepEqual(readLease(held.path), { ...held.lease, from: 120, to: 480 });
+  const t0 = Date.now();
+  const got = await waitLease("memory", "s", { now: 0, holdMs: 25_000, tmp: dir });
+  assert.ok(got.lease.at >= t0);
+  assert.equal(got.lease.until, got.lease.at + 25_000);
 });

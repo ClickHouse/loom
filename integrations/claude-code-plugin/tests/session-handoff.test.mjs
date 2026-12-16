@@ -189,17 +189,14 @@ test("a hand-off waits leaseWaitMs for a held lease and answers busy past it", a
   assert.equal(lease.until, lease.at + 1000 + 10_000);
 });
 
-test("the lease records the window it covers and lasts the request bound plus slack", async () => {
+test("the lease lasts the request bound plus slack", async () => {
   const s = session();
   say(s, 2);
   const f = flusher();
   await memoryHandOff("PreCompact", s.payload, { view: offView(s.payload), dispatch: f.dispatch, timeoutMs: 1000 });
   const lease = JSON.parse(fs.readFileSync(memoryLease(s.sid), "utf8"));
   const size = fs.statSync(s.transcript).size;
-  assert.deepEqual(
-    [lease.trigger, lease.from, lease.to, lease.until],
-    ["PreCompact", 0, size, lease.at + 1000 + 10_000],
-  );
+  assert.deepEqual([lease.trigger, lease.until], ["PreCompact", lease.at + 1000 + 10_000]);
   assert.equal(f.jobs[0].timeoutMs, 1000);
   assert.deepEqual([f.jobs[0].advanceTo, f.jobs[0].rollbackTo, readCursor(memoryCursorPath(s.sid))], [size, 0, size]);
 });
@@ -249,7 +246,7 @@ test("a window that reaches an off span counts offLeftOut and leaves those turns
     ["assistant", "Noted the rotation schedule for staging.", t0 + 400],
   ];
   /** The hand-off of a session holding `rows`, read with `spans` off the record. */
-  const handOff = async (spans) => {
+  const handOff = async (spans, view = {}) => {
     const s = session();
     for (const [role, text, at] of rows) {
       const content = role === "user" ? text : [{ type: "text", text }];
@@ -257,9 +254,9 @@ test("a window that reaches an off span counts offLeftOut and leaves those turns
       fs.appendFileSync(s.transcript, `${JSON.stringify(row)}\n`);
     }
     const f = flusher();
-    const view = { ...offView(s.payload), everOff: true, spans };
+    const read = { ...offView(s.payload), everOff: spans.length > 0, spans, ...view };
     return {
-      r: await memoryHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch }),
+      r: await memoryHandOff("PreCompact", s.payload, { view: read, dispatch: f.dispatch }),
       body: f.jobs[0].posts[0].body,
     };
   };
@@ -270,6 +267,35 @@ test("a window that reaches an off span counts offLeftOut and leaves those turns
   const sent = JSON.stringify(body);
   assert.equal(sent.includes("OFF-SECRET"), false);
   assert.equal(sent.includes("loom: help"), false);
+  // A fork that never went off: the turns copied from its parent are left
+  // out, as the parent holds them, but none is off the record.
+  const fork = await handOff([], { inheritedBeforeMs: t0 + 150 });
+  assert.deepEqual([fork.r.status, fork.r.offLeftOut, fork.r.turns], ["sent", false, 2]);
+  const forked = JSON.stringify(fork.body.messages);
+  assert.equal(forked.includes("Fix the flaky test"), false);
+  assert.ok(forked.includes("OFF-SECRET"));
+});
+
+test("an off-record line the prompt hook did not record counts offLeftOut", async () => {
+  const s = session();
+  const t0 = Date.now() - 60_000;
+  const rows = [
+    ["user", "Fix the flaky test in the ingest queue.", t0],
+    ["assistant", "The test raced the queue; pinned the order.", t0 + 100],
+    ["user", "loom: off-record\nOFF-SECRET: the staging password rotates daily.", t0 + 200],
+    ["assistant", "Noted the rotation schedule for staging.", t0 + 300],
+  ];
+  for (const [role, text, at] of rows) {
+    const content = role === "user" ? text : [{ type: "text", text }];
+    const row = { type: role, timestamp: new Date(at).toISOString(), message: { role, content } };
+    fs.appendFileSync(s.transcript, `${JSON.stringify(row)}\n`);
+  }
+  const f = flusher();
+  const r = await memoryHandOff("PreCompact", s.payload, { view: offView(s.payload), dispatch: f.dispatch });
+  assert.deepEqual([r.status, r.offLeftOut, r.turns], ["sent", true, 2]);
+  const sent = JSON.stringify(f.jobs[0].posts[0].body);
+  assert.equal(sent.includes("OFF-SECRET"), false);
+  assert.equal(sent.includes("rotation"), false);
 });
 
 test("a window too small for a body releases the lease and keeps the cursor", async () => {

@@ -220,6 +220,7 @@ test("requestJson names the code of a server URL or header Node refuses, and sen
     const send = (headers) => requestJson(`${s.url}/v1/x`, { body: {}, headers, timeoutMs: 1000 });
     assert.equal((await send({ "x-loom-hook-name": "a\nb" })).code, "ERR_INVALID_CHAR");
     assert.equal((await send({ "x loom": "a" })).code, "ERR_INVALID_HTTP_TOKEN");
+    assert.equal((await send({ "x-loom-hook-name": undefined })).code, "ERR_HTTP_INVALID_HEADER_VALUE");
     assert.equal(s.seen.length, 0);
   } finally {
     await s.close();

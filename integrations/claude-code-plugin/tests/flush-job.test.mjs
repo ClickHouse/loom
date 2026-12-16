@@ -195,10 +195,13 @@ test("outcomeOf classes every row of the table", () => {
     ),
     [answer(0, null, "CLIENT_ERROR"), "unreached"],
     // Node refused the server URL or a header before it opened a connection.
-    ...["ERR_INVALID_URL", "ERR_INVALID_PROTOCOL", "ERR_INVALID_CHAR", "ERR_INVALID_HTTP_TOKEN"].map((code) => [
-      answer(0, null, code),
-      "unreached",
-    ]),
+    ...[
+      "ERR_INVALID_URL",
+      "ERR_INVALID_PROTOCOL",
+      "ERR_INVALID_CHAR",
+      "ERR_INVALID_HTTP_TOKEN",
+      "ERR_HTTP_INVALID_HEADER_VALUE",
+    ].map((code) => [answer(0, null, code), "unreached"]),
     [answer(0, null, "CERT_HAS_EXPIRED"), "unreached"],
     [answer(0, null, "ERR_TLS_CERT_ALTNAME_INVALID"), "unreached"],
     [answer(0, null, "ERR_SSL_WRONG_VERSION_NUMBER"), "unreached"],

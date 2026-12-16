@@ -21,7 +21,7 @@ import fs from "node:fs";
 
 import { envNumber, git, planeEnabled, resolveScope, resolveServerUrl, resolveToken, tokenId } from "./loom-client.mjs";
 import { captureFields, entryKey, readEntry } from "./capture-review.mjs";
-import { LEASE_SLACK_MS, releaseLease, setLeaseWindow, waitLease } from "./cursor-lease.mjs";
+import { LEASE_SLACK_MS, releaseLease, waitLease } from "./cursor-lease.mjs";
 import { dispatchFlush } from "./flush-job.mjs";
 import { readRecording } from "./recording.mjs";
 import { readRecalledStash, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
@@ -96,18 +96,28 @@ export function handedOffAt(sid, { tmp } = {}) {
   return writtenAt(memoryCursorPath(sid, { tmp }));
 }
 
-/** Whether a person or assistant turn of `turns` is off the record in `view`;
- *  a switch row does not count. */
+/** Whether a person or assistant turn of `turns` falls in an off span of
+ *  `view`; a switch row does not count. Only a span counts: a turn with no
+ *  time is left out because its time is unknown, and one copied from the
+ *  session this one forked from because that session holds it. */
 function anyOff(turns, view) {
-  return turns.some((t) => offAt(view, turnMs(t)) && !(t.role === "user" && isSwitchRow(t.content)));
+  return turns.some((t) => {
+    const ms = turnMs(t);
+    return (
+      Number.isFinite(ms) &&
+      ms >= view.inheritedBeforeMs &&
+      offAt(view, ms) &&
+      !(t.role === "user" && isSwitchRow(t.content))
+    );
+  });
 }
 
 /** The session after the cursor `from`: `turns`, the real turns that follow
- *  it; `next`, where the cursor goes once they are sent; `offLeftOut`, whether
- *  an off-the-record turn was left out of them; and `session()`, read only for
- *  a window that is sent: `before`, the turns ahead of the cursor, and `objs`,
- *  the transcript rows the session's tool calls and edits are read from. A
- *  transcript's cursor is a byte offset, and only the last
+ *  it; `next`, where the cursor goes once they are sent; and, read only for a
+ *  window that is sent, `offLeftOut(view)`, whether an off-the-record turn was
+ *  left out of them, and `session()`: `before`, the turns ahead of the cursor,
+ *  and `objs`, the transcript rows the session's tool calls and edits are read
+ *  from. A transcript's cursor is a byte offset, and only the last
  *  MAX_TRANSCRIPT_BYTES of the file are read. A client whose transcript holds
  *  no row this script reads (it names none, or one in a shape of its own) is
  *  read from the turn journal, whose cursor is a row index. */
@@ -126,7 +136,7 @@ function memoryWindowSince(transcript, sid, from, view) {
       // The person's prompts a switch line is looked for in, read as `keptObjs` reads them.
       all: personTurns(objs),
       next: fresh[fresh.length - 1].end,
-      offLeftOut: anyOff(transcriptTurns(objs), view),
+      offLeftOut: (noted) => anyOff(transcriptTurns(objs), noted),
       session: () => {
         const prior = start > floor ? keptObjs(parsed(rows(floor, start, floor > 0)), view) : [];
         return { before: transcriptTurns(prior), objs: [...prior, ...keptObjs(objs, view)] };
@@ -139,7 +149,7 @@ function memoryWindowSince(transcript, sid, from, view) {
     turns: keptTurns(after, view),
     all: after,
     next: after.length ? journal.at(-1).i + 1 : from,
-    offLeftOut: anyOff(after, view),
+    offLeftOut: (noted) => anyOff(after, noted),
     session: () => ({
       before: keptTurns(
         journalTurns(
@@ -231,7 +241,6 @@ async function handOffLease(kind, sid, trigger, opts, timeoutMs) {
  *  flusher starts, the cursor goes back and the lease is released here.
  *  True when one started. */
 function dispatchWindow(post, { cursorFile, from, next, held, dispatch, timeoutMs }) {
-  if (held) setLeaseWindow(held.path, held.id, { from, to: next });
   writeCursor(cursorFile, next);
   const job = {
     posts: [post],
@@ -313,7 +322,7 @@ export async function memoryHandOff(trigger, payload, opts) {
   if (ends) removeFile(cursorFile);
   const window = memoryWindowSince(payload.transcript_path || "", sid, from, opts.view);
   // A switch line the prompt hook did not see holds for later windows too.
-  noteLineSpans(sid, window.all, opts.view);
+  const noted = noteLineSpans(sid, window.all, opts.view);
   const body = await memoryBody(trigger, payload, window, lastAt, opts.view);
   if (!body) {
     if (lease.held) releaseLease(lease.held.path, lease.held.id);
@@ -324,7 +333,7 @@ export async function memoryHandOff(trigger, payload, opts) {
   body.extra_tags.push(...(opts.extraTags ?? []));
   if (opts.defer === false) body.defer = false;
   const post = { op: "memory.set_from_messages", body, ...(opts.headers && { headers: opts.headers }) };
-  const sent = { turns: body.messages.length, offLeftOut: window.offLeftOut, id: opts.id ?? newId() };
+  const sent = { turns: body.messages.length, offLeftOut: window.offLeftOut(noted), id: opts.id ?? newId() };
   const ok = ends
     ? dispatch({ posts: [post, ...(opts.extraPosts ?? [])] }, { timeoutMs })
     : dispatchWindow(post, { cursorFile, from, next: window.next, held: lease.held, dispatch, timeoutMs });
