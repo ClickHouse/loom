@@ -65,8 +65,9 @@ CHECK_UNPRINTED = ("mirrored", *NOTE_KEYS)
 # silent, the empty block of a caller without the source's details included.
 SYNC = "sync"
 # The fields whose `false` prints no line either: `retention_unreadable` is false for
-# every source whose retention settings Loom reads.
-QUIET_WHEN_FALSE = ("retention_unreadable",)
+# every source whose retention settings Loom reads, `recording_links` for every source
+# that is not a recording source.
+QUIET_WHEN_FALSE = ("retention_unreadable", "recording_links")
 # The count of `sync` whose 0 is an answer: a withheld source that holds no copy. One
 # that is not withheld answers null.
 COUNTED_AT_ZERO = "copies_withheld"

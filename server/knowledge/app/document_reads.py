@@ -103,13 +103,14 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link, a date, anchor warnings, the properties, the living fields, a replacer and the
-# protection come with a list row whatever `fields` names: a reader that asked for one by
+# A topic, a link, a date, anchor warnings, the properties, the living fields, a replacer
+# and the protection come with a list row whatever `fields` names: a reader that asked for one by
 # name would get a 422 from a replica still on a build without it. A projected row carries
 # no key for one that holds null or the value of a document without it, given here (`[]`
 # for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
 # parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
+    "topic": "",
     "source_link": None,
     "source_modified_at": None,
     "anchor_warnings": 0,
@@ -251,7 +252,8 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
 
 @dataclass(frozen=True)
 class ListFacts:
-    """What the ordinary rows of a list page carry beside their columns (`list_facts`)."""
+    """What the rows of a list page carry beside their columns: the ordinary rows'
+    (`list_facts`), and the topics of the page's transcripts (`_list_topics`)."""
 
     # what the live rows' parse records add to them (`list_parses`)
     parsed: document_parses.PageParses = field(default_factory=document_parses.PageParses)
@@ -261,6 +263,8 @@ class ListFacts:
     rules: Mapping[str, ReviewRules] = field(default_factory=dict)
     # with a draft filter: the drafts the list answers
     drafts: Sequence[DraftOut] = ()
+    # the topic of each transcript row whose turn map names one, by its listed address
+    topics: Mapping[Key, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -455,6 +459,9 @@ async def run_checked_list(
             proofs = listing.proofs if listing.proofs.mirrored else None
         renderer = _ListRenderer(request, facts, stale_cursor=stale_cursor)
         merged = renderer.selected(ordinary, mirrored)
+        # The page's rows, and those of the ordinary page a lost mirror falls back to.
+        topics = await _list_topics(input.org, [*merged, *ordinary[: input.limit]])
+        renderer = replace(renderer, facts=replace(facts, topics=topics))
         if living:
             served = _servable(ordinary, merged, input.limit)
             # The page's namespaces, and those of the ordinary page a lost mirror falls
@@ -485,6 +492,28 @@ async def run_checked_list(
                 proofs, lost = None, True
                 output = renderer.render(ordinary, [])
         return CheckedList(output, proofs, plan.marked, renderer, ordinary, lost=lost)
+
+
+async def _list_topics(org: str, rows: Sequence[DocumentListRow]) -> dict[Key, str]:
+    """The topic of each transcript among `rows` whose turn map names one, read from the
+    map of the row's revision. One read for the page; none without a transcript row. A
+    mirrored copy reads as no transcript and carries no revision. A failed read lists no
+    topic, and `degraded` names `knowledge.list: topics_unread`."""
+    from server.knowledge.store import discussion_turns
+
+    wanted: dict[Key, tuple[str, str, int]] = {}
+    for r in rows:
+        if r.get("ingested_format") == "transcript" and "revision" in r:
+            key = (r["namespace"], r["source_uri"])
+            wanted[key] = (*key, r["revision"])
+    if not wanted:
+        return {}
+    try:
+        found = await discussion_turns.topics(org, list(wanted.values()))
+    except Exception as e:  # noqa: BLE001 — a topic is a label: a failed read must not fail the list
+        degradations.partial("knowledge.list", "topics_unread", error_summary(e))
+        return {}
+    return {key: found[at] for key, at in wanted.items() if at in found}
 
 
 def _servable(
@@ -616,6 +645,7 @@ def list_entries(
             namespace=r["namespace"],
             source_uri=r["source_uri"],
             title=r["title"] or "",
+            topic=facts.topics.get((r["namespace"], r["source_uri"]), ""),
             description=r.get("description") or "",
             tags=list(r["tags"]),
             ingested_at=r["ingested_at"],

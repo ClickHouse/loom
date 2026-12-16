@@ -6,11 +6,17 @@ prints for them (docs/architecture/discussion-contract.md).
 A document's map is read by the key of the row the read answers, so a page always
 describes the text served beside it; a cited text's map by the revision the text was
 read as. Participant emails go to the namespace's admins only.
+
+A recording source's link is served only while its source's `recording_links` switch is
+on (`links_allowed`): a read checks the switch, so turning it off takes the links out of
+every answer at once, before the source's next pass blanks the stored ones.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import asyncio
+import logging
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -31,10 +37,13 @@ from server.knowledge.api.models_knowledge import _CitedChunk, _SearchHit
 from server.knowledge.app import hit_documents
 from server.knowledge.domain import discussion, source_fields
 from server.knowledge.domain.discussion import CitedSpan
+from server.knowledge.domain.source_controls import ControlsUnreadable, decode_controls
 from server.knowledge.domain.sources import json_object
-from server.knowledge.store import discussion_turns
+from server.knowledge.store import discussion_turns, source_controls
+from server.knowledge.store import sources as sources_store
 from server.memory.domain.context_layout import escape_data, label_part
 from server.memory.domain.served_label import TURN_SPEAKERS_SHOWN
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.knowledge.store.documents import DocumentRow, PageDocument
@@ -51,6 +60,9 @@ TURNS_CURSOR_ALONE = "turns_cursor needs include_turns: true"
 DISCUSSION_SHAPE = "discussion"
 TURNS_SHAPE = "turns"
 _LAST_TURN = 1_000_000  # not a setting: past any map's turn count; a cursor past the end reads none
+_RECORDING = "recording"
+
+log = logging.getLogger(__name__)
 
 
 def _served_range(start: int, end: int, base: int, limit: int | None) -> tuple[int, int]:
@@ -166,7 +178,7 @@ async def document_discussion(
         title=row.title,
         topic=tm.topic,
         item_time=tm.item_time,
-        recording_link=tm.recording_link or None,
+        recording_link=await _row_link(org, row, tm) or None,
         recording_files=tm.recording_files,
         time_precision=tm.time_precision,
         confidence_available=tm.confidence_available,
@@ -178,6 +190,60 @@ async def document_discussion(
         turns=[wire_turn(t) for t in page],
         next_turns_cursor=_cursor(row, after) if include_turns and after < len(tm.turns) else None,
     )
+
+
+async def _row_link(org: str, row: DocumentRow, tm: discussion.TurnMap) -> str:
+    """The recording link `tm` stores, when `row`'s source lets its links be served
+    (`links_allowed`); '' otherwise."""
+    if not tm.recording_link:
+        return ""
+    source = discussion.link_source_of(row.namespace, json_object(row.metadata))
+    if source is not None and source not in await links_allowed(org, [source]):
+        return ""
+    return tm.recording_link
+
+
+async def _allowed_in(org: str, namespace: str, names: set[str]) -> set[tuple[str, str]]:
+    """The pairs of `namespace` among `names` whose live source is a recording source
+    with its `recording_links` switch on. The controls row is decoded with the live
+    source's id, so a row a removed source left under a name added again answers off."""
+    live, rows = await asyncio.gather(
+        sources_store.list_sources(org, namespace),
+        source_controls.read_controls(org, namespace, sorted(names)),
+    )
+    allowed = set()
+    for src in live:
+        row = rows.get(src.name)
+        if src.name not in names or src.kind != _RECORDING or row is None:
+            continue
+        try:
+            stored = decode_controls(row, kind=_RECORDING, source_id=src.source_id)
+        except ControlsUnreadable:
+            log.warning("unreadable controls row of source %r: its links stay off", src.name)
+            continue
+        if stored.controls.recording_links:
+            allowed.add((namespace, src.name))
+    return allowed
+
+
+async def links_allowed(org: str, pairs: Iterable[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+    """The pairs among `pairs` (`discussion.link_source_of`) whose recording links may be
+    served: a live recording source of that name whose `recording_links` switch is on.
+    Anything else is off: no live source of the name, one of another kind, no controls
+    row, a row of another source id, an unreadable row, or a read that failed, which
+    notes `knowledge: recording_links_unread`. Two reads for each namespace, side by
+    side: its live sources and their controls."""
+    wanted: dict[str, set[str]] = {}
+    for namespace, name in pairs:
+        if name:
+            wanted.setdefault(namespace, set()).add(name)
+    allowed: set[tuple[str, str]] = set()
+    for namespace, names in sorted(wanted.items()):
+        try:
+            allowed |= await _allowed_in(org, namespace, names)
+        except Exception as e:  # noqa: BLE001 — a failed read serves no link, never fails the read
+            degradations.partial("knowledge", "recording_links_unread", e)
+    return frozenset(allowed)
 
 
 def _search_span(h: _SearchHit, *, narrow: bool) -> CitedSpan:
@@ -201,6 +267,7 @@ def _search_span(h: _SearchHit, *, narrow: bool) -> CitedSpan:
         title=h.title,
         source_link=h.source_link,
         item_time=_source_time(h.source_modified_at),
+        link_source=h._link_source,
     )
 
 
@@ -222,9 +289,11 @@ def _with_row(s: CitedSpan, row: PageDocument | None) -> CitedSpan:
     if row is None:
         return replace(s, kind="")
     link, date = source_fields.served(row["source_link"], row["source_modified_at"])
+    meta = json_object(row["metadata"])
     return replace(
         s,
-        kind=discussion.discussion_kind(json_object(row["metadata"])),
+        kind=discussion.discussion_kind(meta),
+        link_source=discussion.link_source_of(s.namespace, meta),
         title=s.title or row["title"],
         source_link=s.source_link or link,
         item_time=s.item_time or _source_time(date),
@@ -237,13 +306,13 @@ def _cited_ends(cited: Sequence[discussion.Turn]) -> tuple[discussion.Turn, ...]
 
 
 def hit_discussion(
-    turn_map: discussion.TurnMap | None, span: CitedSpan, *, all_turns: bool
+    turn_map: discussion.TurnMap | None, span: CitedSpan, *, all_turns: bool, link_on: bool = True
 ) -> DiscussionHit:
     """The `discussion` of the text `span` cites: the turns it covers (all of them, up to
     `MAX_HIT_TURNS`, with `all_turns`, else the first and last), every speaker among them
     and where the first starts. With no map (a revision no map was written for) or no
     place in the text, the document's fields alone, at `section` precision without a
-    map."""
+    map. The map's recording link only with `link_on` (`links_allowed`)."""
     kind = span.kind
     assert kind, "attach_discussion passes only spans of a meeting or chat"
     if turn_map is None:
@@ -267,7 +336,7 @@ def hit_discussion(
         title=span.title,
         topic=turn_map.topic,
         item_time=turn_map.item_time or span.item_time,
-        recording_link=turn_map.recording_link or None,
+        recording_link=(turn_map.recording_link if link_on else "") or None,
         recording_files=turn_map.recording_files,
         offset_text=offset,
         time_precision=turn_map.time_precision,
@@ -313,8 +382,9 @@ async def attach_discussion(
     """Set `discussion` on each of `hits` that cites a meeting or chat: search hits,
     synthesized answers' cited chunks and found quotes. One read of the documents a hit
     carries no metadata of (none when the caller passes the `rows` it read, by stored
-    address), then one keyed read of the turn maps of every cited revision. A search hit
-    with no link takes its document's (a Meet export's Drive file) and, a meeting's, its
+    address), then one keyed read of the turn maps of every cited revision, and when a
+    recording source's map holds a link, the reads of `links_allowed`. A search hit with
+    no link takes its document's (a Meet export's Drive file) and, a meeting's, its
     recording's. With `narrow`, a narrowed search hit names the turns of its sentence
     window. A failed read raises: an answer without its speakers would misstate who said
     the text."""
@@ -328,9 +398,23 @@ async def attach_discussion(
     # consistency of the search that found them, and a replica behind a revision just
     # written serves its hit at `section` precision, never another revision's turns.
     maps = await discussion_turns.turn_maps_many(org, keys)
-    for h, s in cited:
-        found = maps.get((s.namespace, s.source_uri, s.revision)) if s.revision else None
-        h.discussion = hit_discussion(found, s, all_turns=include_turns or s.narrow is not None)
+    mapped = [
+        (h, s, maps.get((s.namespace, s.source_uri, s.revision)) if s.revision else None)
+        for h, s in cited
+    ]
+    linked = {
+        s.link_source
+        for _, s, tm in mapped
+        if s.link_source is not None and tm is not None and tm.recording_link
+    }
+    links_on = await links_allowed(org, linked) if linked else frozenset()
+    for h, s, tm in mapped:
+        h.discussion = hit_discussion(
+            tm,
+            s,
+            all_turns=include_turns or s.narrow is not None,
+            link_on=s.link_source is None or s.link_source in links_on,
+        )
         if isinstance(h, _SearchHit) and not h.source_link:
             h.source_link = s.source_link or h.discussion.recording_link
 
@@ -415,6 +499,7 @@ __all__ = [
     "evidence_labels",
     "hit_discussion",
     "kind_of",
+    "links_allowed",
     "low_confidence_line",
     "row_source",
     "said_day",

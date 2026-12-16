@@ -1220,8 +1220,13 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
 
 @pytest.mark.parametrize(
     "change",
-    [{"mine_decisions": True}, {"mine_decisions": False}, {"include": ["pdf"]}],
-    ids=["mining-on", "mining-off", "include"],
+    [
+        {"mine_decisions": True},
+        {"mine_decisions": False},
+        {"include": ["pdf"]},
+        {"recording_links": True},
+    ],
+    ids=["mining-on", "mining-off", "include", "recording-links"],
 )
 def test_a_pause_beside_another_change_of_a_worker_source_is_refused_as_one(fake, change):
     """Fails when `paused` beside another change of a worker source writes a row, or is
@@ -3648,3 +3653,179 @@ def test_the_list_counts_each_source_s_cascade_in_one_read(
         app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
     )
     assert [s.cascade for s in listed.sources] == [None, None]
+
+
+# ------------------------------------------------------------------ a recording source's links
+
+ZOOM = {"provider": "zoom", "ids": ["84512345678"]}
+
+
+@pytest.fixture
+def links(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A recording source named `weekly`, its controls row as the store holds it, every
+    controls write with whether the sources lease was held, and the fleet's gate."""
+    from server.auth import machines
+    from server.knowledge.app import source_controls
+    from server.knowledge.store import discussion_turns
+    from server.knowledge.store import source_controls as controls_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add(name="weekly", kind="recording", config=ZOOM)))
+    state: dict[str, Any] = {"row": None, "writes": [], "ready": True, "counted": []}
+    held: list[bool] = []
+
+    @contextlib.asynccontextmanager
+    async def _lease(org: str, namespace: str) -> AsyncIterator[None]:
+        held.append(True)
+        try:
+            yield
+        finally:
+            held.pop()
+
+    async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        row = state["row"]
+        return {"weekly": row} if row is not None and "weekly" in names else {}
+
+    async def insert_controls(rows: Any, **_: Any) -> None:
+        state["writes"].append((bool(held), [dict(r) for r in rows]))
+        state["row"] = dict(rows[-1])
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        assert migration == source_controls.SOURCE_CONTROLS_MIGRATION
+        return bool(state["ready"])
+
+    async def count(org: str, namespace: str, tag: str) -> int:
+        state["counted"].append(tag)
+        return 1030
+
+    monkeypatch.setattr(app, "sources_lease", _lease)
+    monkeypatch.setattr(controls_store, "read_controls", read_controls)
+    monkeypatch.setattr(controls_store, "insert_controls", insert_controls)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    monkeypatch.setattr(discussion_turns, "source_document_count", count)
+    return state
+
+
+def _links_update(**kw: Any) -> KnowledgeSourceUpdateInput:
+    return KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="weekly", **kw)
+
+
+def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
+    links["row"] = {
+        "source_name": "weekly",
+        "source_id": _stored(fake, "weekly").source_id,
+        "retention_days": 0,
+        "retention_scope": "",
+        "follow_store": 0,
+        "recording_links": 1,
+        "optout_reaction": "",
+        "version": 1,
+    }
+
+
+def test_turning_links_on_needs_the_source_s_name(fake: _Store, links: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_links_update(recording_links=True)))
+    detail = refused.value.to_detail()
+    assert detail["code"] == "CONFIRM_REQUIRED" and detail["transcripts"] == 1030
+    assert "1,030 transcripts" in str(detail["message"]) and "('weekly')" in str(detail["message"])
+    assert links["counted"] == ["source:weekly"] and links["writes"] == []
+    wrong = _links_update(recording_links=True, confirm="weekly-2")
+    assert _code(app.handle_knowledge_source_update(wrong)) == "CONFIRM_REQUIRED"
+    assert links["writes"] == []
+
+
+def test_turning_links_on_writes_the_controls_under_the_lease(
+    fake: _Store, links: dict[str, Any]
+) -> None:
+    before = dict(fake.rows)
+    body = _links_update(recording_links=True, confirm="  Weekly ")
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    assert out.recording_links is True and out.name == "weekly"
+    [(under_lease, [row])] = links["writes"]
+    assert under_lease and row["recording_links"] == 1
+    assert row["source_id"] == _stored(fake, "weekly").source_id
+    # The switch lives in the controls: the source row is not written again.
+    assert fake.rows == before
+    subject = app.source_update_audit_subject(body, out.model_dump())
+    assert subject["recording_links"] is True
+
+
+def test_turning_links_off_needs_no_name_and_the_value_in_force_writes_nothing(
+    fake: _Store, links: dict[str, Any]
+) -> None:
+    _switched_on(fake, links)
+    out = asyncio.run(app.handle_knowledge_source_update(_links_update(recording_links=False)))
+    assert out.recording_links is False
+    assert [row[0]["recording_links"] for _, row in links["writes"]] == [0]
+    again = asyncio.run(app.handle_knowledge_source_update(_links_update(recording_links=False)))
+    assert again.recording_links is False and len(links["writes"]) == 1
+    assert links["counted"] == []
+
+
+def test_links_wait_for_every_replica_to_read_the_controls(
+    fake: _Store, links: dict[str, Any]
+) -> None:
+    links["ready"] = False
+    with pytest.raises(OverloadedError) as waiting:
+        asyncio.run(app.handle_knowledge_source_update(_links_update(recording_links=False)))
+    assert waiting.value.to_detail()["retry_after_s"] == 30
+    assert links["writes"] == []
+
+
+def test_links_on_another_kind_are_refused(fake: _Store, links: dict[str, Any]) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = _update(recording_links=True, confirm="design-decks")
+    assert _code(app.handle_knowledge_source_update(body)) == "BAD_CONFIG"
+    gdrive = _add(name="decks-two", recording_links=True)
+    assert _code(app.handle_knowledge_source_add(gdrive)) == "BAD_CONFIG"
+    assert links["writes"] == []
+
+
+@pytest.mark.parametrize("mode", ["crawl", "connected"])
+def test_links_on_a_crawl_or_connected_source_are_refused_before_its_update(
+    fake: _Store, links: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from server.knowledge.app import connected_sources, crawl_sources
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], credential_mode=mode)
+
+    async def _must_not_run(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the update reached the mode's own handler")
+
+    monkeypatch.setattr(crawl_sources, "update", _must_not_run)
+    monkeypatch.setattr(connected_sources, "update", _must_not_run)
+    body = _update(recording_links=True, confirm="design-decks")
+    assert _code(app.handle_knowledge_source_update(body)) == "BAD_CONFIG"
+
+
+def test_a_recording_source_takes_a_switch_and_answers_the_links_in_force(
+    fake: _Store, links: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switched_on(fake, links)
+    out = asyncio.run(app.handle_knowledge_source_update(_links_update(mine_decisions=False)))
+    assert out.recording_links is True and _stored(fake, "weekly").mine_decisions is False
+    monkeypatch.setattr(app, "_source_repo", AsyncMock(return_value="repo-1"))
+    monkeypatch.setattr(app.document_rules, "judge_scope_change", AsyncMock())
+    out = asyncio.run(app.handle_knowledge_source_update(_links_update(repo="acme/web")))
+    assert out.repo == "repo-1" and _stored(fake, "weekly").repo == "repo-1"
+    assert out.recording_links is True and links["writes"] == []
+    # An item change is still refused, and the switch sent beside it is left as it was.
+    body = _links_update(recording_links=False, include=["pdf"])
+    assert _code(app.handle_knowledge_source_update(body)) == "BAD_KIND"
+    assert links["writes"] == []
+
+
+def test_an_add_sets_links_on_before_the_source_goes_active(
+    fake: _Store, links: dict[str, Any]
+) -> None:
+    body = _add(name="standup", kind="recording", config=ZOOM, recording_links=True)
+    out = asyncio.run(app.handle_knowledge_source_add(body))
+    assert out.recording_links is True
+    [(_, [row])] = links["writes"]
+    assert row["recording_links"] == 1 and row["source_name"] == "standup"
+    assert row["source_id"] == _stored(fake, "standup").source_id
+    subject = app.source_add_audit_subject(body, out.model_dump())
+    assert subject["recording_links"] is True

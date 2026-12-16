@@ -556,3 +556,184 @@ def test_no_span_no_line_and_a_turn_serves_its_confidence() -> None:
     d = _unsure((), turn={"asr_confidence": 0.8})
     assert discussion_hits.low_confidence_line(d, _SAID) == ""
     assert d.turns[0].asr_confidence == 0.8
+
+
+# ------------------------------------------------------------------ the recording link switch
+
+REC = "https://zoom.us/rec/share/xyz"
+SOURCE = ("team", "weekly")
+
+
+def _controls_row(*, on: bool, source_id: str = "id-weekly") -> dict[str, Any]:
+    return {
+        "source_name": "weekly",
+        "source_id": source_id,
+        "retention_days": 0,
+        "retention_scope": "",
+        "follow_store": 0,
+        "recording_links": int(on),
+        "optout_reaction": "",
+        "version": 1,
+    }
+
+
+@pytest.fixture
+def switch(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The live sources and controls rows `links_allowed` reads, with every read logged."""
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    state: dict[str, Any] = {
+        "sources": [
+            KnowledgeSource(
+                org="acme", namespace="team", name="weekly", kind="recording", source_id="id-weekly"
+            )
+        ],
+        "rows": {"weekly": _controls_row(on=True)},
+        "source_reads": [],
+        "control_reads": [],
+        "fail": "",
+        "decoded": [],
+    }
+
+    async def list_sources(org: str, namespace: str, **_: Any) -> list[Any]:
+        state["source_reads"].append(namespace)
+        if state["fail"] == "sources":
+            raise RuntimeError("sources unread")
+        return list(state["sources"])
+
+    async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        state["control_reads"].append((namespace, sorted(names)))
+        if state["fail"] == "controls":
+            raise RuntimeError("controls unread")
+        return {n: state["rows"][n] for n in names if n in state["rows"]}
+
+    decode = discussion_hits.decode_controls
+
+    def decode_controls(row: Any, *, kind: str, source_id: str) -> Any:
+        state["decoded"].append((kind, source_id))
+        return decode(row, kind=kind, source_id=source_id)
+
+    monkeypatch.setattr(discussion_hits.sources_store, "list_sources", list_sources)
+    monkeypatch.setattr(discussion_hits.source_controls, "read_controls", read_controls)
+    monkeypatch.setattr(discussion_hits, "decode_controls", decode_controls)
+    return state
+
+
+def _zoom_hit(**over: Any) -> _SearchHit:
+    hit = _hit(0, 50, **over)
+    hit._link_source = SOURCE
+    return hit
+
+
+def test_a_recording_source_s_link_is_served_only_while_its_switch_is_on(
+    stored: dict[str, Any], switch: dict[str, Any]
+) -> None:
+    stored["maps"][("team", "zoom://m/1", 2)] = _map(_speakers("Ben"), recording_link=REC)
+    on = _zoom_hit()
+    _attach([on])
+    assert on.discussion is not None and on.discussion.recording_link == REC
+    assert on.source_link == REC
+    assert switch["decoded"] == [("recording", "id-weekly")]
+    switch["rows"]["weekly"] = _controls_row(on=False)
+    off = _zoom_hit()
+    _attach([off])
+    assert off.discussion is not None and off.discussion.recording_link is None
+    assert off.source_link is None
+    label = discussion_hits.evidence_labels(off.discussion)
+    assert "link=" not in label
+
+
+@pytest.mark.parametrize(
+    "case", ["no_row", "controls_fail", "sources_fail", "re_added", "no_source", "other_kind"]
+)
+def test_the_link_is_off_whenever_the_switch_cannot_be_shown_on(
+    stored: dict[str, Any], switch: dict[str, Any], case: str
+) -> None:
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    stored["maps"][("team", "zoom://m/1", 2)] = _map(_speakers("Ben"), recording_link=REC)
+    if case == "no_row":
+        switch["rows"] = {}
+    elif case == "controls_fail":
+        switch["fail"] = "controls"
+    elif case == "sources_fail":
+        switch["fail"] = "sources"
+    elif case == "re_added":  # a row left by a removed source whose name was added again
+        switch["rows"]["weekly"] = _controls_row(on=True, source_id="id-old")
+    elif case == "no_source":
+        switch["sources"] = []
+    else:
+        switch["sources"] = [
+            KnowledgeSource(
+                org="acme", namespace="team", name="weekly", kind="gdrive", source_id="id-weekly"
+            )
+        ]
+    hit = _zoom_hit()
+    _attach([hit])
+    assert hit.discussion is not None and hit.discussion.recording_link is None
+    assert hit.source_link is None
+
+
+def test_an_upload_s_link_is_served_as_stored_and_no_switch_is_read(
+    stored: dict[str, Any], switch: dict[str, Any]
+) -> None:
+    stored["maps"][("team", "zoom://m/1", 2)] = _map(_speakers("Ben"), recording_link=REC)
+    hit = _hit(0, 50)
+    _attach([hit])
+    assert hit.discussion is not None and hit.discussion.recording_link == REC
+    assert switch["source_reads"] == [] and switch["control_reads"] == []
+
+
+def test_no_linked_map_reads_no_switch_and_a_page_reads_one_per_namespace(
+    stored: dict[str, Any], switch: dict[str, Any]
+) -> None:
+    stored["maps"][("team", "zoom://m/1", 2)] = _map(_speakers("Ben"))
+    _attach([_zoom_hit()])
+    assert switch["source_reads"] == [] and switch["control_reads"] == []
+    for i in range(50):
+        stored["maps"][("team", f"zoom://m/{i}", 2)] = _map(_speakers("Ben"), recording_link=REC)
+    hits = [_zoom_hit(uri=f"zoom://m/{i}") for i in range(50)]
+    _attach(hits)
+    assert switch["source_reads"] == ["team"]
+    assert switch["control_reads"] == [("team", ["weekly"])]
+    assert all(h.discussion is not None and h.discussion.recording_link == REC for h in hits)
+
+
+def test_a_hit_read_without_document_fields_takes_its_link_source_from_its_row(
+    stored: dict[str, Any], switch: dict[str, Any]
+) -> None:
+    stored["maps"][("team", "zoom://m/1", 2)] = _map(_speakers("Ben"), recording_link=REC)
+    meta = {"source_kind": "recording", "source_name": "weekly", "ingested_format": "transcript"}
+    stored["rows"][("team", "zoom://m/1")] = _row("team", "zoom://m/1", meta)
+    switch["rows"]["weekly"] = _controls_row(on=False)
+    hit = _hit(0, 50)
+    hit._discussion_kind = None
+    _attach([hit])
+    assert hit.discussion is not None and hit.discussion.recording_link is None
+
+
+def test_a_document_read_serves_its_map_s_link_only_while_the_switch_is_on(
+    stored: dict[str, Any], switch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store.documents import DocumentRow
+
+    stored["maps"][("team", "zoom://m/1", 2)] = _map(_speakers("Ben"), recording_link=REC)
+    meta = {"source_kind": "recording", "source_name": "weekly", "ingested_format": "transcript"}
+    row = DocumentRow(
+        org="acme",
+        namespace="team",
+        source_uri="zoom://m/1",
+        doc_id="d",
+        content="x",
+        version=1,
+        revision=2,
+        ingested_at="2026-01-01T00:00:00",
+        title="Weekly",
+        metadata=json.dumps(meta),
+    )
+    read = discussion_hits.document_discussion("acme", row, include_turns=False)
+    got = asyncio.run(read)
+    assert got is not None and got.recording_link == REC
+    switch["rows"]["weekly"] = _controls_row(on=False)
+    got = asyncio.run(discussion_hits.document_discussion("acme", row, include_turns=False))
+    assert got is not None and got.recording_link is None

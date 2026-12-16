@@ -127,7 +127,11 @@ participants.
 Who sets them: the recording source's listing (`listing_meta`) sets the item id, the
 address, the title `Meeting <meeting id> <start time>`, the meeting id, and the
 instance's start as `item_time` and `starts_at`; a listing names no topic and no
-participant, so `participants_known` is false. A recognized Meet export's meta comes
+participant, so `participants_known` is false. Before the transcript is read, the
+instance's own read (`ZoomDiscussionSource.describe`) adds its topic and, when the
+token holds a participants scope, its past participants (`participants_known` true,
+and false without the scope or on a refusal); a new instance is then titled
+`<topic> · <start> UTC`, while a stored one keeps its title. A recognized Meet export's meta comes
 from its own map after the fetch: its topic, its attendees' names (`participants_known`
 when it names any) and its last change as `item_time`.
 
@@ -252,6 +256,17 @@ speakers would misstate who said the text. A failed document read in a pack serv
 passages' code and sources as unknown and names no speaker; a failed marks or rules
 read keeps the rows, so its passages still name their speakers. A search hit with no
 link takes its document's recording link.
+
+A recording source's link is served only while the source's `recording_links` switch is
+on (`discussion_hits.links_allowed`): a read whose page holds a stored link of a
+recording source's document reads, per namespace, the live sources and their controls
+once, and serves the link when a live recording source of that name has a controls row
+of its own `source_id` with the switch on. Anything else serves no link: no row, a row
+left by a removed source whose name was added again, a failed read (noted
+`recording_links_unread`). Turning the switch off therefore stops the link on the next
+read; the next sync pass then blanks the stored links (`_links_off_leg`, in batches of
+500 before the store is opened), and with the switch on a pass adds the link to the
+maps written without one, 20 instances a pass. A link of an upload is served as stored.
 
 Agent text carries the turns as bracket labels after `date=` (the day the first cited
 turn was said): ` speaker=` (the cited speakers, three at most), ` at=` (the UTC time the

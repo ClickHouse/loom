@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { type DiscussionDocument, type DiscussionTurn, getKnowledge, type Identity } from "../api";
+import { listKnowledgeSources } from "../api/knowledgeSources";
 import { type LowConfidenceSpan, lowConfidenceLine, offsetText, spanPieces, turnLink } from "../lib/discussion";
 import { cursorFiltersChanged, errorLine } from "../lib/errorWords";
+import { RECORDING_LINKS_OFF, ZOOM_PASSCODE_LINE } from "../lib/knowledgeSources";
 import { MarkedPieces } from "./SpanMark";
 import { Alert } from "./ui";
 import { ExternalLink } from "./ui/ExternalLink";
@@ -16,6 +18,29 @@ interface Props {
   discussion: DiscussionDocument;
   /** The document's link in its store (a Meet export's Drive file). */
   sourceLink?: string | null;
+  /** The source whose copy the document is (`sourceOfTags`); "" for none. */
+  sourceName?: string;
+}
+
+/** A meeting's recording source as the place's source list answers it: whether its
+ *  recording links are on; null for a document of no recording source, or when the list
+ *  cannot be read. */
+function useRecordingSource(place: Pick<Identity, "org" | "namespace">, name: string, meeting: boolean) {
+  const [links, setLinks] = useState<boolean | null>(null);
+  useEffect(() => {
+    setLinks(null);
+    if (!meeting || !name) return;
+    const ctl = new AbortController();
+    listKnowledgeSources(place, { signal: ctl.signal }).then(
+      (list) => {
+        const src = list.sources.find((s) => s.name === name);
+        if (src?.kind === "recording" && src.recording_links !== undefined) setLinks(src.recording_links);
+      },
+      () => undefined, // the turns read the same without the source's switch
+    );
+    return () => ctl.abort();
+  }, [place.org, place.namespace, name, meeting]);
+  return links;
 }
 
 /** The text and fields of the read that answered the first page. Each later page is of the
@@ -35,7 +60,7 @@ const NO_CONFIDENCE = "This store gives no confidence scores.";
 /** The meeting's or chat's turns in the Library preview: who spoke, where in the recording and
  *  when, a page of the server's at a time. The text stays the document's own: each turn shows
  *  its range of it, the words its transcript's vendor scored low marked and listed under it. */
-export function DiscussionTurns({ place, sourceUri, discussion, sourceLink }: Props) {
+export function DiscussionTurns({ place, sourceUri, discussion, sourceLink, sourceName = "" }: Props) {
   const [served, setServed] = useState<Served | null>(null);
   const [turns, setTurns] = useState<DiscussionTurn[]>([]);
   // Each page serves the spans of its own turns.
@@ -93,6 +118,9 @@ export function DiscussionTurns({ place, sourceUri, discussion, sourceLink }: Pr
 
   const shown = served?.discussion ?? discussion;
   const meeting = shown.kind === "meeting";
+  // A recording source's switch: off says why the turns carry no link; on, its Zoom link
+  // may ask people outside the host's account for the passcode.
+  const links = useRecordingSource(place, sourceName, meeting);
   const files = shown.recording_files;
   // A meeting's link is the same for every turn, so it is shown once, above the list.
   const shared = meeting && turns.length ? turnLink(turns[0], shown, { source_link: sourceLink }) : null;
@@ -118,12 +146,18 @@ export function DiscussionTurns({ place, sourceUri, discussion, sourceLink }: Pr
           Participants: {named.map((p) => (p.email ? `${p.name} (${p.email})` : p.name)).join(", ")}
         </p>
       )}
+      {links === false && !shown.recording_link && (
+        <p className="text-xs text-text-muted px-1 mt-1">{RECORDING_LINKS_OFF}</p>
+      )}
       {shared && (
         <div className="text-xs px-1 mt-2">
           <ExternalLink href={shared.href} size="sm">
             {shared.label}
           </ExternalLink>
           {shared.label === "Open recording" && <span className="text-text-muted ml-2">Opens at the start.</span>}
+          {links === true && shared.label === "Open recording" && (
+            <p className="text-text-muted mt-1">{ZOOM_PASSCODE_LINE}</p>
+          )}
         </div>
       )}
       {unsupported && <p className="text-xs text-text-muted px-1 mt-2">This server lists no turns yet.</p>}

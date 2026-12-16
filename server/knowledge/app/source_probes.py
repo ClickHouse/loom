@@ -62,7 +62,8 @@ class Probe:
     # Slack: the app's bot user, as `/invite @<bot_name>` names it.
     bot_name: str = ""
     # Slack: `available` when the token reads members' names and emails, else
-    # `unavailable` with the first scope of the two it lacks.
+    # `unavailable` with the first scope of the two it lacks. Recording: `available` when
+    # the token reads past meetings' participants, else `unavailable` with the scope.
     participants: Literal["", "available", "unavailable"] = ""
     missing_scope: str = ""
 
@@ -324,7 +325,15 @@ async def _probe_recording(
         raise SourceUnreachable(f"{lost[0]}; check the id and that the account can see it")
     found.sort(key=lambda r: r["modifiedTime"], reverse=True)
     titles = [r["name"] for r in found[:SAMPLE_TITLES]]
-    return Probe(documents=min(len(found), 1000), sample=titles, more=len(found) > 1000)
+    # From the token's scopes: no request reads a participant.
+    people = source_sync_recording.participants_state(session)
+    return Probe(
+        documents=min(len(found), 1000),
+        sample=titles,
+        more=len(found) > 1000,
+        participants="available" if people["state"] == "available" else "unavailable",
+        missing_scope=people["missing_scope"],
+    )
 
 
 def _slack_refusal(e: Exception) -> Exception:

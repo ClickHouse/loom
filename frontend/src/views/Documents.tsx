@@ -3282,6 +3282,7 @@ export function Documents() {
             sourceUri={previewEntry.source_uri}
             discussion={previewDoc.discussion}
             sourceLink={previewDoc.source_link}
+            sourceName={sourceOfTags(previewEntry.tags)}
           />
         )}
         <div hidden={pastPanel} className="mt-4 border-t border-border">
@@ -3641,7 +3642,9 @@ const DocRow = memo(function DocRow({
   draggable,
   trust,
 }: DocRowProps) {
-  const name = r.title || r.original_filename || r.source_uri;
+  // A Zoom transcript titled by its listing (`Meeting <id> <time>`) reads its topic first.
+  const titled = r.topic && /^Meeting \d/.test(r.title) ? `${r.topic} · ${r.title}` : r.title;
+  const name = titled || r.original_filename || r.source_uri;
   const file = r.title ? r.original_filename || r.source_uri : "";
   const { replace, edit, remove, move } = actions;
   const toggle = writeReason === null && !reviewOnly ? actions.toggle : undefined;

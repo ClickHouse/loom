@@ -665,3 +665,26 @@ def test_a_slack_source_prints_its_channels_and_its_window(
         f"  C0123ABCE\t\tchannel_private\t{read_from}",
     ]
     assert not any(line.startswith("channels:") for line in _shown(monkeypatch, capsys, _plain()))
+
+
+def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scope = "meeting:read:list_past_participants:admin"
+    probe = KnowledgeSourceCheckOutput(
+        name="decks", documents=3, participants="unavailable", missing_scope=scope
+    ).model_dump(mode="json")
+    _answers(monkeypatch, 200, probe)
+    assert _run(CHECK) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "participants: unavailable" in lines and f"missing_scope: {scope}" in lines
+    shown = _shown(
+        monkeypatch,
+        capsys,
+        _plain(kind="recording", participants="unavailable", missing_scope=scope),
+    )
+    assert "participants: unavailable" in shown and f"missing_scope: {scope}" in shown
+    # `recording_links: no` is every other source's answer: it prints no line.
+    assert not any(line.startswith("recording_links") for line in shown)
+    on = _shown(monkeypatch, capsys, _plain(kind="recording", recording_links=True))
+    assert "recording_links: yes" in on
