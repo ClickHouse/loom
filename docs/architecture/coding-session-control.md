@@ -660,10 +660,13 @@ deadline:
 - **List.** `session.brief_list` with `key_prefixes: ["work/"]`, `state: "open"` and a
   limit of 11, most recently saved first; the answer shows 10, one line each, and says
   more exist when the eleventh came back. A line names the workstream, marked when it is
-  the bound one; its last branch, with the repository when it is not the session's and
-  the branch count when there are several; who saved it last, unless the caller did; its
-  age; and its goal's first line. The bound workstream, when the list leaves it out
-  (closed, or saved earlier), comes from one `session.brief_get` with its sections.
+  the bound one; its last branch, with the repository's name when it differs from the
+  session's repository's name, and the branch count when there are several; who saved it
+  last, unless the caller did; its age; and its goal's first line. The line shows the
+  name without the owner, so it compares names too: a workstream saved from a fork of the
+  session's repository, or from its upstream, names no repository, since "in loom" from a
+  `loom` checkout would read as that checkout. The bound workstream, when the list leaves
+  it out (closed, or saved earlier), comes from one `session.brief_get` with its sections.
   Since that answer does not say who is calling, its line always names who saved it; and
   since it names no repository for the head (`repos` lists them first saved first), the
   line names a repository only for a workstream saved from one. An older server names

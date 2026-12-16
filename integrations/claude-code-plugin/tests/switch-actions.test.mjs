@@ -1055,7 +1055,7 @@ test("the list shows up to 10 open workstreams with branch, count, person and ag
       updated_at: iso(NOW - 3 * HOUR),
       goal: "Fix invoice rounding",
     }),
-    listed("pricing", { mine: true, updated_at: iso(NOW - 3 * 7 * 24 * HOUR) }),
+    listed("pricing", { mine: true, repo: "bob/loom", updated_at: iso(NOW - 3 * 7 * 24 * HOUR) }),
     ...Array.from({ length: 8 }, (_, i) => listed(`w${i}`)),
   ];
   const f = fake({ "session.brief_list": listOf(items) });
@@ -1065,7 +1065,8 @@ test("the list shows up to 10 open workstreams with branch, count, person and ag
     "ledger-move · main (2 branches) · alice · 2 days ago · Move ledger rows to the new table",
     // Another repository than the session's is named; one branch has no count.
     "billing-fix · release/1.4 in billing · bob · 3 hours ago · Fix invoice rounding",
-    // The caller's own save names no person.
+    // The caller's own save names no person; a fork of the session's repository has its
+    // name, so it names no repository.
     "pricing · main (2 branches) · 3 weeks ago · Move ledger rows to the new table",
   ]);
   // The 11th says more exist and is not shown.

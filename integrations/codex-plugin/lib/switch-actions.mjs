@@ -334,9 +334,11 @@ const idBody = (scope, sid, extra) => ({
 
 /** A list line (WS-LIST-LINE) for the brief_list item `i`: its name, marked
  *  when it is the bound workstream `old`; its last branch with the repository
- *  when that is not the session's (`slug`) and how many branches; who saved it
- *  last unless the caller did; its age; its goal's first line. A part with no
- *  value is left out with its separator, the repository with its branch. */
+ *  when its name is not the session's (`slug`) and how many branches; who saved
+ *  it last unless the caller did; its age; its goal's first line. A part with
+ *  no value is left out with its separator, the repository with its branch.
+ *  The line shows only the repository's name, so a fork and its upstream
+ *  match: "in <name>" would read as the session's own repository. */
 function listLine(i, { old, slug, now }) {
   const name = String(i.brief_key).slice(5);
   const branch = plain(i.branch, FIELD_MAX);
