@@ -36,7 +36,7 @@ const TYPE_VALUES = [
   "related_to",
   "duplicate_of",
   "caused_by",
-  "backport_of",
+  "backports",
   "reverts",
   "github_pr",
   "github_issue",

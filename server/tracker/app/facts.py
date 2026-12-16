@@ -17,10 +17,11 @@ import logging
 from typing import Any
 
 from server.observability import degradations
+from server.tracker.domain.contract import REL_BACKPORTS
 
 logger = logging.getLogger("loom.tracker.facts")
 
-_EDGE_RELS = ("fixes", "backports", "caused_by", "tested_by")
+_EDGE_RELS = ("fixes", REL_BACKPORTS, "caused_by", "tested_by")
 _MAX_LABELS = 6
 _MAX_REFS = 5
 
@@ -89,8 +90,8 @@ def fact_of(row: dict[str, Any], edges: list[dict[str, Any]]) -> dict[str, Any]:
             fact["is_backport_pr"] = True
             put("upstream_pr", int(row.get("upstream_pr_number") or 0))
         put("fixes", _refs(edges, ref, "fixes", "out"))
-        put("backported_by", _refs(edges, ref, "backports", "in"))
-        put("backports", _refs(edges, ref, "backports", "out"))
+        put("backported_by", _refs(edges, ref, REL_BACKPORTS, "in"))
+        put("backports", _refs(edges, ref, REL_BACKPORTS, "out"))
     put("caused", _refs(edges, ref, "caused_by", "in"))
     put("caused_by", _refs(edges, ref, "caused_by", "out"))
     if row.get("url"):
