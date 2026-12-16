@@ -23,9 +23,11 @@ slips through is ranked below real ones by the caller; a real row classed as jun
 lost.
 
 A session's hint note (`hint:<session>`, the environment facts and pitfalls the
-distiller wrote for the next agent in the same place) is no junk class, but a pool keeps
-only its best-ranked one: sessions that worked in one place write hints that restate each
-other in different words, which the restatement rule does not catch.
+distiller wrote for the next agent in the same place) is a note of several claims, not
+one: no class and no restatement test applies to it ("command 'pytest' was not found"
+is a pitfall there, a tool outcome in a fact). A pool keeps only its best-ranked hint
+(`keep_best_hint`): sessions that worked in one place write hints that restate each other
+in different words.
 """
 
 from __future__ import annotations
@@ -35,11 +37,8 @@ from functools import lru_cache
 from typing import Any, NamedTuple
 
 from server.memory.domain.activity_facts import is_activity_narration
-from server.memory.domain.transcript_rows import is_transcript_row
+from server.memory.domain.transcript_rows import HINT_KEY_PREFIX, is_transcript_row
 from server.settings import settings
-
-# `trajectory_notes.hint_memory_key`'s shape.
-_HINT_KEY_PREFIX = "hint:"
 
 _PROBE_KEY_RE = re.compile(
     r"(?:^|[/_:-])(?:probe|probes|smoke|phase1|p1b|fresh_key|bulk_probe|writepath_probe)"
@@ -181,6 +180,8 @@ def junk_class(
 ) -> str | None:
     """The junk class of a stored row, or None when it may be returned."""
     key = str(memory_key or "")
+    if key.startswith(HINT_KEY_PREFIX):
+        return None
     trace = str(source_trace or "")
     text = _text(value)
     if key.startswith(("event:", "obs:")) or is_transcript_row(tags, trace):
@@ -309,13 +310,12 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
     """The fused pool without junk-class fact rows and without
     a fact whose claim is contained in a higher-ranked fact's (the same
     statement stored under a second key — "espresso" and "User's coffee type
-    is Espresso"), and with one hint note, the best-ranked. Chunks and summaries pass
-    untouched (they are not rows this classifier judges). Order is kept; returns (kept,
-    counts by reason)."""
+    is Espresso"). A hint note is neither tested nor tested against. Chunks and summaries
+    pass untouched (they are not rows this classifier judges). Order is kept; returns
+    (kept, counts by reason)."""
     kept: list[Any] = []
     seen: list[frozenset[str]] = []
     dropped: dict[str, int] = {}
-    hint_kept = False
     for h in hits:
         src = str(getattr(h, "source", "fact") or "fact")
         if src != "fact":
@@ -341,15 +341,13 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
         if cls:
             dropped[cls] = dropped.get(cls, 0) + 1
             continue
+        if key.startswith(HINT_KEY_PREFIX):
+            kept.append(h)
+            continue
         words = content_words(text)
         if words and any(words <= prev or prev <= words for prev in seen if prev):
             dropped["restatement"] = dropped.get("restatement", 0) + 1
             continue
-        if key.startswith(_HINT_KEY_PREFIX):
-            if hint_kept:
-                dropped["hint"] = dropped.get("hint", 0) + 1
-                continue
-            hint_kept = True
         seen.append(words)
         kept.append(h)
     ordered = _drop_redundant_evidence(facts_first(kept), dropped)
@@ -359,6 +357,23 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
     if lifted:
         dropped["fact_first_lift"] = lifted
     return ordered, dropped
+
+
+def keep_best_hint(hits: list[Any]) -> tuple[list[Any], int]:
+    """`hits` with one hint note, the one with the highest rank score; returns (kept,
+    hints dropped). Run on the pool after its last drop, so a later filter cannot take
+    the one kept after the others left."""
+    hints = [
+        h
+        for h in hits
+        if str(getattr(h, "source", "fact") or "fact") == "fact"
+        and str(getattr(h, "memory_key", "") or "").startswith(HINT_KEY_PREFIX)
+    ]
+    if len(hints) < 2:
+        return hits, 0
+    best = max(hints, key=lambda h: float(getattr(h, "rank_score", 0.0) or 0.0))
+    extra = {id(h) for h in hints if h is not best}
+    return [h for h in hits if id(h) not in extra], len(extra)
 
 
 def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[Any]:

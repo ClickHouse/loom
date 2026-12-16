@@ -10,6 +10,9 @@ FROM_OBSERVATION_TAG = "from_observation"
 EVENT_SOURCE_TRACE = "observe.extract:event"
 OBSERVATION_RECORD_TRACE = "observe.record"
 RECORD_TAG = "observation"  # server.memory.app.observe.OBSERVATION_TAG
+# A session's hint note (`trajectory_notes.hint_memory_key`): no transcript, but written
+# from the same observations.
+HINT_KEY_PREFIX = "hint:"
 
 
 def is_transcript_row(tags: Any, source_trace: Any) -> bool:

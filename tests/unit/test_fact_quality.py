@@ -190,20 +190,78 @@ def test_junk_facts_and_question_echo_chunks_leave():
     assert dropped["probe"] == 1 and dropped["question_echo"] == 1
 
 
-def test_a_pool_keeps_its_best_ranked_hint_note():
-    env = "Black repo: use /opt/venvs/3.10 Python\n- The default python has no pytest."
-    hits = [
-        _hit("hint:aa", env, rank=0.9),
-        _hit("user_coffee_type", "User's coffee type is espresso", rank=0.8),
-        _hit(
-            "hint:bb",
-            "Black checkout notes\n- Run tests with the 3.10 virtualenv's pytest.",
-            rank=0.7,
-        ),
-    ]
+_HINT_ROW = {"tags": ["hint", "from_observation"], "source_trace": "observe.extract:hint"}
+_ENV_HINT = "Black repo: use /opt/venvs/3.10 Python\n- The default python has no pytest."
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "pytest notes\n- command 'pytest' was not found; run /opt/venvs/3.10/bin/pytest",
+        "Test environment\n- 12 tests failed under 3.8; the 3.10 virtualenv passes them",
+        "Where things are\n- `is_generator` is defined in src/black/nodes.py:667",
+    ],
+)
+def test_a_hint_note_is_no_junk_class(value):
+    # A pitfall bullet reads as a tool outcome or a code location in a one-claim fact.
+    assert fq.junk_class("hint:aa", value, **_HINT_ROW) is None
+
+
+@pytest.mark.parametrize("hint_first", [True, False])
+def test_a_hint_note_and_a_fact_never_restate_each_other(hint_first):
+    hint = _hit("hint:aa", _ENV_HINT, rank=0.9 if hint_first else 0.7)
+    fact = _hit("python_default", "Python 3.10 is the default", rank=0.8)
+    hits = [hint, fact] if hint_first else [fact, hint]
     kept, dropped = fq.drop_junk_and_restatements(hits)
-    assert [h.memory_key for h in kept] == ["hint:aa", "user_coffee_type"]
-    assert dropped == {"hint": 1}
+    assert kept == hits and dropped == {}
+
+
+def test_keep_best_hint_keeps_the_highest_rank_score():
+    low = _hit("hint:aa", _ENV_HINT, rank=0.6)
+    fact = _hit("user_coffee_type", "User's coffee type is espresso", rank=0.8)
+    high = _hit("hint:bb", "Black checkout notes\n- Run tests with the 3.10 pytest.", rank=0.7)
+    assert fq.keep_best_hint([low, fact, high]) == ([fact, high], 1)
+    assert fq.keep_best_hint([low, fact]) == ([low, fact], 0)
+
+
+@pytest.mark.asyncio
+async def test_the_pool_keeps_a_hint_a_later_drop_leaves(monkeypatch):
+    from server.memory.app import code_link_reads
+    from server.memory.app.search import assemble
+
+    async def same(hits, *_):
+        return hits
+
+    async def nothing(*_, **__):
+        return 0
+
+    async def undated_out(hits, *_):  # the date window under `since` takes the older hint
+        return [h for h in hits if h.memory_key != "hint:aa"]
+
+    monkeypatch.setattr(assemble, "collapse_rows", lambda hits, _ns: hits)
+    monkeypatch.setattr(assemble, "hide_pool_duplicates", nothing)
+    monkeypatch.setattr(assemble, "drop_stated", nothing)
+    monkeypatch.setattr(assemble, "annotate_pool_superseded", nothing)
+    monkeypatch.setattr(assemble, "_enforce_hard_tag_filter", same)
+    monkeypatch.setattr(assemble, "_enforce_agent_scope", lambda hits, *_: hits)
+    monkeypatch.setattr(
+        assemble,
+        "date_window",
+        SimpleNamespace(asked=lambda _input: True, enforce_date_window=undated_out),
+    )
+    monkeypatch.setattr(code_link_reads, "annotate_hits", nothing)
+    older = _hit("hint:aa", _ENV_HINT, rank=0.9)
+    newer = _hit("hint:bb", "Black checkout notes\n- Run tests with the 3.10 pytest.", rank=0.7)
+    ctx = SimpleNamespace(
+        input=SimpleNamespace(
+            org="o", namespace="n", exclude_keys=None, quality_filter=True, reviewed_only=False
+        ),
+        all_hits=[older, newer],
+        actual_work={},
+        namespaces=["n"],
+    )
+    await assemble._drop_excluded_and_duplicates(ctx)
+    assert ctx.all_hits == [newer] and "quality_dropped" not in ctx.actual_work
 
 
 def test_a_chunk_with_the_answer_is_not_a_question_echo():
@@ -372,6 +430,16 @@ def test_cleanup_classes_junk_and_names_the_canonical_of_a_restatement():
     assert out["what_i_test"]["class"] == "probe"
     assert out["user_coffee_type"]["canonical"] == "coffee_type"
     assert candidate_line(out["user_coffee_type"]).startswith("[restatement of coffee_type] ")
+
+
+def test_cleanup_leaves_a_hint_note_and_the_facts_its_words_contain():
+    from server.memory.app.activity_trivia_cleanup import classify_junk
+
+    rows = [
+        {"memory_key": "hint:aa", "value": _ENV_HINT, **_HINT_ROW},
+        {"memory_key": "python_default", "value": "Python 3.10 is the default"},
+    ]
+    assert classify_junk(rows) == []
 
 
 def test_cleanup_apply_labels_with_the_class(monkeypatch):
