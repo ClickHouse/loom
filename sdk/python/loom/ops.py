@@ -16821,7 +16821,7 @@ class MarkOut(TypedDict, total=False):
 
 
 class PartOut(TypedDict, total=False):
-    "One anchor of a code mark, or one source of a built-from mark. `key` is opaque: it"
+    "One anchor of a code mark, one source of a built-from mark, or one decision of a"
 
     key: Required[str]
     kind: Required[Literal["symbol", "file", "glob", "derived_from", "decision"]]

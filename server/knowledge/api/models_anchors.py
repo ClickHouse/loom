@@ -343,8 +343,8 @@ class SeenDecision(BaseModel):
 
 
 class PartOut(BaseModel):
-    """One anchor of a code mark, or one source of a built-from mark. `key` is opaque: it
-    matches a part across reads."""
+    """One anchor of a code mark, one source of a built-from mark, or one decision of a
+    decision mark. `key` is opaque: it matches a part across reads."""
 
     key: str
     kind: Literal["symbol", "file", "glob", "derived_from", "decision"]

@@ -973,24 +973,28 @@ def _rests_on_edge(edge_id: str = "d1") -> LinkRow:
     )
 
 
-def _decision_mark() -> Mark:
-    change = marks.PartChange(
-        key=f"{DECISION_NS}/{DECISION}",
-        kind="decision",
-        channel="frontmatter",
-        declared="",
-        state="revised",
-        change_kind="revised",
-        commit="",
-        author="",
-        place=None,
-        was=None,
-        revision_used=3,
-        revision_now=4,
-    )
+def _decision_mark(*keys: str) -> Mark:
+    """An open decision mark with one part per decision of DECISION_NS (DECISION alone)."""
+    changes = [
+        marks.PartChange(
+            key=f"{DECISION_NS}/{k}",
+            kind="decision",
+            channel="frontmatter",
+            declared="",
+            state="revised",
+            change_kind="revised",
+            commit="",
+            author="",
+            place=None,
+            was=None,
+            revision_used=3,
+            revision_now=4,
+        )
+        for k in keys or (DECISION,)
+    ]
     out = marks.raise_parts(
         None,
-        [change],
+        changes,
         namespace=PAGE[0],
         source_uri=PAGE[1],
         cause="decision",
@@ -1077,6 +1081,30 @@ async def test_a_revision_without_a_decisions_key_ends_rests_on_edges_and_closes
     assert t.after.closed_at is not None
     assert [p["how"] for p in t.after.parts] == ["decision_dropped"]
     assert [r.mark_id for r in wave.outcomes[PAGE].marks_cleared] == ["m-decision"]
+
+
+def test_decision_closes_apply_by_precedence() -> None:
+    """Fails when several hows close a decision mark in another order than CLOSE_ORDER: a
+    part named under two keeps the lower one, or the mark records a return that an
+    erased decision outranks."""
+    d1, d2, d3 = (f"decision:{c * 16}" for c in "abc")
+    wave = LinkWave(ORG, AT)
+    wave.decision_marks[PAGE] = _decision_mark(d1, d2, d3)
+    close = marks.Close(how="confirmed", by="human:ada", by_kind="person", channel="cli", at=AT)
+    a1, a2, a3 = (f"{DECISION_NS}/{d}" for d in (d1, d2, d3))
+    closes: dict[marks.CloseHow, set[str]] = {
+        "decision_dropped": {a1},
+        "decision_gone": {a1, a3},
+        "decision_returned": {a2},
+    }
+    wave.close_decisions(PAGE, closes, close)
+    m = wave.decision_marks[PAGE]
+    assert {p["key"]: p["how"] for p in m.parts} == {
+        a1: "decision_gone",
+        a2: "decision_returned",
+        a3: "decision_gone",
+    }
+    assert (m.open, m.closed_how, wave.actors[PAGE]) == (False, "decision_gone", "human:ada")
 
 
 @pytest.mark.asyncio

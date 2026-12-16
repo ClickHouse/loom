@@ -224,6 +224,7 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
     cannot: a list of the documents agents must not write never leaves a prefix out."""
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     list_living.refuse_unpaired(input)
+    list_living.refuse_bad_rests_on(input)
     input = input.model_copy(deep=True)
     repo_id, namespaces = "", []
     if input.repo:

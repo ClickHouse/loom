@@ -61,18 +61,23 @@ Term = Callable[[dict[str, Any]], str]
 
 def refuse_unpaired(input: KnowledgeListInput) -> None:
     """422, before any read, for a field that lists stale sections sent without
-    `stale: true`, and for a `rests_on` in no decision form."""
+    `stale: true`."""
     if input.repo and not input.stale:
         reason = "repo_needs_stale"
     elif input.cause and not input.stale:
         reason = "cause_needs_stale"
     elif input.order == STALE_SINCE and not input.stale:
         reason = "stale_since_needs_stale"
-    elif input.rests_on and decision_links.parse_ref(input.rests_on, "") is None:
-        reason = "rests_on_invalid"
     else:
         return
     raise ValidationError(mark_notes.REFUSALS[reason], reason=reason)
+
+
+def refuse_bad_rests_on(input: KnowledgeListInput) -> None:
+    """422 `rests_on_invalid`, before any read, for a `rests_on` in no decision form."""
+    if input.rests_on and decision_links.parse_ref(input.rests_on, "") is None:
+        reason = "rests_on_invalid"
+        raise ValidationError(mark_notes.REFUSALS[reason], reason=reason)
 
 
 def both(*terms: Term | None) -> Term:
@@ -99,7 +104,7 @@ def hidden_filters(input: KnowledgeListInput) -> tuple[documents_repo.HiddenFilt
 
 @dataclass(frozen=True)
 class Selection:
-    """What a stale or `mine` list keeps, decided before its rows are read."""
+    """What a stale, `mine` or `rests_on` list keeps, decided before its rows are read."""
 
     stale: bool = False
     repo_id: str = ""  # the `repo` filter's repository

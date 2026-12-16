@@ -461,9 +461,13 @@ def _close_of(page: PageMarks, p: Part, readable: bool) -> ServedClose | None:
 
 def _served_part(page: PageMarks, p: Part, cause: str) -> ServedPart:
     """`p` as the caller may know of it: a code part through its repository, a source
-    part through its source (one no longer available is confirmed without reading)."""
+    part through its source (one no longer available is confirmed without reading), a
+    decision part unreadable, with no change kind."""
     source = page.links.of_part(p) if cause == "source" else None
-    if source is not None:
+    if cause == "decision":
+        # its change is named only in the reader's scope, which this read does not hold
+        readable = False
+    elif source is not None:
         readable = source.readable or p["state"] == "gone"
     else:
         readable = _reads(page, p["code_namespace"])
@@ -477,8 +481,6 @@ def _served_part(page: PageMarks, p: Part, cause: str) -> ServedPart:
         code_namespace=p["code_namespace"] if readable else "",
         change_readable=readable,
         state=p["state"],
-        # a decision's change is named only in its reader's scope, which this read does not
-        # hold: no kind is served
         change_kind="" if cause == "decision" else p["change_kind"],
         open=p["closed_at"] is None,
         anchored_commit=p["anchored_commit"] if readable else "",
@@ -808,10 +810,10 @@ async def open_summary(org: str, namespace: str, now: datetime) -> tuple[int, in
 
 
 async def repo_namespaces(org: str, repo_id: str, *, op: str) -> list[str]:
-    """The namespaces the caller reads that hold an open mark in `repo_id`, in order, at
-    most REPO_NAMESPACES_MAX: candidates are read a page at a time and the unreadable ones
-    dropped before the cap, so they never crowd out readable ones. A cut list is noted
-    under `op`, the op reading them."""
+    """The namespaces the caller reads that hold an open mark in `repo_id`, or a decision
+    mark of one of its documents, in order, at most REPO_NAMESPACES_MAX: candidates are
+    read a page at a time and the unreadable ones dropped before the cap, so they never
+    crowd out readable ones. A cut list is noted under `op`, the op reading them."""
     return await _readable_namespaces(
         org,
         repo_id,

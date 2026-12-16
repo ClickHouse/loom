@@ -368,8 +368,11 @@ def drops_decisions(fm: Frontmatter, rec: ParseRow | None) -> bool:
     """Whether a revision whose frontmatter is `fm` removed the whole `decisions` key that
     the previous record `rec` named, in any form: a later build's pairs, or this build's
     property or skipped entry. Only such a record can sit beside live rests_on edges,
-    which the build that links them would never re-plan for a record naming none."""
-    if grammar.names_decisions(fm.properties, fm.skipped) or rec is None:
+    which the build that links them would never re-plan for a record naming none. A
+    deleted document's record names none: its delete ended the edges and closed the mark."""
+    if rec is None or rec["tombstoned_at"] is not None:
+        return False
+    if grammar.names_decisions(fm.properties, fm.skipped):
         return False
     return bool(_decision_pairs(rec)) or grammar.names_decisions(
         rec["properties"], rec["properties_skipped"]

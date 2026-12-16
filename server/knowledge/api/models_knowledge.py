@@ -1491,11 +1491,11 @@ class KnowledgeListInput(BaseModel):
     repo: str = Field(default="", max_length=256)
     # With stale: only documents whose open mark has this cause: code (their code changed),
     # source (a document they are built from changed) or decision (a decision they rest on
-    # changed). 422 cause_needs_stale without stale.
+    # changed). 422 cause_needs_stale without stale. Not with `delimiter` or `deleted_only`.
     cause: Literal["code", "source", "decision"] | None = None
     # Only documents that rest on this decision: decision:<16 hex> (the list's namespace),
     # <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>. Not with
-    # `delimiter`.
+    # `delimiter` or `deleted_only`.
     rests_on: str = Field(default="", max_length=300)
     # Only documents you are responsible for, as stewardship.list's `mine` means it.
     # Default off.

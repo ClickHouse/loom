@@ -1,12 +1,15 @@
 """Decision marks and `rests_on` links on a live server whose build reads them and writes
-neither, from rows as a later build writes them: a stale list narrowed by cause and a list
+neither, from rows as a later build writes them: a stale list narrowed by cause, a
+repository's stale list holding its own document marked only by a decision, and a list
 of the documents resting on one decision; every read of a marked document answers; a
 revision that removes the whole `decisions` key ends the document's `rests_on` edges and
 closes its decision parts; a move carries the edges and the mark, and a restore brings
 back the edges its delete ended; the tombstone purge and both erasures reach `rests_on`
 rows.
 
-A defect these fail on: a `cause` filter that keeps another cause's marks, a `rests_on`
+A defect these fail on: a `cause` filter that keeps another cause's marks, a `repo`
+filter that reads no namespace holding only a decision mark (a decision part names no
+repository), a `rests_on`
 filter that lists a document resting on another decision, a read that refuses a
 `decision` cause or a `decision` part, a revision that leaves a `rests_on` edge live for a
 document that no longer names a decision, a move or a delete and restore that leaves an
@@ -225,6 +228,54 @@ def test_list_filters_by_cause_and_rests_on(loom: _Loom, ch_client: Any) -> None
     assert loom.listed(rests_on=loom.address(D)) == []
     refused = loom.post("knowledge.list", {"cause": "decision"}, status=422)
     assert refused["detail"]["reason"] == "cause_needs_stale"
+
+
+def test_a_repository_stale_list_keeps_its_document_marked_only_by_a_decision(
+    loom: _Loom, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list runs in process: the repository is registered in this process alone."""
+    from server.code.domain.index import repo_documents, repos
+    from server.code.domain.index.remote import repo_tag
+    from server.knowledge.api.models_knowledge import KnowledgeListInput
+    from server.knowledge.app.document_reads import handle_knowledge_list
+    from server.settings import settings
+    from tests.unit.principals import acting_as, principal
+
+    tag = uuid.uuid4().hex[:6]
+    remote, trunk = f"https://github.com/acme/handbook-{tag}.git", f"code-handbook-{tag}"
+    rid = repo_tag(remote).removeprefix("repo:")
+    uri = repo_documents.address(rid, "docs/retries.md")
+    loom.write(uri, S_TEXT)
+    ids = {uri: _identity(ch_client, loom, uri)}
+    run(lambda: _seed(loom, ids, (uri, _mark(loom, uri, "decision", _part(loom, D)))))
+
+    cfg = repos.RepoConfig(
+        org=loom.org,
+        namespace=trunk,
+        repo=f"acme/handbook-{tag}",
+        git_dir="",
+        git_remote=remote,
+        git_branch="main",
+        path_prefixes=("",),
+        github_token="",
+        source="registry",
+    )
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    reader = principal("writer", org=loom.org, namespaces=(loom.ns, trunk), service_account=False)
+
+    async def listed(cause: Any) -> list[str]:
+        inp = KnowledgeListInput(
+            org=loom.org, namespace=loom.ns, stale=True, repo=rid, cause=cause, limit=50
+        )
+        with acting_as(reader):
+            return [r.source_uri for r in (await handle_knowledge_list(inp)).rows]
+
+    repos.set_registry_repos([cfg], frozenset())
+    try:
+        assert run(lambda: listed("decision")) == [uri]
+        assert run(lambda: listed("code")) == []
+    finally:
+        repos.set_registry_repos([], frozenset())
 
 
 def test_reader_build_serves_decision_rows_while_nothing_writes_them(

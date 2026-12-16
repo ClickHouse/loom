@@ -289,13 +289,20 @@ class LinkWave:
         self, key: DocKey, closes: Mapping[CloseHow, Collection[str]], close: Close
     ) -> None:
         """Close the open parts of `key`'s decision mark each how names, as `close` with
-        that how; the mark closes with its last part."""
+        that how: a part named twice under its highest-precedence how, the lowest applied
+        first, so the mark, which closes with its last part, records the highest."""
         m = self.decision_marks.get(key)
-        for how, keys in sorted(closes.items()):
-            if m is not None and m.open and keys:
-                if (after := marks.close_parts(m, keys, replace(close, how=how))) is not None:
-                    m = self.decision_marks[key] = after
-                    self.actors[key] = close.by
+        if m is None or not m.open:
+            return
+        how_of: dict[str, CloseHow] = {}
+        for how in marks.CLOSE_ORDER:
+            for k in closes.get(how, ()):
+                how_of.setdefault(k, how)
+        for how in reversed(marks.CLOSE_ORDER):
+            keys = {k for k, h in how_of.items() if h == how}
+            if keys and (after := marks.close_parts(m, keys, replace(close, how=how))) is not None:
+                m = self.decision_marks[key] = after
+                self.actors[key] = close.by
 
     def _decision_transition(self, key: DocKey) -> list[tuple[Mark | None, Mark]]:
         """The decision mark version this wave writes for `key`, with the open version

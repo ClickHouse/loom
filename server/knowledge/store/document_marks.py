@@ -408,14 +408,16 @@ async def repo_namespaces_page(
     limit: int = NAMESPACES_PAGE,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The namespaces after `after`, in order, that may hold an open mark in `repo_id`, at
+    """The namespaces after `after`, in order, that may hold an open mark in `repo_id`, or
+    a decision mark of one of its documents (`_repo_term`, as the stale list filters), at
     most `limit`: read without FINAL, so a namespace whose mark closed since may be among
     them (a read under FINAL checks again)."""
+    params: dict[str, Any] = {"org": org, "after": after, "n": int(limit)}
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT namespace FROM {OPEN} WHERE org = {{org:String}}"
-        " AND has(repo_ids, {repo:String}) AND tombstoned_at IS NULL"
+        f"{_repo_term(params, repo_id)} AND tombstoned_at IS NULL"
         " AND namespace > {after:String} ORDER BY namespace LIMIT {n:UInt32}",
-        {"org": org, "repo": repo_id, "after": after, "n": int(limit)},
+        params,
     )
     return [str(r["namespace"]) for r in rows]
 

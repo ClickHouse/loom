@@ -1304,12 +1304,14 @@ derived or it holds more than one read derives.
 
 **`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
 the caller cannot read are both `None`: the list reads nothing and answers one check
-state with reason `unknown`. A readable one is listed in the namespaces that may hold an
-open mark in it (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces at a
-time without `FINAL`), each kept only when the caller reads it, before the cap of 200,
-so unreadable namespaces never crowd out readable ones; a cut list notes
-`repo_namespaces_capped`. Every repository filter is `has(repo_ids, {repo})`, so a
-section open in two repositories lists under both.
+state with reason `unknown`. A readable one is listed in the namespaces that may hold a
+mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
+at a time without `FINAL`), each kept only when the caller reads it, before the cap of
+200, so unreadable namespaces never crowd out readable ones; a cut list notes
+`repo_namespaces_capped`. Every repository filter (`document_marks._repo_term`) keeps a
+mark with an open part in the repository (`has(repo_ids, {repo})`), so a section open in
+two repositories lists under both, and a decision mark of one of the repository's own
+documents (`repo-doc:<id>:`), since a decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows: those the
@@ -2234,8 +2236,8 @@ again with the record's `decisions` link warnings beside its own
 (`RevisionPlan.with_link_warnings`); `LinkWave.load` reads `rests_on` edges, and the
 planners of `replaces` and `derived_from` read only their kind, so a revision that keeps
 the `decisions` frontmatter key leaves the edges as they are. A revision that removes the
-whole key (`anchoring.drops_decisions`: the previous record named decisions, the new
-parse names none) ends them and closes the decision parts `decision_dropped`
+whole key (`anchoring.drops_decisions`: the previous live record named decisions, the
+new parse names none) ends them and closes the decision parts `decision_dropped`
 (`LinkItem.drops_decisions`, `LinkWave.close_decisions`); a delete ends them, and a
 restore that revives the parse record revives the edges the delete ended
 (`anchoring.revive`), since every build reads that record as current and none links

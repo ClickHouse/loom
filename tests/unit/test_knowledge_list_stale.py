@@ -47,6 +47,7 @@ from server.transport.mcp_descriptions import (
     STALE_LIST,
     TOOL_DESCRIPTIONS,
 )
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_marks_read import CHECKED, NS, URI, _change, _check, _mark, _read
 
 AT = datetime(2026, 3, 1, 9, 0)
@@ -487,6 +488,17 @@ def test_repo_term_keeps_a_repository_documents_decision_mark() -> None:
     assert "has(repo_ids, {om_repo:String})" in term
     assert "cause = 'decision' AND startsWith(source_uri, {om_repo_doc:String})" in term
     assert params["om_repo_doc"] == repo_documents.address_prefix("r1")
+
+
+async def test_a_repository_lists_the_namespaces_of_its_documents_decision_marks() -> None:
+    """Fails when a `repo` list's namespace step leaves out a namespace whose only open
+    mark on the repository's documents is a decision mark: the list then reads nothing."""
+    client = RecordingCH(strict=False)
+    await document_marks.repo_namespaces_page("acme", "r1", after="", ch=client)
+    (call,) = client.calls
+    assert "has(repo_ids, {repo:String})" in call.sql
+    assert "cause = 'decision' AND startsWith(source_uri, {repo_doc:String})" in call.sql
+    assert call.params["repo_doc"] == repo_documents.address_prefix("r1")
 
 
 async def test_mine_keeps_responsible_documents(world: World) -> None:

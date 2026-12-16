@@ -1770,7 +1770,8 @@ def _decision_mark(doc: DocumentRow) -> Mark:
 
 async def test_drops_decisions_only_when_the_previous_record_named_them(world: _World) -> None:
     """Fails when a revision that removed the `decisions` key leaves a later build's edges
-    live, or when a document that never named decisions stops taking the quick path."""
+    live, or when a document that never named decisions, or a write over a deleted one,
+    stops taking the quick path."""
     first = _doc("---\ndecisions:\n  - decision:" + "a" * 16 + "\n---\n# Guide\n", namespace="docs")
     named = await _plan(first)
     assert named.parse is not None
@@ -1787,9 +1788,9 @@ async def test_drops_decisions_only_when_the_previous_record_named_them(world: _
     fm_with = read_frontmatter(first.content)
     got = [
         anchoring.drops_decisions(fm_without, rec)  # type: ignore[arg-type]
-        for rec in (with_pairs, as_skipped, plain)
+        for rec in (with_pairs, as_skipped, plain, {**as_skipped, "tombstoned_at": T0})
     ]
-    assert got == [True, True, False]
+    assert got == [True, True, False, False]
     assert not anchoring.drops_decisions(fm_with, with_pairs)  # type: ignore[arg-type]
     world.records[first.source_uri] = as_skipped
     plan = await _plan(without, prior=first, at=T0 + timedelta(minutes=1))
