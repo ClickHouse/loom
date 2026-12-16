@@ -2685,12 +2685,12 @@ replica's minute-long cache, which only the replica that took the decision drops
 count reads with sequential consistency, and a count of the decided namespace read before the
 decision that returns after it is not cached. The minute's polls read the cache. Publishing
 a skill's draft or sending it back, on the skill's page, reads the draft count again at
-once. When the queue's own count finds
-proposals waiting and no open conflict, the queue opens on Proposals; when neither waits and
-a decision from the caller's own meetings or Slack conversations does, it opens on Meetings
-and chat; and when none of these waits and a skill draft does, it opens on Skills. The address carries the
-open tab (`?tab=proposals`, `?tab=skills`), so a link, a reload and Back reopen it, and a tab
-the address names, or one picked while the count is read, stays over what the count says.
+once. When the queue's own count finds proposals waiting and no open conflict, the queue
+opens on Proposals; when neither waits and a decision from the caller's own meetings or
+Slack conversations does, it opens on Meetings and chat; and when none of these waits and a
+skill draft does, it opens on Skills. The address carries the open tab (`?tab=proposals`,
+`?tab=skills`), so a link, a reload and Back reopen it, and a tab the address names, or one
+picked while the count is read, stays over what the count says.
 
 Every client reads the same two counts: `conflicts.list` with `count_only` (`total`, the
 open conflicts, and `proposals`, the pending proposals) and `memory.proposals` with

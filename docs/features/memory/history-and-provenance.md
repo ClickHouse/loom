@@ -686,14 +686,14 @@ never the reason, the note or a field's text.
 `decision.review_queue` lists the decisions that wait for such a review, and those marked
 wrong ([decisions that wait for review](../tasks-and-decisions.md#decisions-that-wait-for-review)):
 
-| Surface        | List the decisions that wait for review                                                                                          |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Op             | `POST /v1/decision.review_queue`                                                                                                 |
-| MCP            | Through `loom_op`; not listed under the `all` toolset.                                                                           |
-| Python SDK     | `agent.decision.review_queue(participant_mine=True)`, `marked_wrong=True`                                                        |
-| TypeScript SDK | The generated op call for `decision.review_queue`                                                                                |
-| CLI            | `loom review list --namespace <ns> --mine`, `--marked-wrong`                                                                     |
-| Dashboard      | The Review queue's **Meetings and chat** tab, with its count; the memory drawer's **Unconfirmed** label opens it on the decision |
+| Surface        | List the decisions that wait for review                                                                                                   |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Op             | `POST /v1/decision.review_queue`                                                                                                          |
+| MCP            | Through `loom_op`; not listed under the `all` toolset.                                                                                    |
+| Python SDK     | `agent.decision.review_queue(participant_mine=True)`, `marked_wrong=True`                                                                 |
+| TypeScript SDK | The generated op call for `decision.review_queue`                                                                                         |
+| CLI            | `loom review list --namespace <ns> --mine`, `--marked-wrong`                                                                              |
+| Dashboard      | The Review queue's **Meetings and chat** tab, with its count; the memory drawer's **Unconfirmed** label opens it on a decision that waits |
 
 ## Scrubbing history: `memory.redact`
 
