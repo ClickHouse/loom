@@ -529,9 +529,10 @@ tree exists, and finds the tree's build roots: each directory that holds a
 `pom.xml`, a `settings.gradle(.kts)` or `build.gradle(.kts)`, or a `build.sbt`,
 with no such file in any directory above it. A directory with a path segment
 named `src` is never a root, so a test project or a sample kept as data is never
-built. A directory holding root files of several tools builds with the first of
-Maven, Gradle and sbt, and the other tool's file gets a line such as
-`>> jvm root skipped: ./ (gradle: maven builds this directory)`. A Maven root
+built. A directory holding root files of several tools takes the first of Maven,
+Gradle and sbt as its tool, whether that one builds or is skipped, and the other
+tool's file gets a line such as
+`>> jvm root skipped: ./ (gradle: maven takes this directory)`. A Maven root
 builds; a Gradle or sbt root is skipped, each skipped root on a line of its own,
 `>> jvm root skipped: <dir> (<tool>: not built by this Loom version)`, with `./`
 for the repository root. A source belongs to the deepest root above it, or to
@@ -566,14 +567,15 @@ other sources are left out. The entries are each skipped root that owns a source
 `<dir> (<tool>: <reason>)` in directory order (the first five, then
 `and <N> more roots`), then the sources under no root as one entry:
 `<N> sources in no build root (no pom.xml, Gradle or sbt build file above them; first: <path>)`.
-Those sources are retired. A tree with no Java or Scala source prints neither
-line, and neither does one whose every source a root that builds owns. In the
-`DELTA_OUT` modes a tree no root builds converts its retirements and exits 0, and
-the worker records the nothing-built line as the entry's `jvm_not_built` note. An
-upload exits 1 on that line before reading the window, so nothing uploads and the
-watermark holds: an upload has no note to record, and its health record would
-read ok. The worker logs the left-out line at info, and the entry's record reads
-ok.
+Those sources are retired. A directory or path on the roots step's lines prints
+each character that is not printable as its escape (`\n`), so no name breaks its
+line. A tree with no Java or Scala source prints neither note line, and neither
+does one whose every source a root that builds owns. In the `DELTA_OUT` modes a
+tree no root builds converts its retirements and exits 0, and the worker records
+the nothing-built line as the entry's `jvm_not_built` note. An upload exits 1 on
+that line before reading the window, so nothing uploads and the watermark holds:
+an upload has no note to record, and its health record would read ok. The worker
+logs the left-out line at info, and the entry's record reads ok.
 
 A 431-file Scala module converts its 293,714 occurrences in about 3 s. The
 pass needs `mvn`, a JDK 17+ (scip-java 0.14's class files), and the protobuf

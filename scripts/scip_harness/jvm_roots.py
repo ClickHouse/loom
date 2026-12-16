@@ -33,7 +33,7 @@ import argparse
 import io
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from types import TracebackType
 from typing import IO, NamedTuple
 
@@ -70,9 +70,21 @@ def owner(roots: Mapping[str, Root], path: str) -> Root | None:
     return None
 
 
+def _bytes(path: str) -> bytes:
+    """A name's bytes, the order every list is written in; a name that is not UTF-8 (a
+    hand-written kept list) keeps its own bytes."""
+    return path.encode("utf-8", "surrogateescape")
+
+
+def _under(path: str, dirs: Container[str]) -> bool:
+    """Whether a directory in `dirs` holds `path` ("." holds every path)."""
+    parts = path.split("/")
+    return "." in dirs or any("/".join(parts[:i]) in dirs for i in range(1, len(parts)))
+
+
 def find_roots(paths: Iterable[str], read: Callable[[str], str | None]) -> list[Root]:
     """Top-most roots across tools, sorted by dir. A directory holding root files of
-    several tools builds with the first of TOOLS. `read(path)` gives a tracked file's text
+    several tools takes the first of TOOLS. `read(path)` gives a tracked file's text
     at the commit, or None, for a rule that reads a build file; these rules read none."""
     candidates: dict[str, set[str]] = {}
     for path in paths:
@@ -82,15 +94,11 @@ def find_roots(paths: Iterable[str], read: Callable[[str], str | None]) -> list[
             candidates.setdefault(d or ".", set()).add(tool)
     found = []
     for d, tools in candidates.items():
-        parts = d.split("/")
-        if d != "." and (
-            "." in candidates
-            or any("/".join(parts[:i]) in candidates for i in range(1, len(parts)))
-        ):
+        if d != "." and _under(d, candidates):
             continue
         tool = next(t for t in TOOLS if t in tools)
         found.append(Root(tool, d, "" if tool in BUILT else NOT_BUILT))
-    return sorted(found, key=lambda root: root.dir.encode("utf-8", "surrogateescape"))
+    return sorted(found, key=lambda root: _bytes(root.dir))
 
 
 # The note lines run_jvm_delta.sh prints, which the worker reads (scip_jvm_delta.NOTES).
@@ -167,9 +175,15 @@ class CommitReader:
         return body[:size].decode("utf-8", "replace") if keep else None
 
 
+def printed(name: str) -> str:
+    """A name as a line prints it: a character that is not printable as its escape
+    (`\\n`), so no name breaks its line."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in name)
+
+
 def shown(d: str) -> str:
     """A root's directory as every line prints it: `./` for the repository root."""
-    return "./" if d == "." else d
+    return "./" if d == "." else printed(d)
 
 
 def by_dir(roots: Iterable[Root]) -> dict[str, Root]:
@@ -182,12 +196,6 @@ def is_build_file(root: Root, path: str) -> bool:
     if root.tool == "maven":
         return rel.rpartition("/")[2] == "pom.xml" or rel.startswith(".mvn/") or rel == "mvnw"
     return False
-
-
-def _under(path: str, dirs: set[str]) -> bool:
-    """Whether a directory in `dirs` holds `path` ("." holds every path)."""
-    parts = path.split("/")
-    return "." in dirs or any("/".join(parts[:i]) in dirs for i in range(1, len(parts)))
 
 
 def expand(
@@ -273,7 +281,7 @@ def note_line(roots: Mapping[str, Root], paths: Iterable[str]) -> str:
         above = "it" if len(homeless) == 1 else "them"
         entries.append(
             f"{_count(len(homeless), 'source', 'sources')} in no build root (no pom.xml, "
-            f"Gradle or sbt build file above {above}; first: {homeless[0]})"
+            f"Gradle or sbt build file above {above}; first: {printed(homeless[0])})"
         )
     if not entries:
         return ""
@@ -291,15 +299,9 @@ def root_lines(roots: Sequence[Root], paths: Sequence[str]) -> Iterator[str]:
         prefix = "" if root.dir == "." else root.dir + "/"
         for tool in TOOLS:
             if tool != root.tool and any(prefix + name in tracked for name in ROOT_FILES[tool]):
-                yield f"{skipped} ({tool}: {root.tool} builds this directory)"
+                yield f"{skipped} ({tool}: {root.tool} takes this directory)"
     if line := note_line(by_dir(roots), paths):
         yield line
-
-
-def _bytes(path: str) -> bytes:
-    """A name's bytes, the order every list is written in; a name that is not UTF-8 (a
-    hand-written kept list) keeps its own bytes."""
-    return path.encode("utf-8", "surrogateescape")
 
 
 def _read_list(file: str) -> list[str]:
@@ -401,9 +403,9 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    # paths print as git names them, whatever the locale's encoding
+    # a name's printable characters print as UTF-8, whatever the locale's encoding
     if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
+        sys.stdout.reconfigure(encoding="utf-8")
     args = _parser().parse_args(argv)
     try:
         args.run(args)

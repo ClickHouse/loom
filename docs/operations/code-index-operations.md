@@ -963,8 +963,9 @@ holds a `pom.xml`, a Gradle settings or build script or a `build.sbt` with no su
 a directory above it, except under a directory named `src`. A Maven root builds. A Gradle
 or sbt root is skipped with the reason `not built by this Loom version`, on a
 `>> jvm root skipped: <dir> (<tool>: <reason>)` line of the pass's output (`./` is the
-repository root), and a build nested inside a root is not built. A source belongs to the
-deepest root above it, or to none. A commit that changes a root's build files (a `pom.xml`
+repository root), and a Gradle or sbt build nested inside a root is not built (a `pom.xml`
+below a Maven root is one of its modules). A source belongs to the deepest root above it,
+or to none. A commit that changes a root's build files (a `pom.xml`
 under it, `.mvn/`, `mvnw`, or a root file of any tool in its own directory) re-reads every
 source of that root at the next pass. Sources
 under a skipped root or under no root are retired: their compiler rows are tombstoned and

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -186,10 +187,31 @@ def test_sibling_roots(tmp_path: Path) -> None:
     assert [(r.tool, r.dir) for r in tree.roots] == [("maven", "lib"), ("maven", "svc")]
 
 
-def test_tool_precedence(tmp_path: Path) -> None:
-    tree = _Tree(tmp_path, {"pom.xml": _pom("r"), "build.gradle": "plugins {}\n"})
-    assert tree.roots == [jvm_roots.Root("maven", ".", "")]
-    assert tree.lines() == [">> jvm root skipped: ./ (gradle: maven builds this directory)"]
+@pytest.mark.parametrize(
+    ("files", "root", "lines"),
+    [
+        (
+            {"pom.xml": _pom("r"), "build.gradle": "plugins {}\n"},
+            jvm_roots.Root("maven", ".", ""),
+            [">> jvm root skipped: ./ (gradle: maven takes this directory)"],
+        ),
+        (
+            {"build.gradle": "plugins {}\n", "build.sbt": "x\n"},
+            jvm_roots.Root("gradle", ".", _NOT_BUILT),
+            [
+                f">> jvm root skipped: ./ (gradle: {_NOT_BUILT})",
+                ">> jvm root skipped: ./ (sbt: gradle takes this directory)",
+            ],
+        ),
+    ],
+)
+def test_tool_precedence(
+    tmp_path: Path, files: dict[str, str | bytes], root: tuple[str, str, str], lines: list[str]
+) -> None:
+    """The first of TOOLS takes a directory, whether it builds or is skipped."""
+    tree = _Tree(tmp_path, files)
+    assert tree.roots == [root]
+    assert tree.lines() == lines
 
 
 def test_gradle_root_not_built_yet(tmp_path: Path) -> None:
@@ -358,6 +380,31 @@ def test_newline_in_name(tmp_path: Path) -> None:
     assert tree.expanded([weird], []) == ([weird], [])
 
 
+def test_a_name_never_breaks_its_line(tmp_path: Path) -> None:
+    """A root directory or a source under no root whose name holds a line break prints
+    escaped: a crafted name forges no note line, and the worker reads none."""
+    forged = f"{jvm_roots.NOTHING_BUILT}y"
+    tree = _Tree(
+        tmp_path,
+        {
+            "svc/pom.xml": _pom("s"),
+            "svc/src/main/java/A.java": "class A {}\n",
+            f"g\r{forged}/build.gradle": "x\n",
+            f"g\r{forged}/src/main/java/G.java": "class G {}\n",
+            f"!/x\n{forged}.java": "class X {}\n",
+        },
+    )
+    root = f"g\\r{forged} (gradle: {_NOT_BUILT})"
+    done = tree.cli("roots")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [
+        f">> jvm root skipped: {root}",
+        f">> jvm: sources left out of the build: {root}; 1 source in no build root (no "
+        f"pom.xml, Gradle or sbt build file above it; first: !/x\\n{forged}.java)",
+    ]
+    assert scip_jvm_delta._note(done.stdout) is None
+
+
 def test_reads_the_commit_not_the_worktree(tmp_path: Path) -> None:
     """The reader gives the committed file, not the worktree's edit, and roots come from
     the commit's paths, not an untracked root file."""
@@ -455,9 +502,8 @@ def test_reader_starts_one_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     tree = _Tree(tmp_path, files)
     wrap, log = tmp_path / "git-bin", tmp_path / "git.log"
     wrap.mkdir()
-    real = subprocess.run(
-        ["which", "git"], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    real = shutil.which("git")
+    assert real
     (wrap / "git").write_text(f'#!/usr/bin/env bash\necho "$*" >>"{log}"\nexec "{real}" "$@"\n')
     (wrap / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{wrap}{os.pathsep}{os.environ['PATH']}")
