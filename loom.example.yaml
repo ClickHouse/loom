@@ -6687,8 +6687,9 @@ settings:
   # it answers PUBLICATION_PENDING. [restart]
   # pg_request_lease_seconds: 5
 
-  # Ms between the starts of a publication lane's passes, at least 50: how long a commit
-  # can wait for its first send. [live]
+  # Ms between the starts of a publication lane's passes, and of a security mirror
+  # sender's passes while none is due, at least 50: how long a commit can wait for its
+  # first send. [live]
   # pg_publish_interval_ms: 100
 
   # Publication lanes a cell runs, which publish every committed memory revision; a
@@ -6705,11 +6706,11 @@ settings:
   # each send, before another may take them. [restart]
   # pg_publish_lease_seconds: 5
 
-  # Seconds the knowledge delivery worker holds a knowledge document's delivery before
-  # another may take it; also the lease of each publish job the delivery worker's
-  # publish loop claims, and half of it bounds that loop's pass; also how long the
-  # conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse.
-  # [restart]
+  # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
+  # security mirror's sender its claimed rows, before another may take them; also the
+  # lease of each publish job the delivery worker's publish loop claims, and half of it
+  # bounds that loop's pass; also how long the conflict resolver sets aside a row whose
+  # flagged peer is not yet in ClickHouse. [restart]
   # pg_delivery_lease_seconds: 30
 
   # Publication of committed memory revisions (the publication lanes, which every
@@ -6729,10 +6730,10 @@ settings:
   # Seconds between delivery and retention sweep passes that found nothing. [restart]
   # pg_delivery_idle_interval_seconds: 10
 
-  # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
-  # one delivery pass publishes, the jobs of each publish kind one round of its publish
-  # loop claims, the rows one retention sweep batch deletes, and the revisions one
-  # payload clearing batch checks. [restart]
+  # Deliveries one publication lane pass or security mirror sender pass claims (a tenth
+  # in outage mode), the audit rows one delivery pass publishes, the jobs of each
+  # publish kind one round of its publish loop claims, the rows one retention sweep
+  # batch deletes, and the revisions one payload clearing batch checks. [restart]
   # pg_delivery_batch_rows: 500
 
   # Rows of a projection that one insert of the delivery worker's publish loop sends at
@@ -6771,7 +6772,9 @@ settings:
   # /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in
   # the outbox (a row an erasure moved there, or one a claim deferred because the holder
   # it replaced may still insert it) is parked the same way (`postgres.parked_audits`),
-  # and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`). An
+  # and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`). A
+  # security mirror's row ClickHouse refused alone is parked still owed, so its org's
+  # reads of the mirror answer MIRROR_BEHIND (`postgres.parked_mirror_deliveries`). An
   # unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are
   # never parked. [restart]
   # pg_delivery_max_attempts: 10

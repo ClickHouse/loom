@@ -6748,8 +6748,9 @@ class StorageSettings(BaseModel):
     # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
     # answers PUBLICATION_PENDING.
     pg_request_lease_seconds: int = Field(default=5, ge=1)
-    # Ms between the starts of a publication lane's passes, at least 50: how long a
-    # commit can wait for its first send.
+    # Ms between the starts of a publication lane's passes, and of a security mirror
+    # sender's passes while none is due, at least 50: how long a commit can wait for its
+    # first send.
     pg_publish_interval_ms: Annotated[int, LIVE] = Field(default=100, ge=0, le=2000)
     # Publication lanes a cell runs, which publish every committed memory revision; a
     # process holds at most this many divided by the live processes, rounded up.
@@ -6762,10 +6763,11 @@ class StorageSettings(BaseModel):
     # Seconds a publication lane holds the memory revisions' deliveries it claimed, for
     # each send, before another may take them.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
-    # Seconds the knowledge delivery worker holds a knowledge document's delivery before
-    # another may take it; also the lease of each publish job the delivery worker's publish
-    # loop claims, and half of it bounds that loop's pass; also how long the conflict
-    # resolver sets aside a row whose flagged peer is not yet in ClickHouse.
+    # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
+    # security mirror's sender its claimed rows, before another may take them; also the
+    # lease of each publish job the delivery worker's publish loop claims, and half of it
+    # bounds that loop's pass; also how long the conflict resolver sets aside a row whose
+    # flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Publication of committed memory revisions (the publication lanes, which every
     # serving process runs), of the security mirrors' rows (their senders) and of
@@ -6781,10 +6783,10 @@ class StorageSettings(BaseModel):
     pg_delivery_interval_seconds: int = 2
     # Seconds between delivery and retention sweep passes that found nothing.
     pg_delivery_idle_interval_seconds: int = 10
-    # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
-    # one delivery pass publishes, the jobs of each publish kind one round of its publish
-    # loop claims, the rows one retention sweep batch deletes, and the revisions one
-    # payload clearing batch checks.
+    # Deliveries one publication lane pass or security mirror sender pass claims (a tenth
+    # in outage mode), the audit rows one delivery pass publishes, the jobs of each publish
+    # kind one round of its publish loop claims, the rows one retention sweep batch
+    # deletes, and the revisions one payload clearing batch checks.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
     # Rows of a projection that one insert of the delivery worker's publish loop sends at
     # most; a round's rows go in as few inserts as it allows.
@@ -6814,7 +6816,9 @@ class StorageSettings(BaseModel):
     # in the outbox (a row an erasure moved there, or one a claim deferred because the
     # holder it replaced may still insert it) is parked the same way
     # (`postgres.parked_audits`), and so is a knowledge document's row
-    # (`postgres.parked_knowledge_deliveries`). An unavailable ClickHouse counts no attempt.
+    # (`postgres.parked_knowledge_deliveries`). A security mirror's row ClickHouse refused
+    # alone is parked still owed, so its org's reads of the mirror answer MIRROR_BEHIND
+    # (`postgres.parked_mirror_deliveries`). An unavailable ClickHouse counts no attempt.
     # Publish jobs have no attempts cap and are never parked.
     pg_delivery_max_attempts: int = Field(default=10, ge=1)
     # Hours an erased memory's id, or an erased knowledge document's `doc_id`, is kept as
