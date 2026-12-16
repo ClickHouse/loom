@@ -717,7 +717,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   tombstone of each delete, clear and blacklist sweep, an earlier apply's included at the
   version of the last delete of its key it carried, and for a `memory.delete_version` the
   version it checked: the apply removes no later version, since a write that call did not
-  see was written again above its tombstone. It holds each redaction, the live blacklist
+  see was written again above its tombstone. A delete of a row stored with no hash is
+  told by the hash of its value that its refusal holds; once a redaction replaced that
+  value, any such tombstone in a scope with a point refusal is read as a delete, except
+  one `memory.move` wrote, which names the row it moved the value to. A move by a build
+  before that name (1.4 among them) names none: its tombstone reads as a delete, and the
+  apply removes the key from a copy that may not hold the moved row. It holds each
+  redaction, the live blacklist
   patterns, the completed erasures of the ledger's last 89 days and the grant
   revocations, each with its time. In a copy an earlier apply wrote to, it also holds as
   a redaction each head that apply kept with what it cleared beside the value (below),

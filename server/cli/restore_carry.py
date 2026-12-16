@@ -101,7 +101,9 @@ _DELETES = (
 # one replaces the value the refusal's hash names, and keeps the empty hash: it is read
 # as a delete whatever its value, unless `memory.move` wrote it, which names the row it
 # moved the value to (`duplicate_of`, on a row that is no duplicate): that row still
-# serves it. An apply's tombstone and a sweep's are read by `_DELETES`.
+# serves it. A move by a build before that name, 1.4's among them, names none and is
+# read as a delete: removing more than the store did, never serving what it removed. An
+# apply's tombstone and a sweep's are read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
