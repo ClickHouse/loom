@@ -15,7 +15,7 @@ facets, read only where the reading is unambiguous.
   a bean, and an enclosing class's prefix never applies.
 - **Methods.** A method with two or more of its framework's mapping annotations gives no
   route: Spring serves only one of them, and which one the text does not tell; JAX-RS
-  refuses two verbs.
+  refuses two verbs; Micronaut is read by the same rule.
 - **Spring.** A class needs `@RestController` or `@Controller`; one with `@RepositoryRestController`
   or `@BasePathAwareController` is skipped (its paths sit under a configured base path). The
   class's `@RequestMapping` `value` or `path` (aliases, an array gives several) prefixes each

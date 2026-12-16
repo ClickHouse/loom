@@ -352,8 +352,9 @@ The index reads Java routes with these limits:
   `@Getter`, `@Setter`, `@Deprecated` and `@SuppressWarnings`, each matched by its simple
   name. It reads no route from a method with two or more mapping annotations
   (`@GetMapping("/a") @PostMapping("/b")`, `@RequestMapping` beside `@GetMapping`, two
-  JAX-RS or Micronaut verbs), because Spring serves only one of them and the text does not
-  tell which. It reads no path from configuration (`${…}`) or from a constant declared
+  JAX-RS or Micronaut verbs): Spring serves only one of them and the text does not tell
+  which, JAX-RS refuses a method with two verbs, and the index reads Micronaut by the same
+  rule. It reads no path from configuration (`${…}`) or from a constant declared
   outside the class and the classes enclosing it, and no Spring mapping whose `method`
   names a verb other than `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`, or
   a value it cannot read.
