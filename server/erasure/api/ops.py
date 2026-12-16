@@ -12,11 +12,20 @@ from server.erasure.api.erasure import (
     ErasureStatusInput,
     ErasureStatusOutput,
 )
+from server.erasure.api.models_speaker import (
+    ErasureSpeakerPreviewInput,
+    ErasureSpeakerPreviewOutput,
+)
 from server.erasure.app.handlers import (
     handle_erasure_export,
     handle_erasure_list,
     handle_erasure_request,
     handle_erasure_status,
+)
+from server.erasure.app.speaker_preview import (
+    handle_erasure_speaker_preview,
+    preview_audit_namespace,
+    preview_audit_subject,
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
@@ -85,9 +94,32 @@ erasure_list = Operation(
 )
 
 
+erasure_speaker_preview = Operation(
+    name="erasure.speaker_preview",
+    maturity="experimental",
+    input_model=ErasureSpeakerPreviewInput,
+    output_model=ErasureSpeakerPreviewOutput,
+    handler=handle_erasure_speaker_preview,
+    idempotent=True,
+    # The answer names the person (emails, sample turns, titles, outcomes): a replay kept
+    # in loom.idempotency would outlive any erasure step.
+    replays=False,
+    required_role=Role.WRITER,
+    # `namespaces` is a list the handler authorizes, admin on each.
+    skip_namespace_authz=True,
+    # The audit row, with hashed identifiers, is the op's only write.
+    audit=True,
+    audit_subject=preview_audit_subject,
+    audit_namespace=preview_audit_namespace,
+    # One deadline of 20 s for the namespace blocks, plus the block running at it.
+    client_timeout_s=60,
+)
+
+
 OPERATIONS: list[Operation] = [
     erasure_request,
     erasure_status,
     erasure_export,
     erasure_list,
+    erasure_speaker_preview,
 ]

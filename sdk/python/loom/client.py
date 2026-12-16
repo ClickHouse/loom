@@ -1305,6 +1305,15 @@ class ErasureOps:
             "_ops.ErasureRequestOutput", await self._agent.call("erasure.request", body, **options)
         )
 
+    async def speaker_preview(
+        self, body: _ops.ErasureSpeakerPreviewBody | None = None, /, **options: Any
+    ) -> _ops.ErasureSpeakerPreviewOutput:
+        """`erasure.speaker_preview`."""
+        return cast(
+            "_ops.ErasureSpeakerPreviewOutput",
+            await self._agent.call("erasure.speaker_preview", body, **options),
+        )
+
     async def status(
         self, body: _ops.ErasureStatusBody | None = None, /, **options: Any
     ) -> _ops.ErasureStatusOutput:

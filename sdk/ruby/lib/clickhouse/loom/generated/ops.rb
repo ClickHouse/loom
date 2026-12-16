@@ -146,6 +146,7 @@ module ClickHouse
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[org scope_type scope_value requester include_tombstoned section_limit].freeze, %w[org scope_type scope_value requester].freeze),
         "erasure.list" => OpSpec.new("erasure.list", "erasure", "list", true, true, "viewer", "experimental", %w[org limit status cursor].freeze, %w[org].freeze),
         "erasure.request" => OpSpec.new("erasure.request", "erasure", "request", true, false, "writer", "stable", %w[org scope_type scope_value requester urgency purge external].freeze, %w[org scope_type scope_value requester].freeze),
+        "erasure.speaker_preview" => OpSpec.new("erasure.speaker_preview", "erasure", "speaker_preview", true, false, "writer", "experimental", %w[org namespaces identifiers selection earlier earlier_revisions].freeze, %w[org namespaces identifiers].freeze),
         "erasure.status" => OpSpec.new("erasure.status", "erasure", "status", true, true, "viewer", "experimental", %w[erasure_id].freeze, %w[erasure_id].freeze),
         "extraction_policy.clear" => OpSpec.new("extraction_policy.clear", "extraction_policy", "clear", true, false, "org_admin", "experimental", %w[org scope namespace].freeze, %w[org scope].freeze),
         "extraction_policy.get" => OpSpec.new("extraction_policy.get", "extraction_policy", "get", true, true, "viewer", "experimental", %w[org scope namespace].freeze, %w[org scope].freeze),
@@ -1512,6 +1513,13 @@ module ClickHouse
         # Required: org, scope_type, scope_value, requester.
         def request(body = nil, request_options: nil, **fields)
           call_op("erasure.request", body, fields, request_options)
+        end
+
+        # `erasure.speaker_preview` (writer, Idempotency-Key, experimental).
+        # Preview one person's words in the meetings and chats of one or more namespaces:
+        # Required: org, namespaces, identifiers.
+        def speaker_preview(body = nil, request_options: nil, **fields)
+          call_op("erasure.speaker_preview", body, fields, request_options)
         end
 
         # `erasure.status` (viewer, read-only, experimental).

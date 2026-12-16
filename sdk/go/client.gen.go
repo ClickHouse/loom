@@ -1598,6 +1598,12 @@ type ErasureRequestInput = wire.ErasureRequestInput
 // ErasureRequestOutput is the response from erasure.request.
 type ErasureRequestOutput = wire.ErasureRequestOutput
 
+// ErasureSpeakerPreviewInput is the request to erasure.speaker_preview.
+type ErasureSpeakerPreviewInput = wire.ErasureSpeakerPreviewInput
+
+// ErasureSpeakerPreviewOutput is the response from erasure.speaker_preview.
+type ErasureSpeakerPreviewOutput = wire.ErasureSpeakerPreviewOutput
+
 // ErasureStatusInput is the request to erasure.status.
 type ErasureStatusInput = wire.ErasureStatusInput
 
@@ -4964,6 +4970,39 @@ type SourceRetentionInput = wire.SourceRetentionInput
 // SourceWithoutReader is a model used by Loom operations.
 type SourceWithoutReader = wire.SourceWithoutReader
 
+// SpeakerHeld is a model used by Loom operations.
+type SpeakerHeld = wire.SpeakerHeld
+
+// SpeakerIdentifiersInput is a model used by Loom operations.
+type SpeakerIdentifiersInput = wire.SpeakerIdentifiersInput
+
+// SpeakerNameSuggestion is a model used by Loom operations.
+type SpeakerNameSuggestion = wire.SpeakerNameSuggestion
+
+// SpeakerNamingDecision is a model used by Loom operations.
+type SpeakerNamingDecision = wire.SpeakerNamingDecision
+
+// SpeakerPreviewDocument is a model used by Loom operations.
+type SpeakerPreviewDocument = wire.SpeakerPreviewDocument
+
+// SpeakerPreviewNamespace is a model used by Loom operations.
+type SpeakerPreviewNamespace = wire.SpeakerPreviewNamespace
+
+// SpeakerQuotingDecision is a model used by Loom operations.
+type SpeakerQuotingDecision = wire.SpeakerQuotingDecision
+
+// SpeakerResolved is a model used by Loom operations.
+type SpeakerResolved = wire.SpeakerResolved
+
+// SpeakerSuggestionSource is a model used by Loom operations.
+type SpeakerSuggestionSource = wire.SpeakerSuggestionSource
+
+// SpeakerTitle is a model used by Loom operations.
+type SpeakerTitle = wire.SpeakerTitle
+
+// SpeakerUnchecked is a model used by Loom operations.
+type SpeakerUnchecked = wire.SpeakerUnchecked
+
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
 
@@ -7843,6 +7882,14 @@ func (s ErasureService) Request(ctx context.Context, in ErasureRequestInput) (*E
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ErasureRequestOutput](s.client, ctx, "erasure.request", in)
+}
+
+// SpeakerPreview calls erasure.speaker_preview.
+func (s ErasureService) SpeakerPreview(ctx context.Context, in ErasureSpeakerPreviewInput) (*ErasureSpeakerPreviewOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ErasureSpeakerPreviewOutput](s.client, ctx, "erasure.speaker_preview", in)
 }
 
 // Status calls erasure.status.
@@ -13307,6 +13354,7 @@ var operationPolicies = map[string]operationPolicy{
 	"erasure.export":                         {idempotent: true, readOnly: false},
 	"erasure.list":                           {idempotent: true, readOnly: true},
 	"erasure.request":                        {idempotent: true, readOnly: false},
+	"erasure.speaker_preview":                {idempotent: true, readOnly: false},
 	"erasure.status":                         {idempotent: true, readOnly: true},
 	"extraction_policy.clear":                {idempotent: true, readOnly: false},
 	"extraction_policy.get":                  {idempotent: true, readOnly: true},

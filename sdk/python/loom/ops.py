@@ -177,6 +177,7 @@ OpName = Literal[
     "erasure.export",
     "erasure.list",
     "erasure.request",
+    "erasure.speaker_preview",
     "erasure.status",
     "extraction_policy.clear",
     "extraction_policy.get",
@@ -715,6 +716,7 @@ OP_NAMES: tuple[str, ...] = (
     "erasure.export",
     "erasure.list",
     "erasure.request",
+    "erasure.speaker_preview",
     "erasure.status",
     "extraction_policy.clear",
     "extraction_policy.get",
@@ -2720,6 +2722,19 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=300,
+    ),
+    "erasure.speaker_preview": OpSpec(
+        "erasure.speaker_preview",
+        "ErasureSpeakerPreviewInput",
+        "ErasureSpeakerPreviewBody",
+        "ErasureSpeakerPreviewOutput",
+        True,
+        "writer",
+        "experimental",
+        20000,
+        True,
+        False,
+        client_timeout_s=60,
     ),
     "erasure.status": OpSpec(
         "erasure.status",
@@ -15085,6 +15100,142 @@ class ErasureStepResult(TypedDict, total=False):
     step: Required[str]
     rows_affected: Required[int]
     notes: NotRequired[str]
+
+
+class ErasureSpeakerPreviewInput(TypedDict, total=False):
+    "Preview one person's words in the meetings and chats of one or more namespaces:"
+
+    org: Required[str]
+    namespaces: Required[list[str]]
+    identifiers: Required["SpeakerIdentifiersInput"]
+    selection: NotRequired[dict[str, dict[str, list[str]]]]
+    earlier: NotRequired[dict[str, dict[str, list[str]]]]
+    earlier_revisions: NotRequired[dict[str, dict[str, int]]]
+
+
+class SpeakerIdentifiersInput(TypedDict, total=False):
+    "One person's identifiers. Send at least one."
+
+    emails: NotRequired[list[str]]
+    slack_user_ids: NotRequired[list[str]]
+    speaker_names: NotRequired[list[str]]
+
+
+class ErasureSpeakerPreviewBody(TypedDict, total=False):
+    "Preview one person's words in the meetings and chats of one or more namespaces:"
+
+    org: NotRequired[str]
+    namespaces: Required[list[str]]
+    identifiers: Required["SpeakerIdentifiersInput"]
+    selection: NotRequired[dict[str, dict[str, list[str]]]]
+    earlier: NotRequired[dict[str, dict[str, list[str]]]]
+    earlier_revisions: NotRequired[dict[str, dict[str, int]]]
+
+
+class ErasureSpeakerPreviewOutput(TypedDict, total=False):
+    namespaces: Required[list["SpeakerPreviewNamespace"]]
+    preview_sha256: Required[str]
+    leads_with_unchecked: Required[bool]
+    as_of: Required[str]  # date-time as ISO-8601 text
+    truncated: NotRequired[bool]
+    unchecked_namespaces: NotRequired[list[str]]
+
+
+class SpeakerPreviewNamespace(TypedDict, total=False):
+    namespace: Required[str]
+    documents: Required[list["SpeakerPreviewDocument"]]
+    documents_more: NotRequired[int]
+    unchecked: Required[list["SpeakerUnchecked"]]
+    resolved: Required[list["SpeakerResolved"]]
+    name_suggestions: Required[list["SpeakerNameSuggestion"]]
+    titles_naming: Required[list["SpeakerTitle"]]
+    held: Required[list["SpeakerHeld"]]
+    decisions_quoting: Required[list["SpeakerQuotingDecision"]]
+    decisions_naming: Required[list["SpeakerNamingDecision"]]
+    decisions_outside_scope: NotRequired[int]
+    mentions: Required[int]
+    changes: Required[list[str]]
+
+
+class SpeakerPreviewDocument(TypedDict, total=False):
+    source_uri: Required[str]
+    title: Required[str]
+    item_time: NotRequired[Optional[str]]
+    item_type: Required[str]
+    source_name: NotRequired[str]
+    revision: Required[int]
+    matched_names: Required[list[str]]
+    selected_names: Required[list[str]]
+    match_basis: Required[Literal["email", "slack_id", "name_only"]]
+    turns: Required[int]
+    turn_sha256s: Required[list[str]]
+    participant_only: NotRequired[bool]
+    on_hold: NotRequired[bool]
+    hold_ids: NotRequired[list[str]]
+    deleted: NotRequired[bool]
+    deleted_at: NotRequired[Optional[str]]
+
+
+class SpeakerUnchecked(TypedDict, total=False):
+    source_name: Required[str]
+    documents: NotRequired[Optional[int]]
+    reason: Required[
+        Literal[
+            "no_participant_emails",
+            "no_participants_stored",
+            "slack_email_scope_missing",
+            "slack_unreachable",
+            "names_only",
+            "mirrored_source",
+        ]
+    ]
+    hint: Required[str]
+
+
+class SpeakerResolved(TypedDict, total=False):
+    email: Required[str]
+    workspace: Required[str]
+    member_ids: Required[list[str]]
+
+
+class SpeakerNameSuggestion(TypedDict, total=False):
+    label: Required[str]
+    sources: Required[list["SpeakerSuggestionSource"]]
+    sample_turn: Required[str]
+
+
+class SpeakerSuggestionSource(TypedDict, total=False):
+    name: Required[str]
+    items: Required[int]
+
+
+class SpeakerTitle(TypedDict, total=False):
+    source_uri: Required[str]
+    title: Required[str]
+    matched_text: Required[str]
+    can_retitle: Required[bool]
+    decisions_citing: NotRequired[int]
+
+
+class SpeakerHeld(TypedDict, total=False):
+    source_uri: Required[str]
+    hold_ids: Required[list[str]]
+
+
+class SpeakerQuotingDecision(TypedDict, total=False):
+    memory_id: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    outcome: Required[str]
+    frozen: Required[bool]
+    frozen_by: NotRequired[str]
+    source_uri: NotRequired[str]
+
+
+class SpeakerNamingDecision(TypedDict, total=False):
+    memory_id: Required[str]
+    namespace: Required[str]
+    outcome: Required[str]
 
 
 class ErasureStatusInput(TypedDict, total=False):

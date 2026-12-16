@@ -185,13 +185,17 @@ async def record_mined(
 
 
 def frozen_by(
-    row: MemoryRow, edge: LineageEdge | None, *, content_author: str, outcome_tag: bool = True
+    row: MemoryRow,
+    edge: LineageEdge | None,
+    *,
+    content_author: str | None,
+    outcome_tag: bool = True,
 ) -> str:
     """Why the row stays when its document leaves (`lineage.frozen_reason`), or ''. An
     edge naming another row is an earlier incarnation's and reads as none. With
     `outcome_tag` False the row's outcome tag is not read, so the later reasons are: for
-    a caller that reads the outcome from the decision's record. Never called for an
-    author that was not read."""
+    a caller that reads the outcome from the decision's record. `content_author` None:
+    the author was not found, so every reason but "edited" is judged."""
     kept_by = edge.kept_by if edge is not None and edge.memory_id == row.memory_id else ""
     tags = row.tags if outcome_tag else [t for t in row.tags if t != OUTCOME_KNOWN_TAG]
     return frozen_reason(
