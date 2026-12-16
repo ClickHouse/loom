@@ -1475,6 +1475,8 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     # These two write only on the `conn` of the batch's fenced transaction.
     "server.erasure.store.org_deletions.raise_quiet": _ORG_DELETE,
     "server.erasure.store.org_scope.delete_pg_batch": _ORG_DELETE,
+    # The sweep's fenced tombstone update; the feature delete (term=None) stays unfenced.
+    "server.core.pg_control_state.PgControlState.delete_if": ("server.core.control_state",),
 }
 
 # The Postgres writes leader-run code sends that LEADER_WRITES leaves out, and why: (a) a
