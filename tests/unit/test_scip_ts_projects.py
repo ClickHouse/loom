@@ -534,9 +534,52 @@ def test_a_nested_umbrella_config_change_selects_every_member() -> None:
     assert select_projects_for_delta(projects, ["libs/tsconfig.json"]) == projects
     assert select_projects_for_delta(projects, ["libs/tsconfig.base.json"]) == projects
     assert select_projects_for_delta(projects, ["libs/core/tsconfig.json"]) == ["libs/core"]
-    # a config outside every member's ancestry selects none, as before
-    assert select_projects_for_delta(projects, ["tools/tsconfig.json"]) == []
+    # a config outside every member's scope is one discovery may have walked:
+    # a referenced umbrella need not sit below the umbrella's own directory, so
+    # the selector cannot tell it from a nested umbrella and keeps the full set
+    assert select_projects_for_delta(projects, ["tools/tsconfig.json"]) == projects
     # a config in one member's own directory is that member's, not a walked one
     assert select_projects_for_delta(
         ["packages/app/tsconfig.build.json", "libs/core"], ["packages/app/tsconfig.json"]
     ) == ["packages/app/tsconfig.build.json"]
+
+
+def test_a_sibling_umbrella_change_selects_every_member(tmp_path: Path) -> None:
+    """A referenced member need not sit below the umbrella's directory: a root
+    config may reference `configs/tsconfig.json`, whose own references name
+    sibling directories. Changing only that file adds and removes members
+    (discovery walks `[a, b]`, then `[b, c]`), yet no member is under `configs/`,
+    so the selector owns nothing: it keeps the full set, and the rebuild covers
+    the member that entered and the one that left."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "configs"}]}),
+    )
+    _write(
+        tmp_path,
+        "configs/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "../a"}, {"path": "../b"}]}),
+    )
+    for member in ("a", "b", "c"):
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    assert discover_umbrella_projects(tmp_path) == ["a", "b"]
+    # The window changes only the sibling umbrella; a [] selection would leave
+    # the departing member live and miss the entering one.
+    assert select_projects_for_delta(["a", "b"], ["configs/tsconfig.json"]) == ["a", "b"]
+    _write(
+        tmp_path,
+        "configs/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "../b"}, {"path": "../c"}]}),
+    )
+    assert discover_umbrella_projects(tmp_path) == ["b", "c"]
+    assert select_projects_for_delta(["b", "c"], ["configs/tsconfig.json"]) == ["b", "c"]
+
+
+def test_a_config_inside_a_member_selects_only_that_member_still() -> None:
+    """The conservative rule is for configs below no member's scope. A config
+    in a member's own or a deeper directory is one discovery stopped at: it
+    selects only that member, as before."""
+    projects = ["packages/app", "libs/core"]
+    assert select_projects_for_delta(projects, ["libs/core/tsconfig.json"]) == ["libs/core"]
+    assert select_projects_for_delta(projects, ["libs/core/tools/tsconfig.json"]) == ["libs/core"]

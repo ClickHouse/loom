@@ -520,10 +520,17 @@ def is_index_trigger(relpath: str) -> bool:
 
 
 def _walked_config_change(projects: list[str], relpath: str) -> bool:
-    """A tsconfig `discover` may have walked: one in a member's ancestor
-    directory (a nested umbrella), whose change adds or removes members, so it
-    counts as shared. A member's own directory's config is not one: it selects
-    only that member."""
+    """A tsconfig `discover` may have walked, whose change adds or removes
+    members, so it counts as shared. Discovery walks every umbrella it
+    references, and a referenced member need not sit below the umbrella's
+    directory: a root config may reference `configs/tsconfig.json` whose own
+    references name sibling directories. So any config below no member's scope
+    is a walked one — a nested umbrella in a member's ancestor directory or a
+    sibling umbrella beside the members — and the selector cannot tell an
+    umbrella from a leaf without the tree, so it keeps the full set for both.
+    A config in a member's own or a deeper directory is not one: discovery
+    stopped at that member, so it walked nothing below it, and the config
+    selects only that member."""
     path = posix_path(relpath)
     if "/" not in path:
         return False  # a root config is shared already
@@ -531,17 +538,19 @@ def _walked_config_change(projects: list[str], relpath: str) -> bool:
     if not (name.startswith("tsconfig") and name.endswith(".json")):
         return False
     directory = posix_path(str(PurePosixPath(path).parent))
-    return any(
-        (scope := project_scope(project)) not in ("", ".") and scope.startswith(directory + "/")
+    return not any(
+        (scope := project_scope(project)) not in ("", ".")
+        and (directory == scope or directory.startswith(scope + "/"))
         for project in projects
     )
 
 
 def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes keep
-    the full set, and so does a config a nested umbrella's expansion walked
-    (see `_walked_config_change`). A TypeScript path that no named project owns keeps the full
-    set when the window also selects a project or changes a manifest or
+    the full set, and so does a config `discover` walked, however it was
+    reached (see `_walked_config_change`). A TypeScript path that no named
+    project owns keeps the full set when the window also selects a project or
+    changes a manifest or
     lockfile, and selects none when the window holds nothing else: the merge
     would drop it from every member's index.
 
