@@ -1642,7 +1642,7 @@ async def test_a_repeated_pass_starts_no_second_copy_of_a_stalled_page_read(
 
 
 async def test_a_failing_page_read_rotates_past_and_starves_no_later_prefix(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """QA′ probe 11: a `read_prefix` that raises anything but the driver's own
     `TimeoutError` (a broken query, a decoder error) must not escape `sweep_dead` and
@@ -1679,14 +1679,96 @@ async def test_a_failing_page_read_rotates_past_and_starves_no_later_prefix(
     cs.register_dead("a:", is_dead)
     cs.register_dead("f:", is_dead)
     # three beats: the failing `a:` must not stop `f:`'s dead key from being deleted
-    for _ in range(3):
-        assert await cs.sweep_dead(max_docs=10, budget_s=1.0) <= 1
+    with caplog.at_level("WARNING"):
+        for _ in range(3):
+            assert await cs.sweep_dead(max_docs=10, budget_s=1.0) <= 1
     assert deleted == ["f:f0"], f"a failing prefix starved the later one: {calls} {deleted}"
     assert calls.count("a:") == 3 and calls.count("f:") == 3, calls
     # the failed read saved its position like a timed-out one and re-armed for the next
     # pass: the fetch landed with its exception, so it left the tracked set on landing.
     assert cs._sweep_fetches == {}, "a read that landed with an exception stayed tracked"
     assert cs._sweep_retry == {0: None}, "the failing prefix lost its saved position"
+    # the swallowed exception is named in the log, not silenced: a programming error in
+    # the fetch path stays visible while the sweep keeps sweeping
+    assert any("RuntimeError: query failed" in r.getMessage() for r in caplog.records), (
+        "a swallowed page-read error left no trace"
+    )
+
+
+async def test_a_read_that_reraises_its_cancel_rotates_like_a_failing_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dev′ hostile form of the generic-error arm: a driver that PROPAGATES its
+    cancellation (asyncpg does) lands `fetch.result()`'s re-raise on the sweep — a
+    `CancelledError` is a `BaseException`, so `except Exception` does not catch it and
+    it escapes as if the sweep itself were cancelled, pinning the cursor on that prefix
+    forever. The read's cancel is the fetch's, never the sweep's: the pass rotates past
+    and goes on to the later prefix."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    calls: list[str] = []
+    deleted: list[str] = []
+    dead = cs.Versioned("f:f0", 1, "g2", "x", {"dead": True})
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            calls.append(prefix)
+            if prefix == "a:":
+                # a driver propagating a cancellation its own layer saw: the fetch
+                # lands cancelled before the page budget, so `fetch.result()` re-raises
+                raise asyncio.CancelledError
+            return [] if deleted else [dead]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        return bool(doc.body["dead"])
+
+    cs.register_dead("a:", is_dead)
+    cs.register_dead("f:", is_dead)
+    # two passes: `a:`'s re-raised cancel must rotate on both, never escape as the
+    # sweep's own cancellation and never pin the cursor on `a:`.
+    for _ in range(2):
+        assert await cs.sweep_dead(max_docs=10, budget_s=1.0) <= 1
+    assert deleted == ["f:f0"], f"a cancelled read starved the later prefix: {calls}"
+    assert calls == ["a:", "f:", "a:", "f:"], f"a cancelled read pinned the cursor: {calls}"
+    assert cs._sweep_fetches == {} and cs._sweep_retry == {0: None}
+
+
+async def test_a_lone_failing_prefix_is_retried_and_never_permanently_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_rotate_past` at the last prefix: with one registered prefix the rotation wraps
+    the cursor back onto that same prefix, so a failing prefix is rotated past for the
+    rest of the pass but retried on every later pass — rotation is a rotation, never a
+    permanent drop."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    calls: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            calls.append(prefix)
+            raise RuntimeError("query failed")
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    cs.register_dead("f:", lambda doc: _true())
+    for _ in range(3):
+        assert await cs.sweep_dead(max_docs=10, budget_s=1.0) == 0
+    assert calls == ["f:", "f:", "f:"], f"the lone failing prefix was dropped: {calls}"
+    assert cs._sweep_retry == {0: None} and cs._sweep_fetches == {}
 
 
 async def test_a_replaced_registry_cancels_the_abandoned_page_reads(

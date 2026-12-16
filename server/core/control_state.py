@@ -732,12 +732,25 @@ async def _fetch_page(
         # the driver's own read timeout: the same rotation, the same retained position
         _rotate_past(i, page_after, prefixes)
         return "rotated"
-    except Exception:  # noqa: BLE001 — one failing prefix must not starve the later ones
-        # a broken read (a failed query, a decoder error) is retrieved here so the
-        # fetch's exception is consumed; the same rotation and retained position a
+    except asyncio.CancelledError:
+        # the abandoned fetch re-raised its cancel: the sweep was not cancelled (that
+        # cancel is the `wait` arm's), so a driver propagating its cancellation lands
+        # here as the same rotation — a read's cancel must never escape as the sweep's.
+        log.warning("control state sweep page read was cancelled for %s: the pass goes on", prefix)
+        _rotate_past(i, page_after, prefixes)
+        return "rotated"
+    except Exception as e:  # noqa: BLE001 — one failing prefix must not starve the later ones
+        # a broken read (a failed query, a decoder error, a programming error in the
+        # fetch path) is retrieved here so the fetch's exception is consumed and named
+        # in the log rather than silenced; the same rotation and retained position a
         # timeout gets — the cursor moves past this prefix and the next beat retries
         # it — and the fetch landed, so `_forget_fetch` already dropped it.
-        log.warning("control state sweep page read failed for %s: the pass goes on", prefix)
+        log.warning(
+            "control state sweep page read failed for %s: %s: %s: the pass goes on",
+            prefix,
+            type(e).__name__,
+            e,
+        )
         _rotate_past(i, page_after, prefixes)
         return "rotated"
 
