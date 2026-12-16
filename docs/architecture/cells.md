@@ -2925,7 +2925,7 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   objects and replicas outside the operator's allow lists);
   `server/core/cell_ch.py`: what both share (the cluster's hosts, the per-host reads);
 - `schemas/pg_migrations/008_cells.sql`, `schemas/pg_migrations/009_cell_probe.sql` and
-  `schemas/pg_migrations/056_cell_heartbeats.sql`: the cell's tables
+  `schemas/pg_migrations/059_cell_heartbeats.sql`: the cell's tables
   (`schemas/migrations/094_cell_heartbeats.sql` is the ClickHouse table no build writes);
 - `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call,
   run after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
