@@ -935,10 +935,13 @@ Every request admitted to the restricted namespace it names, through an op or a 
 writes a `namespace.restricted_access` audit row; an inbox watch writes it for the inbox's
 owner namespace, the MCP primer (audit `op` `mcp.primer`) for the default namespace whose
 profile it renders, and a delegated token mint one for each restricted namespace it grants
-the new token (naming it as `granted_to`). A read an op handler admits on a row's own
-namespace (by id) writes none ([tokens and grants](../guides/tokens-and-grants.md)). Code
-search traces keep only the query digest. Neither the audit row nor the digest-only trace
-can be switched off.
+the new token (naming it as `granted_to`). The calls addressed by a row's id that
+[tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
+lists write it for the namespace that holds the row, once their handler has admitted the
+caller there, and so do the calls it lists whose namespace only their handler checks; a
+call answered as for an id no namespace holds writes none.
+Code search traces keep only the query digest. Neither the audit row nor the digest-only
+trace can be switched off.
 
 | Setting                        | Default | Effect                                                            |
 | ------------------------------ | ------- | ----------------------------------------------------------------- |
