@@ -1224,7 +1224,7 @@ async def _retiring_pass(
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=changed))
     monkeypatch.setattr(w, "_tracked_files", listed)
     repo = _stateful_repo(state)
-    repo.scip_covered_paths.side_effect = covered
+    repo.scip_rowed_paths.side_effect = covered
     repo.live_scip_paths.side_effect = live
     repo.scip_stale_marks.side_effect = marks
     repo.scip_revision_marks.return_value = {}
@@ -1311,6 +1311,111 @@ async def test_a_full_run_retires_the_files_with_rows_a_module_it_built_does_not
     ]
     assert _marks(state) == {"scip_stale:go:broken/b.go": "unbuilt:"}
     assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside lib"])
+async def test_the_go_files_of_a_removed_module_that_no_module_holds_are_retired(
+    monkeypatch, tmp_path: Path, beside: bool
+) -> None:
+    """`svc/go.mod` and `lib/go.mod`, no root module: the window deletes `svc/go.mod` and
+    changes the call in `svc/main.go`. The target's checkout lists only `lib`, so no module
+    holds `svc/main.go`, nor `svc/util.go`, which the window left as it was, and no build
+    compiles them: their compiler rows describe a module that is gone. The pass retires
+    them, as a deletion does, before the watermark moves, whether the window has no module
+    to run or also runs `lib`, and the mark an earlier failure of `svc` left ends with
+    them. `svc/README.md` is no Go file, and `lib`'s file is its delta's."""
+    b, c = "b" * 40, "c" * 40
+    state = {"git_head": c, "scip_commit_go": b, "scip_stale:go:svc/util.go": f"unbuilt:{'a' * 40}"}
+    changed = ["svc/go.mod", "svc/main.go", *(["lib/a.go"] if beside else [])]
+    rows = {"svc/main.go", "svc/util.go", "lib/a.go"}
+    repo, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["lib"],
+        changed=changed,
+        tracked=["lib/a.go", "svc/README.md", "svc/main.go", "svc/util.go"],
+        rows=rows,
+        outputs={"lib": {"files": ["lib/a.go"]}},
+    )
+    assert calls == ([(b, ["lib"])] if beside else [])
+    assert (c, [], ["svc/main.go", "svc/util.go"]) in applies
+    assert sorted(p for _, _, deleted in applies for p in deleted) == ["svc/main.go", "svc/util.go"]
+    assert rows == {"lib/a.go"} and _marks(state) == {"scip_stale:go:svc/util.go": ""}
+    retired = repo.writes.index("apply:svc/main.go,svc/util.go")
+    assert retired < repo.writes.index("scip_commit_go")
+    assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
+async def test_a_full_run_retires_the_go_files_with_rows_that_no_module_holds(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A full run answers for every file with compiler rows: `old/o.go`, whose module is
+    gone, is in no module of the target and no build, and is retired; `svc`'s files are
+    its delta's, and another tier's file is not the Go tier's."""
+    c = "c" * 40
+    state = {"git_head": c, "scip_commit_go": ""}
+    _, applies, _ = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["svc"],
+        changed=[],
+        tracked=[],
+        rows={"svc/a.go", "old/o.go", "old/x.cpp"},
+        outputs={"svc": {"files": ["svc/a.go"]}},
+    )
+    assert sorted(applies) == [(c, [], ["old/o.go"]), (c, ["svc/a.go"], [])]
+    assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", ["builds", "broken"])
+async def test_the_files_a_removed_module_hands_to_the_module_above_it_run_with_it(
+    monkeypatch, tmp_path: Path, root: str
+) -> None:
+    """The window deletes `svc/go.mod` under a root module, which now holds `svc/main.go`
+    and `svc/util.go` (the harness converts both in the root's run, though the window left
+    `svc/util.go` as it was, `run_go_monorepo_delta.sh`); `svc/sub` stays a module. The
+    window runs the root, whose delta here leaves out `svc/util.go`: its rows, from `svc`'s
+    build, are retired. When the root does not build, both files are marked from the
+    window's base, as changed files of a module that did not build are, and none retired."""
+    b, c = "b" * 40, "c" * 40
+    state = {"git_head": c, "scip_commit_go": b}
+    rows = {"main.go", "svc/main.go", "svc/util.go", "svc/sub/x.go"}
+    repo, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["", "svc/sub"],
+        changed=["svc/go.mod", "svc/main.go"],
+        tracked=[
+            "go.mod",
+            "main.go",
+            "svc/main.go",
+            "svc/util.go",
+            "svc/sub/go.mod",
+            "svc/sub/x.go",
+        ],
+        rows=rows,
+        outputs={".": "broken" if root == "broken" else {"files": ["svc/main.go"]}},
+    )
+    assert calls == [(b, ["."])]
+    if root == "builds":
+        assert applies == [(c, ["svc/main.go"], ["svc/util.go"])] and not _marks(state)
+    else:
+        assert not applies
+        marked = {f"scip_stale:go:svc/{p}": f"unbuilt:{b}" for p in ("main.go", "util.go")}
+        assert _marks(state) == marked
+    assert state["scip_commit_go"] == c
+
+
+def test_removed_modules_are_the_go_mod_dirs_the_target_lacks() -> None:
+    changed = ["svc/go.mod", "lib/go.mod", "go.mod", "svc/go.sum", "x/go.mod.bak", "a/b/go.mod"]
+    assert w.removed_modules(changed, ["lib", "a"]) == {"svc", ".", "a/b"}
+    assert w.removed_modules(changed, ["", "lib", "svc", "a/b"]) == set()
 
 
 def _marked_repo(state: dict[str, str]) -> AsyncMock:

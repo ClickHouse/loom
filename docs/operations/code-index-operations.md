@@ -2151,7 +2151,7 @@ pass keeps the commit in the key before it clears the watermark for a full run. 
 the key (`state_key = 'scip_commit_go_deleted_since'`, the delete below) to give up a
 window no clone can read; its deleted files then keep their compiler rows, which read
 stale, as the fast tier's rows of them are gone, until a full run that builds their
-module retires them (below). A delta refused
+module, or finds that no module holds them, retires them (below). A delta refused
 from a retried module's base holds that module's run only: the window's modules still run
 and the watermark moves on. Each refused run is held at its target; a pass with several
 holds runs the rest. A held module is still owed, and the unreachable modules of its pass
@@ -2173,8 +2173,13 @@ with no Go file changed, since a dependency's version can move any of its edges.
 file that no build at the branch head compiles has its compiler rows retired, as a
 deleted file's are, and its mark ends with them: a changed file that its module's build
 leaves out of the module's index (a build constraint now excludes it, or the entry drops
-it as generated), and in a full run each file with compiler rows that a module the run
-builds does not index. An
+it as generated), in a full run each file with compiler rows that a module the run builds
+does not index, and each file of the window that no module holds once the window removed
+the `go.mod` above it (in a full run, each file with compiler rows that no module holds).
+The files of a removed module that a module above it now holds
+build against that module's `go.mod`: the window runs that module and applies them, also
+those it left as they were, and when the module does not build they are marked as its
+changed files are. An
 unreachable module that no failed or held module keeps owed is not retried, so once its
 dependency can be fetched, the files it left marked stay so until each changes again or a
 full run of the tier applies it. The next pass runs in full once the watermark is gone:
@@ -2182,7 +2187,8 @@ full run of the tier applies it. The next pass runs in full once the watermark i
 state_key = 'scip_commit_go'`. Deleting the marks instead would let the module's old edges
 read as current. The delete keeps no commit, so the full run it starts retires the
 compiler rows of a Go file the branch deleted since that watermark only with a module it
-builds; one of a module it cannot build stays marked until the module builds.
+builds, or when no module holds the file; one of a module it cannot build stays marked
+until the module builds.
 
 The TypeScript and Go workers stamp their watermark with the time two seconds before the
 second they read the branch head they build, not with the time they write it. A file the

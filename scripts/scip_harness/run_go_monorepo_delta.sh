@@ -13,8 +13,9 @@
 #   DELTA_OUT_DIR  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> --full <head>
 #                  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> <base> <head>
 #                  (per module, only the Go files the window
-#                  changed or deleted, or every document of a module whose own
-#                  go.mod or go.sum it changed; a module with neither is skipped)
+#                  changed or deleted, and its own under a go.mod the window
+#                  deleted below it, or every document of a module whose own
+#                  go.mod or go.sum it changed; a module with none is skipped)
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_GO, PYTHON, GOFLAGS, MODULES_FILE
 # (a NUL-separated list of module dirs to run instead of every go.mod; e.g. the ones
@@ -162,6 +163,38 @@ module_failed() {
   output_name name "$2" && : >"$DELTA_OUT_DIR/$name.${3##* }"
 }
 
+# handed_on <dir> <prefix> <work>: add to <work>/changed.txt, repository-relative, the
+# module's own Go files (<work>/go_files.txt, as its own-file count lists them) under each
+# go.mod the window deleted below it. That module's files now build in this one, against its go.mod,
+# with their edges read anew, so they run as changed files do (the worker's `_handed_on`);
+# one under a module nested in this one is that module's. The own files are filtered here,
+# not listed again under each directory: an exclude pathspec is matched past the common
+# prefix of the others, so `:!:*/vendor/*` beside `svc/*.go` leaves `svc/vendor/` in.
+# Fails when git cannot diff the window.
+handed_on() {
+  local dir=$1 prefix=$2 work=$3 spec removed r f
+  literal_pathspec spec "$prefix"
+  (cd "$CHECKOUT" && git_paths diff --name-only -z --no-renames --diff-filter=D \
+    --end-of-options "$BASE" "$HEAD_SHA" -- "${prefix:+$spec/}*/go.mod") >"$work/removed.txt" || {
+    echo "$(dir_token "$dir"): git diff of its removed modules failed" >&2
+    return 1
+  }
+  mapfile -t -d '' removed <"$work/removed.txt"
+  ((${#removed[@]})) || return 0
+  for r in "${!removed[@]}"; do
+    f=${removed[r]#"$prefix/"}
+    removed[r]=${f%go.mod}
+  done
+  while IFS= read -r -d '' f; do
+    for r in "${removed[@]}"; do
+      if [[ "$f" == "$r"* ]]; then
+        printf '%s\0' "${prefix:+$prefix/}$f"
+        break
+      fi
+    done
+  done <"$work/go_files.txt" >>"$work/changed.txt"
+}
+
 run_module() {
   # an xargs child: without these a failed conversion would pass as `tail`'s exit
   set -o pipefail
@@ -213,6 +246,7 @@ run_module() {
       echo "$(dir_token "$dir"): git diff of its window failed" >&2
       return 1
     }
+    handed_on "$dir" "$prefix" "$work" || return 1
     # A changed go.mod or go.sum can move any edge of the module (a dependency's version
     # or API) with no Go file changed, and the worker runs the module for it: the module
     # builds and its delta holds every document.
@@ -252,7 +286,7 @@ run_module() {
   echo "done $(dir_token "$dir")"
 }
 export -f run_module dir_token literal_pathspec output_name nothing_to_build module_failed \
-  git_paths path_count window_files convert_delta
+  handed_on git_paths path_count window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
 # no module: printf would hand xargs one empty name, which runs the checkout as the root
 ((${#DIRS[@]})) || exit 0

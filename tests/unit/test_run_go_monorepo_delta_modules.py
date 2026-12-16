@@ -46,7 +46,7 @@ while [[ $# -gt 0 ]]; do [[ "$1" == --output ]] && : >"$2"; shift; done
 _FAKE_PYTHON = """#!/usr/bin/env bash
 # The path filter runs for real; the converter's last argument is the delta it writes,
 # which holds the module's path prefix (a write that fails fails it, as it does the
-# converter). DELETED gets the deletions it tombstones.
+# converter). DELETED gets the deletions it tombstones, CHANGED the files it converts.
 case "${1-}" in
   *utf8_paths.py) exec "$REAL_PYTHON" "$@" ;;
 esac
@@ -54,6 +54,7 @@ out=${!#}
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == --path-prefix ]]; then printf '%s' "$2" >"$out" || exit 1; fi
   [[ "$1" == --deleted-files && -n "${DELETED:-}" ]] && cat "$2" >>"$DELETED"
+  [[ "$1" == --changed-files && -n "${CHANGED:-}" ]] && cat "$2" >>"$CHANGED"
   shift
 done
 """
@@ -472,3 +473,40 @@ def test_a_module_counts_none_of_the_files_a_nested_module_or_vendor_tree_holds_
     assert proc.returncode == 0, proc.stderr
     assert "skip . (0 go files)" in proc.stdout
     assert _indexed_dirs(indexed, repo) == []
+
+
+@pytest.mark.parametrize("edit", [True, False], ids=["edits svc", "removes the go.mod only"])
+def test_a_module_converts_the_files_a_go_mod_deleted_below_it_hands_to_it(
+    tmp_path: Path, edit: bool
+) -> None:
+    """The window deletes `svc/go.mod`, and the root module now holds `svc/main.go` and
+    `svc/util.go`: they build against the root's `go.mod`, whose module set and dependency
+    versions shape their edges, so the root's run converts both, the one the window left
+    as it was too. Without a Go change in the window the root still builds them, where it
+    was skipped with nothing to build. `svc/sub` stays a module of its own, and
+    `svc/vendor/` is a vendor tree: neither's file is the root's."""
+    repo = tmp_path / "repo"
+    files = ("go.mod", "main.go", "svc/go.mod", "svc/main.go", "svc/util.go")
+    for path in (*files, "svc/sub/go.mod", "svc/sub/x.go", "svc/vendor/v/v.go"):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(
+            "module example.com/m\n" if path.endswith("go.mod") else "package m\n"
+        )
+    _git(tmp_path, "init", "-q", str(repo))
+    base = _commit(repo, "init")
+    _git(repo, "rm", "-q", "svc/go.mod")
+    if edit:
+        (repo / "svc" / "main.go").write_text("package m\n\nfunc New() {}\n")
+    _commit(repo, "the root holds svc")
+    changed, modules = tmp_path / "changed", tmp_path / "selected"
+    modules.write_bytes(b".\0")
+    proc, indexed = _run(
+        tmp_path, repo, {"CHANGED": str(changed), "MODULES_FILE": str(modules)}, base=base
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "skip" not in proc.stdout
+    assert _indexed_dirs(indexed, repo) == ["."]
+    assert sorted(set(filter(None, changed.read_bytes().split(b"\0")))) == [
+        b"svc/main.go",
+        b"svc/util.go",
+    ]
