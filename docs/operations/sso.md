@@ -295,10 +295,10 @@ with more than one admin, registered first, in one org); its tokens are for
 asks for another lifetime up to that maximum (below), and its writes are stamped
 `actor=process:sa:<name>`.
 
-On a
+A registration with a role on a
 [restricted namespace](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
-the registration alone admits nothing: an admin of that namespace also grants
-the bot's subject there, `sa:<name>`, and each agent of a trust under its own
+admits nothing there by itself: an admin of that namespace also grants the
+bot's subject there, `sa:<name>`, and each agent of a trust under its own
 `sa:<name>:<agent>`.
 
 - **A key.** Loom keeps the public half; the bot signs a short assertion for

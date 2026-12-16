@@ -1,11 +1,13 @@
-"""The bot listing answers a platform admin the registry as it is saved: every bot of
-every org with each `namespace=role` it is registered with, a restricted namespace's
-included. It asks no classification and reads no grant. A registration on a restricted
-namespace admits no bot by itself: the gate asks for a live direct grant on the token's
-own subject."""
+"""The bot listing answers a platform admin, and the host command an operator, the
+registry as it is saved: every bot of every org with each `namespace=role` it is
+registered with, a restricted namespace's included. The listing asks no classification,
+reads no grant and writes no audit row. A registration on a restricted namespace admits
+no bot by itself: the gate asks for a live direct grant on the token's own subject."""
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 from typing import Any
 
 import pytest
@@ -14,9 +16,10 @@ from fastapi.testclient import TestClient
 
 import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
-from server.auth import machines
+from server.auth import aliases, machines
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo, mint_token, verify_token
+from server.cli import bots as bot_cli
 from server.identity.app import admin_account_routes
 from server.operations.base import Role
 
@@ -26,6 +29,24 @@ REGISTERED = {
     "acme-ci": (True, ["triage=writer", "vault=writer"]),
     "globex-ci": (True, ["crypt=admin"]),
     "globex-old": (False, ["crypt=viewer"]),
+}
+# The keys of one listed bot.
+LISTED = {
+    "name",
+    "org",
+    "active",
+    "namespace_roles",
+    "key",
+    "issuer",
+    "audience",
+    "claims",
+    "agent_claim",
+    "jwks_uri",
+    "max_token_s",
+    "max_agents",
+    "max_access_token_s",
+    "platform_admin",
+    "updated_by",
 }
 
 
@@ -53,15 +74,23 @@ def _row(
 
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Three registered bots; `vault` is restricted in `acme` and `crypt` in `globex`.
+    """Three registered bots; `vault` is restricted in `acme` and `crypt` in `globex`, and
+    each org's classification snapshot is warm, as on a replica whose gate has read it.
     Grants come from `state["grants"]`; `state["asked"]` holds each org whose
-    classification was read and `state["audit"]` each audit row written."""
+    classification was read, `state["granted"]` each grant read and `state["audit"]`
+    each audit row written."""
     import server.code.domain.index.repos as repos
     import server.settings as st
     from server.insights.app import admin_routes
     from server.observability import audit
 
-    state: dict[str, Any] = {"grants": {}, "asked": [], "audit": [], "unreadable": False}
+    state: dict[str, Any] = {
+        "grants": {},
+        "asked": [],
+        "granted": [],
+        "audit": [],
+        "unreadable": False,
+    }
 
     async def listed() -> list[dict[str, Any]]:
         return [
@@ -77,6 +106,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return RESTRICTED.get(org, frozenset())
 
     async def grant(org: str, namespace: str, subject: str) -> Role | None:
+        state["granted"].append((org, namespace, subject))
         return state["grants"].get((org, namespace, subject))
 
     async def emit(event_type: str, **row: Any) -> str:
@@ -85,6 +115,10 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(machines, "listed", listed)
     monkeypatch.setattr(nc, "restricted_set", restricted_set)
+    # The snapshot the real `restricted_set` fills, so `is_restricted_cached` answers.
+    monkeypatch.setattr(
+        nc, "_cache", {org: (float("inf"), names) for org, names in RESTRICTED.items()}
+    )
     monkeypatch.setattr(repos, "config_entry", lambda org, namespace: None)
     monkeypatch.setattr(authz, "grant_role_for", grant)
     monkeypatch.setattr(audit, "emit", emit)
@@ -121,7 +155,16 @@ def _listing(token: str) -> Any:
 
 def _registered(answer: Any) -> dict[str, tuple[bool, list[str]]]:
     assert answer.status_code == 200, answer.text
-    return {b["name"]: (b["active"], b["namespace_roles"]) for b in answer.json()["bots"]}
+    listed = answer.json()["bots"]
+    for b in listed:
+        assert set(b) == LISTED, b["name"]
+    return {b["name"]: (b["active"], b["namespace_roles"]) for b in listed}
+
+
+def _reads(registry: dict[str, Any]) -> tuple[list[Any], ...]:
+    """What the fixture recorded so far: the classification reads, the grant reads and
+    the audit rows."""
+    return tuple(list(registry[k]) for k in ("asked", "granted", "audit"))
 
 
 async def _refused(auth: AuthInfo, role: Role, org: str, namespace: str) -> None:
@@ -132,8 +175,8 @@ async def _refused(auth: AuthInfo, role: Role, org: str, namespace: str) -> None
 async def test_the_listing_shows_every_registered_role_in_every_org(registry) -> None:
     token = _platform_admin()
     assert _registered(_listing(token)) == REGISTERED
-    # The registry is answered as saved: no classification read, no audit row.
-    assert registry["asked"] == [] and registry["audit"] == []
+    # The registry is answered as saved: no classification read, no grant read, no audit row.
+    assert _reads(registry) == ([], [], [])
     # The same caller reads neither restricted namespace, and reads the standard one.
     caller = verify_token(token)
     await _refused(caller, Role.VIEWER, "acme", "vault")
@@ -146,7 +189,7 @@ async def test_the_listing_shows_every_registered_role_in_every_org(registry) ->
 async def test_the_listing_answers_while_the_classification_cannot_be_read(registry) -> None:
     registry["unreadable"] = True
     assert _registered(_listing(_platform_admin())) == REGISTERED
-    assert registry["asked"] == []
+    assert _reads(registry) == ([], [], [])
     # The gate does ask it: the bot's granted token is refused until it can be read.
     registry["grants"][("acme", "vault", "sa:acme-ci")] = Role.WRITER
     await _refused(_bot_token(), Role.WRITER, "acme", "vault")
@@ -163,7 +206,21 @@ async def test_the_listing_answers_with_restricted_reads_switched_off(
     await authz.check_authorized(_bot_token(), Role.WRITER, org="acme", namespace="vault")
     monkeypatch.setattr(st.settings, "restricted_serve", False)
     await _refused(_bot_token(), Role.WRITER, "acme", "vault")
+    before = _reads(registry)
     assert _registered(_listing(_platform_admin())) == REGISTERED
+    assert _reads(registry) == before
+
+
+def test_the_host_command_prints_every_registered_role(
+    registry, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(bot_cli, "run_connected", lambda run, **_declared: asyncio.run(run(None)))
+    assert bot_cli._cmd_list(argparse.Namespace()) == 0
+    printed = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()}
+    assert printed.keys() == REGISTERED.keys()
+    for name, (_active, pairs) in REGISTERED.items():
+        assert ", ".join(pairs) in printed[name]
+    assert _reads(registry) == ([], [], [])
 
 
 @pytest.mark.parametrize("role", ["writer", "admin", "org_admin"])
@@ -195,7 +252,8 @@ async def test_a_registration_on_a_restricted_namespace_admits_only_with_a_direc
     # The restricted one: the token names it at writer and no grant is live.
     await _refused(bot, Role.VIEWER, "acme", "vault")
     await _refused(bot, Role.WRITER, "acme", "vault")
-    # The lower of the registered role and the direct grant is the ceiling.
+    # On a namespace that is not a repository, the lower of the registered role and the
+    # direct grant is the ceiling.
     registry["grants"][("acme", "vault", "sa:acme-ci")] = Role.VIEWER
     await authz.check_authorized(bot, Role.VIEWER, org="acme", namespace="vault")
     await _refused(bot, Role.WRITER, "acme", "vault")
@@ -215,7 +273,9 @@ async def test_an_agent_of_a_trust_needs_the_grant_on_its_own_subject(registry) 
         parent_subjects=("sa:fleet",),
     )
     await _refused(agent, Role.VIEWER, "acme", "vault")
-    # A grant on the trust's subject does not reach its agents.
+    # A grant on the trust's subject does not reach its agents: the gate reads the grant
+    # of the agent's subject, and no alias ties that subject to another.
+    assert await aliases.aliases_of("acme", "sa:fleet:a1") == ["sa:fleet:a1"]
     registry["grants"][("acme", "vault", "sa:fleet")] = Role.WRITER
     await _refused(agent, Role.VIEWER, "acme", "vault")
     registry["grants"][("acme", "vault", "sa:fleet:a1")] = Role.WRITER
