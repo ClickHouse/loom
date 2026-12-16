@@ -88,7 +88,7 @@ Each namespace's `unchecked` lines name a source and a count, per reason:
 When nothing matched and something could not be checked, `leads_with_unchecked` is true
 and every surface shows the lines before the empty result. Name suggestions come from the
 same reads: labels of the person's email or Slack matches that the names given lack, and
-labels of the unchecked sources, the uploads among them (S4 reads an upload's missing
+labels of the unchecked sources, the uploads among them (S4t reads an upload's missing
 `source:` tag as ''), that resemble a name given or an email's local part, each with its
 item count per source and a sample turn. A suggestion matches nothing until it is added
 as a name.
@@ -108,14 +108,22 @@ others run per namespace that may hold the person:
 | S1, S1d   | The live and the deleted heads whose map at the head's revision names a key: a match at an older revision is not listed.            |
 | S1c, S1dc | How many heads S1 or S1d holds in all, read only when its list of 1,001 is full.                                                    |
 | S2        | With names given, the heads no map places, read back from their text.                                                               |
-| S4        | A source's label counts, for the suggestions, each with a sample document where the label speaks rather than only attends.          |
+| S4t       | With a source that cannot be checked, its 500 most common labels, from the turn maps' speaker keys alone.                           |
+| S4        | The item counts of the labels kept for the suggestions, each with a sample document where the label speaks, not only attends.       |
 | S5        | The titles naming a suggested label.                                                                                                |
 | S7        | Under the Postgres memory authority, the map keys of heads ClickHouse is still owed.                                                |
+
+S4t reads only the speaker keys and the heads' tags, since it runs over every map of a
+namespace. S4 reads the turn labels for its sample, but only of the maps that hold one of
+the few labels kept.
 
 S5 and S5m match a title by whole words: one re2 pattern (`title_pattern`) holds a
 needle's words as consecutive words of the title, case ignored, the way
 `text_names_person` splits words. A needle inside a longer word ("ana" in "Management")
-is no match, so the 200 titles a namespace answers are titles that name the person.
+is no match, so the 200 titles a namespace answers are titles that name the person. The
+needles are `normalize_name` words, so the title is matched in NFKC with ß as "ss":
+"Anna Weiß" names the title "1:1 Anna Weiss", and full-width letters read as their plain
+forms.
 
 Under the Postgres memory authority a head can be committed in Postgres before its
 ClickHouse row lands. The preview reads the namespace's owed heads (one Postgres
@@ -156,7 +164,10 @@ matches. `earlier` with `earlier_revisions` make the answer's `changes` say what
 the sources since: turns of the person that changed, new turns by them, threads or
 transcripts with new turns by others only, new documents that match, and documents
 deleted. A document still at the revision the earlier answer read has no line: a turn
-matched or selected only now is the identifiers' or the selection's doing.
+matched or selected only now is the identifiers' or the selection's doing. In a document
+that moved, a turn selected only now is new when the earlier answer selected turns of its
+label that are still there; any other, such as the turn of a name added since, is only
+said to be selected.
 
 ## What the preview writes
 

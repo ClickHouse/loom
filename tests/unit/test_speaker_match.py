@@ -216,13 +216,19 @@ def test_key_basis_reads_the_kind_from_the_key(person: str) -> None:
 
 
 def _doc(
-    revision: int, hashes: set[str], selected: set[str] | None = None, kind: str = "meeting"
+    revision: int,
+    hashes: set[str],
+    selected: set[str] | None = None,
+    kind: str = "meeting",
+    labels: dict[str, str] | None = None,
 ) -> sm.ChangeDoc:
+    """A document whose matched turns are `hashes`, each spoken by "ana" unless `labels`
+    says otherwise."""
     return sm.ChangeDoc(
         title="Weekly",
         kind=kind,
         revision=revision,
-        hashes=frozenset(hashes),
+        labels={h: (labels or {}).get(h, "ana") for h in hashes},
         selected=frozenset(hashes if selected is None else selected),
     )
 
@@ -235,6 +241,16 @@ def test_a_changed_turn_is_counted() -> None:
     assert sm.change_lines({"u": ["a", "b"]}, {"u": 1}, {"u": _doc(2, {"a", "c"})}, {}) == [
         "Weekly: 1 of this person's turns changed since the preview",
         "Weekly: 1 new turn by this person",
+    ]
+
+
+def test_a_turn_of_a_label_the_earlier_preview_did_not_select_is_only_selected() -> None:
+    """The document moved and "ana r." is matched only now (a name added): her turn may be
+    an old one, so it is not called new."""
+    now = _doc(2, {"a", "c", "d"}, labels={"c": "ana r.", "d": "ana"})
+    assert sm.change_lines({"u": ["a"]}, {"u": 1}, {"u": now}, {}) == [
+        "Weekly: 1 new turn by this person",
+        "Weekly: 1 more turn of this person is selected",
     ]
 
 
@@ -275,7 +291,9 @@ def test_a_deleted_document_is_named_with_its_day() -> None:
     assert sm.change_lines({"u": ["a"]}, {"u": 1}, {}, {"u": gone}) == [
         "Board prep · 2026-11-04 was deleted"
     ]
-    assert sm.change_lines({"u": ["a"]}, {"u": 1}, {}, {"u": None}) == ["A document was deleted"]
+    assert sm.change_lines({"u": ["a"]}, {"u": 1}, {}, {"u": None}) == [
+        "The document at u was deleted"
+    ]
 
 
 def test_a_document_that_no_longer_matches_counts_its_turns_as_changed() -> None:

@@ -1,7 +1,8 @@
 """The speaker preview's statements on clickhouse-local against the production table
 definitions: S7's map keys per bound (address, revision), S0 and S1 over the heads and
-maps they join, S1's count past its cap, S4's sample and the uploads' labels, and S5's
-titles by whole words. Skips without the `clickhouse` binary."""
+maps they join, S1's count past its cap, S4's sample, S4t's top labels and the uploads'
+labels, and S5's titles by whole words as names are compared. Skips without the
+`clickhouse` binary."""
 
 from __future__ import annotations
 
@@ -135,10 +136,10 @@ def test_s4_samples_a_document_where_the_label_speaks(spoken_first: bool) -> Non
         for uri in ("zoom://quiet-0", "zoom://quiet-1", "zoom://quiet-2", "zoom://spoke")
     ]
     setup = (spoke + attended if spoken_first else attended + spoke) + heads
-    params = {"org": "acme", "ns": "eng", "labels": [label], "tags": [], "per_source": 5}
+    params = {"org": "acme", "ns": "eng", "labels": [label], "per_source": 1}
     [row] = _rows(setup, sm.LABEL_COUNTS, params)
     assert (row["source_tag"], row["label"], int(row["items"])) == ("source:Weekly", label, 4)
-    assert row["sample"][0] == "zoom://spoke"
+    assert row["sample_uri"] == "zoom://spoke"
 
 
 def test_s1_counts_every_head_past_its_cap() -> None:
@@ -182,15 +183,50 @@ def test_s5_counts_only_titles_that_name_the_person_against_its_limit() -> None:
     ]
 
 
-def test_s4_reads_the_uploads_by_their_empty_source_tag() -> None:
-    """An upload carries no `source:` tag; S4 reads its tag as '', which is how the
+def test_s4t_reads_the_uploads_by_their_empty_source_tag() -> None:
+    """An upload carries no `source:` tag; S4t reads its tag as '', which is how the
     suggestions of an unchecked upload are asked for."""
     setup = [
-        _map("eng", "zoom://u", 1, 1, ["name:ana r."], ["Ana R."]),
+        _map("eng", "zoom://u", 1, 1, ["name:ana r.", "email:ana@acme.com"], ["Ana R."]),
         _doc("eng", "zoom://u", 1),
         _map("eng", "zoom://w", 1, 1, ["name:ana r."], ["Ana R."]),
         _doc("eng", "zoom://w", 1, tags=["source:Weekly"]),
     ]
-    params = {"org": "acme", "ns": "eng", "labels": [], "tags": [""], "per_source": 5}
-    [row] = _rows(setup, sm.LABEL_COUNTS, params)
+    params = {"org": "acme", "ns": "eng", "tags": [""], "per_source": 5}
+    [row] = _rows(setup, sm.TOP_LABELS, params)
     assert (row["source_tag"], row["label"], int(row["items"])) == ("", "name:ana r.", 1)
+
+
+def test_s4t_keeps_each_sources_most_common_labels() -> None:
+    """Per listed source, the `per_source` most common `name:` keys of its live heads; a
+    deleted head and a source not listed count for nothing."""
+    setup = [
+        _map("eng", "zoom://a", 1, 1, ["name:ana", "name:ben"]),
+        _doc("eng", "zoom://a", 1, tags=["source:Weekly"]),
+        _map("eng", "zoom://b", 1, 1, ["name:ana", "name:cy"]),
+        _doc("eng", "zoom://b", 1, tags=["source:Weekly"]),
+        _map("eng", "zoom://c", 1, 1, ["name:cy", "name:dee"]),
+        _doc("eng", "zoom://c", 1, tags=["source:Weekly"], deleted=True),
+        _map("eng", "zoom://d", 1, 1, ["name:ben"]),
+        _doc("eng", "zoom://d", 1, tags=["source:Board"]),
+    ]
+    params = {"org": "acme", "ns": "eng", "tags": ["source:Weekly"], "per_source": 2}
+    rows = _rows(setup, sm.TOP_LABELS, params)
+    assert [(r["label"], int(r["items"])) for r in rows] == [("name:ana", 2), ("name:ben", 1)]
+
+
+def test_s5_matches_titles_as_names_are_compared() -> None:
+    """The needles are NFKC and casefolded words: "Weiß" is "weiss", full-width letters
+    are their ASCII forms, and an accented name stays a whole word."""
+    setup = [
+        _doc("eng", "zoom://a", 1, title="1:1 Anna Weiß"),
+        _doc("eng", "zoom://b", 1, title="ANNA WEISS sync"),
+        _doc("eng", "zoom://c", 1, title="Ｊｏｓé Ruíz intro"),
+        _doc("eng", "zoom://d", 1, title="Josério planning"),
+        _doc("eng", "zoom://e", 1, title="Weißwurst lunch"),
+    ]
+    needles = title_token_sequences(["Anna Weiß", "José Ruíz"], [])
+    assert needles == {("anna", "weiss"), ("josé", "ruíz")}
+    params = {"org": "acme", "ns": "eng", "pattern": sm.title_pattern(needles), "limit": 10}
+    rows = _rows(setup, sm.TITLES_NAMING, params)
+    assert [r["source_uri"] for r in rows] == ["zoom://a", "zoom://b", "zoom://c"]

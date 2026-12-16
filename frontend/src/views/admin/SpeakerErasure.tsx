@@ -460,7 +460,8 @@ function PreviewStep({
       )}
       {blocks.flatMap((b) =>
         b.resolved.map((r) => (
-          <p key={`${b.namespace}/${r.email}`} className="text-sm">
+          <p key={`${b.namespace}/${r.workspace}/${r.email}`} className="text-sm">
+            {where(b.namespace)}
             {r.email} is {r.member_ids.join(", ")} in the Slack workspace {r.workspace}.
           </p>
         )),
@@ -511,7 +512,14 @@ function PreviewStep({
       <Decisions blocks={blocks} />
       {blocks.flatMap((b) => b.changes).length > 0 && (
         <ul className="list-disc pl-5 text-sm">
-          {blocks.flatMap((b) => b.changes.map((c) => <li key={`${b.namespace}/${c}`}>{c}</li>))}
+          {blocks.flatMap((b) =>
+            b.changes.map((c, i) => (
+              <li key={`${b.namespace}/${i}`}>
+                {where(b.namespace)}
+                {c}
+              </li>
+            )),
+          )}
         </ul>
       )}
       <p className="text-sm">Nothing was erased.</p>

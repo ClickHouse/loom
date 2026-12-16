@@ -113,14 +113,18 @@ async def unchecked_counts_org(
     return await store.unchecked_counts(org, namespaces)
 
 
-async def label_counts(
-    org: str, ns: str, labels: Sequence[str], *, source_names: Sequence[str], per_source: int
-) -> list[LabelCount]:
-    """S4: item counts of `name:` labels per source (with no labels, the most common). A
-    source name '' is the uploads, which carry no `source:` tag: S4 reads their tag as
-    ''."""
+async def top_labels(
+    org: str, ns: str, *, source_names: Sequence[str], per_source: int
+) -> set[str]:
+    """S4t: the most common `name:` labels of each named source. A source name '' is the
+    uploads, which carry no `source:` tag: S4t reads their tag as ''."""
     tags = [f"source:{n}" if n else "" for n in source_names]
-    return await store.label_counts(org, ns, labels, source_tags=tags, per_source=per_source)
+    return await store.top_labels(org, ns, source_tags=tags, per_source=per_source)
+
+
+async def label_counts(org: str, ns: str, labels: Sequence[str]) -> list[LabelCount]:
+    """S4: the item count of each `name:` label per source, with a sample document."""
+    return await store.label_counts(org, ns, labels)
 
 
 async def titles_naming(
@@ -408,5 +412,6 @@ __all__ = [
     "sources_of",
     "titles_naming",
     "titles_naming_org",
+    "top_labels",
     "unchecked_counts_org",
 ]

@@ -366,8 +366,9 @@ class ChangeDoc:
     title: str
     kind: str  # meeting | chat
     revision: int
-    hashes: frozenset[str]  # every matched turn's, before the selection
-    selected: frozenset[str]  # the selected turns'
+    # every matched turn's hash, before the selection -> its speaker's normalized label
+    labels: Mapping[str, str]
+    selected: frozenset[str]  # the selected turns' hashes
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,7 +393,10 @@ def change_lines(
     """What changed in one namespace's sources since an earlier preview, as sentences.
     `gone` holds each address of `earlier` that `now` lacks, None for one with no row
     left. A document at the revision the earlier preview read did not change: a turn
-    matched or selected only now is the identifiers' or the selection's doing."""
+    matched or selected only now is the identifiers' or the selection's doing. In one that
+    moved, a turn selected only now is new when the earlier preview selected turns of its
+    label that are still there; else a name added since may select it, and the line says
+    only that it is selected."""
     if not earlier and not earlier_revisions:
         return []
     lines: list[str] = []
@@ -401,21 +405,28 @@ def change_lines(
         before = frozenset(earlier.get(uri, ()))
         doc = now.get(uri)
         if doc is None:
-            lines.extend(_gone_line(gone.get(uri), len(before)))
+            lines.extend(_gone_line(uri, gone.get(uri), len(before)))
             continue
         if earlier_revisions.get(uri) == doc.revision:
             continue
-        if not before and doc.hashes:
+        if not before and doc.labels:
             # Left out or participant only then: no earlier turn to compare with.
             lines.append(f"{doc.title} changed since the preview")
             continue
-        changed = len(before - doc.hashes)
-        added = len(doc.selected - before)
+        kept = before & doc.labels.keys()
+        changed = len(before) - len(kept)
+        spoke = {doc.labels[h] for h in kept}
+        selected_now = doc.selected - before
+        added = sum(doc.labels.get(h) in spoke for h in selected_now)
+        more = len(selected_now) - added
         if changed:
             lines.append(f"{doc.title}: {changed} of this person's turns changed since the preview")
         if added:
             lines.append(f"{doc.title}: {_plural(added, 'new turn', 'new turns')} by this person")
-        if uri in earlier_revisions and not changed and not added:
+        if more:
+            turns = _plural(more, "more turn of this person is", "more turns of this person are")
+            lines.append(f"{doc.title}: {turns} selected")
+        if uri in earlier_revisions and not (changed or added or more):
             replied["chat" if doc.kind == "chat" else "meeting"] += 1
     if replied["chat"]:
         n = replied["chat"]
@@ -431,9 +442,9 @@ def change_lines(
     return lines
 
 
-def _gone_line(doc: GoneDoc | None, turns: int) -> list[str]:
+def _gone_line(uri: str, doc: GoneDoc | None, turns: int) -> list[str]:
     if doc is None:
-        return ["A document was deleted"]
+        return [f"The document at {uri} was deleted"]
     if doc.deleted:
         day = doc.item_time.strftime("%Y-%m-%d") if doc.item_time else "no date"
         return [f"{doc.title} · {day} was deleted"]

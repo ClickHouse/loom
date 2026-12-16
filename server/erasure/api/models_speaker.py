@@ -24,14 +24,25 @@ UncheckedReason = Literal[
     "mirrored_source",
 ]
 MAX_IDENTIFIERS = 20  # not a setting: wire contract, per identifier kind
-# A namespace lists at most MAX_PREVIEW_DOCUMENTS live and as many deleted documents, so an
-# answer carried into a later preview names at most this many addresses a namespace.
+# What an answer carried into a later preview holds. A namespace lists at most
+# MAX_PREVIEW_DOCUMENTS live and as many deleted documents.
 _MAX_ADDRESSES = 2 * MAX_PREVIEW_DOCUMENTS
-_PerAddress = Annotated[
-    dict[str, Annotated[list[str], Field(fail_fast=True)]],
-    Field(max_length=_MAX_ADDRESSES, fail_fast=True),
+_MAX_ADDRESS_CHARS = 2_048  # not a setting: wire contract, a document's source address
+_MAX_NAMES = 200  # not a setting: wire contract, the matched names of one document
+_MAX_NAME_CHARS = 1_024  # not a setting: wire contract, one speaker label
+_MAX_TURNS = 50_000  # not a setting: wire contract, the selected turns of one document
+_Address = Annotated[str, Field(max_length=_MAX_ADDRESS_CHARS)]
+_Names = Annotated[
+    list[Annotated[str, Field(max_length=_MAX_NAME_CHARS)]],
+    Field(max_length=_MAX_NAMES, fail_fast=True),
 ]
-_Revisions = Annotated[dict[str, int], Field(max_length=_MAX_ADDRESSES, fail_fast=True)]
+_TurnHashes = Annotated[
+    list[Annotated[str, Field(max_length=64)]], Field(max_length=_MAX_TURNS, fail_fast=True)
+]
+_AddressCount = Field(max_length=_MAX_ADDRESSES, fail_fast=True)
+_NamesByAddress = Annotated[dict[_Address, _Names], _AddressCount]
+_TurnsByAddress = Annotated[dict[_Address, _TurnHashes], _AddressCount]
+_RevisionByAddress = Annotated[dict[_Address, Annotated[int, Field(ge=0)]], _AddressCount]
 
 
 class SpeakerIdentifiersInput(ClosedModel):
@@ -90,22 +101,22 @@ class ErasureSpeakerPreviewInput(BaseModel):
         description="The person to look for: at least one email, Slack member id or name, "
         "at most 20 of each."
     )
-    selection: dict[str, _PerAddress] = Field(
+    selection: dict[str, _NamesByAddress] = Field(
         default_factory=dict,
         max_length=MAX_SPEAKER_NAMESPACES,
         fail_fast=True,
-        description="Names to erase per namespace and address of an earlier answer; [] "
-        "leaves a document out and an address not named erases all its matched names. "
+        description="Names to erase per namespace and address (at most 2,000) of an earlier "
+        "answer; [] leaves a document out, an address not named erases all its names. "
         "Default {}.",
     )
-    earlier: dict[str, _PerAddress] = Field(
+    earlier: dict[str, _TurnsByAddress] = Field(
         default_factory=dict,
         max_length=MAX_SPEAKER_NAMESPACES,
         fail_fast=True,
         description="Per namespace and address of an earlier answer, its turn_sha256s, which "
         "the answer's changes compare with. Default {}; at most 2,000 addresses a namespace.",
     )
-    earlier_revisions: dict[str, _Revisions] = Field(
+    earlier_revisions: dict[str, _RevisionByAddress] = Field(
         default_factory=dict,
         max_length=MAX_SPEAKER_NAMESPACES,
         fail_fast=True,

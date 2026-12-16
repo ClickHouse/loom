@@ -112,25 +112,45 @@ LEFT JOIN (
 GROUP BY namespace, source_tag ORDER BY namespace, source_tag LIMIT {_COUNT_ROWS}
 SETTINGS join_use_nulls = 0"""
 
-# S4: with labels, the item count of each label per source; without, the most common
-# `name:` keys of the listed sources. A label is a `name:<normalized>` key, and a
-# participant's name is one too, so the sample is a document where the label speaks
-# when one does: `spoken` lower-cases and trims the turn labels, which matches the
-# Python normalization for most names, and a miss only costs the sample.
+# S4t: the `per_source` most common `name:` keys of each listed source's live heads, the
+# suggestions' candidates. It reads `speaker_keys` and the heads' tags only: S4 counts
+# and samples the few candidates kept.
+TOP_LABELS = """SELECT d.source_tag AS source_tag, label, uniqExact(t.source_uri) AS items
+FROM (
+    SELECT source_uri,
+           groupUniqArrayArray(arrayFilter(k -> startsWith(k, 'name:'), speaker_keys)) AS keys
+    FROM loom.discussion_turns
+    WHERE org = {org:String} AND namespace = {ns:String}
+    GROUP BY source_uri
+) AS t
+ARRAY JOIN t.keys AS label
+INNER JOIN (
+    SELECT source_uri, arrayFirst(x -> startsWith(x, 'source:'), tags) AS source_tag
+    FROM loom.documents FINAL
+    WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL
+      AND has({tags:Array(String)}, source_tag)
+) AS d ON d.source_uri = t.source_uri
+GROUP BY source_tag, label
+ORDER BY items DESC, label LIMIT {per_source:UInt32} BY source_tag"""
+
+# S4: the item count of each label (a `name:` key) per source, and a sample document. A
+# participant's name is a `name:` key too, so the sample is a document where the label
+# speaks when one does: `spoken` lower-cases and trims the turn labels, which matches the
+# Python normalization for most names, and a miss only costs the sample. At most one row
+# a label and source.
 LABEL_COUNTS = """SELECT arrayFirst(x -> startsWith(x, 'source:'), d.tags) AS source_tag, label,
        uniqExact(t.source_uri) AS items,
-       argMax(tuple(t.source_uri, t.revision), has(t.spoken, label)) AS sample
+       argMax(t.source_uri, has(t.spoken, label)) AS sample_uri
 FROM (
-    SELECT source_uri, max(revision) AS revision,
-           groupUniqArrayArray(arrayFilter(k -> startsWith(k, 'name:')
-               AND (empty({labels:Array(String)}) OR has({labels:Array(String)}, k)),
-               speaker_keys)) AS keys,
+    SELECT source_uri,
+           groupUniqArrayArray(arrayFilter(k -> has({labels:Array(String)}, k), speaker_keys))
+               AS keys,
            groupUniqArrayArray(arrayMap(
                s -> concat('name:', lowerUTF8(trimBoth(replaceRegexpAll(s, '[[:space:]]+', ' ')))),
                turn_speaker)) AS spoken
     FROM loom.discussion_turns
     WHERE org = {org:String} AND namespace = {ns:String}
-      AND (empty({labels:Array(String)}) OR hasAny(speaker_keys, {labels:Array(String)}))
+      AND hasAny(speaker_keys, {labels:Array(String)})
     GROUP BY source_uri
 ) AS t
 ARRAY JOIN t.keys AS label
@@ -138,13 +158,19 @@ INNER JOIN (
     SELECT source_uri, tags FROM loom.documents FINAL
     WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL
 ) AS d ON d.source_uri = t.source_uri
-WHERE empty({tags:Array(String)}) OR has({tags:Array(String)}, source_tag)
 GROUP BY source_tag, label
 ORDER BY items DESC, label LIMIT {per_source:UInt32} BY source_tag"""
 
 # S5 / S5m: live discussion heads whose title or meeting topic holds a needle's words as
 # consecutive words (`title_pattern`), so the LIMIT counts titles that name the person
-# and never the ones that only hold a needle inside a longer word.
+# and never the ones that only hold a needle inside a longer word. The needles are
+# `normalize_name` words (NFKC, casefolded) and `(?i)` folds case one letter at a time, so
+# the text is read in NFKC with ß and ẞ as "ss", as casefold spells them. `toValidUTF8`
+# first: NFKC refuses invalid UTF-8.
+_TITLE_TEXT = (
+    "replaceAll(replaceAll(normalizeUTF8NFKC(toValidUTF8(concat(d.title, ' ', m.topic))), "
+    "'ß', 'ss'), 'ẞ', 'ss')"
+)
 TITLES_NAMING = f"""SELECT d.source_uri AS source_uri, d.title AS title, m.topic AS topic,
        d.tags AS tags, d.metadata AS metadata
 FROM (
@@ -156,7 +182,7 @@ LEFT JOIN (
     SELECT source_uri, revision, topic FROM loom.discussion_turns FINAL
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
 ) AS m ON m.source_uri = d.source_uri AND m.revision = d.revision
-WHERE match(concat(d.title, ' ', m.topic), {{pattern:String}})
+WHERE match({_TITLE_TEXT}, {{pattern:String}})
 ORDER BY d.source_uri LIMIT {{limit:UInt32}}"""
 TITLES_NAMING_ORG = f"""SELECT d.namespace AS namespace, d.source_uri AS source_uri,
        d.title AS title, m.topic AS topic, d.tags AS tags, d.metadata AS metadata
@@ -169,7 +195,7 @@ LEFT JOIN (
     SELECT namespace, source_uri, revision, topic FROM loom.discussion_turns FINAL
     WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
 ) AS m ON m.namespace = d.namespace AND m.source_uri = d.source_uri AND m.revision = d.revision
-WHERE match(concat(d.title, ' ', m.topic), {{pattern:String}})
+WHERE match({_TITLE_TEXT}, {{pattern:String}})
 ORDER BY d.namespace, d.source_uri LIMIT {{limit_by:UInt32}} BY d.namespace"""
 
 # S7: the speaker keys of the map at each owed head's revision, the latest version of
@@ -200,7 +226,6 @@ class LabelCount:
     label: str  # a `name:` key
     items: int
     sample_uri: str
-    sample_revision: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,33 +321,32 @@ async def unchecked_counts(
     return out
 
 
-async def label_counts(
+async def top_labels(
     org: str,
     ns: str,
-    labels: Sequence[str],
     *,
     source_tags: Sequence[str],
     per_source: int,
     ch: _CHClient | None = None,
+) -> set[str]:
+    """S4t: the `per_source` most common `name:` keys of each of `source_tags`."""
+    if not source_tags:
+        return set()
+    params = {"org": org, "ns": ns, "tags": list(source_tags), "per_source": per_source}
+    return {str(r["label"]) for r in await _client(ch).query_all(TOP_LABELS, params)}
+
+
+async def label_counts(
+    org: str, ns: str, labels: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[LabelCount]:
-    """S4: per source tag, the item count of each of `labels` (`name:` keys), or with no
-    labels its `per_source` most common `name:` keys; `source_tags` empty: every source."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": ns,
-        "labels": list(labels),
-        "tags": list(source_tags),
-        "per_source": per_source,
-    }
+    """S4: per source tag, the item count of each of `labels` (`name:` keys) and a
+    document where it speaks."""
+    if not labels:
+        return []
+    params = {"org": org, "ns": ns, "labels": list(labels), "per_source": len(labels)}
     rows = await _client(ch).query_all(LABEL_COUNTS, params)
     return [
-        LabelCount(
-            str(r["source_tag"]),
-            str(r["label"]),
-            int(r["items"]),
-            str(r["sample"][0]),
-            int(r["sample"][1]),
-        )
+        LabelCount(str(r["source_tag"]), str(r["label"]), int(r["items"]), str(r["sample_uri"]))
         for r in rows
     ]
 
@@ -407,6 +431,7 @@ __all__ = [
     "PENDING_URIS",
     "TITLES_NAMING",
     "TITLES_NAMING_ORG",
+    "TOP_LABELS",
     "UNCHECKED_COUNTS",
     "LabelCount",
     "Pending",
@@ -422,5 +447,6 @@ __all__ = [
     "title_pattern",
     "titles_naming",
     "titles_naming_org",
+    "top_labels",
     "unchecked_counts",
 ]

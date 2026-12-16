@@ -348,6 +348,28 @@ describe("SpeakerErasure", () => {
     expect(screen.getByRole("checkbox", { name: "Ana R. (ops: 2 documents of Weekly)" })).toBeInTheDocument();
   });
 
+  it("lists every change and Slack match under its namespace, repeated lines included", async () => {
+    signIn(["org_admin"]);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const resolved = [
+      { email: "ana@acme.com", workspace: "T1", member_ids: ["U1"] },
+      { email: "ana@acme.com", workspace: "T2", member_ids: ["U2"] },
+    ];
+    const line = "Weekly planning changed since the preview";
+    vi.mocked(speakerPreview).mockResolvedValueOnce(
+      answer(block({ resolved, changes: [line, line] }), block({ namespace: "ops", changes: [line] })),
+    );
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await userEvent.click(screen.getByRole("radio", { name: "All namespaces" }));
+    await preview();
+    expect(await screen.findAllByText(`eng: ${line}`)).toHaveLength(2);
+    expect(screen.getByText(`ops: ${line}`)).toBeInTheDocument();
+    expect(screen.getByText("eng: ana@acme.com is U1 in the Slack workspace T1.")).toBeInTheDocument();
+    expect(screen.getByText("eng: ana@acme.com is U2 in the Slack workspace T2.")).toBeInTheDocument();
+    expect(errors.mock.calls.flat().join(" ")).not.toMatch(/same key/);
+    errors.mockRestore();
+  });
+
   it("counts the documents past the list", async () => {
     vi.mocked(speakerPreview).mockResolvedValueOnce(
       answer(block({ documents: [doc("zoom://a"), doc("zoom://b")], documents_more: 1 })),

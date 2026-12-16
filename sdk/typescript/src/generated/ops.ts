@@ -5294,7 +5294,7 @@ export interface ErasureSpeakerPreviewInput {
   namespaces: string[];
   /** The person to look for: at least one email, Slack member id or name, at most 20 of each. */
   identifiers: SpeakerIdentifiersInput;
-  /** Names to erase per namespace and address of an earlier answer; [] leaves a document out and an address not named erases all its matched names. Default {}. */
+  /** Names to erase per namespace and address (at most 2,000) of an earlier answer; [] leaves a document out, an address not named erases all its names. Default {}. */
   selection?: Record<string, Record<string, string[]>>;
   /** Per namespace and address of an earlier answer, its turn_sha256s, which the answer's changes compare with. Default {}; at most 2,000 addresses a namespace. */
   earlier?: Record<string, Record<string, string[]>>;

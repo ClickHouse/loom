@@ -196,13 +196,13 @@ async def test_only_a_drive_source_shared_per_file_is_mirrored(
 async def test_the_uploads_are_asked_for_by_their_empty_tag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An upload carries no `source:` tag, so S4 reads its tag as '' and is asked for ''."""
+    """An upload carries no `source:` tag, so S4t reads its tag as '' and is asked for ''."""
     asked: list[list[str]] = []
 
-    async def label_counts(org: str, ns: str, labels: Any, **kw: Any) -> list[Any]:
+    async def top_labels(org: str, ns: str, **kw: Any) -> set[str]:
         asked.append(list(kw["source_tags"]))
-        return []
+        return set()
 
-    monkeypatch.setattr(speaker_matches, "label_counts", label_counts)
-    await docs.label_counts("acme", "eng", [], source_names=["", "Weekly"], per_source=5)
+    monkeypatch.setattr(speaker_matches, "top_labels", top_labels)
+    await docs.top_labels("acme", "eng", source_names=["", "Weekly"], per_source=5)
     assert asked == [["", "source:Weekly"]]

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import authz, sharing
 from server.auth import context as auth_context
@@ -268,12 +269,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def heads_of(org: str, ns: str, uris: Any) -> dict[str, DocumentRow]:
         return {d.uri: d.row() for d in w.docs if d.ns == ns and d.uri in uris}
 
-    async def label_counts(
-        org: str, ns: str, labels: Any, *, source_names: Any, per_source: int
-    ) -> list[Any]:
-        if labels:
-            return [r for r in w.labels if r.label in labels]
-        return [r for r in w.labels if r.source_tag.removeprefix("source:") in source_names]
+    async def top_labels(org: str, ns: str, *, source_names: Any, per_source: int) -> set[str]:
+        return {r.label for r in w.labels if r.source_tag.removeprefix("source:") in source_names}
+
+    async def label_counts(org: str, ns: str, labels: Any) -> list[Any]:
+        return [r for r in w.labels if r.label in labels]
 
     async def held_set(org: str, ns: str) -> HeldSet:
         if w.holds_fail:
@@ -316,6 +316,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         "load_current": load_current,
         "load_deleted": load_deleted,
         "heads_of": heads_of,
+        "top_labels": top_labels,
         "label_counts": label_counts,
     }.items():
         monkeypatch.setattr(docs, name, fn)
@@ -450,6 +451,22 @@ async def test_past_500_namespaces_the_rest_are_unchecked(world: World) -> None:
     assert len(out.namespaces) == 500
     assert out.unchecked_namespaces == ["ns500"]
     assert out.truncated and out.leads_with_unchecked
+
+
+@pytest.mark.parametrize(
+    "carried",
+    [
+        {"earlier_revisions": {"eng": {"zoom://1/a": -1}}},
+        {"earlier": {"eng": {"zoom://1/a": ["a" * 65]}}},
+        {"earlier": {"eng": {"zoom://1/a": ["a" * 64] * 50_001}}},
+        {"selection": {"eng": {"zoom://1/a": ["Ana"] * 201}}},
+        {"selection": {"eng": {"zoom://1/a": ["A" * 1025]}}},
+        {"selection": {"eng": {"z" * 2049: ["Ana"]}}},
+    ],
+)
+def test_what_an_earlier_answer_carries_is_bounded(carried: dict[str, Any]) -> None:
+    with pytest.raises(PydanticValidationError):
+        _input(**carried)
 
 
 async def test_past_10000_discussion_namespaces_the_caller_names_them(world: World) -> None:
@@ -611,7 +628,7 @@ async def test_a_tag_an_older_version_carried_does_not_hold_the_head(world: Worl
 
 async def test_a_label_of_the_persons_email_matches_is_suggested(world: World) -> None:
     world.docs = [_ana()]
-    world.labels = [docs.LabelCount("source:Weekly", "name:ana r.", 37, "zoom://1/a", 1)]
+    world.labels = [docs.LabelCount("source:Weekly", "name:ana r.", 37, "zoom://1/a")]
     out = await _preview(
         world, identifiers=_ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"])
     )
@@ -634,8 +651,8 @@ async def test_a_similar_label_of_an_unchecked_source_is_suggested(world: World)
         )
     ]
     world.labels = [
-        docs.LabelCount("source:Weekly", "name:ana ruíz", 3, "zoom://9/x", 1),
-        docs.LabelCount("source:Weekly", "name:ben", 9, "zoom://9/x", 1),
+        docs.LabelCount("source:Weekly", "name:ana ruíz", 3, "zoom://9/x"),
+        docs.LabelCount("source:Weekly", "name:ben", 9, "zoom://9/x"),
     ]
     out = await _preview(
         world, identifiers=_ids(emails=["ana.ruiz@acme.com"], speaker_names=["Ana Ruiz"])
@@ -651,7 +668,7 @@ async def test_an_unchecked_upload_is_asked_for_suggestions_by_its_empty_tag(
     world: World,
 ) -> None:
     world.counts = {"eng": {"": {"no_map": 2}}}
-    world.labels = [docs.LabelCount("", "name:ana r.", 2, "zoom://9/x", 1)]
+    world.labels = [docs.LabelCount("", "name:ana r.", 2, "zoom://9/x")]
     world.docs = [
         Doc("eng", "zoom://9/x", "Upload", [], [("Ana R.", -1, "hello")], sources=(), mapped=False)
     ]
@@ -671,7 +688,7 @@ async def test_a_label_sampled_where_it_only_attends_reads_as_listed(world: Worl
         turns=[("Ben", 1, "the cache stays")],
     )
     world.docs = [_ana(), quiet]
-    world.labels = [docs.LabelCount("source:Weekly", "name:ana ruiz", 2, "zoom://2/q", 1)]
+    world.labels = [docs.LabelCount("source:Weekly", "name:ana ruiz", 2, "zoom://2/q")]
     [s] = (await _preview(world)).namespaces[0].name_suggestions
     assert (s.label, s.sample_turn, s.sources[0].items) == ("Ana Ruiz", "", 2)
 
@@ -721,6 +738,32 @@ async def test_a_name_added_later_is_selected_where_the_selection_does_not_name_
     a, b = again.namespaces[0].documents
     assert (a.selected_names, a.turns) == (["Ana Ruiz", "Ana R."], 2)
     assert (b.selected_names, b.turns) == (["Ana Ruiz", "Ana R."], 2)
+
+
+async def test_a_turn_a_name_added_selects_in_a_moved_document_is_not_new(world: World) -> None:
+    """The transcript moved to revision 2 and "Ana R." was added since: her turn there is
+    old, so the change says it is selected, never that she spoke again."""
+    world.docs = [
+        Doc(
+            ns="eng",
+            uri="zoom://1/a",
+            title="Weekly planning",
+            participants=[("Ana Ruiz", "ana@acme.com", "")],
+            turns=[("Ana Ruiz", 0, "we ship on friday"), ("Ana R.", -1, "docs follow")],
+        )
+    ]
+    first = await _preview(world)
+    [doc] = first.namespaces[0].documents
+    world.docs = [replace(world.docs[0], revision=2)]
+    again = await _preview(
+        world,
+        identifiers=_ids(emails=["ana@acme.com"], speaker_names=["Ana R."]),
+        earlier={"eng": {"zoom://1/a": doc.turn_sha256s}},
+        earlier_revisions={"eng": {"zoom://1/a": 1}},
+    )
+    assert again.namespaces[0].changes == [
+        "Weekly planning: 1 more turn of this person is selected"
+    ]
 
 
 async def test_a_document_left_out_then_selected_at_its_revision_has_no_change(
@@ -837,6 +880,21 @@ async def test_every_match_past_the_cap_is_counted_not_only_the_one_read(world: 
     assert len(out.namespaces[0].documents) == 1003
     assert out.namespaces[0].documents_more == 5
     assert ("S1c", "eng") in world.reads
+
+
+async def test_heads_deleted_between_the_list_and_its_count_leave_no_negative_count(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1 read 1,001 heads; by S1c most were deleted, so the count is lower than the read:
+    documents_more counts the one head read past the cap, never a negative number."""
+    world.docs = [_ana(uri=f"zoom://1/{i:04d}") for i in range(1001)]
+
+    async def candidate_count(org: str, ns: str, keys: Any, *, deleted: bool) -> int:
+        return 0 if deleted else 3
+
+    monkeypatch.setattr(docs, "candidate_count", candidate_count)
+    out = await _preview(world)
+    assert out.namespaces[0].documents_more == 1
 
 
 async def test_a_list_under_the_cap_is_not_counted_again(world: World) -> None:

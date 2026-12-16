@@ -280,12 +280,13 @@ class _Block:
 
 async def _matching(org: str, ns: str, keys: list[str], *, deleted: bool) -> tuple[set[str], int]:
     """S1 (S1d with `deleted`) read one past MAX_PREVIEW_DOCUMENTS, and how many heads it
-    holds in all: counted (S1c) only when the read is full."""
+    holds in all: counted (S1c) only when the read is full, and never fewer than were
+    read, since heads deleted between the two statements leave the count lower."""
     read = docs.deleted_candidate_uris if deleted else docs.candidate_uris
     uris = await read(org, ns, keys, limit=MAX_PREVIEW_DOCUMENTS + 1)
     if len(uris) <= MAX_PREVIEW_DOCUMENTS:
         return set(uris), len(uris)
-    return set(uris), await docs.candidate_count(org, ns, keys, deleted=deleted)
+    return set(uris), max(len(uris), await docs.candidate_count(org, ns, keys, deleted=deleted))
 
 
 async def _candidates(
@@ -450,11 +451,11 @@ def _take(
         title=d.row.title,
         kind=d.turn_map.kind,
         revision=d.row.revision,
-        hashes=frozenset(
-            sm.turn_sha256(t.speaker, bodies[t.turn_id])
+        labels={
+            sm.turn_sha256(t.speaker, bodies[t.turn_id]): normalize_name(t.speaker)
             for t in d.turn_map.turns
             if t.turn_id in matched
-        ),
+        },
         selected=frozenset(m.turn_hashes),
     )
 
@@ -694,15 +695,13 @@ async def _suggestions(
     candidates = {k for k in labels_seen if k not in person.names}
     names = sorted({u.source_name for u in unchecked if u.documents})
     if names:
-        top = await docs.label_counts(org, ns, [], source_names=names, per_source=LABEL_SCAN)
-        for row in top:
-            label = row.label.removeprefix("name:")
+        for key in await docs.top_labels(org, ns, source_names=names, per_source=LABEL_SCAN):
+            label = key.removeprefix("name:")
             if label not in person.names and sm.resembles(label, ctx.given):
                 candidates.add(label)
     if not candidates:
         return []
-    keys = sorted(f"name:{c}" for c in candidates)
-    counted = await docs.label_counts(org, ns, keys, source_names=[], per_source=len(keys))
+    counted = await docs.label_counts(org, ns, sorted(f"name:{c}" for c in candidates))
     by_label: dict[str, list[docs.LabelCount]] = {}
     for row in counted:
         by_label.setdefault(row.label.removeprefix("name:"), []).append(row)
