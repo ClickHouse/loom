@@ -87,7 +87,6 @@ SCENARIO_CHARS_MAX: Final = 120
 OUTCOME_CHARS_MAX: Final = 200
 # A tree's modules read a call: one more than 2,000 says there are more.
 TREE_GROUPS_READ: Final = 2_001
-DOC_TAG: Final = "source-kind:code_doc"
 
 PURPOSE_SYSTEM: Final = (
     "You write the Purpose paragraph of a module's documentation from facts read from "
@@ -574,7 +573,7 @@ async def _write(
             uri,
             title=title,
             content=content,
-            tags=[DOC_TAG, f"repo:{call.rr.repository.repo_id}"],
+            tags=[dd.DOC_TAG, f"repo:{call.rr.repository.repo_id}"],
             metadata=meta_json(meta),
             change_note=note,
             expected_draft_sha256=st.own_open.content_sha256 if st.own_open else None,

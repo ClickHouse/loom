@@ -200,6 +200,42 @@ export const DOCS_TEXT = {
   "ui.covering.failed": "Couldn't load the covering sections: {error}",
   "ui.covering.retry": "Retry",
   "ui.covering.not_supported": "This server does not support Docs covering.",
+  // DraftFromCode: drafting a document of the file's directory or module, in the empty panel.
+  "ui.covering.targets_loading": "Checking whether a document can be drafted here…",
+  "ui.covering.targets_failed": "Couldn't check whether a document can be drafted here: {error}",
+  "ui.covering.draft_dir": "Draft a document for {path} ({files})",
+  "ui.covering.draft_module": "…or for all of {path} ({files})",
+  "ui.covering.files_one": "1 file",
+  "ui.covering.files": "{n} files",
+  "ui.covering.root": "the repository root",
+  "ui.covering.draft_needs": "{needs} Or draft it into a namespace you write: {command} --namespace <yours>",
+  "ui.covering.drafting": "Drafting {path}… (up to a minute when a model writes the purpose)",
+  "ui.covering.draft_waiting": "A draft of the document for {path} waits for review.",
+  "ui.covering.review": "Review",
+  "ui.covering.draft_unchanged": "The document for {path} is up to date with the index.",
+  "ui.covering.open_document": "Open document",
+  "ui.covering.draft_skipped": "{by} rejected the draft for {path} on {date}: {note}",
+  "ui.covering.draft_skipped_no_note": "{by} rejected the draft for {path} on {date}.",
+  "ui.covering.draft_anyway": "Draft it anyway",
+  "ui.covering.draft_edited": "People edited the document for {path} after Loom drafted it.",
+  "ui.covering.redraft_anyway": "Redraft anyway",
+  "ui.covering.redraft_confirm_title": "Redraft over the edits?",
+  "ui.covering.redraft_confirm_body":
+    "The redraft waits for review; publishing it replaces the edits people made since the last draft, and its change note says so.",
+  "ui.covering.draft_stopped": "Not drafted: too many drafts wait for review here. Publish or reject some first.",
+  "ui.covering.document_drafts": "Document drafts",
+  "ui.covering.draft_not_supported": "This server does not draft documents from code yet.",
+  "ui.covering.draft_timeout":
+    "Drafting {path} is taking longer than expected; it may still finish. Reload this file to see whether a draft waits.",
+  // What a draft left out, by the answer's `degraded` code (as `loom docs from-code` words it).
+  "ui.covering.degraded.purpose_model_skipped":
+    "purpose: no model wrote it this time (the namespace's daily cost cap is reached, or the model call failed); the next run asks again.",
+  "ui.covering.degraded.files_truncated": "files: only the first 5,000 files under the path were read.",
+  "ui.covering.degraded.called_by_unread": "Called by: the code index did not answer; redraft to fill it.",
+  "ui.covering.degraded.calls_into_unread": "Calls into: the code index did not answer; redraft to fill it.",
+  "ui.covering.degraded.tests_unread": "Tests: the code index did not answer; redraft to fill it.",
+  "ui.covering.degraded.decisions_truncated":
+    "Decisions: more decided decisions touch these files than one draft reads; the newest 200 were read.",
   // Built from and Built into, Properties, Replaced by, the Replaces dialog and the
   // Library's property filters.
   "ui.links.built_from": "Built from",

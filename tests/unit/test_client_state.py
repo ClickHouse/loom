@@ -418,6 +418,17 @@ SWITCH_CASES = [
     ("loom: sve", ("refused", "")),
     ("loom: savee", ("refused", "")),
     ("loom: svae the file", None),  # a near miss of save holds only alone on its line
+    ('loom: save "Use FINAL only in the admin path"', ("save", "")),
+    ('loom: save "Use FINAL only in the admin path"\nfix it', ("save", "fix it")),
+    ("loom: Save \u201ckeep ledger row ids stable\u201d", ("save", "")),
+    ('loom: save "a" and "b"', ("save", "")),  # first quote to last
+    ('loom: save ""', ("refused", "")),
+    ('loom: save "   "\nmore', ("refused", "more")),
+    ('loom: save, "x"', ("refused", "")),
+    ('loom: save "x".', ("refused", "")),
+    ('loom: save "' + "x" * 2000 + '"', ("save", "")),
+    ('loom: save "' + "x" * 2001 + '"', ("refused", "")),
+    ('loom: save "' + "\U0001f600" * 2000 + '"', ("save", "")),  # code points, not UTF-16 units
     ("", None),
 ]
 

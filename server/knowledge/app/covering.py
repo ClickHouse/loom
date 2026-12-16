@@ -389,6 +389,8 @@ def _owner(row: PageDocument, names: Mapping[str, str]) -> TextOwner:
         ingestion_id="",
         source_link=link or "",
         repo_names=names,
+        namespace=row["namespace"],
+        content_sha256=row["content_sha256"],
     )
 
 

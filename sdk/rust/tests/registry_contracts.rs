@@ -17122,6 +17122,28 @@ fn code_draft_doc() {
     );
 }
 #[test]
+fn code_draft_targets() {
+    let value: clickhouse_loom::CodeDraftTargetsInput =
+        serde_json::from_str("{\"repo\":\"sample\",\"path\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeDraftTargetsOutput =
+        serde_json::from_str("{\"repo\":\"sample\",\"namespace\":\"sample\",\"may_draft\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["targets"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.draft_targets:targets"
+    );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.draft_targets:degraded"
+    );
+}
+#[test]
 fn policy_set() {
     let value: clickhouse_loom::PolicySetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"policy_id\":\"sample\",\"effect\":\"forbid\",\"actions\":[],\"condition\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

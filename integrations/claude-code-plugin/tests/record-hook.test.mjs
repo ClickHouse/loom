@@ -2914,6 +2914,38 @@ test("a bare save is blocked with its line and starts no recorder copy", async (
   }
 });
 
+test("a verbatim save with more lines keeps the memory and blocks the prompt", async () => {
+  const box = sandbox();
+  const loom = await heldLoom({ replies: { "memory.set": { status: "active" } } });
+  loom.release();
+  try {
+    const r = await prompt(box, loom.url, 'loom: save "Keep ledger row ids stable"\nnow fix the parser');
+    assert.equal(r.code, 0, r.stderr);
+    const sets = loom.bodies.filter((b) => b.op === "memory.set").map((b) => JSON.parse(b.raw));
+    assert.equal(sets.length, 1);
+    const [{ memory_key: key, value, tags }] = sets;
+    assert.equal(value, "Keep ledger row ids stable");
+    assert.ok(tags.includes("source_role:user"), tags.join(" "));
+    assert.deepEqual(JSON.parse(r.stdout), {
+      decision: "block",
+      reason: `Loom kept: "Keep ledger row ids stable" (${key}). Not meant? Ask the agent to delete ${key}. Your other lines were not run; send them again without the save line.`,
+    });
+    await quiet(box);
+    // No extraction, and a blocked prompt starts no copy: the lines after it went nowhere.
+    assert.deepEqual(
+      loom.ops.filter((op) => op === "memory.set_from_messages" || op.startsWith("run.")),
+      [],
+    );
+    assert.equal(
+      loom.bodies.some((b) => b.raw.includes("now fix the parser")),
+      false,
+    );
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("due notices ride on the next prompt that reaches the model", async () => {
   const box = sandbox();
   const loom = await heldLoom();
@@ -3024,7 +3056,7 @@ test("the closing exit does not cut a switch action", async () => {
     const r = await prompt(box, loom.url, "loom: save\nfix the bug", { LOOM_HOOK_EXIT_MS: "500" });
     assert.equal(
       JSON.parse(r.stdout).systemMessage,
-      "Loom: nothing to save. Loom took this session's turns 5 minutes ago; they can take a minute to be findable.",
+      'Loom: nothing to save. Loom took this session\'s turns 5 minutes ago; they can take a minute to be findable. To keep one sentence as written, type loom: save "<sentence>".',
     );
     await quiet(box);
   } finally {
