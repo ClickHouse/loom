@@ -11,8 +11,6 @@ import os
 import re
 import stat
 import time
-import traceback
-from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -21,6 +19,7 @@ from loom import cli, credentials
 from loom.errors import AuthInvalid, BackendUnavailable, LoomError
 
 from tests.unit.clock_fake import ManualClock
+from tests.unit.sdk_signin_header import FAILED_LINE, Handler, Op, assert_refusal, blocking_get
 
 _SERVER = "https://loom.example"
 _META = {
@@ -1624,31 +1623,6 @@ def test_an_agent_given_a_profile_and_more_names_the_session_s_address_alone(
 
 # ---- a session's token on the Authorization header -------------------------
 
-_NOT_HEADER_TEXT = (
-    "must be printable ASCII: it holds a line break or another character outside printable ASCII"
-)
-_FAILED_LINE = r"/v1/memory\.set failed after \d+ ms: AuthInvalid AUTH_INVALID \(rid=[0-9a-f-]+\)"
-_Handler = Callable[[httpx.Request], httpx.Response]
-
-
-def _no_part(text: str) -> bool:
-    """Whether `text` holds no part of the made-up token these cases store."""
-    return "sk-made" not in text and "up-key" not in text
-
-
-def _assert_refusal(err: LoomError, source: str, caplog: pytest.LogCaptureFixture) -> None:
-    """Asserts that `err` is the SDK's auth refusal naming `source`, with no cause, and
-    that neither its printed traceback nor a log record holds a part of the token or
-    warns of a retry."""
-    assert type(err) is AuthInvalid
-    assert (err.category, err.retryable) == ("auth", False)
-    assert str(err) == f"{source} {_NOT_HEADER_TEXT}"
-    assert err.__cause__ is None and err.__context__ is None
-    assert _no_part("".join(traceback.format_exception(err)))
-    for record in caplog.records:
-        assert _no_part(record.getMessage()) and _no_part(repr(record.args))
-        assert (record.name, record.levelno) != ("loom", logging.WARNING)
-
 
 def _signed_in(access_token: str) -> credentials.StoredLogin:
     """The profile `work`, signed in to `_SERVER` with `access_token` and an hour to go."""
@@ -1657,19 +1631,13 @@ def _signed_in(access_token: str) -> credentials.StoredLogin:
     return credentials.StoredLogin("work", _SERVER)
 
 
-def _get(auth: httpx.Auth, op: _Handler) -> None:
-    """One request of httpx's blocking client, authorized by `auth`."""
-    with httpx.Client(base_url=_SERVER, transport=httpx.MockTransport(op)) as client:
-        client.get("/v1/ping", auth=auth)
-
-
-async def _send(how: str, auth: httpx.Auth, op: _Handler) -> None:
+async def _send(how: str, auth: httpx.Auth, op: Handler) -> None:
     """One request authorized by `auth` to a server that answers with `op`: an operation
     call, a raw request or a stream of a `Transport`, or httpx's blocking client."""
     import loom.transport as tmod
 
     if how == "blocking":
-        return await asyncio.to_thread(_get, auth, op)
+        return await asyncio.to_thread(blocking_get, _SERVER, auth, op)
     t = tmod.Transport(_SERVER, auth=auth)
     # The transport alone: a new client would drop `auth`.
     t._client._transport = httpx.MockTransport(op)
@@ -1683,19 +1651,6 @@ async def _send(how: str, auth: httpx.Auth, op: _Handler) -> None:
                 pass
     finally:
         await t.close()
-
-
-class _Op:
-    """An op's handler: answers each status of `statuses` in turn, then 200, and keeps
-    the `Authorization` header of every request."""
-
-    def __init__(self, *statuses: int) -> None:
-        self.statuses = list(statuses)
-        self.bearers: list[str] = []
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.bearers.append(request.headers.get("authorization", ""))
-        return httpx.Response(self.statuses.pop(0) if self.statuses else 200, json={})
 
 
 @pytest.mark.parametrize(
@@ -1717,14 +1672,14 @@ async def test_a_stored_login_s_token_that_is_not_printable_ascii_is_refused_bef
     printable ASCII, when the refusal is another class, is retried or carries a cause,
     or when the error, its traceback or a log record holds a part of the token."""
     auth = _signed_in(f"sk-made{inside}up-key")
-    op = _Op()
+    op = Op()
     with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
         await _send(how, auth, op)
-    _assert_refusal(refused.value, "the token from login:work", caplog)
+    assert_refusal(refused.value, "the token from login:work", caplog)
     assert op.bearers == []
     loud = [r for r in caplog.records if r.name == "loom" and r.levelno >= logging.WARNING]
     assert [r.levelname for r in loud] == (["ERROR"] if how == "post" else [])
-    assert all(re.fullmatch(_FAILED_LINE, r.getMessage()) for r in loud)
+    assert all(re.fullmatch(FAILED_LINE, r.getMessage()) for r in loud)
 
 
 def test_whoami_refuses_a_token_that_is_not_printable_ascii_before_any_request(
@@ -1737,8 +1692,17 @@ def test_whoami_refuses_a_token_that_is_not_printable_ascii_before_any_request(
     )
     with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
         credentials.whoami()
-    _assert_refusal(refused.value, "the token from login:default", caplog)
+    assert_refusal(refused.value, "the token from login:default", caplog)
     assert server.sent == []
+
+
+def test_whoami_sends_a_stored_token_with_its_ends_stripped(server) -> None:
+    """Fails when `whoami()` puts a stored token on the header with the whitespace at its
+    ends."""
+    credentials._save(
+        "default", _SERVER, {**_TOKENS, "access_token": " sk-madeup-key\n"}, session="s"
+    )
+    assert credentials.whoami()["bearer"] == "Bearer sk-madeup-key"
 
 
 @pytest.mark.parametrize("how", ["post", "blocking"])
@@ -1748,7 +1712,7 @@ async def test_a_stored_login_s_token_is_sent_with_its_ends_stripped_and_still_r
     """Fails when a stored token goes on the header with the whitespace at its ends, or
     when the 401 that follows no longer leads to a refresh of the token as stored."""
     auth = _signed_in(" sk-madeup-key\n")
-    op = _Op(401)
+    op = Op(401)
     await _send(how, auth, op)
     assert op.bearers == ["Bearer sk-madeup-key", "Bearer a1"]
     refreshes = [form for path, form in server.sent if path == "/oauth/token"]
@@ -1764,8 +1728,8 @@ async def test_a_refreshed_token_that_is_not_printable_ascii_is_refused_after_th
     auth = _signed_in("a0")
     fresh = {"access_token": "sk-made\nup-key", "refresh_token": "r1", "expires_in": 3600}
     server.queued["/oauth/token"] = [httpx.Response(200, json=fresh)]
-    op = _Op(401)
+    op = Op(401)
     with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
         await _send(how, auth, op)
-    _assert_refusal(refused.value, "the token from login:work", caplog)
+    assert_refusal(refused.value, "the token from login:work", caplog)
     assert op.bearers == ["Bearer a0"]
