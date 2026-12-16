@@ -386,8 +386,10 @@ def test_the_gate_refuses_an_unpinned_own_user_token_on_an_unscoped_op() -> None
 def _readers() -> list[Any]:
     from server.memory.app import curation, profile_search
     from server.memory.store import (
+        code_links,
         conflicts,
         definition_claims,
+        event_refs,
         history,
         reads,
         session_briefs,
@@ -396,6 +398,9 @@ def _readers() -> list[Any]:
     from server.tasks.store import runs
 
     return [
+        code_links.heads_by_identity,
+        event_refs.cued_in_namespace,
+        event_refs.has_cued_refs,
         worklist.ranked,
         reads.live_tally,
         reads.identity_tally,
@@ -526,6 +531,36 @@ async def test_the_worklist_ranking_bounds_both_reads_of_memory() -> None:
     ch = _CH()
     await worklist.ranked("o", "n", date(2026, 1, 1), 5, scope=WHOLE_NAMESPACE, ch=ch)
     assert "scope_uid" not in ch.calls[0][0]
+
+
+async def test_the_out_of_date_reads_carry_the_scope() -> None:
+    """The refs of a namespace, whether it holds one, and the heads they name: each binds
+    the user under `own_user`, the session too under `own_session`, and neither over the
+    whole namespace."""
+    from server.memory.store import code_links, event_refs
+
+    memory = ("n", "a", "u1", "s1", "k", "00000000-0000-0000-0000-000000000001")
+
+    async def reads(scope: ReadFilters) -> _CH:
+        ch = _CH()
+        await event_refs.cued_in_namespace("o", "n", scope=scope, cns="code-w", ch=ch)
+        await event_refs.cued_in_namespace("o", "n", scope=scope, keys=["k"], ch=ch)
+        await event_refs.has_cued_refs("o", "n", ["code-w"], scope=scope, ch=ch)
+        await code_links.heads_by_identity("o", [memory], scope=scope, ch=ch)
+        assert len(ch.calls) == 4
+        return ch
+
+    own_user = await reads(U1)
+    _bound_to_u1(own_user)
+    assert not any("scope_sid" in sql or "scope_sid" in p for sql, p in own_user.calls)
+    own_session = await reads(S1)
+    _bound_to_u1(own_session)
+    assert all(
+        "session_id = {scope_sid:String}" in sql and p["scope_sid"] == "s1"
+        for sql, p in own_session.calls
+    )
+    whole = await reads(WHOLE_NAMESPACE)
+    assert not any("scope_" in sql or "scope_uid" in p for sql, p in whole.calls)
 
 
 async def test_policy_decisions_carry_the_scope() -> None:

@@ -756,6 +756,12 @@ _WORKERS: tuple[_Worker, ...] = (
         sharded=True,
     ),
     _Worker(
+        "code_pr_decisions",
+        "server.code.workers.pr_decisions",
+        "code_pr_history_enabled",
+        "code_pr_decisions_interval_seconds",
+    ),
+    _Worker(
         "knowledge_source_sync",
         "server.knowledge.workers.source_sync",
         "knowledge_source_sync_enabled",
@@ -1369,6 +1375,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_scip_full": _CODE_TIER,
     "code_crossref": _picks("server.code.workers.crossref.run_pass"),
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
+    "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
@@ -1415,6 +1422,7 @@ LANE_PICKS = _picks(
 # Every other server function or statement constant that holds SKIP LOCKED, and why it
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
+    "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
     "server.core.jobs._SWEEP_ENQUEUED": "deletes jobs enqueued before their retention",
     "server.core.jobs._SWEEP_EXPIRED": "deletes jobs a retention past their expiry",
@@ -1455,6 +1463,7 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
         "server.memory.workers.usage_reconcile",
     ),
     "server.core.idempotency.sweep_expired": _MEMORY_RETENTION,
+    "server.core.content_deliveries.sweep_expired": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_erasure_evidence": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_settled": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_staged": _MEMORY_RETENTION,

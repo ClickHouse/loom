@@ -114,7 +114,7 @@ a document mentions, and run that loop inside `repos.derived_once()`:
 - the watch notifier (`watches.notify_once`) and the embed pass
   (`embed_recovery.run_pass`), which ask each namespace with work for its entry;
 - the ingest pass and a host's mirror round (`mirrors.host_round`), which ask each entry
-  whether it is restricted. The round's sweep runs after the block: it reads the
+  whether it is restricted. The round's sweeps run after the block: each reads the
   configuration errors of its own derivation;
 - the failing-tier read on the registry's refresh timer (`tier_health.refresh_failing`)
   and the health problem's read of it (`tier_health.problem_rows`), which ask each
@@ -309,16 +309,25 @@ flowchart LR
    same budget; an entry that never set the option is not in the step, so a pass the
    budget cut before it names only the entries that hold one. The option is the `repo_documents` row
    of the trunk namespace's `code_index_state`; `repo_documents_head` holds the commit
-   the documents were brought to, and the digest of the option and of the entry's deny
-   rules that pass ran under. At that commit, option and rules nothing is read.
+   the documents were brought to, the digest of the option and of the entry's deny
+   rules that pass ran under, and the repository id in the documents' addresses. At
+   that commit, option, rules and id nothing is read.
    Otherwise the pass lists the tree once, drops the paths the entry's deny rules refuse
    (`denylist.Denylist.reason`: its `exclude` globs, its ignore file, the
    `.gitattributes` patterns; not its path prefixes),
    reads the documents stored under `repo-doc:<repo id>:` in keyset pages of the
    documents table's sort key, writes only the files whose blob id or link differs
    through `knowledge.upsert`'s handler, and retires the documents of files that left.
+   After the writes it reads, in one more keyset statement over the same sort key, the
+   addresses of its own documents under `repo-doc:` outside the entry's id and retires
+   them: the documents follow the entry's id, so a changed remote leaves one document a
+   file, and none for an entry whose remote names no host, owner and name: it has no id,
+   so the pass writes no document for it and retires every one it wrote. A pass that
+   compares under another id than the head row names first writes the row with no id,
+   which is never taken as brought over: a pass the budget cut is then repeated even
+   when the remote is set back.
    It writes as `worker:code-repo-documents` with the class `imported`, whatever token
-   started the pass, and touches no document another actor holds under the prefix. The
+   started the pass, and touches no document another actor holds under `repo-doc:`. The
    head row is written once the tree is brought over, and under the Postgres memory
    authority only once none of its commits waits on its publication, so a pass the
    budget cut repeats the comparison. The mirror is a cache: a replica that cloned it

@@ -233,6 +233,8 @@ def _wire(
             for i in range(repos)
         ],
     )
+    # With a source, org `o` is the tracker org: the sources are that org's.
+    monkeypatch.setattr(settings, "tracker_org", "o" if qa else "", raising=False)
     monkeypatch.setattr(_sources, "endpoints", lambda: {"qa": object()} if qa else {})
     monkeypatch.setattr("server.tracker.domain.sources.credential_configured", lambda *_a, **_k: qa)
     return ch
@@ -2365,23 +2367,31 @@ def test_a_clipped_call_hint_keeps_its_note_whole() -> None:
     assert len(text) <= mentor_rules.HINT_CHARS and text.endswith("…" + note)
 
 
-def test_several_echoed_names_keep_their_quotes_and_the_advice() -> None:
-    names = ["r" * 70 + str(i) for i in range(3)]
-    echo = mentor_rules._quoted_list(names)
-    assert echo.count("'") == 6 and len(echo) <= mentor_rules.ECHO_CHARS + 12
-    text = mentor_rules.clip_keeping_note(f"3 indexed repos ({echo}) and 0 code.* calls: advice.")
-    assert text.endswith("advice.")
-
-
-def test_an_empty_echoed_list_is_only_its_count() -> None:
-    assert mentor_rules._quoted_list([], total=3) == "+3"
-    assert mentor_rules._quoted_list([]) == ""
-
-
-def test_a_long_echoed_list_is_counted_past_three() -> None:
-    echo = mentor_rules._quoted_list([f"source-{i}" for i in range(12)])
-    assert echo.count("'") == 6 and echo.endswith(", +9")
-    assert len(echo) <= mentor_rules.ECHO_CHARS + 12
+@pytest.mark.parametrize(
+    ("sources", "answers"),
+    [
+        (["support-ci"], "the tracker source ('support-ci') answers"),
+        (
+            ["support-ci", "support-qa", "support-tickets"],
+            "tracker sources ('support-ci', +2) answer",
+        ),
+    ],
+)
+def test_the_tracker_hint_names_one_source_and_counts_the_rest(
+    sources: list[str], answers: str
+) -> None:
+    facts = {"tracker_tagged_sets": 12, "tracker_sources": sources}
+    (hint,) = [
+        h
+        for h in mentor_rules.evaluate_rules({"memory.set": 40}, 5, facts, max_hints=32)
+        if h.code == "tracker_unused"
+    ]
+    assert hint.text == (
+        f"12 test/flaky/ci writes, 0 tracker.* calls: {answers} tracker.similar, "
+        "tracker.duplicate_check, tracker.flaky, tracker.test_signal. "
+        "(call tracker.similar via loom_op)"
+    )
+    assert hint.evidence == {"tracker_tagged_sets": 12, "sources": sources}
 
 
 def test_the_initialize_instructions_mark_each_op_once_with_a_mentor_line(
@@ -2690,11 +2700,10 @@ def test_code_index_counts_distinct_repos_the_agents_principal_may_read(
     p = _profile()
     assert p is not None
     assert p.facts["repos"] == 1 and p.facts["repo_entries"] == 2
-    assert p.facts["repos_total"] == 5 and p.facts["repo_names"] == ["acme/ch"]
+    assert p.facts["repos_total"] == 5
     hint = p.hint("code_index_unused")
-    assert hint is not None and hint.text.startswith(
-        "1 indexed repo ('acme/ch') and 0 code.* calls"
-    )
+    assert hint is not None and hint.text.startswith("1 indexed repo and 0 code.* calls")
+    assert "acme/" not in hint.text
     grants_sql = next(s for s in ch.sqls if M_GRANTS in s)
     assert "inherit_creator_grants" in grants_sql and "loom.service_accounts FINAL" in grants_sql
     m.reset_cache()
@@ -2704,7 +2713,7 @@ def test_code_index_counts_distinct_repos_the_agents_principal_may_read(
     p = _profile()
     assert p is not None and p.facts["repos"] == 0 and "code_index_unused" not in _codes(p)
     m.reset_cache()
-    # Four distinct repos: three named, the rest counted.
+    # Four distinct repos: counted, none named.
     _wire(
         monkeypatch,
         _store(
@@ -2724,7 +2733,8 @@ def test_code_index_counts_distinct_repos_the_agents_principal_may_read(
     p = _profile()
     assert p is not None and p.facts["repos"] == 4
     hint = p.hint("code_index_unused")
-    assert hint is not None and "4 indexed repos ('acme/ch', 'acme/go', 'acme/py', +1)" in hint.text
+    assert hint is not None and hint.text.startswith("4 indexed repos and 0 code.* calls")
+    assert "acme/" not in hint.text
 
 
 def test_the_models_code_calls_in_a_readable_code_namespace_count_as_use(
@@ -3018,12 +3028,6 @@ def _call_rule_hint(
 
 # Each rule that echoes a caller value, as a hint for that value.
 _ECHOES: dict[str, Callable[[str], str]] = {
-    "code_index_unused": lambda v: _profile_hint(
-        "code_index_unused",
-        {"memory.set": 40},
-        1,
-        {"repos": 16, "repo_names": [v, v + "-go", v + "-js"]},
-    ),
     "tracker_unused": lambda v: _profile_hint(
         "tracker_unused",
         {"memory.set": 40},
@@ -3059,14 +3063,10 @@ def test_a_hint_with_a_long_echoed_value_keeps_its_quotes_and_its_note_op(rule: 
     _assert_rendered_cleanly(text)
 
 
-def test_the_code_index_hint_keeps_all_its_advice_after_a_long_echo() -> None:
-    assert _ECHOES["code_index_unused"](_LONG).endswith("code.grep for a literal.")
-
-
 @pytest.mark.parametrize("toolset", ["core", "coding", "readonly"])
 def test_a_rendered_hint_grows_only_by_one_name_change_per_op(toolset: str) -> None:
     """HINT_CHARS bounds a stored hint; rendering renames or marks each op it names."""
-    text = _ECHOES["code_index_unused"](_LONG)
+    text = _profile_hint("code_index_unused", {"memory.set": 40}, 1, {"repos": 16})
     names = re.findall(rf"\b{mcp_op.OP_MENTION}\b", mentor_rules.without_listing_note(text))
     rendered = mcp_tools.mentor_text_for_toolset(text, toolset)
     assert len(rendered) <= mentor_rules.HINT_CHARS + len(names) * len(" (via loom_op)")
@@ -3076,20 +3076,17 @@ def test_every_rule_that_echoes_a_caller_value_is_in_the_echo_table() -> None:
     """Pins each function's echo count and the echoing rules to _ECHOES, so a new
     echo, even in a function that already has one, fails until the table covers it."""
     calls = {
-        name: len(re.findall(r"\b_quoted(?:_list)?\(", inspect.getsource(f)))
+        name: len(re.findall(r"\b_quoted\(", inspect.getsource(f)))
         for name, f in vars(mentor_rules).items()
-        if inspect.isfunction(f)
-        and f.__module__ == mentor_rules.__name__
-        and name not in ("_quoted", "_quoted_list")
+        if inspect.isfunction(f) and f.__module__ == mentor_rules.__name__ and name != "_quoted"
     }
     assert {n: k for n, k in calls.items() if k} == {
-        "_rules_planes": 2,
+        "_rules_planes": 1,
         "_rules_identity": 1,  # agent_unnamed echoes only '-' or '*'
         "_rule_set_churn": 1,
         "_rule_search_identifier": 1,
     }
     assert {key.split(",")[0] for key in _ECHOES} == {
-        "code_index_unused",
         "tracker_unused",
         "set_churn",
         "search_identifier_query",

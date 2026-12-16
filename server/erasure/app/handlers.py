@@ -57,6 +57,7 @@ from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
+from server.identity.app.policy_gate import gate_row
 from server.knowledge.app.sources_unread import sources_without_reader
 from server.memory.app.copy_rule_audit import readable_sources
 from server.memory.app.provenance import session_owner, writer_actor
@@ -540,6 +541,7 @@ async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutpu
         return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
     if not await _authorize_status_read(row):
         return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
+    await gate_row("erasure.status")
     auth = auth_context.current_auth()
     out = ErasureStatusOutput(
         found=True,

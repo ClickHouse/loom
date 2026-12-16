@@ -1147,7 +1147,9 @@ class OverloadedError(LoomServerError):
     a namespace erasure runs or the erasure ledger cannot be read when an attestation no
     record explains must be recorded first (`retry_after_s` 2; nothing was written);
     `session.brief_save` while another save of the same session brief held its claim past
-    the 10 s wait (`retry_after_s` 2; nothing was written); the fleet gate of a workstream
+    the 10 s wait (`retry_after_s` 2; nothing was written); `code.repo.set_pr_decisions`
+    while another save of the same trunk's switches held its claim past the 5 s wait
+    (`retry_after_s` 1; nothing was written); the fleet gate of a workstream
     brief's close (`session.brief_close`) while a live replica lacks the workstream marks
     table (`retry_after_s` 30); a `memory.move` of a requirement, hypothesis, experiment or
     decision row that holds kind status or set-aside tags while a live replica runs a build

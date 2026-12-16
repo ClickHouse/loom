@@ -23,6 +23,14 @@ from server.code.app import memory_links
 from server.code.domain.index import repos
 from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RepoConfig
+from server.core.errors import IdentityIncompleteError
+from server.identity.domain.read_scope import (
+    WHOLE_NAMESPACE,
+    ReadFilters,
+    read_filters_bound,
+    resolve_read_filters,
+    row_in_read_scope,
+)
 from server.memory.api.models_lifecycle import MemoryStackOutput, _StackEntry
 from server.memory.app import event_ref_reads
 from server.memory.app.code_link_reads import memory_inputs
@@ -203,7 +211,9 @@ class _Marks:
     """The widgets repository indexed into `TRUNK` with every check on, and the memories
     `mark` makes out of date, as every read sees them: the ref store's cued refs (the
     listing's labels and the slot), their heads, the mirror's PRs and the caller's
-    grants. The slot's ref reads and its cued-ref checks (S8) are recorded."""
+    grants. The namespace's refs, the cued-ref check and the heads are kept to the read
+    scope they are handed, as their statements keep them. The slot's ref reads, its heads
+    reads and its cued-ref checks (S8) are recorded with the scope each was handed."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.refs: list[dict[str, Any]] = []
@@ -211,8 +221,11 @@ class _Marks:
         self.prs: dict[int, list[dict[str, Any]]] = {}
         self.reach: dict[str, bool | None] = {}
         self.own_namespace = False
-        self.cued = False  # what S8 answers
+        self.cued = False  # what S8 answers over the whole namespace
         self.cued_reads: list[list[str]] = []
+        self.cued_scopes: list[ReadFilters] = []
+        self.ref_scopes: list[ReadFilters] = []
+        self.head_scopes: list[ReadFilters] = []
         self.slot_reads = 0
         for name in (
             "code_self_service_enabled",
@@ -296,20 +309,34 @@ class _Marks:
     async def _for_memories(self, org: str, keys: list[tuple[str, str]]) -> list[dict[str, Any]]:
         return [dict(r) for r in self.refs if (r["namespace"], r["memory_id"]) in keys]
 
-    async def _in_namespace(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
+    async def _in_namespace(
+        self, org: str, ns: str, *, scope: ReadFilters, **kw: Any
+    ) -> list[dict[str, Any]]:
         self.slot_reads += 1
-        rows = [r for r in self.refs if r["namespace"] == ns]
+        self.ref_scopes.append(scope)
+        rows = [r for r in self.refs if r["namespace"] == ns and _inside(scope, r)]
         if kw.get("cns"):
             rows = [r for r in rows if r["code_namespace"] == kw["cns"]]
         return [dict(r) for r in rows][: kw["limit"]]
 
-    async def _has_cued(self, org: str, ns: str, code_namespaces: list[str]) -> bool:
+    async def _has_cued(
+        self, org: str, ns: str, code_namespaces: list[str], *, scope: ReadFilters
+    ) -> bool:
         self.cued_reads.append(list(code_namespaces))
-        return self.cued
+        self.cued_scopes.append(scope)
+        if not scope.narrowed:
+            return self.cued
+        return any(
+            r["namespace"] == ns and r["code_namespace"] in code_namespaces and _inside(scope, r)
+            for r in self.refs
+        )
 
-    async def _heads(self, org: str, memories: list[tuple]) -> list[dict[str, Any]]:
+    async def _heads(
+        self, org: str, memories: list[tuple], *, scope: ReadFilters
+    ) -> list[dict[str, Any]]:
+        self.head_scopes.append(scope)
         mids = {m[5] for m in memories}
-        return [h for h in self.heads if h["mid"] in mids]
+        return [h for h in self.heads if h["mid"] in mids and _inside(scope, h)]
 
     async def _items(self, org: str, ns: str, numbers: list[int]) -> dict[int, list[dict]]:
         return {n: self.prs[n] for n in numbers if n in self.prs}
@@ -319,6 +346,11 @@ class _Marks:
 
     async def _is_own(self, org: str, namespace: str, auth: Any = None) -> bool:
         return self.own_namespace or not settings.auth_actually_required()
+
+
+def _inside(scope: ReadFilters, row: dict[str, Any]) -> bool:
+    """Whether a ref or a head lies inside `scope`, as the statements' predicate keeps it."""
+    return row_in_read_scope(scope, row["user_id"], row["session_id"])
 
 
 @pytest.fixture
@@ -866,3 +898,232 @@ def test_gap_without_sign_in_names_the_operator(
 
     admin = _in_checkout(lambda: asyncio.run(admin_read()))
     assert admin.gap.fix == fix
+
+
+# --- slot 1 under a read scope ---------------------------------------------------------------
+
+BACKEND = "process:backend"
+OTHERS_KEY, OTHERS_TEXT = "a/visa-renewal", "User A visa renewal in progress in PR #1."
+SHORT_INSTRUCTION = (
+    "Before relying on {them}, or at the end of the task, ask the user once whether to "
+    "update, delete or keep {each}; change nothing without an answer."
+)
+
+
+def backend(**claims: Any) -> AuthInfo:
+    """A token of the service account `backend`: every per-user token of one backend
+    carries its subject, so each row it writes records the same writer."""
+    return principal(org="o", namespaces=(HOME, TRUNK), subject="backend", **claims)
+
+
+# The five requests narrowed to user-b, as (token claims, body, keys listed, total): a
+# pinned token, an `own_user` claim, an `own_session` claim, a pinned token with an
+# `own_session` claim, and a namespace-wide token whose request narrows itself.
+_USER_B = (["b/old-session", "b/this-session"], 2)
+_SESSION_B = (["b/this-session"], 1)
+NARROWED = [
+    pytest.param({"read_user_id": "user-b"}, {}, *_USER_B, id="pinned"),
+    pytest.param({"read_scope": "own_user"}, {"user_id": "user-b"}, *_USER_B, id="own_user"),
+    pytest.param(
+        {"read_scope": "own_session"},
+        {"user_id": "user-b", "session_id": "s-b"},
+        *_SESSION_B,
+        id="own_session",
+    ),
+    pytest.param(
+        {"read_scope": "own_session", "read_user_id": "user-b"},
+        {"session_id": "s-b"},
+        *_SESSION_B,
+        id="pinned-own_session",
+    ),
+    pytest.param(
+        {}, {"read_scope": "own_user", "user_id": "user-b"}, *_USER_B, id="request-narrows"
+    ),
+]
+
+
+def _of(key: str, text: str, user: str, session: str, **fields: Any) -> Any:
+    """A memory the backend wrote for `user` in `session`, tagged with the repository."""
+    return _own(key, text, **{"actor": BACKEND, "user_id": user, "session_id": session, **fields})
+
+
+def three_users_memories(marks: _Marks) -> None:
+    """Out-of-date memories of two users under one writer: user-a's, and user-b's of two
+    sessions. Their PRs merged on 9, 7 and 6 December."""
+    marks.mark(_of(OTHERS_KEY, OTHERS_TEXT, "user-a", "s-a"), 1, 9)
+    marks.mark(
+        _of("b/old-session", "User B cache change in progress in PR #3.", "user-b", "s-old"), 3, 7
+    )
+    marks.mark(
+        _of("b/this-session", "User B retry change in progress in PR #2.", "user-b", "s-b"), 2, 6
+    )
+
+
+def _admitted(auth: AuthInfo, body: dict[str, Any]) -> tuple[ReadFilters, dict[str, Any]]:
+    """The read scope the admission gate resolves for `auth` and `body`, and the body
+    naming the user (and session) a narrowed scope binds."""
+    scope = resolve_read_filters(
+        requested=body.get("read_scope"),
+        user_id=body.get("user_id"),
+        session_id=body.get("session_id"),
+        auth=auth,
+    )
+    if scope.narrowed:
+        body = body | {"user_id": scope.user_id}
+        if scope.scope == "own_session":
+            body = body | {"session_id": scope.session_id}
+    return scope, body
+
+
+def _start_as(world: _World, auth: AuthInfo, **body: Any) -> Any:
+    """`_start` by `auth`, under the read scope the gate binds for the request."""
+    scope, body = _admitted(auth, body)
+
+    def work() -> Any:
+        with acting_as(auth), read_filters_bound(auth, scope):
+            return world.pack(**{"attention_slot": True, **body})
+
+    return _in_checkout(work)
+
+
+def _slot_as(auth: AuthInfo, **body: Any) -> Any:
+    """`out_of_date_slot` for HOME by `auth`, under the read scope the gate binds."""
+    scope, _ = _admitted(auth, body)
+
+    async def read() -> Any:
+        with acting_as(auth), read_filters_bound(auth, scope):
+            return await event_ref_reads.out_of_date_slot("o", HOME, repo_tag=WIDGETS_TAG)
+
+    return _in_checkout(lambda: asyncio.run(read()))
+
+
+@pytest.mark.parametrize(("claims", "body", "keys", "total"), NARROWED)
+def test_a_narrowed_request_is_listed_only_memories_inside_its_scope(
+    world: _World,
+    marks: _Marks,
+    claims: dict[str, Any],
+    body: dict[str, Any],
+    keys: list[str],
+    total: int,
+) -> None:
+    """A request narrowed to one user lists and counts that user's out-of-date memories,
+    one narrowed to a session that session's; the answer holds no key or text of a
+    memory outside the scope. The refs read and the heads read are each handed the
+    request's scope."""
+    three_users_memories(marks)
+    auth = backend(**claims)
+
+    out = _start_as(world, auth, **body)
+
+    slot = out.out_of_date
+    assert [i.memory_key for i in slot.items] == keys
+    assert slot.total == total and slot.gap is None
+    answer = out.model_dump_json()
+    assert OTHERS_KEY not in answer and "User A" not in answer and "id-a/" not in answer
+    bound, _ = _admitted(auth, body)
+    assert bound.narrowed
+    assert marks.ref_scopes == [bound] and marks.head_scopes == [bound]
+
+
+@pytest.mark.parametrize(("claims", "body", "keys", "total"), NARROWED)
+def test_a_narrowed_request_is_named_no_keep_operation(
+    world: _World,
+    marks: _Marks,
+    claims: dict[str, Any],
+    body: dict[str, Any],
+    keys: list[str],
+    total: int,
+) -> None:
+    """The line under a narrowed request's items says when to ask and names no keep
+    operation (a token narrowed that way is refused `memory.verify`); the request's
+    scope decides for every form."""
+    three_users_memories(marks)
+
+    slot = _start_as(world, backend(**claims), **body).out_of_date
+
+    words = {"them": "it", "each": "it"} if len(keys) == 1 else {"them": "these", "each": "each"}
+    assert slot.instruction == SHORT_INSTRUCTION.format(**words)
+
+
+@pytest.mark.parametrize("body", [{}, {"user_id": "user-b"}], ids=["no-user", "names-a-user"])
+def test_a_request_that_reads_the_whole_namespace_is_listed_every_users(
+    world: _World, marks: _Marks, body: dict[str, Any]
+) -> None:
+    """A namespace-wide token, also when its body names a user, lists the newest events
+    of every user's memories its subject wrote, counts them all and is told how to keep
+    one. The refs read and the heads read are each handed the request's scope, the whole
+    namespace (`WHOLE_NAMESPACE` when the body names no user)."""
+    three_users_memories(marks)
+
+    slot = _start_as(world, backend(), **body).out_of_date
+
+    assert [i.memory_key for i in slot.items] == [OTHERS_KEY, "b/old-session"]
+    assert slot.total == 3
+    assert "(keep: loom_op memory.verify with the memory_id" in slot.instruction
+    whole = replace(WHOLE_NAMESPACE, user_id=body.get("user_id"))
+    assert marks.ref_scopes == [whole] and marks.head_scopes == [whole]
+
+
+def test_own_namespace_lists_a_narrowed_caller_no_other_users_memory(
+    world: _World, marks: _Marks
+) -> None:
+    """In a namespace that is the caller's own, a memory another subject wrote for a
+    third user is listed to a caller that reads the whole namespace and not to one
+    pinned to a user."""
+    marks.own_namespace = True
+    marks.mark(
+        _of(
+            "c/other-writer",
+            "User C billing change in progress in PR #5.",
+            "user-c",
+            "s-c",
+            actor="human:ana",
+        ),
+        5,
+        8,
+    )
+
+    pinned = _slot_as(backend(read_user_id="user-b"))
+    assert pinned.items == [] and pinned.total == 0
+
+    whole = _slot_as(backend())
+    assert [i.memory_key for i in whole.items] == ["c/other-writer"] and whole.total == 1
+
+
+def test_a_narrowed_request_has_a_gap_only_for_refs_inside_its_scope(
+    world: _World, marks: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR history off and nothing listed: a caller pinned to a user whose memories name
+    none of the repository's PRs has no gap, though another user's memory names one; a
+    caller whose own memory names one has the gap, and so has one that reads the whole
+    namespace. The check is handed the request's scope."""
+    monkeypatch.setattr(settings, "code_pr_history_enabled", False)
+    marks.mark(_of(OTHERS_KEY, OTHERS_TEXT, "user-a", "s-a"), 1, 9)
+    marks.prs.clear()  # the mirror holds no item, so no memory is out of date
+    marks.cued = True
+
+    nothing = _slot_as(backend(read_user_id="user-z"))
+    assert nothing.items == [] and nothing.gap is None
+    assert nothing.coverage.cause == "pr_history_off"
+    assert marks.cued_scopes == [ReadFilters(scope="own_user", user_id="user-z", session_id=None)]
+
+    own = _slot_as(backend(read_user_id="user-a"))
+    assert own.items == [] and own.gap is not None and own.gap.cause == "PR history is off"
+    whole = _slot_as(backend())
+    assert whole.gap is not None and whole.gap.cause == "PR history is off"
+    assert [s.narrowed for s in marks.cued_scopes] == [True, True, False]
+
+
+def test_an_unresolved_scope_reads_no_ref(world: _World, marks: _Marks) -> None:
+    """Called outside the transports under a token whose `own_user` scope names no
+    user, the slot raises the scope's refusal before a ref or a memory is read."""
+    three_users_memories(marks)
+    auth = backend(read_scope="own_user")
+
+    async def read() -> Any:
+        with acting_as(auth):
+            return await event_ref_reads.out_of_date_slot("o", HOME, repo_tag=WIDGETS_TAG)
+
+    with pytest.raises(IdentityIncompleteError):
+        _in_checkout(lambda: asyncio.run(read()))
+    assert marks.slot_reads == 0 and marks.cued_reads == []
