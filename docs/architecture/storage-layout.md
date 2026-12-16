@@ -732,7 +732,7 @@ message's tombstone and its saved state, to Postgres
 
 `write_marks (org, namespace, surface)` holds the last insert per namespace and surface
 (memory, chunk, evidence, record, summary). It serves the namespace sweep and precedent
-reuse; a search's read-your-writes is decided by its barrier ([storage
+reuse; a search's read-your-writes is decided by its gap read ([storage
 authority](storage-authority.md#search)).
 
 - Every write, memory included, sets its surface's mark before it answers, by an
