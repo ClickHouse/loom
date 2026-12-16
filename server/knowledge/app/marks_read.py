@@ -2,20 +2,28 @@
 
 `marks_for` reads in two dependent rounds of concurrent statements: the open marks and
 the parse records first, then, from the repositories and code namespaces those name, the
-sections that track code, whether the caller reads each repository, and each repository's
-check state; the documents' edges to the documents they were built from, and for a get, a
-search page or a history the live documents that replace them, are read and served beside
-them (`links_read.page_served`), and a failed links read leaves the sources and replacers
-out and the marks in. `served` turns what it read into the reader's view: it is the one
-place that leaves out a repository's code details (places, names, lines, commits,
-authors, check commits, lag, errors) for a caller who cannot read that repository, and it
-runs no statement. `section_view` is what one search hit's section reads as, and
-`section_view_by_key` what a section named by its key reads as.
+sections that track code, whether the caller reads each repository, and each
+repository's check state, and beside them what the reader may know of the decisions the
+decision marks name (`decision_mark_reads.page_decisions`). The documents' edges to the
+documents they were built from, and for a get, a search page or a history the live
+documents that replace them, are read and served beside both rounds
+(`links_read.read_links`, then `serve_read`), and a failed links read leaves the sources
+and replacers out and the marks in. A get also reads its Rests on list: its entries with
+its parse record, its rests_on edges with its other edges, and in round two, once those
+edges are read, its decisions; a failed links read leaves the list out too. `served`
+turns what it read into the reader's view: it is the one place that leaves out a
+repository's code details (places, names, lines, commits, authors, check commits, lag,
+errors) for a caller who cannot read that repository, and a decision's key and text for
+a caller who cannot read that decision, and it runs no statement. `section_view` is what
+one search hit's section reads as, and `section_view_by_key` what a section named by its
+key reads as.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -35,12 +43,20 @@ from server.knowledge.api.models_anchors import (
     ReplacesOut,
     ServedCloseHow,
 )
-from server.knowledge.app import check_state, links_read
+from server.knowledge.app import check_state, decision_mark_reads, links_read
 from server.knowledge.app.code_readers import CodeReaders, configured_repositories, display_names
-from server.knowledge.app.links_read import NO_LINKS, ServedLinks
+from server.knowledge.app.decision_mark_reads import (
+    NO_DECISIONS,
+    DecisionPage,
+    Hints,
+    RestsOnEntries,
+    RestsOnRead,
+)
+from server.knowledge.app.links_read import NO_LINKS, PageLinks, ServedLinks
 from server.knowledge.domain import document_links as link_rules
 from server.knowledge.domain import mark_notes, marks
 from server.knowledge.domain.anchor_check import CheckState, CheckStateName, NotCheckedReason
+from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.mark_notes import (
     CheckView,
     ServedClose,
@@ -61,6 +77,7 @@ from server.knowledge.store.document_parses import SectionIndexRow
 from server.memory.domain.use_guidance import CodeState, SourceState
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
 
 Key = tuple[str, str]  # (namespace, source_uri) of the stored row
 HISTORY_MAX = 200  # not a setting: the episodes a document's history serves
@@ -149,6 +166,10 @@ class PageMarks:
     names: Mapping[str, str]  # repo id -> its display name (trunk code namespace)
     owners: Mapping[str, str] = field(default_factory=dict)  # repo id -> owner/name
     links: ServedLinks = NO_LINKS  # their sources and replacers, as the caller may know of them
+    decisions: DecisionPage = NO_DECISIONS  # the decisions their decision marks name
+    # a get's Rests on list, and where its unknown bare keys may be named (None: unread)
+    rests_on: RestsOnRead | None = None
+    hints: Hints | None = None
 
 
 @dataclass(frozen=True)
@@ -202,51 +223,75 @@ async def marks_for(
     repos: Collection[str] = (),
     replaces: bool = False,
     replaced_by: bool = False,
+    rests_on: bool = False,
 ) -> PageMarks:
     """The open marks, parse records, tracking sections, readability and check states of
     `docs`, in two dependent rounds of concurrent statements, and beside them what the
     reader may know of the documents' sources; `repos` adds repositories whose check state
     and readability are read with no document naming them. Without `tracking` (a get, an
     outline or a history, whose answer names no tracking section) round two reads only for
-    the repositories the code marks name and `repos`; a page where nothing names a
-    repository has no round two. With `history`, each document's marks are its episodes,
-    open and closed, newest first, at most HISTORY_MAX + 1 (`with_history`), and its ended
-    edges are read too; with `replaces`, the documents each replaces are read too; with
-    `replaced_by` (a get, a search page, a history's `replaced` closes), the documents
-    that replace them."""
+    the repositories the code marks name and `repos`. With `history`, each document's
+    marks are its episodes, open and closed, newest first, at most HISTORY_MAX + 1
+    (`with_history`), and its ended edges are read too; with `replaces`, the documents
+    each replaces are read too; with `replaced_by` (a get, a search page, a history's
+    `replaced` closes), the documents that replace them. Round two also reads what the
+    reader may know of the decisions the decision marks name; with `rests_on` (a get of
+    one document), round one reads the document's Rests on entries with its parse record,
+    its rests_on edges come with its other edges, and its decision read waits for them."""
     keys = sorted(set(docs))
     known = configured_repositories(org)
     names = display_names(known)
     owners = {rid: repo.name for rid, repo in known.items()}
     if not keys and not repos:
         return PageMarks(org, {}, {}, {}, names, owners)
-    page, links = await asyncio.gather(
-        _code_marks(org, keys, names, owners, repos, tracking=tracking, history=history),
-        links_read.page_served(
-            org, keys, include_ended=history, replaces=replaces, replaced_by=replaced_by
-        ),
+    got = keys[0] if rests_on and keys else None
+    links = asyncio.create_task(
+        links_read.read_links(
+            org,
+            keys,
+            include_ended=history,
+            replaces=replaces,
+            replaced_by=replaced_by,
+            rests_on=got is not None,
+        )
     )
-    return replace(page, links=links)
+    sources = asyncio.create_task(_serve_links(org, links))
+    try:
+        page = await _rounds(
+            org, keys, names, owners, repos, links, tracking=tracking, history=history, got=got
+        )
+        return replace(page, links=await sources)
+    finally:  # nothing read beside the rounds outlives them
+        for task in (links, sources):
+            task.cancel()
+        await asyncio.gather(links, sources, return_exceptions=True)
 
 
-async def _code_marks(
+async def _serve_links(org: str, links: asyncio.Future[PageLinks | None]) -> ServedLinks:
+    return await links_read.serve_read(org, await links)
+
+
+async def _rounds(
     org: str,
     keys: Sequence[Key],
     names: Mapping[str, str],
     owners: Mapping[str, str],
     repos: Collection[str],
+    links: asyncio.Future[PageLinks | None],
     *,
     tracking: bool,
     history: bool,
+    got: Key | None,
 ) -> PageMarks:
-    """`marks_for` without the sources: its two rounds."""
+    """`marks_for` without the sources: its two rounds. Only a get's (`got`) decision read
+    waits for the edges (`links`)."""
     reads = [
         document_marks.history_reads(org, ns, uri, limit=HISTORY_MAX + 1)
         for ns, uri in (keys if history else ())
     ]
     rows_m, rows_p, episodes = await asyncio.gather(
         document_marks.open_reads(org, keys),
-        document_parses.section_index(org, keys),
+        document_parses.section_index(org, keys, links=got is not None),
         asyncio.gather(*reads),
     )
     if history:
@@ -260,15 +305,13 @@ async def _code_marks(
     repo_ids.update(rid for m in code for rid in m.repo_ids)
     trunks = {names[rid] for rid in repo_ids if rid in names}
     marked = {cns for m in code for cns in m.code_namespaces if cns}
-    tracked: Mapping[Key, Sequence[Mapping[str, object]]] = {}
-    code_reads: Mapping[str, bool] = {}
-    checks: Mapping[str, CheckState] = {}
-    if repo_ids:  # each code namespace a mark names comes with its repository
-        tracked, code_reads, checks = await asyncio.gather(
-            document_anchors.tracking_of(org, sorted(trunks), scoped),
-            CodeReaders(org).reads_many(trunks | marked),
-            check_state.check_states(org, sorted(repo_ids)),
-        )
+    decided = [r.mark for rs in rows_m.values() for r in rs if r.mark.cause == "decision"]
+    listed = decision_mark_reads.rests_on_entries(rows_p.get(got)) if got is not None else None
+    (tracked, code_reads, checks), (decisions, rests), hints = await asyncio.gather(
+        _code_reads(org, trunks, scoped, marked, repo_ids),
+        _decisions(org, decided, got, listed, links),
+        _hints(org, got, listed),
+    )
     return PageMarks(
         org=org,
         docs={
@@ -284,7 +327,64 @@ async def _code_marks(
         checks=checks,
         names=names,
         owners=owners,
+        decisions=decisions,
+        rests_on=rests,
+        hints=hints,
     )
+
+
+async def _code_reads(
+    org: str, trunks: set[str], scoped: Sequence[Key], marked: set[str], repo_ids: set[str]
+) -> tuple[
+    Mapping[Key, Sequence[Mapping[str, object]]], Mapping[str, bool], Mapping[str, CheckState]
+]:
+    """Round two's code reads: the tracking sections, readability and check states of the
+    repositories round one named; none when it named none. Each code namespace a mark
+    names comes with its repository."""
+    if not repo_ids:
+        return {}, {}, {}
+    # typed here: the Any in `tracking_of`'s rows makes mypy type the whole gather Any
+    tracked: Mapping[Key, Sequence[Mapping[str, object]]]
+    code_reads: Mapping[str, bool]
+    checks: Mapping[str, CheckState]
+    tracked, code_reads, checks = await asyncio.gather(
+        document_anchors.tracking_of(org, sorted(trunks), scoped),
+        CodeReaders(org).reads_many(trunks | marked),
+        check_state.check_states(org, sorted(repo_ids)),
+    )
+    return tracked, code_reads, checks
+
+
+async def _decisions(
+    org: str,
+    decided: Sequence[Mark],
+    got: Key | None,
+    listed: RestsOnEntries | None,
+    links: asyncio.Future[PageLinks | None],
+) -> tuple[DecisionPage, RestsOnRead | None]:
+    """Round two's decision read: the decisions the decision marks name and, for a get
+    (`got`), once its edges are read (`links`), the keys of its Rests on list (the entries
+    its parse record `listed`) and the state of those that left; none without either.
+    With it, the Rests on list: None when its entries or its edges were not read."""
+    if got is None or listed is None or (edges := await links) is None:
+        page = await decision_mark_reads.page_decisions(org, decided) if decided else NO_DECISIONS
+        return page, None
+    rests = RestsOnRead(edges.rests_on.get(got, ()), *listed)
+    ns = got[0]
+    mark = next((m for m in decided if m.open), None)
+    page = await decision_mark_reads.page_decisions(
+        org,
+        decided,
+        [split_address(a) for a in rests.entries(ns)],
+        departed=rests.departed(mark, ns),
+    )
+    return page, rests
+
+
+async def _hints(org: str, got: Key | None, listed: RestsOnEntries | None) -> Hints | None:
+    if got is None or listed is None:
+        return None
+    return await decision_mark_reads.namespace_hints(org, listed.warnings, doc_namespace=got[0])
 
 
 def with_history(open_reads: Sequence[OpenRead], episodes: Sequence[OpenRead]) -> list[OpenRead]:
@@ -459,20 +559,31 @@ def _close_of(page: PageMarks, p: Part, readable: bool) -> ServedClose | None:
     )
 
 
-def _served_part(page: PageMarks, p: Part, cause: str) -> ServedPart:
-    """`p` as the caller may know of it: a code part through its repository, a source
-    part through its source (one no longer available is confirmed without reading), a
-    decision part unreadable, with no change kind."""
+def hidden_key(mark_id: str, key: str) -> str:
+    """The key a decision part is served under to a caller who cannot read its decision:
+    stable across reads while the deployment's root secret is unchanged, not the same in
+    two marks, and keyed with that secret, so a reader who knows the keys the document's
+    `decisions:` names cannot test them against it."""
+    secret = hashlib.sha256(b"loom.hidden-decision-part:" + settings.jwt_secret.encode()).digest()
+    return "hidden:" + hmac.new(secret, f"{mark_id}\0{key}".encode(), "sha256").hexdigest()[:16]
+
+
+def _served_part(page: PageMarks, p: Part, m: Mark) -> ServedPart:
+    """`p` of `m` as the caller may know of it: a code part through its repository, a
+    source part through its source (one no longer available is confirmed without
+    reading), a decision part through its decision, under an opaque key when unreadable;
+    a decision part's change kind is its decision's."""
+    cause = m.cause
     source = page.links.of_part(p) if cause == "source" else None
-    if cause == "decision":
-        # its change is named only in the reader's scope, which this read does not hold
-        readable = False
+    decision = page.decisions.served(p, m.namespace) if cause == "decision" else None
+    if decision is not None:
+        readable = decision.readable
     elif source is not None:
         readable = source.readable or p["state"] == "gone"
     else:
         readable = _reads(page, p["code_namespace"])
     return ServedPart(
-        key=p["key"],
+        key=p["key"] if decision is None or readable else hidden_key(m.mark_id, p["key"]),
         kind=p["kind"],
         channel=p["channel"],
         declared=p["declared"],
@@ -493,6 +604,7 @@ def _served_part(page: PageMarks, p: Part, cause: str) -> ServedPart:
         returned_at=parsed_at(p["returned_at"]) if p["returned_at"] else None,
         closed=_close_of(page, p, readable),
         source=source,
+        decision=decision,
     )
 
 
@@ -501,8 +613,11 @@ def _served_mark(
 ) -> ServedMark:
     m: Mark = r.mark
     index = doc.index
-    parts = tuple(_served_part(page, p, m.cause) for p in m.parts)
-    readable = all(p.change_readable for p in parts)
+    parts = tuple(_served_part(page, p, m) for p in m.parts)
+    # a decision mark is checked by its open parts' readers (a closed part asks nothing);
+    # a closed mark, an episode of a history, by all of them
+    judged = ([p for p in parts if p.open] or parts) if m.cause == "decision" else parts
+    readable = all(p.change_readable for p in judged)
     labels = tuple(
         page.names[rid]
         if rid in page.names and _reads(page, page.names[rid])
@@ -662,6 +777,10 @@ def part_out(p: ServedPart) -> PartOut:
         returned_at=p.returned_at,
         closed=_close_out(p.closed),
         source=links_read.source_out(p.source) if p.source is not None else None,
+        decision=decision_mark_reads.decision_part_out(p.decision)
+        if p.decision is not None
+        else None,
+        note=mark_notes.decision_close_line(p) if p.decision is not None else "",
     )
 
 

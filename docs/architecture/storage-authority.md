@@ -1946,13 +1946,15 @@ kept. A commit whose answer was lost may have landed: its tombstones are in the
 authority, each with its audit row, and the answer does not count them; their
 `memory.tombstoned` events and `memory_drops` count are not sent.
 
-A deleted decision's record is retired once its tombstone is committed, as a target of
-its delivery of its own (`DECISION_RECORD`, apart from the memory row a search waits on):
-the request's publish or a publication lane retires it
-(`pg_publish.retire_decision_records`), so a commit whose answer was lost loses its record
-too. The retirement keeps a record whose writer the authority holds live and copies only
-records below a version it draws just before reading the live writers (within the hosts'
-clock skew, as every version is), so a decision recorded again since keeps its record. Its
+The record of a deleted requirement, hypothesis, experiment or decision row is retired
+once its tombstone is committed, as a target of its delivery of its own
+(`DECISION_RECORD`, apart from the memory row a search waits on): the request's publish or
+a publication lane retires it (`pg_publish.retire_kind_records`, a namespace and kind at a
+time, under the kind's schema), so a commit whose answer was lost loses its record too.
+The retirement keeps a record whose writer the authority holds live with a row of that
+kind, and copies only records below a version it draws just before reading the live
+writers (within the hosts' clock skew, as every version is), so a row recorded again
+since keeps its record. Its
 ClickHouse copy starts by a deadline the server checks on its own clock, within the
 transit allowance of the lease's end as every insert under a lease does, so it never
 lands after an erasure has waited out its publisher. One that fails stays owed, is

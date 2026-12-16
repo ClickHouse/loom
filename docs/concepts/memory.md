@@ -377,6 +377,11 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   case they were written in: `memory.list` and `knowledge.list` match them in any case,
   and every other tag filter, `memory.search` and `memory.apply` included, matches them
   exactly.
+- Tags under `kind-status:`, `kind-status-by:`, `kind-status-on:`, `set-aside:`,
+  `set-aside-on:` and `set-aside-note:` hold a development-knowledge row's state (see
+  [memory types](#memory-types)) and only the server writes them: every write keeps the
+  stored row's tags under those prefixes, and a caller's tag under one, in any case, is
+  dropped. `memory.move` carries the row's own to its new key.
 - A `kind:<name>` tag names the row's kind. `memory.search` can serve the named kinds
   first (`kinds_first`) and a `kind:summary` row by its head (`short_summaries`); see
   [kinds](../features/memory/search-and-ask.md#kinds).

@@ -345,8 +345,11 @@ than `namespace`:
 - `memory.search`'s term leg serves a governed definition under any read scope: an admin
   published it for every reader of the namespace ([governed definitions in
   search](#governed-definitions-in-search)).
-- A `context.pack` leg the scope cannot bound (conversations, which carry no user, and
-  the runs manifest, which reads every session of a user) answers nothing.
+- Among the `context.pack` legs the scope cannot bound, conversations, which carry no
+  user, the runs manifest, which reads every session of a user, and the mentor's section,
+  whose profile counts every user's calls under the agent, answer nothing. A response's
+  mentor hint comes from the call's own arguments and result, and its session's earlier
+  calls for the same user.
 - `context.pack` keeps its memories, decisions and procedures sections to the request's
   `session_id` under `own_session` only. Under `own_user`, as under `namespace`, the
   session names the reader (its working memory and the pack's ledger rows), and those

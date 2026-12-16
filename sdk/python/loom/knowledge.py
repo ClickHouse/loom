@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
-from loom.ops import CodeLink, DerivedFromOut, PartOut, TextOwner, UseGuidance
+from loom.ops import (
+    CodeLink,
+    DecisionChangeOut,
+    DerivedFromOut,
+    PartOut,
+    TextOwner,
+    UseGuidance,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -68,6 +75,10 @@ class SearchHit:
     # The live document that replaces this one, as you may know of it ({"readable",
     # "namespace", "source_uri", "title"}): read that one instead. None when none does.
     replaced_by: dict[str, Any] | None = None
+    # The decisions this document rests on that changed since it was written or confirmed
+    # ({"key", "kind", "successor", "readable"}); key, kind and successor '' for a
+    # decision you cannot read.
+    decision_changes: list[DecisionChangeOut] = field(default_factory=list)
     # Who said the cited text and when, for a chunk of a meeting or chat: its kind,
     # title, item time, time precision, the cited turns (speaker, offset, UTC time, link,
     # char range in `content`), `speakers` and `offset_text`. None for any other document.
@@ -129,6 +140,7 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         hidden=str(payload.get("hidden") or ""),
         derived_from_changes=list(payload.get("derived_from_changes") or []),
         replaced_by=payload.get("replaced_by") or None,
+        decision_changes=list(payload.get("decision_changes") or []),
         discussion=payload.get("discussion") or None,
     )
 
