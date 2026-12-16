@@ -114,7 +114,7 @@ WITH RECURSIVE walk AS (
         lease_until = clock_timestamp() + make_interval(secs => $4),
         updated_at = clock_timestamp()
     FROM picked WHERE j.org = picked.org AND j.id = picked.id
-    RETURNING j.org, j.id, j.namespace, j.payload, j.attempts, j.token
+    RETURNING j.org, j.id, j.namespace, j.payload, j.attempts, j.token, j.created_at
 )
 SELECT last.org AS last_org, taken.* FROM (SELECT max(org) AS org FROM orgs) last
 LEFT JOIN taken ON true WHERE last.org IS NOT NULL
@@ -640,6 +640,7 @@ async def claim_spread(
             payload=r["payload"],
             attempts=int(r["attempts"]),
             token=int(r["token"]),
+            created_at=r["created_at"],
             deadline=deadline,
         )
         for r in rows

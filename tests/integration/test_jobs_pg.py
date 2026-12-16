@@ -600,7 +600,7 @@ async def test_a_spread_claim_gives_each_org_an_equal_share_in_one_statement(dsn
     for job in taken:
         row = await _row(job.org, job.id)
         assert (row["state"], row["attempts"], row["token"]) == ("running", 1, job.token)
-        assert job.token == 1 and job.attempts == 1
+        assert job.token == 1 and job.attempts == 1 and job.created_at == row["created_at"]
     # Past the last org none follows: the claim starts again from the first.
     last, again = await jobs.claim_spread(KIND, limit=6, lease_s=60, after="c")
     assert last == "c" and len(again) == 6 and not {j.id for j in again} & {j.id for j in taken}

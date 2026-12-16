@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -23,6 +24,7 @@ from server.workers import pg_publish_jobs as loop
 from tests.unit.clock_fake import ManualClock
 
 FAR = 10**9.0  # a budget no test reaches
+ENQUEUED = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def _job(org: str = "o", *, ids: Sequence[int] = (1,), attempts: int = 1) -> jobs.Job:
@@ -34,6 +36,7 @@ def _job(org: str = "o", *, ids: Sequence[int] = (1,), attempts: int = 1) -> job
         payload={"ids": list(ids)},
         attempts=attempts,
         token=1,
+        created_at=ENQUEUED,
         deadline=FAR,
     )
 
@@ -130,6 +133,7 @@ def _taken(org: str | None, last: str) -> dict[str, Any]:
         "payload": {"ids": [1]} if org else None,
         "attempts": 1,
         "token": 2,
+        "created_at": ENQUEUED if org else None,
     }
 
 
@@ -141,7 +145,7 @@ async def test_a_spread_claim_with_no_cursor_runs_one_statement(
     assert (last, [j.org for j in taken]) == ("b", ["a", "b"])
     assert [sql for sql, _ in calls] == [jobs._SPREAD_FIRST]
     assert calls[0][1] == ("k", ["x"], 4, 60.0)
-    assert all(j.kind == "k" and j.token == 2 for j in taken)
+    assert all(j.kind == "k" and j.token == 2 and j.created_at == ENQUEUED for j in taken)
 
 
 async def test_a_spread_claim_starts_again_from_the_first_org_when_none_follows(
