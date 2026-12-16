@@ -318,6 +318,29 @@ def test_a_failed_member_with_a_partial_glob_include_marks_its_file_failed(
     assert [p for p in out.read_bytes().decode().split("\0") if p] == ["shared/util.ts"]
 
 
+def test_a_failed_member_with_a_sibling_glob_include_marks_its_file_failed(
+    tmp_path: Path,
+) -> None:
+    """`../app*.ts` from member `app` compiles `app-extra.ts` beside it: the
+    fixed part resolves to the member directory, yet the file is the failed
+    member's to keep stale, and a name the glob cannot reach is not."""
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/tsconfig.json").write_text(json.dumps({"include": ["src", "../app*.ts"]}))
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other/tsconfig.json").write_text(json.dumps({"include": ["src"]}))
+    part = tmp_path / "other.scip"
+    part.write_bytes(_index_with_docs(["other/src/b.ts"]))
+    candidates = tmp_path / "candidates.txt"
+    candidates.write_bytes(b"app-extra.ts\0other-extra.ts\0other/src/b.ts\0")
+    out = tmp_path / "failed.txt"
+    args = ["--output", str(tmp_path / "merged.scip"), "--project", "other"]
+    args += ["--known-project", "app", "--known-project", "other"]
+    args += ["--failed-project", "app", "--paths", str(candidates)]
+    args += ["--failed-paths", str(out), "--checkout", str(tmp_path)]
+    assert _MOD.main([*args, str(part)]) == 0
+    assert [p for p in out.read_bytes().decode().split("\0") if p] == ["app-extra.ts"]
+
+
 def test_merge_keeps_documents_from_a_root_level_tsconfig(tmp_path: Path) -> None:
     """A root tsconfig.app.json must not have its documents dropped as unowned."""
     app = tmp_path / "app.scip"

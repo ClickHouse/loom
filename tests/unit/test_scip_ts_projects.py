@@ -401,6 +401,65 @@ def test_delta_selects_a_member_whose_include_glob_names_a_sibling_file(
     assert select_projects_for_delta(projects, ["nest/other.ts"], checkout=tmp_path) == []
 
 
+def test_delta_follows_extends_for_an_outside_glob(tmp_path: Path) -> None:
+    """A glob in the extended config resolves from that config's directory and
+    selects the member for the files it names, not for a sibling directory
+    whose name starts with its fixed prefix."""
+    projects = ["packages/app", "packages/other"]
+    _write(tmp_path, "tsconfig.shared.json", json.dumps({"include": ["shared/foo*.ts"]}))
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"extends": "../../tsconfig.shared.json", "include": ["src"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/foobar.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/foo/bar.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["shared/other.ts"], checkout=tmp_path) == []
+
+
+def test_delta_matches_include_globs_as_typescript_globs(tmp_path: Path) -> None:
+    """`**/` spans zero or more components; `?` is one character; `*` does not
+    cross `/` — a change outside the pattern selects no member."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/**/util.ts"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/a/b/util.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/other.ts"], checkout=tmp_path) == []
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/foo?.ts"]}),
+    )
+    assert select_projects_for_delta(projects, ["shared/foo1.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/foo12.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["shared/foo.ts"], checkout=tmp_path) == []
+
+
+def test_delta_matches_a_glob_fixed_part_literally(tmp_path: Path) -> None:
+    """A member directory name with a regex metacharacter (`.` here) is matched
+    literally in the checkout-relative pattern, not as a regex wildcard."""
+    projects = ["app.v1", "other"]
+    _write(tmp_path, "app.v1/tsconfig.json", json.dumps({"include": ["src", "../app.v1*.ts"]}))
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["app.v1-extra.ts"], checkout=tmp_path) == ["app.v1"]
+    assert select_projects_for_delta(projects, ["appXv1-extra.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["app.v1/src/a.ts"], checkout=tmp_path) == ["app.v1"]
+
+
 def test_delta_does_not_select_a_member_whose_directory_has_no_tsconfig(
     tmp_path: Path,
 ) -> None:
