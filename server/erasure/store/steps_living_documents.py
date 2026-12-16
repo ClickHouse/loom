@@ -234,7 +234,7 @@ async def resting_pages_by_namespace(
     """The pages of other namespaces resting on a decision of the namespace (or
     namespaces): those with a rests_on link row into it (with `before`, a version written
     before that time, which a repair deletes) and, without `before`, those whose decision
-    mark rows name one of its addresses. None under a release runner's or an erasable
+    mark rows name one of its addresses. No page under a release runner's or an erasable
     page's filter: the erasure's own run found them."""
     f = current_doc_filter()
     if f is not None and f.mode == "include":

@@ -669,7 +669,9 @@ async def test_the_erasure_steps_queue_settle_items_before_their_writes(
 ) -> None:
     """Fails when an erasure step queues the settle of the pages resting on its scope
     after a write that leaves no row naming them (a retried step would find none, and
-    their parts would stay open), or the namespace step scrubs after its deletes."""
+    their parts would stay open), the namespace step scrubs after its deletes, or the
+    user step does not settle the resting and touched pages again after its deletes (an
+    item served while they run reads an edge they then delete)."""
     ran: list[tuple[Any, ...]] = []
     resting, built = {("notes", "doc://b.md"), ("notes", "doc://a.md")}, ("notes", "doc://c.md")
 
@@ -711,7 +713,7 @@ async def test_the_erasure_steps_queue_settle_items_before_their_writes(
     assert ran == [settle, ("scrub", sorted(resting)), ("delete",), observe]
     ran.clear()
     assert await saga_steps._step_delete_living_documents_by_user("acme", "ana") == 2
-    assert ran == [settle, ("delete",), observe]
+    assert ran == [settle, ("delete",), ("focus", sorted({*resting, built}), _SETTLE)]
 
 
 _SETTLE = {"live_only": True, "settle": True}

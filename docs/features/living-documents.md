@@ -784,9 +784,9 @@ and the warnings of its keys), `decision_returned` when the decision is back as 
 document last saw it, and `decision_gone` when the decision holds no row: erased or
 removed for privacy. An erasure of the decision's namespace, or of its only writer, and a
 privacy removal also take the decision's address out of the marks of every document that
-rested on it, open or closed: the part's key reads `erased:<n>`. One document keeps it: a
-document whose link to a user's only decision ended more than seven days before that
-user's erasure. The stale history words the last two in the part's `note`:
+rested on it, open or closed: the part's key reads `erased:<n>`. A document keeps it when
+its link to a user's only decision ended more than seven days before that user's erasure.
+The stale history words the last two in the part's `note`:
 `Decision removed: it was erased or removed for privacy; the part closed.` and
 `Decision back: "<scenario>" is again as this document last saw it; the part closed.`
 

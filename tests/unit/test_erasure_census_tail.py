@@ -1390,7 +1390,9 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
     """A saga a build with no step for them completed left the parse records, anchors and
     marks in its scope: a namespace's and a user's go up to the census under the saga's
     step name, then a recount. The pages resting on what goes are queued to settle
-    before the deletes: a rerun after a failure finds no link row naming them."""
+    before the deletes, since a rerun after a failure finds no link row naming them, and
+    again after them with the touched documents, since an item served while the deletes
+    run reads an edge they then delete."""
     from datetime import datetime
 
     from server.cli import hygiene
@@ -1449,9 +1451,11 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
     assert steps == [("o", named, since, ("c1", "living_documents.delete"))]
     # the resting pages are settled before the delete; then a user's repair has the
     # reconcile parse the touched documents still live again, a namespace's observe the
-    # pages whose edges to its documents were scrubbed
+    # pages whose edges to its documents were scrubbed, and both settle them with the
+    # resting pages again
     touched = ("docs", "doc://a.md") if scope_type == "user" else ("notes", "doc://built.md")
-    assert focused == [("o", [resting], True, True, 0), ("o", [touched], True, False, 1)]
+    after = sorted({touched, resting})
+    assert focused == [("o", [resting], True, True, 0), ("o", after, True, True, 1)]
     assert "parse records, anchors, marks and links before the census: deleted 5; left 0" in (
         capsys.readouterr().out
     )
@@ -1630,7 +1634,7 @@ async def test_completed_since_scrubs_decision_marks_naming_an_erased_decision(
     )
     assert left == 0
     assert scrubbed == [("o", pages, {address}, ("c1", "living_documents.delete"))]
-    assert focused == [("o", list(pages), True, True, 0), ("o", [], True, False, 1)]
+    assert focused == [("o", list(pages), True, True, 0), ("o", [], True, True, 1)]
     out = capsys.readouterr().out
     assert "decision marks naming an erased decision: scrubbed 2; left 0" in out
 

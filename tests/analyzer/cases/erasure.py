@@ -475,13 +475,15 @@ def _decision_scrub_rows():
 async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A namespace erasure's decision scrub (the pages resting on its decisions, the
     pages its decisions' addresses name, the decision rows of those pages and their
-    rewrites), a repair's resting pages and its scrub of named addresses, and a user
-    erasure's resting pages before its census."""
+    rewrites) and its unfiltered deletes and link target scrub, a repair's resting pages
+    and its scrub of named addresses, and a user erasure's resting pages before its
+    census."""
     from server.erasure.store import steps_living_documents as living
 
     pages = await living.resting_pages_by_namespace(ORG, ["n", "n2"], ch=ch)
     with contextlib.suppress(Exception):
         await living.scrub_namespace_addresses(ORG, pages, ["n", "n2"], ch=ch)
+        await living.delete_by_namespace(ORG, ["n", "n2"], ch=ch)
     cut = datetime(2026, 1, 1)
     await living.resting_pages_by_namespace(ORG, ["n", "n2"], before=cut, ch=ch)
     await living.scrub_decision_addresses(ORG, [("n3", "doc://r")], [_ERASED_ADDRESS], ch=ch)

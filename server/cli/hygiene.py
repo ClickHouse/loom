@@ -660,10 +660,12 @@ async def _living_documents_left(
     FINAL serves no other writer's older one. For a namespace, also the decision mark rows
     of other namespaces whose newest version names one of its decisions that holds no row
     (`resting_documents.erased_residue`), whatever that version's time: counted, and with
-    `resume` scrubbed. The pages resting on what goes are queued first to settle their
-    decision marks, so a rerun after a failure, which finds no row naming them, leaves
-    none unsettled; the anchor reconcile then parses the touched documents still live
-    again and observes the pages whose links were scrubbed. How many are left."""
+    `resume` scrubbed. The pages resting on what goes are queued to settle their decision
+    marks before the writes, since a rerun after a failure finds no row naming them, and
+    again after them with the touched documents, since an item served while the deletes
+    run reads an edge they then delete; the anchor reconcile parses the touched documents
+    still live again and observes the pages whose links were scrubbed. How many are
+    left."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents
     from server.knowledge.app import anchor_reconcile, resting_documents
@@ -711,7 +713,7 @@ async def _living_documents_left(
             )
             await settle(resting)
             n, docs = await steps_living_documents.delete_by_user(org, spellings, before=cut, ch=ch)
-        documents.update(docs - resting)
+        documents.update(docs | resting)
         return n
 
     deleted = scrubbed = 0
@@ -729,7 +731,7 @@ async def _living_documents_left(
             scrubbed = await steps_living_documents.scrub_decision_addresses(
                 org, named.pages, named.addresses, ch=ch
             )
-        await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
+        await settle(documents)
     left, left_named = await count(), (await residue()).rows
     print(
         f"    parse records, anchors, marks and links before the census: deleted {deleted};"

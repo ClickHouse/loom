@@ -226,17 +226,20 @@ async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
     or a repository's documents options record them as a setter; the anchor reconcile
     then parses the documents still live again, so another writer's anchors and marks
     come back from the text, and observes the pages built from the user's documents,
-    which find them gone. The pages whose rests_on edges go are queued first to settle
-    their decision marks (a decision whose only writer was the user holds no row now):
-    once their link rows go, a retried step finds none. The rows deleted, not those
-    rewritten."""
+    which find them gone. The pages whose rests_on edges go are queued to settle their
+    decision marks (a decision whose only writer was the user holds no row now) before
+    the deletes, since a retried step finds no link row naming them, and again after:
+    an item served while the deletes run reads an edge they then delete. The rows
+    deleted, not those rewritten."""
     from server.knowledge.app import anchor_reconcile
 
     spellings = await folded_spellings(org, user_id)
     resting = await living_steps.resting_pages_by_user(org, spellings)
     await anchor_reconcile.focus(org, documents=sorted(resting), live_only=True, settle=True)
     deleted, documents = await living_steps.delete_by_user(org, spellings)
-    await anchor_reconcile.focus(org, documents=sorted(documents - resting), live_only=True)
+    await anchor_reconcile.focus(
+        org, documents=sorted(documents | resting), live_only=True, settle=True
+    )
     return deleted
 
 

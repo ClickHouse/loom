@@ -2421,7 +2421,11 @@ switch reads. A user erasure's step finds the pages whose `rests_on` edges it de
 (`resting_pages_by_user`: an edge the user wrote, or naming a decision of the user). Both
 steps queue those pages as `settle` focus items (`anchor_reconcile.focus(...,
 settle=True)`) before any write: once the scrub and the deletes land no row names them, so
-a step that fails after them and runs again still leaves them queued. `purge_decisions`
+a step that fails after them and runs again still leaves them queued. The user step queues
+them again after its deletes, with the pages those touched: an item served while the
+deletes run reads an edge they then delete and finds nothing owed. The namespace step needs
+no second item: its decisions already hold no row, which a settle closes with the edge live
+or gone. `purge_decisions`
 does the same once a group is confirmed (`resting_documents.focus_resting`, which adds the
 pages whose mark rows name a purged address, `document_marks.pages_naming`). The items are
 written whatever the anchors switch reads. The
