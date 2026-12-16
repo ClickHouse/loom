@@ -42,6 +42,12 @@ EXEMPT: dict[str, str] = {
     "loom.knowledge_source_controls": _SOURCE_CONTROLS,
     "loom.knowledge_source_changes": _SOURCE_CONTROLS,
     "loom.knowledge_source_kept_items": _SOURCE_CONTROLS,
+    "loom.knowledge_source_rules": (
+        "a source's exclusion rules: an admin's typed values and notes, which may name a "
+        "participant or a document's title; a rule applies only to the source id it was "
+        "written for, which a later owner's source does not carry, and the namespace "
+        "erasure deletes them"
+    ),
     "loom.legal_holds": (
         "a matter and its targets, no document text; a namespace with an active hold is "
         "never removed, and the namespace erasure scrubs a released hold to its number"

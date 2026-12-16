@@ -7117,7 +7117,24 @@ full stop covers it.
      takes as none. **Rollback** is safe: the rows and records N retired are ordinary
      superseded rows and records. The mixed-version gate does not check this rule.
 
-369. **`namespace.list` and the restricted namespaces the caller may not read** (no
+369. **Exclusion rules wait for the whole fleet** (migration 260,
+     `knowledge_source_rules`): N-1 reads no exclusion rule, so a sync turn it runs
+     fetches and writes an item a rule excludes. Every rule write
+     (`knowledge.source.set_rules` that writes, and `knowledge.source.add` with `rules`)
+     answers 503 `OVERLOADED` with `retry_after_s` 30 until every live replica runs
+     migration 260 (`machines.fleet_at`); a dry run is answered. N-1 has no `set_rules`
+     route, which the dashboard, the SDKs and the SDK CLI report as not supported, and
+     names `rules` of an add in `ignored_args`, which the server CLI reports as not added.
+     The governance pass's rule leg and the `("*", "rule")` release evaluator are N's: an
+     N-1 leader deletes no rule match and leaves a deferral of that cause waiting. The list
+     and inspect fields `rule_counts`, `excluded_items` and `rules` are N's; N-1 omits
+     them, and the dashboard and `loom sources show` then list no rule. A rollback leaves
+     the table, which N-1 never reads: N-1 reads again what a rule excluded, and matches N
+     had not deleted stay until N runs again
+     ([source governance](source-governance.md#exclusion-rules)). The mixed-version gate
+     does not check this rule.
+
+370. **`namespace.list` and the restricted namespaces the caller may not read** (no
      migration): N's `namespace.list` leaves out the restricted namespaces the caller may
      not read, on every page and under every filter. N runs the handler for a call
      repeated with one idempotency key: it neither stores nor reads an answer of the op

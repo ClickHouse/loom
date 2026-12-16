@@ -179,8 +179,9 @@ async def privacy_remove(
     documents out of every read at once; the purge worker then deletes every version and
     copy. A held document gets a `deferred` record and stays, and so does one whose
     tombstone a hold placed since `held` was read refuses (`_defer_refused`). Writes over
-    the open record of the same cause, or a `removed` one of the same document.
-    Idempotent per (change or pass, address). Writes the `knowledge.document.removed`
+    the open record of the same cause, or a `removed` one of the same document, naming
+    `rule_id` when given: the rule that removes it is the one a released deferral asks
+    about. Idempotent per (change or pass, address). Writes the `knowledge.document.removed`
     and `.deferred` audit rows."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
@@ -212,6 +213,7 @@ async def privacy_remove(
                 pass_id=pass_id,
                 actor=actor,
                 **({"doc_id": head.doc_id or NIL_DOC_ID} if head is not None else {}),
+                **({"rule_id": rule_id} if rule_id else {}),
             )
         else:
             row = _new_row(
@@ -332,10 +334,12 @@ async def record_candidates(
     source: KnowledgeSource | None,
     change_id: str,
     deletes_at: datetime | None,
+    rule_id: str = "",
 ) -> int:
     """A `candidate` record for each address whose newest record of the cause is not
-    open: what a pending change would remove, counted before it applies. Answers the
-    records written."""
+    open: what a pending change would remove, counted before it applies. A rule change's
+    records name its rule, which a released deferral's verdict reads. Answers the records
+    written."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_CANDIDATES, "record_candidates")
@@ -368,6 +372,7 @@ async def record_candidates(
                     pass_id="",
                     actor="",
                     change_id=change_id,
+                    rule_id=rule_id,
                     deletes_at=deletes_at,
                 )
             )

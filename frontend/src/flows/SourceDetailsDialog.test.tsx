@@ -7,6 +7,7 @@ import type {
   HeldDocument,
   KnowledgeSourceDetail,
   KnowledgeSourceExclusion,
+  RuleOut,
   SourceCaller,
 } from "../lib/knowledgeSources";
 import { ApiError } from "../lib/errors";
@@ -1600,6 +1601,111 @@ describe("a source's exclusion list", () => {
     expect(screen.queryByRole("button", { name: "Show its documents" })).toBeNull();
     // Closing it any other way sends nobody anywhere.
     expect(onShowDocuments).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Excluded: exclusion rules beside the restorable exclusions", () => {
+  const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
+  const RULE = (over: Partial<RuleOut>): RuleOut => ({
+    rule_id: "r_14",
+    kind: "title_contains",
+    value: { text: "[privileged]" },
+    note: "",
+    created_by: "ana@acme.com",
+    created_at: "2026-12-03T10:00:00Z",
+    removed: 2,
+    excluded: 0,
+    unchecked: 0,
+    pending_change: "",
+    ...over,
+  });
+  const GOVERNED: KnowledgeSourceDetail = {
+    ...DETAIL,
+    name: "board-calls",
+    kind: "recording",
+    sync: { ...DETAIL.sync, status: "ok", error: "" },
+    documents: [],
+    exclusions: [{ source_uri: "zoom/prep", document_id: "id-prep", title: "Board prep" }],
+    rule_counts: { title_contains: 1, document: 1, participant: 1 },
+    rules: [
+      RULE({ rule_id: "r_15", kind: "document", value: { address: "zoom/old" }, note: "Old call", removed: 1 }),
+      RULE({}),
+      RULE({ rule_id: "r_9", kind: "unreadable", value: {}, created_by: "", removed: 0 }),
+    ],
+  };
+  function open(detail: KnowledgeSourceDetail, caller: SourceCaller = ADMIN) {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(detail);
+    render(
+      <>
+        <SourceDetailsDialog
+          org="acme"
+          namespace="legal"
+          name={detail.name}
+          noun="namespace"
+          caller={caller}
+          onChanged={() => {}}
+          onClose={() => {}}
+        />
+        <ConfirmViewport />
+      </>,
+    );
+    return userEvent.setup();
+  }
+  const excluded = async () =>
+    (await screen.findByRole("heading", { name: "Excluded" })).closest("section") as HTMLElement;
+
+  // Fails when a rule is missing from the one list, when the rows leave their order
+  // (restorable, then rules by number), when a row loses its badge or its undo, or when a
+  // rule's value reaches the list without its words.
+  it("an admin sees the restorable entry, then every rule by number with its undo", async () => {
+    open(GOVERNED);
+    const list = await excluded();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringMatching(/^Board prep.*RestorableLet back in$/),
+      "Rule r_9 · A rule Loom couldn't readnothing deleted yetOpen the rule",
+      "Rule r_14 · Title contains '[privileged]'2 deleted for goodOpen the rule",
+      "Rule r_15 · Old callDeleted for goodOpen the rule",
+    ]);
+    expect(list).toHaveTextContent("4 excluded");
+    expect(within(rows[0]!).getByRole("button", { name: "Let back in: Board prep" })).toBeInTheDocument();
+  });
+
+  // Fails when Open the rule opens anything but Privacy and retention…, or the focus does
+  // not land on that rule's Remove…, where the undo is.
+  it("Open the rule opens Privacy and retention… at the rule's Remove…", async () => {
+    const user = open(GOVERNED);
+    await user.click(within(await excluded()).getByRole("button", { name: "Open the rule: r_14" }));
+    const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
+    const remove = await within(dialog).findByRole("button", {
+      name: "Remove rule r_14: Title contains '[privileged]'",
+    });
+    await waitFor(() => expect(remove).toHaveFocus());
+  });
+
+  // Fails when a reader who is not an admin is shown a rule's value, note or Open the rule,
+  // or is not told how many rules there are, document rules included.
+  it("a viewer sees the restorable entry and the number of rules, no rule text", async () => {
+    open({ ...GOVERNED, rules: null }, READER);
+    const list = await excluded();
+    expect(list).toHaveTextContent("Board prep");
+    expect(list).toHaveTextContent("3 exclusion rules");
+    expect(list).not.toHaveTextContent("[privileged]");
+    expect(list).not.toHaveTextContent("Old call");
+    expect(within(list).queryByRole("button", { name: /^Open the rule/ })).toBeNull();
+  });
+
+  // Fails when a source with neither exclusions nor rules does not say none is excluded,
+  // or the unreadable list's line hides the rules.
+  it("says none is excluded only when every group is empty, and lists rules beside an unreadable list", async () => {
+    open({ ...GOVERNED, exclusions: [], rules: [], rule_counts: {} });
+    expect(await excluded()).toHaveTextContent("No document is excluded.");
+    cleanup();
+    open({ ...GOVERNED, exclusions: [], sync: { ...GOVERNED.sync, status: "failed", error: "exclusions_unreadable" } });
+    const list = await excluded();
+    expect(list).toHaveTextContent("Loom cannot read this source's exclusion list");
+    expect(list).toHaveTextContent("Rule r_14 · Title contains '[privileged]'");
+    expect(list).not.toHaveTextContent("No document is excluded.");
   });
 });
 

@@ -8,7 +8,6 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -44,6 +43,8 @@ Object.assign(process.env, {
   LOOM_BASE_URL: "http://127.0.0.1:9",
   LOOM_ORG: "o",
   LOOM_NAMESPACE: "coding",
+  LOOM_CONFIG_FILE: path.join(TMP, "config.json"),
+  LOOM_PROJECT_SCOPE: "tag",
   LOOM_PROJECT_NAME: "x",
   LOOM_HOOK_TIMEOUT_MS: "500",
 });
@@ -232,7 +233,7 @@ async function saveText(reply, { text = TEXT, rest, view, env = ON, payload = VP
 test("a verbatim save posts one memory.set with the person-said tags, the session's run_id and no extraction call", async () => {
   const scope = resolveScope("/w");
   const view = { ...VIEW, work: { name: "ledger-move", org: scope.org, namespace: scope.namespace, at_ms: 1 } };
-  const key = verbatimKey(scope.org, scope.namespace, TEXT);
+  const key = verbatimKey(TEXT);
   const a = await saveText(setOk({ memory_key: key }), { view });
   assert.deepEqual(
     a.calls.map(([kind, op]) => [kind, op]),
@@ -266,19 +267,34 @@ test("a verbatim save posts one memory.set with the person-said tags, the sessio
   assert.deepEqual(["session_id" in bare, "run_id" in bare], [false, false]);
 });
 
-test("the key is deterministic per namespace and text", () => {
-  const hex = (ns, text) => crypto.createHash("sha1").update(`o|${ns}|${text}`).digest("hex").slice(0, 8);
-  const key = verbatimKey("o", "coding", TEXT);
-  assert.equal(key, `said_use_final_only_in_the_admin_path_${hex("coding", TEXT)}`);
-  assert.equal(verbatimKey("o", "coding", TEXT), key, "a resend restates the same row");
-  assert.notEqual(verbatimKey("o", "other", TEXT), key);
-  assert.notEqual(verbatimKey("o", "coding", `${TEXT}.`), key);
+test("a verbatim save puts the token's scope on the request and hashes only the sentence", async () => {
+  for (const [org, namespace] of [
+    ["one", "coding"],
+    ["one", "other"],
+    ["two", "coding"],
+  ]) {
+    const claims = Buffer.from(JSON.stringify({ org, namespaces: [namespace] })).toString("base64url");
+    const token = `test.${claims}.test`;
+    const a = await withEnv({ LOOM_ORG: "", LOOM_NAMESPACE: "", LOOM_API_KEY: token }, () =>
+      saveText(setOk(), { token }),
+    );
+    const [, , body] = a.calls[0];
+    assert.deepEqual([body.org, body.namespace], [org, namespace]);
+    assert.equal(body.memory_key, "said_use_final_only_in_the_admin_path_1fbb0e72");
+  }
+});
+
+test("the key uses the first eight hex digits of the exact text's SHA-256 digest", () => {
+  const key = verbatimKey(TEXT);
+  assert.equal(key, "said_use_final_only_in_the_admin_path_1fbb0e72");
+  assert.equal(verbatimKey(TEXT), key, "a resend restates the same row");
+  assert.notEqual(verbatimKey(`${TEXT}.`), key);
   // A text with no ASCII letter or digit has no slug.
-  assert.equal(verbatimKey("o", "coding", "行IDを変えない"), `said_id_${hex("coding", "行IDを変えない")}`);
-  assert.equal(verbatimKey("o", "coding", "行を変えない"), `said_${hex("coding", "行を変えない")}`);
+  assert.equal(verbatimKey("行IDを変えない"), "said_id_80d7a6ea");
+  assert.equal(verbatimKey("行を変えない"), "said_7f240a89");
   // The slug is cut to 50 with no trailing "_", so the key fits 64 characters.
-  const long = verbatimKey("o", "coding", `${"abcd ".repeat(9)}abcd efgh ijkl`);
-  assert.equal(long, `said_${"abcd_".repeat(9)}abcd_${hex("coding", `${"abcd ".repeat(9)}abcd efgh ijkl`)}`);
+  const long = verbatimKey(`${"abcd ".repeat(9)}abcd efgh ijkl`);
+  assert.equal(long, `said_${"abcd_".repeat(9)}abcd_8b872625`);
   assert.ok(long.length <= 64, long);
 });
 
