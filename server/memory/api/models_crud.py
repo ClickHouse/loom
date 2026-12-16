@@ -62,6 +62,7 @@ from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
@@ -188,6 +189,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
         elif self.coverage is None:
             data.pop("coverage", None)
         without_unset_trust(data, self)
+        if self.use_guidance is None:
+            data.pop("use_guidance", None)
         # Then the caller's field whitelist, when one was sent.
         return _project_fields(data, self._projection)
 
@@ -313,6 +316,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
     caller_review: CallerReview | None = None
+    # For a decision row, how to use it: follow, validate as a lead or recheck its source,
+    # with the reasons. Left out for a row that is no decision.
+    use_guidance: UseGuidance | None = None
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -657,6 +663,9 @@ class MemorySetOutput(BaseModel):
     # a merge or a dry run). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
+    # Not on the wire: the row this write stored, for an in-process caller that ranks it
+    # without reading it back (`standing.behind`); empty when nothing was stored.
+    _row: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
 class MemoryDeleteInput(_Identity):
@@ -818,8 +827,9 @@ class MemoryAutoRetirement(BaseModel):
     # When the retirement was recorded.
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
-    # `newest_wins_contradiction`, `value_update`, or `kept_in_review` (its writer kept a
-    # session memory that replaces it).
+    # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
+    # session memory that replaces it) or `decision_supersedes` (a decision.record named it
+    # in `supersedes`).
     reason: str
     memory_id: str
     memory_key: str
@@ -1276,6 +1286,8 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
+        if self.use_guidance is None:
+            data.pop("use_guidance", None)
         return without_unset_trust(data, self)
 
     # False when no live row carries this id in the org, the caller cannot read its
@@ -1376,6 +1388,9 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
     caller_review: CallerReview | None = None
+    # For a decision row, how to use it: follow, validate as a lead or recheck its source,
+    # with the reasons. Left out for a row that is no decision.
+    use_guidance: UseGuidance | None = None
 
 
 class MemoryUpdateByIdInput(BaseModel):

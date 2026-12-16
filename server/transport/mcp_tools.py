@@ -34,6 +34,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change, served_label
+from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
     author_label,
@@ -78,7 +79,11 @@ from server.transport.mcp_descriptions import (
 from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
-from server.transport.mcp_descriptions import OP_POINTERS, coding_search_description
+from server.transport.mcp_descriptions import (
+    OP_POINTERS,
+    UNCONFIRMED_LEADS,
+    coding_search_description,
+)
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
 )
@@ -210,7 +215,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "get a duplicate verdict. Do NOT call for general "
                 "knowledge, arithmetic, or code/syntax help. Documents by line "
                 "(string or regex): knowledge.grep; by date, folder, format, block "
-                "type or every tag: knowledge.search."
+                "type or every tag: knowledge.search. " + UNCONFIRMED_LEADS
             ),
             "inputSchema": {
                 # `namespace` / `namespace_scope` deliberately omitted: the
@@ -914,6 +919,7 @@ def _emit_mcp_event(
         connection_identity,
         ledger_arguments,
         ledger_identity,
+        ledger_keeps_error_message,
         sli_columns,
     )
 
@@ -930,6 +936,7 @@ def _emit_mcp_event(
         raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
         result=result,
         error=error,
+        keep_error_message=ledger_keeps_error_message(op_name),
         server_fault=answered_unverified(),
         **sli_columns(op_name, "mcp"),
     )
@@ -1049,11 +1056,13 @@ def _memory_section_lines(
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
     sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
-    of date, contradicted, refuted, set aside, upstream changed, undecided or scoped)
-    carries its label before its served text and no `[use: …]`, under the legend of the
-    labels printed (`served_label.legend`). An out-of-date or upstream-changed line prints
-    no code note, and an out-of-date one names the writer of a row the caller did not
-    write (`by=`, from its event's `writer`, set only on a server with sign-in).
+    of date, contradicted, refuted, set aside, upstream changed, undecided, an unconfirmed
+    meeting or chat decision, or scoped) carries its label before its served text and no
+    `[use: …]`, under the legend of the labels printed (`served_label.legend`). An
+    out-of-date or upstream-changed line prints no code note, and an out-of-date one names
+    the writer of a row the caller did not write (`by=`, from its event's `writer`, set
+    only on a server with sign-in). A meeting decision's words no person checked print one
+    `Check …` line each under its line (`check_flags.check_lines`).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
@@ -1105,6 +1114,7 @@ def _memory_section_lines(
             contradicted_on=h.get("contradicted_by_user") or "",
             upstream=h.get("upstream_change"),
             scope=h.get("fact_scope_label") or "",
+            unconfirmed=served_label.unconfirmed_of(h),
         )
         for h, event in zip(shown, events, strict=True)
     ]
@@ -1152,6 +1162,7 @@ def _memory_section_lines(
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
+        out.extend(f"    {line}" for line in check_lines(h.get("check_flags") or ()))
         for claim in claims:
             item = dispute_item_line(claim, body_chars=200, read=not read_named)
             out.append(f"      {item}")

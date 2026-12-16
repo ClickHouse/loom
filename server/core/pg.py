@@ -19,6 +19,7 @@ down, writes and authoritative reads fail closed, never fall back to ClickHouse.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
 import functools
 import json
@@ -381,13 +382,42 @@ def unstorable(val: Any) -> bool:
 
 
 def refuse_unstorable(values: Mapping[str, Any]) -> None:
-    """ValidationError (422) naming the first field of `values` that holds text Postgres
-    cannot store, before any statement."""
+    """ValidationError (422) naming, in its message and `field`, the first field of
+    `values` that holds text Postgres cannot store, before any statement."""
     for name, val in values.items():
         if unstorable(val):
             raise ValidationError(
-                f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store"
+                f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store",
+                field=name,
             )
+
+
+# A JSON value Loom writes in place of text Postgres cannot store (a NUL character, a lone
+# surrogate): the text's UTF-8 bytes, surrogates kept, in base64.
+ENCODED = "$loom_base64"
+
+
+def keep_text(val: Any) -> Any:
+    """`val` as JSON Postgres can store: text it cannot, in a list or an object's values
+    at any depth, goes in base64 (`ENCODED`). An object's keys are left as they are."""
+    if isinstance(val, str) and unstorable(val):
+        return {ENCODED: base64.b64encode(val.encode("utf-8", "surrogatepass")).decode()}
+    if isinstance(val, list):
+        return [keep_text(v) for v in val]
+    if isinstance(val, dict):
+        return {k: keep_text(v) for k, v in val.items()}
+    return val
+
+
+def restore_text(val: Any) -> Any:
+    """`keep_text`'s value back."""
+    if isinstance(val, dict) and set(val) == {ENCODED}:
+        return base64.b64decode(val[ENCODED]).decode("utf-8", "surrogatepass")
+    if isinstance(val, list):
+        return [restore_text(v) for v in val]
+    if isinstance(val, dict):
+        return {k: restore_text(v) for k, v in val.items()}
+    return val
 
 
 async def init_connection(conn: Any) -> None:
@@ -1210,11 +1240,9 @@ def dedicated(
 
 
 def migration_session() -> AbstractAsyncContextManager[Any]:
-    """A booting process's session for its migrations, its copies of the regression suites
-    (`server/knowledge/app/suites_boot.py`) and of the document sources' sync rows
-    (`server/knowledge/app/source_states_boot.py`), and its carry of the instance
-    transfers (`server/identity/app/transfers_boot.py`): a `long` place it waits for
-    however long it takes, since a booting process serves nothing yet and holds no other
+    """The long session of a process that serves nothing yet (a booting server, `loom
+    migrate`), for its migrations and its copies into Postgres: no statement timeout, on a
+    `long` place it waits for however long it takes, since such a process holds no other
     long place."""
     return _session(statement_timeout_ms=0, marked=True, session_class="long", timeout_s=None)
 
@@ -1799,6 +1827,31 @@ SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::t
 DEFINITION_LOCK_KEY = "hashtextextended('loom.definition_writer/' || $1::text, 0)"
 
 
+async def _lock_namespaces(
+    conn: Any,
+    prefix: str,
+    org: str,
+    namespaces: list[str],
+    *,
+    exclusive: bool,
+    client_s: float | None = None,
+) -> None:
+    """The advisory lock `prefix` names of each of `namespaces`, to the end of the
+    transaction: one per distinct key, in ascending key order, so two holders of several
+    never wait in a cycle."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    keys = await conn.fetch(
+        "SELECT DISTINCT hashtextextended($1::text || $2::text || '/' || n, 0) AS k "
+        "FROM unnest($3::text[]) AS n ORDER BY k",
+        prefix,
+        org,
+        namespaces,
+        timeout=client_s,
+    )
+    for row in keys:
+        await conn.execute(f"SELECT {fn}($1::bigint)", row["k"], timeout=client_s)
+
+
 async def lock_suites(
     conn: Any,
     org: str,
@@ -1810,18 +1863,30 @@ async def lock_suites(
     """The advisory lock of each of `namespaces`' regression suites, to the end of the
     transaction. A result or draft write and a page of the boot's copy hold it shared, so
     they do not wait for each other; a publish and an erasure hold it exclusive, so no
-    write of the namespace commits beside them. One per distinct key, in ascending key
-    order, so two holders of several never wait in a cycle."""
-    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
-    keys = await conn.fetch(
-        "SELECT DISTINCT hashtextextended('loom.suites/' || $1::text || '/' || n, 0) AS k "
-        "FROM unnest($2::text[]) AS n ORDER BY k",
-        org,
-        namespaces,
-        timeout=client_s,
+    write of the namespace commits beside them."""
+    await _lock_namespaces(
+        conn, "loom.suites/", org, namespaces, exclusive=exclusive, client_s=client_s
     )
-    for row in keys:
-        await conn.execute(f"SELECT {fn}($1::bigint)", row["k"], timeout=client_s)
+
+
+async def lock_threads(conn: Any, org: str, namespaces: list[str], *, exclusive: bool) -> None:
+    """The advisory lock of each of `namespaces`' conversation thread heads, to the end of
+    the transaction. A titler write holds its namespace's shared, and a census count of
+    the namespaces holds them exclusive, so the count waits for a title in flight."""
+    await _lock_namespaces(conn, "loom.threads/", org, namespaces, exclusive=exclusive)
+
+
+async def lock_thread_user(conn: Any, org: str, user_id: str, *, exclusive: bool) -> None:
+    """The advisory lock of a user's conversation thread heads, to the end of the
+    transaction: a titler write of a head of the user holds it shared after its
+    namespace's (`lock_threads`), and the user's census count holds it exclusive. A count
+    takes one of the two locks only, so no holders wait in a cycle."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    await conn.execute(
+        f"SELECT {fn}(hashtextextended('loom.threads.user/' || $1::text || '/' || $2::text, 0))",
+        org,
+        user_id,
+    )
 
 
 # The advisory lock of a policy scope (`k.org`, `k.scope`), one key per scope.

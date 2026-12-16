@@ -376,6 +376,80 @@ def test_a_validation_failure_says_which_field(wire, capsys) -> None:
     assert "body.value: Field required" in capsys.readouterr().err
 
 
+_SET = ["call", "memory.set", "memory_key=a/b/c", "--org", "acme", "--namespace", "n"]
+_REFUSED = "loom call: [VALIDATION_FAILED] Input validation failed"
+_FIELD = "Input should be a valid string"
+
+
+def _validation_refusal(listed: int, **more: Any) -> dict[str, Any]:
+    """An op's 422 that lists `listed` errors, with `more` on its detail."""
+    errors = [{"type": "string_type", "loc": ["tags", i], "msg": _FIELD} for i in range(listed)]
+    refused = {"code": "VALIDATION_FAILED", "message": "Input validation failed", "errors": errors}
+    return {"detail": {**refused, **more}}
+
+
+def test_a_validation_failure_counts_the_errors_left_out(wire, capsys) -> None:
+    """Fails when `loom call` prints the errors a refusal lists and not how many more the
+    server left out, so the person fixes the listed fields and is refused again."""
+    wire.status, wire.body = 422, _validation_refusal(20, errors_more=5)
+    assert cli.main(_SET) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.splitlines() == [
+        _REFUSED,
+        *(f"  tags.{i}: {_FIELD}" for i in range(20)),
+        "  and 5 more not listed",
+    ]
+
+
+@pytest.mark.parametrize("more", [{}, *({"errors_more": n} for n in (0, -1, True, "5", 2.5, None))])
+def test_no_count_line_without_a_whole_number_of_errors_left_out(wire, capsys, more) -> None:
+    """Fails when a count that is absent, zero, negative, a boolean or not a whole number
+    prints a line: a server one release behind sends none and lists every error."""
+    wire.status, wire.body = 422, _validation_refusal(2, **more)
+    assert cli.main(_SET) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        _REFUSED,
+        f"  tags.0: {_FIELD}",
+        f"  tags.1: {_FIELD}",
+    ]
+
+
+def test_a_refusal_whose_errors_are_texts_prints_its_line_and_exits_1(wire, capsys) -> None:
+    """Fails when an entry of `errors` that is no object ends `loom call` in a traceback:
+    a policy refusal whose check could not run lists texts."""
+    refused = {"code": "POLICY_FORBIDDEN", "message": "the history policy could not be checked"}
+    wire.status, wire.body = 403, {"detail": {**refused, "errors": ["policy gate: x"]}}
+    assert cli.main(_SET) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.splitlines() == [
+        "loom call: [POLICY_FORBIDDEN] the history policy could not be checked"
+    ]
+    # A text beside an object: the object's line prints, the text's does not.
+    wire.status, wire.body = 422, _validation_refusal(1)
+    wire.body["detail"]["errors"].insert(0, "not an object")
+    assert cli.main(_SET) == 1
+    assert capsys.readouterr().err.splitlines() == [_REFUSED, f"  tags.0: {_FIELD}"]
+
+
+def test_the_field_lines_and_the_count_line_are_escaped(wire, capsys) -> None:
+    """Fails when a field line or the count line beside it carries a control sequence of
+    the server's text to the terminal."""
+    wire.status, wire.body = 422, _validation_refusal(0, errors_more=3)
+    wire.body["detail"]["errors"] = [
+        {"loc": ["ta\x1b[2Jgs", 0], "msg": "red \x1b[31m\nsecond line"},
+        {"loc": ["value"]},
+    ]
+    assert cli.main(_SET) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        _REFUSED,
+        "  ta\\x1b[2Jgs.0: red \\x1b[31m\\nsecond line",
+        "  value: ",
+        "  and 3 more not listed",
+    ]
+
+
 def test_a_refusal_with_a_reason_prints_it(wire, capsys) -> None:
     """A caller of `loom call` reads why a call was refused from the code, not the words."""
     call = ["call", "knowledge.reports.update", "report_id=r", "action=resolve", "--org", "acme"]

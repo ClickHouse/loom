@@ -465,6 +465,19 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await document_purge.purge_page(ORG, "loom.document_parses", None, held_ns=[NS], ch=ch)
 
 
+async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The anchor reconcile's reads of the parse records: each record's currency, which
+    reads whether its frontmatter names decisions; the list rows' counts, `decisions`
+    link warnings among them; and the page of version-6 records naming decisions that the
+    decision links gate's opening re-parses, from the start and after a key."""
+    from server.knowledge.store import document_parses as P
+
+    await P.currency(ORG, [(NS, "doc://a")], ch=ch)
+    await P.page_parses(ORG, {(NS, "doc://a"): ("sha", 1)}, warnings=True, ch=ch)
+    await P.decisions_behind_page(ORG, None, batch=200, version=6, ch=ch)
+    await P.decisions_behind_page(ORG, (NS, "doc://a"), batch=200, version=6, ch=ch)
+
+
 # A purge's step 0 finds one address with one older version, one parse, one chunk
 # version and one dataset, and the original stays needed, so every delete renders.
 _PURGE_ROWS = rows_by_substring(
@@ -654,9 +667,10 @@ async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A kind's record retired with its writer's row, and the record a live decision writer
-    holds; under Postgres, against the live writers the authority holds (one, and none:
-    an empty typed array) and by the server's send deadline."""
+    """A kind's record retired with its writer's row, a decision's superseded once none of
+    its rows stands, and the record a live decision writer holds; under Postgres, against
+    the live writers the authority holds (one, and none: an empty typed array) and by the
+    server's send deadline."""
     from server.core import rmt_carry
     from server.memory.store import pg_memory, records
 
@@ -675,10 +689,21 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
             await records.tombstone_kind_records(
                 ORG, NS, ["k1"], schema="hypothesis", version=7, ch=ch
             )
+            await records.tombstone_kind_records(
+                ORG, NS, ["k1"], schema="decision", version=7, ch=ch, status="superseded"
+            )
             await records.live_writer_record(ORG, NS, "k1", ch=ch)
     finally:
         pg_memory.live_kind_writers = real  # type: ignore[assignment]
         rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
+
+
+async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The documents resting on some decisions: the reverse table's prefix."""
+    from server.knowledge.store import document_links
+
+    keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
+    await document_links.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
 
 
 async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -861,6 +886,12 @@ def cases() -> list[Case]:
             _kind_records,
             {"storage_authority": ("clickhouse", "postgres")},
         ),
+        Case(
+            "knowledge.resting_pages",
+            "server.knowledge.store.document_links",
+            _resting_pages,
+            {},
+        ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),
         Case(
@@ -871,6 +902,12 @@ def cases() -> list[Case]:
             rows=_relink_rows,
         ),
         Case("workers.retired_purge", "server.knowledge.store.retired_purge", _retired_purge, {}),
+        Case(
+            "workers.parse_currency",
+            "server.knowledge.store.document_parses",
+            _parse_currency,
+            {},
+        ),
         Case(
             "workers.document_purge",
             "server.knowledge.store.document_purge",

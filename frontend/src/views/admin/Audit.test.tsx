@@ -103,6 +103,11 @@ describe("Audit rows", () => {
     expect(eventLabel("knowledge.source_add")).toBe("Library source add");
     expect(eventLabel("code.repo.add")).toBe("Repository add");
     expect(summarize("blacklist.add", {})).toBe("Added a guardrail pattern");
+    // A speaker preview's subject holds counts and hashes; the line names neither.
+    expect(summarize("erasure.speaker_preview", { documents: 3, person_sha256: ["f".repeat(64)] })).toBe(
+      "Speaker erasure previewed (3 documents)",
+    );
+    expect(summarize("erasure.speaker_preview", {})).toBe("Speaker erasure previewed");
     expect(summarize("code.scip_ingest", { namespace: "code-acme", seq: 0, total_parts: 3 })).toBe(
       "Received part 1 of 3 of exact cross-file calls for code-acme",
     );

@@ -407,6 +407,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo.remote_branches": _CODE_INDEX,
     "code.repo.set_access": _CODE_INDEX,
     "code.repo.set_documents": _CODE_INDEX,
+    "code.repo.set_pr_decisions": _CODE_INDEX,
     "code.repo.set_source": _CODE_INDEX,
     "code.repo_group.delete": _CODE_INDEX,
     "code.repo_group.list": _CODE_INDEX,
@@ -592,6 +593,8 @@ NARROW_REFUSED_OPS = frozenset(
         # A source's retention deletes every reader's copies: only a namespace-scoped
         # token sets it.
         "knowledge.source.set_retention",
+        # A source's exclusion rules delete every reader's copies: the same.
+        "knowledge.source.set_rules",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.put",

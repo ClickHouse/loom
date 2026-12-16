@@ -820,6 +820,9 @@ exist:
   also lists it to a caller who holds a grant or a request there, when its directory row
   is active, and `namespace.join` answers such a caller too; to anyone else the join
   answers it as a missing name.
+- `admin.users` leaves the namespace's memberships out of its listing and its counts
+  (its grants, its requests and its owner row), and answers a call that names it as a
+  call that names a namespace with no members.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near
   name resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
@@ -841,6 +844,20 @@ exist:
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
 so can the note above.
+
+The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
+token that wields `platform_admin`, and `loom bot list`, for an operator on the host, show
+every bot with each namespace and role it is registered with, in every org the deployment
+holds, a restricted namespace's included. Where `admin.users` leaves a restricted
+namespace's memberships out, the registry is listed whole, because a registration is the
+operator's configuration and not membership: only those two callers register one, and they
+replace or disable a bot from what the listing shows. A registration on a restricted
+namespace admits no bot. A bot's token names the namespace with the registered role; an
+agent's token names it with the higher of that role and the agent's own grant, which
+counts as writer at most. The gate still asks for a live direct grant on the token's own
+subject, which an admin of the namespace gives: `sa:<name>` for a bot, and
+`sa:<name>:<agent>` for an agent of a trust, which a grant on the trust's `sa:<name>` does
+not reach. The listing shows no grant and nothing the namespace holds.
 
 A person's sign-in names, besides their own namespaces, each restricted namespace they hold
 a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
@@ -2689,7 +2706,9 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   (`sdk/typescript/src/logging.ts`) prepares every logged header value. `toJSON` shows the
   credential only as `apiKeyHint`, and the key lives in a private field that `inspect` does
   not show. These hold for `post` in the
-  [transport property tests](../development/testing.md#sdk-transport-properties).
+  [transport property tests](../development/testing.md#sdk-transport-properties). The headers
+  of `TransportOptions.headers` live in a private field beside the key, and `redactHeaders`
+  is called only for a line that is written.
 
 ## Invariants
 
