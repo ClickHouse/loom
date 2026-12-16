@@ -738,8 +738,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   stopped before its first checkpoint, as long as the audit log keeps the row. Each run of
   the saga writes a start row before its steps, a resumed one too, and one not written
   fails the run before any delete. Its own `erasure.completed` row from its last start on
-  closes it, and so does its completed ledger row from that start on, to the second, or
-  another request's receipt of the session from 7 days after its last start on, once the
+  closes it, and so does its completed ledger row once it is later than that start by
+  more than the clocks' 5-second skew bound and its second, or another request's
+  receipt of the session from 7 days after its last start on, once the
   saga deletes no more: one before then may be followed by the saga's resumed deletes. A
   request for it again also removes the turns written to the session since. It names each,
   with its org's state when the org is suspended and the time from which a receipt closes
@@ -829,8 +830,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   run it again before starting the deployment. The apply writes a checkpoint of every step
   that carries the census time before the receipt, so a run of the saga from that
   checkpoint while it is the saga's latest row, as the recovery worker's once the
-  deployment starts or `loom erasure-re-verify --resume`, whose fresh census counts the
-  turns the copy kept, writes the receipt and the completed row and runs no step, and one
+  deployment starts, writes the receipt and the completed row and runs no step, whatever
+  a census of the session counts, and one
   that reads a completed row of the apply writes nothing; while the
   receipt cannot be written, the worker writes nothing, notes the failure on its pass and
   tries again on its next, for the 6 days it reads a session saga's rows. A saga still

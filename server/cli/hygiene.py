@@ -1171,13 +1171,6 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 f"skipped={skipped} ran={len(out.steps) - skipped}"
                 + (f" reason={out.failure_reason[:160]}" if out.failure_reason else "")
             )
-            if out.status == "completed" and not out.steps:
-                # Only a run from the apply's checkpoint completes with none
-                # (`saga._record_carried`).
-                print(
-                    "    no step: the checkpoint `loom restore-carry apply` wrote stands for "
-                    "them; the residue above was written to the session since its census"
-                )
             if out.status != "completed":
                 rc = 1
         elif residue or unread:

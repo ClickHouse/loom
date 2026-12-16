@@ -1527,6 +1527,7 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
 
     async def scrub_beside(key: tuple[str, ...], memory_id: str, version: int, **_: Any) -> int:
         scrubbed.append((key, memory_id, version))
+        deleted.append(("scrub_beside_value", "o", key[5]))
         return 2
 
     def deleter(name: str) -> Any:
@@ -1564,7 +1565,8 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
     assert f"{line}would issue, {kept}\n" in dry
     assert f"{line}issued, {kept}\n" in out
     assert scrubbed == [(("o", "n", "a", "u1", "-", "k"), entry["memory_id"], 4)]
-    assert deleted == [(name, "o", "k") for name in caches]
+    # The head's rows last: until they are rewritten, a run again finds it not done.
+    assert deleted == [(name, "o", "k") for name in (*caches, "scrub_beside_value")]
     ((op, row),) = copy.audits
     assert op == "memory.redact" and row["subject"]["restore_carry"] is True
     assert (row["subject"]["memory_id"], row["subject"]["version"]) == (entry["memory_id"], 4)
@@ -2050,9 +2052,10 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     """A session saga whose receipt failed until it was abandoned, or that the ledger
     dropped unfinished, may have deleted turns the record would not name: its started row
     outlives the ledger's, and the export refuses until a request completes for it. A
-    completed row the ledger still holds closes it from its last start on, to the second:
-    the recovery worker can run again a saga it listed before a run completed it, and that
-    run may delete before its first checkpoint. Another org's is not this export's, and a
+    completed row the ledger still holds closes it only when later than its last start
+    by more than the clocks' skew and the row's second: the recovery worker can run again
+    a saga it listed before a run completed it, and that run may delete before its first
+    checkpoint. Another org's is not this export's, and a
     deleted org's goes with its deletion. One run again is closed by another request's
     receipt only from 7 days after its last start."""
 
@@ -2073,8 +2076,8 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
         }
 
     out = tmp_path / "carry.jsonl"
-    # e-1 completed at 00:00:00 in the ledger, after a last start in that second.
-    ledger_run = row("e-1", "o", at="1999-12-31 23:59:00.000", last="2000-01-01 00:00:00.400")
+    # e-1 completed at 00:00:00 in the ledger, past the skew after its last start.
+    ledger_run = row("e-1", "o", at="1999-12-31 23:59:00.000", last="1999-12-31 23:59:53.900")
     held = _store(started=[ledger_run, row("e-x", "x")])
     assert asyncio.run(restore_carry.export(held, out, orgs={"o"})) == 0
     capsys.readouterr()
@@ -2100,11 +2103,13 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     assert "send `erasure.request` for each session again until it completes from" in err
     assert not out.exists()
     # A run again after the ledger's completed row, which stopped before its first
-    # checkpoint: the ledger's row of the saga is the earlier run's.
-    rerun = _store(started=[row("e-1", "o", at="1999-12-31 23:59:00.000")])
-    assert asyncio.run(restore_carry.export(rerun, out, orgs={"o"})) == 2
-    assert "e-1 (o " in capsys.readouterr().err
-    assert not out.exists()
+    # checkpoint: the ledger's row of the saga is the earlier run's. So may be one that
+    # reads as started in the completion's second, or before it within the skew.
+    for last in ("2000-01-01 00:00:05.000", "2000-01-01 00:00:00.400", "1999-12-31 23:59:55.000"):
+        rerun = _store(started=[row("e-1", "o", at="1999-12-31 23:59:00.000", last=last)])
+        assert asyncio.run(restore_carry.export(rerun, out, orgs={"o"})) == 2, last
+        assert "e-1 (o " in capsys.readouterr().err
+        assert not out.exists()
     (read,) = ch.statements("event_type = 'erasure.started'")
     assert read.kind == "raw_stream"
     assert read.params == {"since": PROVED.replace(tzinfo=None), "run_days": 7}

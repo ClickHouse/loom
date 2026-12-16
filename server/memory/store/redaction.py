@@ -80,7 +80,8 @@ a second run finds nothing.
 `scrub_beside_value` clears on one version what the scrub clears beside its value and
 keeps the value: `loom restore-carry apply` runs it on a restored copy whose head is a
 version the store redacted while the store's own head serves the same value, as a
-redaction leaves the live head. The rows derived from the value serve that head.
+redaction leaves the live head. The key's search rows serve that value and keep it; the
+terms they copy from the head are re-emitted empty.
 """
 
 from __future__ import annotations
@@ -310,10 +311,16 @@ async def scrub_beside_value(
 ) -> int:
     """Clear on the named (memory_id, version) of `key` what a redaction clears beside the
     value, which stays: its evidence, which may quote another text than the value, the
-    rejection reason and the terms extracted with it. `loom restore-carry apply` runs it on
-    a restored copy whose head is a version the store redacted while its own head serves
-    the same value, which a redaction leaves; it refuses under the Postgres authority.
-    Returns the rows rewritten; a second run finds none."""
+    rejection reason and the terms extracted with it. `loom restore-carry apply`, which
+    refuses under the Postgres authority, runs it on a restored copy whose head is a
+    version the store redacted while its own head serves the same value, which a
+    redaction leaves. The key's live search rows copy the head's terms: they are
+    re-emitted without them first, and loom.memory, whose head tells a run again whether
+    it still holds any of it, is rewritten last. Returns the version rows rewritten; a
+    second run finds none."""
+    from server.memory.store.embeddings import reemit_embedding_rows_for_key
+
+    ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     where = (
         "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
@@ -331,9 +338,15 @@ async def scrub_beside_value(
         "v": version,
     }
     scrubs = [
-        Scrub("loom.memory", _MEMORY_BESIDE_SCRUB, where, params),
         Scrub("loom.memory_versions", _VERSIONS_BESIDE_SCRUB, where, params),
+        Scrub("loom.memory", _MEMORY_BESIDE_SCRUB, where, params),
     ]
+    held = [await ch.query_one(s.count_sql(), params=s.params) for s in scrubs]
+    if not any(int((row or {}).get("n") or 0) for row in held):
+        return 0
+    await reemit_embedding_rows_for_key(
+        org, namespace, agent, user_id, session_id, memory_key, ch=ch, entities=[], concepts=[]
+    )
     return sum((await run_scrubs(scrubs, apply=True, ch=ch)).values())
 
 

@@ -111,13 +111,33 @@ async def test_both_version_tables_scrub_every_text_column() -> None:
         assert (params["v"], params["copies"]) == (17, [])
 
 
-async def test_the_beside_value_scrub_clears_the_rest_of_what_the_scrub_clears() -> None:
+def _recorded_reemits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[Any, ...], Any]]:
+    """The key's search rows `scrub_beside_value` re-emits, and with what."""
+    from server.memory.store import embeddings
+
+    calls: list[tuple[tuple[Any, ...], Any]] = []
+
+    async def reemit(*key: Any, ch: Any = None, **overrides: Any) -> int:
+        calls.append((key, overrides))
+        return 1
+
+    monkeypatch.setattr(embeddings, "reemit_embedding_rows_for_key", reemit)
+    return calls
+
+
+async def test_the_beside_value_scrub_clears_the_rest_of_what_the_scrub_clears(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """`scrub_beside_value`, for a restored head whose value the store's head serves: every
     text column the scrub clears but the value's two, on the named version of the key
-    alone, in both version tables, once a count finds it holds one of them."""
+    alone, in both version tables, once a count finds it holds one of them. The key's
+    search rows, which copy the head's terms, are re-emitted without them first, and
+    loom.memory, whose head tells a run again it is not done, is rewritten last."""
+    reemits = _recorded_reemits(monkeypatch)
     ch = _StubCH()
     assert await redaction.scrub_beside_value(_KEY, _MID, 17, ch=ch) == 2
-    assert [_table(sql) for sql, _ in ch.statements] == ["loom.memory", "loom.memory_versions"]
+    assert reemits == [(_KEY, {"entities": [], "concepts": []})]
+    assert [_table(sql) for sql, _ in ch.statements] == ["loom.memory_versions", "loom.memory"]
     for sql, params in ch.statements:
         name = _table(sql).removeprefix("loom.")
         cols = set(_assignments(sql))
@@ -129,10 +149,13 @@ async def test_the_beside_value_scrub_clears_the_rest_of_what_the_scrub_clears()
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_beside_value_scrub_keeps_the_value_and_clears_its_evidence() -> None:
+async def test_the_beside_value_scrub_keeps_the_value_and_clears_its_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """On clickhouse-local: equal values need not share their evidence. The named version
     keeps its value and loses its evidence, rejection reason and terms in both version
-    tables; an older version of the key keeps its own; a second run rewrites nothing."""
+    tables; an older version of the key keeps its own; a second run rewrites nothing and
+    re-emits no search row."""
     from tests.unit.clickhouse_local import ddl
     from tests.unit.test_profile_redaction import _StatefulLocalCH
 
@@ -152,8 +175,10 @@ async def test_the_beside_value_scrub_keeps_the_value_and_clears_its_evidence() 
     rows = [insert("memory_versions", 1, "an older quote")]
     rows += [insert(t, 2, f"said: {SECRET}") for t in tables]
     ch = _StatefulLocalCH(*(ddl(t) for t in tables), *rows)
+    reemits = _recorded_reemits(monkeypatch)
     assert await redaction.scrub_beside_value(_KEY, _MID, 2, ch=ch) == 2
     assert await redaction.scrub_beside_value(_KEY, _MID, 2, ch=ch) == 0
+    assert len(reemits) == 1
     for table in tables:
         got = await ch.query_all(
             "SELECT version, value, evidence, rejection_reason, entities, concepts "

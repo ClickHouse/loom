@@ -146,9 +146,9 @@ _UNHASHED_IDENTITY = ("namespace", "agent", "user_id", "session_id")
 _UNHASHED_KEY = (*_UNHASHED_IDENTITY, "memory_key")
 # A redaction's scrub of a version, which records no refusal: the named version before
 # the copies on its key a redaction scrubs with it. An expiry's anonymized row is no
-# redaction: its marker's hash under the reason's prefix (`is_anonymized`), which a
-# caller's `memory.redact` reason may also start with, and the marker value it stores: a
-# caller may write the marker text, whose redaction keeps its hash. With it, the hash and
+# redaction: its marker's hash under the reason's prefix, which a caller's `memory.redact`
+# reason may also start with (`is_anonymized` reads those two), and the marker value it
+# stores: a caller may write the marker text, whose redaction keeps its hash. With it, the hash and
 # served value of the live head of the version's key in the store, and the digest of what
 # that head holds beside the value: a redaction leaves the live head
 # (`redaction_lineage.later_copies`), so a copy whose head the version is keeps a text the
@@ -737,21 +737,24 @@ async def _open_sessions(
     `run_saga`), and one whose receipt failed until the recovery worker abandoned it, or
     that the ledger dropped unfinished, has no `erasure.completed` row after its last
     start. Another request's receipt stands for it only once it deletes no more
-    (`_SESSIONS_OPEN`). A completed row the ledger read holds closes it only from its
-    last start on: the recovery worker can run again a saga it listed before a run
-    completed it, which writes its start and may delete before its first checkpoint (to
-    the second, the row's precision). Each names its org's `state` when the org is not
-    active."""
+    (`_SESSIONS_OPEN`). A completed row the ledger read holds closes it only when it is
+    later than its last start by more than the clocks' skew and the row's second: the
+    recovery worker can run again a saga it listed before a run completed it, which
+    writes its start, on its own process's clock, and may delete before its first
+    checkpoint. A start a receipt of its own run follows is closed by the read. Each
+    names its org's `state` when the org is not active."""
     from server.cli.instance_export import stream_rows
     from server.core import org_names
     from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
+    from server.storage.retention_state import CLOCK_MARGIN_S
 
     # The export refused an unfinished one: each is completed.
     completed = {str(r["id"]): _at(r["completed_at"]) for r in held if r["completed_at"]}
+    skew = timedelta(seconds=CLOCK_MARGIN_S + 1)
 
     def closed(r: dict[str, Any]) -> bool:
         done = completed.get(str(r["id"]))
-        return done is not None and done >= _at(r["last_started"]).replace(microsecond=0)
+        return done is not None and done >= _at(r["last_started"]) + skew
 
     # A deleted org's sessions go with its deletion, which an operator runs again after a
     # restore from before it, and no request may name the org to close one. Read from the
@@ -1776,10 +1779,11 @@ async def _scrub_beside(run: _Apply, e: dict[str, Any]) -> str:
         target.session_id,
         target.memory_key,
     )
-    await memory_repo.scrub_beside_value(key, memory_id, version, ch=run.ch)
+    # The caches first: the head's rows, rewritten last, tell a run again it is not done.
     await memory_repo.delete_llm_response_cache_by_key(org, target.memory_key, ch=run.ch)
     await memory_repo.delete_code_answers_by_key(org, target.memory_key, ch=run.ch)
     await memory_repo.delete_ask_precedents_by_key(org, target.memory_key, ch=run.ch)
+    await memory_repo.scrub_beside_value(key, memory_id, version, ch=run.ch)
     await _redacted(e)
     return f"{ISSUED}, {_VALUE_KEPT}"
 
