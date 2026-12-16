@@ -1266,7 +1266,8 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py
           tests/integration/test_instructions.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
-      # against a server that enforces the history policy (`policy_mode` is read at boot).
+      # against a server that enforces the history policy (`policy_mode` is read at boot),
+      # and so does the history policy's case of an update by id.
       - name: Boot control plane with the history policy enforced
         id: policy_on
         if: matrix.part == 'isolation' && !cancelled() && steps.migrate.outcome == 'success'
@@ -1282,12 +1283,14 @@ jobs:
           echo "policy-enforcing control plane never became healthy"
           tail -100 server-policy.log
           exit 1
-      - name: pytest usage meter (history policy enforced)
+      - name: pytest usage meter and history policy by id (history policy enforced)
         if: matrix.part == 'isolation' && !cancelled() && steps.policy_on.outcome == 'success'
         env:
           LOOM_BASE_URL: http://localhost:7779
           LOOM_POLICY_MODE: enforce
-        run: pytest -q tests/integration/test_usage_meter_requests.py
+        run: >-
+          pytest -q tests/integration/test_usage_meter_requests.py
+          tests/integration/test_policy.py::test_an_update_by_id_is_judged_by_the_rules_of_the_rows_namespace
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
@@ -1611,6 +1614,7 @@ jobs:
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py
+          tests/integration/test_content_deliveries.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py

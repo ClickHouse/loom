@@ -73,7 +73,7 @@ module ClickHouse
         "code.repo.remove_all" => OpSpec.new("code.repo.remove_all", "code", "repo_remove_all", true, false, "admin", "experimental", %w[org namespace confirm namespaces].freeze, %w[org namespace namespaces].freeze),
         "code.repo.set_access" => OpSpec.new("code.repo.set_access", "code", "repo_set_access", true, false, "admin", "experimental", %w[org namespace classification join_policy confirm].freeze, %w[org namespace classification join_policy].freeze),
         "code.repo.set_documents" => OpSpec.new("code.repo.set_documents", "code", "repo_set_documents", true, false, "admin", "experimental", %w[org namespace enabled paths link_template auto_anchors auto_anchor_exclude body_marks].freeze, %w[org namespace enabled].freeze),
-        "code.repo.set_pr_decisions" => OpSpec.new("code.repo.set_pr_decisions", "code", "repo_set_pr_decisions", true, false, "admin", "experimental", %w[org namespace offers].freeze, %w[org namespace].freeze),
+        "code.repo.set_pr_decisions" => OpSpec.new("code.repo.set_pr_decisions", "code", "repo_set_pr_decisions", true, false, "admin", "experimental", %w[org namespace offers read_back].freeze, %w[org namespace].freeze),
         "code.repo.set_source" => OpSpec.new("code.repo.set_source", "code", "repo_set_source", true, false, "admin", "experimental", %w[org namespace tracker_namespaces].freeze, %w[org namespace tracker_namespaces].freeze),
         "code.repo_group.delete" => OpSpec.new("code.repo_group.delete", "code", "repo_group_delete", true, false, "viewer", "experimental", %w[org repo_group].freeze, %w[repo_group].freeze),
         "code.repo_group.list" => OpSpec.new("code.repo_group.list", "code", "repo_group_list", true, true, "viewer", "experimental", %w[org member].freeze, [].freeze),
@@ -1011,7 +1011,7 @@ module ClickHouse
         end
 
         # `code.repo.set_pr_decisions` (admin, Idempotency-Key, experimental).
-        # A maintainer turns decision offers on or off for one repository. `namespace` is the
+        # A maintainer turns decision offers or read-back on or off for one repository.
         # Required: org, namespace.
         def repo_set_pr_decisions(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_pr_decisions", body, fields, request_options)

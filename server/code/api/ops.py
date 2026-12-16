@@ -697,7 +697,7 @@ OPERATIONS: list[Operation] = [
         input_model=CodeRepoSetPrDecisionsInput,
         output_model=CodeRepoSetPrDecisionsOutput,
         handler=handle_code_repo_set_pr_decisions,
-        # One state read and at most one state write
+        # One state read and at most one state write, under the trunk's claim
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,
