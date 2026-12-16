@@ -650,6 +650,7 @@ _WRITES: dict[str, Any] = {
     "write_key_rows": lambda repo: repo.write_key_rows("k", {("o", "code-a"): ("v", "")}),
     "rewrite_state": lambda repo: repo.rewrite_state("o", "code-a", "k", "v"),
     "delete_state_keys": lambda repo: repo.delete_state_keys("o", "code-a", ["k"]),
+    "clear_state_if": lambda repo: repo.clear_state_if("o", "code-a", "k", "v"),
 }
 
 
@@ -675,6 +676,45 @@ async def test_every_code_store_write_checks_the_fenced_lease_first(write: str) 
     assert sent() == 2 * once
 
 
+@pytest.mark.asyncio
+async def test_clear_state_if_is_one_conditional_delete_with_no_read() -> None:
+    """The watermark's conditional clear is one DELETE whose WHERE pins the expected
+    value: the check and the write are the same statement, never a read then a write."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.executed: list[tuple[str, Any]] = []
+            self.reads = 0
+
+        async def query_one(self, *_: Any, **__: Any) -> Any:
+            self.reads += 1
+            raise AssertionError("clear_state_if must not read")
+
+        async def query_all(self, *_: Any, **__: Any) -> Any:
+            self.reads += 1
+            raise AssertionError("clear_state_if must not read")
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            self.executed.append((" ".join(sql.split()), params))
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    await repo.clear_state_if("acme", "code-feat", "git_head", "c" * 40)
+    assert ch.reads == 0
+    ((sql, params),) = ch.executed
+    assert sql == (
+        "DELETE FROM loom.code_index_state WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND state_key = {key:String}"
+        " AND state_value = {expect:String} SETTINGS lightweight_deletes_sync = 2"
+    )
+    assert params == {
+        "org": "acme",
+        "ns": "code-feat",
+        "key": "git_head",
+        "expect": "c" * 40,
+    }
+
+
 @pytest.mark.usefixtures("_vector_tables")
 @pytest.mark.asyncio
 async def test_a_chunk_insert_writes_no_twin_row_once_the_lease_is_lost() -> None:
@@ -689,7 +729,7 @@ async def test_a_chunk_insert_writes_no_twin_row_once_the_lease_is_lost() -> Non
     assert ch.tables == ["loom.code_chunks_m"], "the twin table's insert never went"
 
 
-@pytest.mark.parametrize("write", ["set_state", "delete_state_keys"])
+@pytest.mark.parametrize("write", ["set_state", "delete_state_keys", "clear_state_if"])
 @pytest.mark.asyncio
 async def test_a_client_retry_sent_after_the_lease_is_lost_never_reaches_the_server(
     monkeypatch: pytest.MonkeyPatch, write: str
