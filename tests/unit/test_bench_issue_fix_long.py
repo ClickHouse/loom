@@ -60,12 +60,51 @@ def test_rows_reproduce_what_the_page_quotes() -> None:
         assert line in out, line
 
 
+def test_run_output_holds_the_other_quoted_readings() -> None:
+    # Quoted from the run's output alone: the reader's seconds differ in the last printed digit.
+    run = RUN_OUTPUT.read_text(encoding="utf-8")
+    for part in (
+        "dollars a session -12.9% [-29.1, +3.9]; seconds a session -26.4% [-35.1, -12.3]",
+        "dollars per resolved issue +44.7% [-2.1, +227.9]",
+        "N 73, L 70 of the counted repetitions",
+    ):
+        assert part in run, part
+
+
+def test_hook_text_file_holds_the_quoted_counts() -> None:
+    lines = (ROOT / "bench/results/issue_fix_long_hook_text.tsv").read_text(encoding="utf-8")
+    head, *rows = (x.split("\t") for x in lines.splitlines())
+    loom = [dict(zip(head, r, strict=True)) for r in rows if r[head.index("arm")] == "L"]
+    none = [dict(zip(head, r, strict=True)) for r in rows if r[head.index("arm")] == "N"]
+
+    def total(of: list[dict[str, str]], column: str) -> int:
+        return sum(int(r[column]) for r in of)
+
+    assert (len(loom), len(none)) == (115, 111)
+    assert total(loom, "SessionStart_context_chars") == 132981
+    assert total(loom, "UserPromptSubmit_context_chars") == 117560
+    assert total(loom, "PostToolUse_context_chars") == 69359
+    assert sum(int(r["PostToolUse_context_chars"]) > 0 for r in loom) == 74
+    assert all(
+        int(r["SessionStart_context_chars"]) and int(r["UserPromptSubmit_context_chars"])
+        for r in loom
+    )
+    assert round(total(loom, "first_request_prompt_tokens") / 115) == 21087
+    assert round(total(none, "first_request_prompt_tokens") / 111) == 19016
+    assert total(loom, "PreToolUse_hook_runs") == 4465
+    assert (
+        total(loom, "PreToolUse_answers") == 0 and total(loom, "PreToolUse_rewritten_inputs") == 1
+    )
+    assert total(loom, "loom_tool_calls") == 0
+    assert all(int(v) == 0 for r in none for k, v in r.items() if "hook" in k or "PreToolUse" in k)
+
+
 def test_sealed_texts_are_byte_for_byte() -> None:
     full = hashlib.sha256((BENCH / "preregistration-full.txt").read_bytes()).hexdigest()
-    sealed = (BENCH / "preregistration.txt").read_text(encoding="utf-8")
-    assert sealed.rstrip().endswith(full)
+    sealed = (BENCH / "preregistration.txt").read_bytes()
+    assert sealed.decode("utf-8").rstrip().endswith(full)
     assert (
-        hashlib.sha256(sealed.encode()).hexdigest()
+        hashlib.sha256(sealed).hexdigest()
         == "ac08ee5e25c837972e3e1e567941cc663d3d9bfacd75a4bebb9ae1add23d48e3"
     )
     assert (
