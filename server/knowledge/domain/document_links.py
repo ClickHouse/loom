@@ -14,10 +14,11 @@ Pure: no I/O.
 from __future__ import annotations
 
 import hashlib
+import json
 import posixpath
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final, Literal, Protocol
+from typing import Final, Literal, Protocol, get_args
 
 from server.code.domain.index import repo_documents
 from server.core.naming import validate_namespace_name
@@ -27,8 +28,21 @@ from server.memory.domain.use_guidance import SourceState
 Kind = Literal["derived_from", "replaces", "rests_on"]
 EdgeState = Literal["live", "revised", "deleted", "gone"]
 DeclaredBy = Literal["field", "frontmatter"]
-LinkKey = Literal["replaces", "supersedes"]  # the frontmatter keys that declare replaces
-LinkWarningCode = Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]
+ReplacesKey = Literal["replaces", "supersedes"]  # the frontmatter keys that declare replaces
+ReplacesWarningCode = Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]
+# and `decisions`, which names the decisions a document rests on
+LinkKey = Literal[ReplacesKey, "decisions"]
+LinkWarningCode = Literal[
+    ReplacesWarningCode,
+    # a `decisions` entry not linked (`key` decisions); limit_exceeded is shared
+    "unknown",
+    "not_live",
+    "not_a_key",
+    "not_linked_yet",
+    "own_namespace_only",
+    "still_names_changed",
+    "decision_key_in_supersedes",
+]
 
 DERIVED_FROM_MAX = 50  # not a setting: sources one write may name
 REPLACES_MAX = 10  # not a setting: documents one field or one frontmatter may replace
@@ -353,13 +367,28 @@ class ResolvedFacts:
 
 @dataclass(frozen=True)
 class LinkWarning:
-    """A frontmatter replaces entry that was stored but not linked."""
+    """A frontmatter replaces or decisions entry that was stored but not linked."""
 
     code: LinkWarningCode
     key: LinkKey  # the frontmatter key that declared it
     declared: str  # the entry as written; '' for limit_exceeded
-    # bad_syntax: why; limit_exceeded: the count; replaces_unknown: '' or UNVERIFIED
+    # bad_syntax: why; limit_exceeded: the count; replaces_unknown and unknown: '' or
+    # UNVERIFIED; for a decisions entry, as the code says (not_live: how it left)
     detail: str = ""
+
+
+def decode_link_warnings(text: str) -> list[LinkWarning]:
+    """A parse record's `link_warnings` JSON back, leaving out an entry whose code or key
+    this build does not know (a later build's): a stored record never fails a read."""
+    out: list[LinkWarning] = []
+    for w in json.loads(text or "[]"):
+        if w.get("code") in get_args(LinkWarningCode) and w.get("key") in get_args(LinkKey):
+            out.append(
+                LinkWarning(
+                    w["code"], w["key"], str(w.get("declared", "")), str(w.get("detail", ""))
+                )
+            )
+    return out
 
 
 def _replaces_edge(r: ResolvedFacts, declared_by: DeclaredBy, edge_id: str) -> dict[str, object]:

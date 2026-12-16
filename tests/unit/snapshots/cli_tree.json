@@ -35035,7 +35035,7 @@
     "review": {
      "prog": "loom review",
      "usage": null,
-     "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
+     "description": "`loom review`: list the meeting and Slack decisions that wait for a person, read a\ndecision with the quote it was mined from, its confirmation and its review history, and\nconfirm, edit or mark it wrong, or withdraw your confirmation or mark.\n\n  loom review list --namespace eng --mine\n  loom review list --namespace eng --origin meeting --all-dates\n  loom review list --namespace eng --marked-wrong\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`list` sends decision.review_queue and prints two lines per decision, newest meeting or\nconversation first. The first line holds six fields separated by two spaces: the\nmemory_id, the confirmation state, the origin, the item's title and date, the speaker\nwith where in the recording, and the open check flags; an empty field prints `-`, and so\ndo a sensitive decision's check flags. The second, indented, holds the outcome, or for a\nsensitive decision the `show` command that reads it. `--mine` keeps the meetings and\nSlack conversations you took part in; `--window-days D` (default 30) bounds the item's\ndate and `--all-dates` lists every date; `--source-uri` keeps one meeting or\nconversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark\nstands instead, newest mark first, at every date. The content_sha256 a confirm names is\nprinted by `show` and in `--json` only. When more rows wait, the last line is the\ncommand for the next page.\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the\nread or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision\nwith that id can be read, 2 when the server refused the read or could not be reached. Of\n`confirm`, `correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply\nits arguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -35088,10 +35088,352 @@
        "help": null,
        "metavar": null,
        "subcommands": {
+        "list": {
+         "prog": "loom review list",
+         "usage": null,
+         "description": "`loom review`: list the meeting and Slack decisions that wait for a person, read a\ndecision with the quote it was mined from, its confirmation and its review history, and\nconfirm, edit or mark it wrong, or withdraw your confirmation or mark.\n\n  loom review list --namespace eng --mine\n  loom review list --namespace eng --origin meeting --all-dates\n  loom review list --namespace eng --marked-wrong\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`list` sends decision.review_queue and prints two lines per decision, newest meeting or\nconversation first. The first line holds six fields separated by two spaces: the\nmemory_id, the confirmation state, the origin, the item's title and date, the speaker\nwith where in the recording, and the open check flags; an empty field prints `-`, and so\ndo a sensitive decision's check flags. The second, indented, holds the outcome, or for a\nsensitive decision the `show` command that reads it. `--mine` keeps the meetings and\nSlack conversations you took part in; `--window-days D` (default 30) bounds the item's\ndate and `--all-dates` lists every date; `--source-uri` keeps one meeting or\nconversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark\nstands instead, newest mark first, at every date. The content_sha256 a confirm names is\nprinted by `show` and in `--json` only. When more rows wait, the last line is the\ncommand for the next page.\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the\nread or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision\nwith that id can be read, 2 when the server refused the read or could not be reached. Of\n`confirm`, `correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply\nits arguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "origin",
+            "source",
+            "source_uri",
+            "key",
+            "mine",
+            "with_check_flags",
+            "needs_evidence",
+            "window_days",
+            "all_dates",
+            "marked_wrong",
+            "quotes",
+            "limit",
+            "cursor",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "window_days",
+            "all_dates"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the namespace (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--origin"
+           ],
+           "dest": "origin",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "meeting",
+            "chat"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only meetings or only Slack",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "source",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only one source's items",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--source-uri"
+           ],
+           "dest": "source_uri",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only one meeting or conversation",
+           "metavar": "URI"
+          },
+          {
+           "option_strings": [
+            "--key"
+           ],
+           "dest": "key",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only the decision with this memory_key",
+           "metavar": "KEY"
+          },
+          {
+           "option_strings": [
+            "--mine"
+           ],
+           "dest": "mine",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "only the conversations you took part in",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--with-check-flags"
+           ],
+           "dest": "with_check_flags",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "only decisions with words to check",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--needs-evidence"
+           ],
+           "dest": "needs_evidence",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "only decisions a steward asked evidence for",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--window-days"
+           ],
+           "dest": "window_days",
+           "action": "_StoreAction",
+           "default": 30,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "only items of the last D days (default 30)",
+           "metavar": "D"
+          },
+          {
+           "option_strings": [
+            "--all-dates"
+           ],
+           "dest": "all_dates",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "items of every date",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--marked-wrong"
+           ],
+           "dest": "marked_wrong",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "list the decisions whose mark stands instead, newest mark first, at every date",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--quotes"
+           ],
+           "dest": "quotes",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "ask for every supporting quote",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--limit"
+           ],
+           "dest": "limit",
+           "action": "_StoreAction",
+           "default": 20,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "rows a page (default 20)",
+           "metavar": "N"
+          },
+          {
+           "option_strings": [
+            "--cursor"
+           ],
+           "dest": "cursor",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the cursor a `Next page` line names",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the server's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
         "show": {
          "prog": "loom review show",
          "usage": null,
-         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
+         "description": "`loom review`: list the meeting and Slack decisions that wait for a person, read a\ndecision with the quote it was mined from, its confirmation and its review history, and\nconfirm, edit or mark it wrong, or withdraw your confirmation or mark.\n\n  loom review list --namespace eng --mine\n  loom review list --namespace eng --origin meeting --all-dates\n  loom review list --namespace eng --marked-wrong\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`list` sends decision.review_queue and prints two lines per decision, newest meeting or\nconversation first. The first line holds six fields separated by two spaces: the\nmemory_id, the confirmation state, the origin, the item's title and date, the speaker\nwith where in the recording, and the open check flags; an empty field prints `-`, and so\ndo a sensitive decision's check flags. The second, indented, holds the outcome, or for a\nsensitive decision the `show` command that reads it. `--mine` keeps the meetings and\nSlack conversations you took part in; `--window-days D` (default 30) bounds the item's\ndate and `--all-dates` lists every date; `--source-uri` keeps one meeting or\nconversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark\nstands instead, newest mark first, at every date. The content_sha256 a confirm names is\nprinted by `show` and in `--json` only. When more rows wait, the last line is the\ncommand for the next page.\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the\nread or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision\nwith that id can be read, 2 when the server refused the read or could not be reached. Of\n`confirm`, `correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply\nits arguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -35261,7 +35603,7 @@
         "confirm": {
          "prog": "loom review confirm",
          "usage": null,
-         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
+         "description": "`loom review`: list the meeting and Slack decisions that wait for a person, read a\ndecision with the quote it was mined from, its confirmation and its review history, and\nconfirm, edit or mark it wrong, or withdraw your confirmation or mark.\n\n  loom review list --namespace eng --mine\n  loom review list --namespace eng --origin meeting --all-dates\n  loom review list --namespace eng --marked-wrong\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`list` sends decision.review_queue and prints two lines per decision, newest meeting or\nconversation first. The first line holds six fields separated by two spaces: the\nmemory_id, the confirmation state, the origin, the item's title and date, the speaker\nwith where in the recording, and the open check flags; an empty field prints `-`, and so\ndo a sensitive decision's check flags. The second, indented, holds the outcome, or for a\nsensitive decision the `show` command that reads it. `--mine` keeps the meetings and\nSlack conversations you took part in; `--window-days D` (default 30) bounds the item's\ndate and `--all-dates` lists every date; `--source-uri` keeps one meeting or\nconversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark\nstands instead, newest mark first, at every date. The content_sha256 a confirm names is\nprinted by `show` and in `--json` only. When more rows wait, the last line is the\ncommand for the next page.\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the\nread or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision\nwith that id can be read, 2 when the server refused the read or could not be reached. Of\n`confirm`, `correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply\nits arguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -35496,7 +35838,7 @@
         "correct": {
          "prog": "loom review correct",
          "usage": null,
-         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
+         "description": "`loom review`: list the meeting and Slack decisions that wait for a person, read a\ndecision with the quote it was mined from, its confirmation and its review history, and\nconfirm, edit or mark it wrong, or withdraw your confirmation or mark.\n\n  loom review list --namespace eng --mine\n  loom review list --namespace eng --origin meeting --all-dates\n  loom review list --namespace eng --marked-wrong\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`list` sends decision.review_queue and prints two lines per decision, newest meeting or\nconversation first. The first line holds six fields separated by two spaces: the\nmemory_id, the confirmation state, the origin, the item's title and date, the speaker\nwith where in the recording, and the open check flags; an empty field prints `-`, and so\ndo a sensitive decision's check flags. The second, indented, holds the outcome, or for a\nsensitive decision the `show` command that reads it. `--mine` keeps the meetings and\nSlack conversations you took part in; `--window-days D` (default 30) bounds the item's\ndate and `--all-dates` lists every date; `--source-uri` keeps one meeting or\nconversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark\nstands instead, newest mark first, at every date. The content_sha256 a confirm names is\nprinted by `show` and in `--json` only. When more rows wait, the last line is the\ncommand for the next page.\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the\nread or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision\nwith that id can be read, 2 when the server refused the read or could not be reached. Of\n`confirm`, `correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply\nits arguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -35779,7 +36121,7 @@
         "reject": {
          "prog": "loom review reject",
          "usage": null,
-         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
+         "description": "`loom review`: list the meeting and Slack decisions that wait for a person, read a\ndecision with the quote it was mined from, its confirmation and its review history, and\nconfirm, edit or mark it wrong, or withdraw your confirmation or mark.\n\n  loom review list --namespace eng --mine\n  loom review list --namespace eng --origin meeting --all-dates\n  loom review list --namespace eng --marked-wrong\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`list` sends decision.review_queue and prints two lines per decision, newest meeting or\nconversation first. The first line holds six fields separated by two spaces: the\nmemory_id, the confirmation state, the origin, the item's title and date, the speaker\nwith where in the recording, and the open check flags; an empty field prints `-`, and so\ndo a sensitive decision's check flags. The second, indented, holds the outcome, or for a\nsensitive decision the `show` command that reads it. `--mine` keeps the meetings and\nSlack conversations you took part in; `--window-days D` (default 30) bounds the item's\ndate and `--all-dates` lists every date; `--source-uri` keeps one meeting or\nconversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark\nstands instead, newest mark first, at every date. The content_sha256 a confirm names is\nprinted by `show` and in `--json` only. When more rows wait, the last line is the\ncommand for the next page.\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the\nread or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision\nwith that id can be read, 2 when the server refused the read or could not be reached. Of\n`confirm`, `correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply\nits arguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -36030,7 +36372,7 @@
         "withdraw": {
          "prog": "loom review withdraw",
          "usage": null,
-         "description": "`loom review`: read a decision with the quote it was mined from, its confirmation and\nits review history, and confirm, edit or mark it wrong, or withdraw your confirmation or\nmark.\n\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be\nread, 2 when the server refused the read or could not be reached. Of `confirm`,\n`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its\narguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
+         "description": "`loom review`: list the meeting and Slack decisions that wait for a person, read a\ndecision with the quote it was mined from, its confirmation and its review history, and\nconfirm, edit or mark it wrong, or withdraw your confirmation or mark.\n\n  loom review list --namespace eng --mine\n  loom review list --namespace eng --origin meeting --all-dates\n  loom review list --namespace eng --marked-wrong\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json\n  loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply\n  loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng\n  loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply\n  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --outcome \"Keep the in-process cache at 80 MB\" --sha256 <content_sha256> --apply\n  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\\n      --reason \"Not decided in this meeting\" --sha256 <content_sha256> --apply\n\n`list` sends decision.review_queue and prints two lines per decision, newest meeting or\nconversation first. The first line holds six fields separated by two spaces: the\nmemory_id, the confirmation state, the origin, the item's title and date, the speaker\nwith where in the recording, and the open check flags; an empty field prints `-`, and so\ndo a sensitive decision's check flags. The second, indented, holds the outcome, or for a\nsensitive decision the `show` command that reads it. `--mine` keeps the meetings and\nSlack conversations you took part in; `--window-days D` (default 30) bounds the item's\ndate and `--all-dates` lists every date; `--source-uri` keeps one meeting or\nconversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark\nstands instead, newest mark first, at every date. The content_sha256 a confirm names is\nprinted by `show` and in `--json` only. When more rows wait, the last line is the\ncommand for the next page.\n\n`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with\nits speaker, offset and UTC time, its check flags, its confirmation and the full\ncontent_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.\n`--history` adds the review records, oldest first: who confirmed, corrected, marked it\nwrong or withdrew, when, and for a correction the text before and after it. A reject's\nreason and a reviewer's note are printed to writers of the namespace only. When the\nserver could not read the review records, the confirmation and the history say so; when\na review is closed to you, why. `--json` prints the server's answer.\n\n`confirm` sends decision.review with the hash given by --sha256 or read from --from FILE.\nWithout --apply nothing is sent: the command prints the operation's arguments. At a\nterminal you may leave the hash out: the command reads the decision, prints it with its\nfull content_sha256 and asks before it sends that hash. Off a terminal a hash is\nrequired. A confirm of a meeting or Slack decision says the conversation decided it, as\nwritten; it does not say you agree. A confirm of a document or recorded decision says it\nis right, as written. `withdraw` undoes your own confirmation; the text stays as it is.\nWriters of the namespace confirm any decision; a person whose verified email is on the\nmeeting's attendee list, or among the people of the Slack conversation, confirms with\nread access.\n\n`correct` writes the outcome, reasoning or alternatives you give (--alternative once per\nalternative) as the decision's new text and confirms it; its category and scenario stay.\n`reject` marks it wrong: it leaves search and is not mined again from its quote; the\nreason is kept on the review record only. Writers of the namespace correct and mark\nwrong; marking wrong a decision another person confirmed or edited, or a pinned one,\nneeds a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at\na terminal may leave it out the same way: the command prints the decision with its full\ncontent_sha256 and asks. `withdraw` also undoes your own mark, which reopens the\ndecision; a namespace admin's withdraw reopens a decision another person marked wrong.\n\nExit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the\nread or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision\nwith that id can be read, 2 when the server refused the read or could not be reached. Of\n`confirm`, `correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply\nits arguments printed; 1 when the server answered the review with an error, nothing was\nsent, no decision with that id can be read at a terminal, or --from FILE holds no hash;\n2 when the server refused the read or could not be reached, or a review naming a hash\nis sent off a terminal without one.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -36225,6 +36567,7 @@
         }
        },
        "aliases_of": {
+        "list": "loom review list",
         "show": "loom review show",
         "confirm": "loom review confirm",
         "correct": "loom review correct",
@@ -36232,6 +36575,11 @@
         "withdraw": "loom review withdraw"
        },
        "choices_help": [
+        {
+         "dest": "list",
+         "help": "list the meeting and Slack decisions that wait for a person, newest first",
+         "metavar": "list"
+        },
         {
          "dest": "show",
          "help": "print a decision with its quote, check flags, confirmation and content_sha256",
@@ -63287,7 +63635,7 @@
     },
     {
      "dest": "review",
-     "help": "Read a meeting or chat decision with the quote it was mined from, and confirm, edit, mark wrong or withdraw by the hash of the text you read (`loom review --help`).",
+     "help": "List the meeting and Slack decisions that wait for review, read one with the quote it was mined from, and confirm, edit, mark wrong or withdraw by the hash of the text you read (`loom review --help`).",
      "metavar": "review"
     },
     {

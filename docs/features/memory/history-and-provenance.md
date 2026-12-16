@@ -129,20 +129,21 @@ the permitted actions. Guidance adds no model call and changes neither publicati
 procedure matching. Older servers and results without a maintained revision may omit
 the field.
 
-| Operation            | Role   | Answers                                                                                                                        |
-| -------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `memory.history`     | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                                              |
-| `memory.changes`     | viewer | The keys that changed between two record times, with the kind of each change and no text.                                      |
-| `memory.provenance`  | viewer | Where the live row came from: source trace, writer, source class, the conversation it was extracted from.                      |
-| `memory.evidence`    | viewer | The source turns a fact was extracted from, with the supporting span and how each link was made.                               |
-| `memory.backlinks`   | viewer | What points at a row: versions, digests, typed links in and out, evidence count, entity neighbours.                            |
-| `memory.lineage`     | viewer | The promotion trail of a shared memory: who promoted it, from which rows, through which review.                                |
-| `memory.verify`      | writer | Attest that a row is true as the signed-in person or service account, or revoke the attestation.                               |
-| `decision.review`    | viewer | Confirm, correct or mark wrong a decision, or withdraw your own confirmation or mark; who may do each is decided per decision. |
-| `memory.redact`      | admin  | Scrub the value of one historical version, keeping the row and its audit entry.                                                |
-| `namespace.rollback` | admin  | Return every memory head in a namespace to its version at a point in time.                                                     |
-| `namespace.snapshot` | admin  | Export a namespace's curated state as a JSON payload.                                                                          |
-| `namespace.restore`  | viewer | Import a snapshot into a fresh namespace, or an existing one the caller administers; never a collection.                       |
+| Operation               | Role   | Answers                                                                                                                        |
+| ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `memory.history`        | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                                              |
+| `memory.changes`        | viewer | The keys that changed between two record times, with the kind of each change and no text.                                      |
+| `memory.provenance`     | viewer | Where the live row came from: source trace, writer, source class, the conversation it was extracted from.                      |
+| `memory.evidence`       | viewer | The source turns a fact was extracted from, with the supporting span and how each link was made.                               |
+| `memory.backlinks`      | viewer | What points at a row: versions, digests, typed links in and out, evidence count, entity neighbours.                            |
+| `memory.lineage`        | viewer | The promotion trail of a shared memory: who promoted it, from which rows, through which review.                                |
+| `memory.verify`         | writer | Attest that a row is true as the signed-in person or service account, or revoke the attestation.                               |
+| `decision.review`       | viewer | Confirm, correct or mark wrong a decision, or withdraw your own confirmation or mark; who may do each is decided per decision. |
+| `decision.review_queue` | viewer | The meeting and Slack decisions that wait for a person, or the decisions marked wrong, a page at a time.                       |
+| `memory.redact`         | admin  | Scrub the value of one historical version, keeping the row and its audit entry.                                                |
+| `namespace.rollback`    | admin  | Return every memory head in a namespace to its version at a point in time.                                                     |
+| `namespace.snapshot`    | admin  | Export a namespace's curated state as a JSON payload.                                                                          |
+| `namespace.restore`     | viewer | Import a snapshot into a fresh namespace, or an existing one the caller administers; never a collection.                       |
 
 `namespace.snapshot` and `namespace.restore` are not MCP tools. Field lists are in the
 operations reference under [memory](../../reference/operations.md#memory) and
@@ -681,6 +682,18 @@ never the reason, the note or a field's text.
 | TypeScript SDK | The generated op call for `decision.review`                                                                                                                             |
 | CLI            | `loom review confirm\|correct\|reject <memory_id> --namespace <ns> --sha256 <hash> --apply`, `loom review withdraw ...`                                                 |
 | Dashboard      | **Confirm**, **Edit and confirm…** (meeting and chat decisions), **Mark as wrong…** and **Withdraw my confirmation** or **Reopen** in the memory drawer                 |
+
+`decision.review_queue` lists the decisions that wait for such a review, and those marked
+wrong ([decisions that wait for review](../tasks-and-decisions.md#decisions-that-wait-for-review)):
+
+| Surface        | List the decisions that wait for review                                                                                                   |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Op             | `POST /v1/decision.review_queue`                                                                                                          |
+| MCP            | Through `loom_op`; not listed under the `all` toolset.                                                                                    |
+| Python SDK     | `agent.decision.review_queue(participant_mine=True)`, `marked_wrong=True`                                                                 |
+| TypeScript SDK | The generated op call for `decision.review_queue`                                                                                         |
+| CLI            | `loom review list --namespace <ns> --mine`, `--marked-wrong`                                                                              |
+| Dashboard      | The Review queue's **Meetings and chat** tab, with its count; the memory drawer's **Unconfirmed** label opens it on a decision that waits |
 
 ## Scrubbing history: `memory.redact`
 
