@@ -475,23 +475,33 @@ watermark appears in `quality_warnings` with the workers to enable; one the entr
 producer leaves out is noted with how to select it
 ([compiler tier](../../operations/code-index-operations.md#compiler-tier)):
 
-| Candidate             | Preflight in the worker environment                                                                                                                              | Worker                                       |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| C/C++                 | `scip-clang --version` (in the amd64 image); the repository's CMake configures with clang 22                                                                     | `code_scip_full`, then `code_scip_delta`     |
-| TypeScript/JavaScript | Indexer and package managers included in Docker; native servers run `sh scripts/install-code-toolchains.sh`. Repository dependencies are prepared automatically. | `code_scip_ts_delta`                         |
-| Go                    | `scip-go --version`; `go env` succeeds for every module                                                                                                          | `code_scip_go_delta`                         |
-| Python                | `scip-python --version`; project imports resolve in its environment                                                                                              | `code_scip_py_delta`, then `code_scip_apply` |
-| Java/Kotlin/Scala     | `java -version` (a JDK 17 or later with `javac`), `mvn` and `scip-java` (in the image), on Linux; a `pom.xml`, or a Gradle settings or build script, at the root | `code_scip_jvm_delta`                        |
+| Candidate             | Preflight in the worker environment                                                                                                                                                                            | Worker                                       |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| C/C++                 | `scip-clang --version` (in the amd64 image); the repository's CMake configures with clang 22                                                                                                                   | `code_scip_full`, then `code_scip_delta`     |
+| TypeScript/JavaScript | Indexer and package managers included in Docker; native servers run `sh scripts/install-code-toolchains.sh`. Repository dependencies are prepared automatically.                                               | `code_scip_ts_delta`                         |
+| Go                    | `scip-go --version`; `go env` succeeds for every module                                                                                                                                                        | `code_scip_go_delta`                         |
+| Python                | `scip-python --version`; project imports resolve in its environment                                                                                                                                            | `code_scip_py_delta`, then `code_scip_apply` |
+| Java/Kotlin/Scala     | `java -version` (a JDK 17 or later with `javac`), `mvn` and `scip-java`, and `sbt` for an sbt build (all in the image), on Linux; a `pom.xml`, a Gradle settings or build script, or a `build.sbt` at the root | `code_scip_jvm_delta`                        |
 
-A `pom.xml`, `settings.gradle`, `settings.gradle.kts`, `build.gradle` or `build.gradle.kts`
-at the repository root infers the JVM tier
+A `pom.xml`, `settings.gradle`, `settings.gradle.kts`, `build.gradle`, `build.gradle.kts`
+or `build.sbt` at the repository root infers the JVM tier
 ([JVM tier](../../operations/code-index-operations.md#jvm-tier)); a Gradle root builds
-through its own wrapper (`gradlew`), Gradle 8.5 or newer. For an entry whose
+through its own wrapper (`gradlew`), Gradle 8.5 or newer, and an sbt root on sbt 1.9.0
+or newer. For an entry whose
 `scip_producer` is `jvm`, `scip_checkout_dir` is the tier's own tree: the worker
 force-checks it out and cleans it, untracked and ignored files removed, on every pass, so
 it must hold nothing else. It refuses an existing tree there that it did not create,
 unless the tree sits at one of the exact paths Loom derives for the entry, and leaves the
 refused tree as it was.
+
+A self-service repository names its compiler tier with `scip_producer` on `code.repo.add`.
+The add dialog offers it as **Compiler tier** under **Advanced**, where **Detect from the
+tree** sends `""` and leaves the tier to the tree's build files (`go.mod` at any depth,
+the others at the root); an SDK or `loom call` sends the value itself. **Java / Kotlin /
+Scala (scip-java)** sends `jvm`, which a repository whose build files sit below its root
+needs, since only root build files infer the JVM tier. `java`, `kotlin` and `scala` are
+not producer names: `code.repo.add` refuses each with 422 `VALIDATION_FAILED`, and the
+error lists the values the field takes.
 
 The fast tier remains usable when compiler preflight fails. `code.index_status` and the
 Health tab expose worker errors, per-language coverage, unresolved edges, embedding

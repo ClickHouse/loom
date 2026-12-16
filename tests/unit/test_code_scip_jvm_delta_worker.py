@@ -26,7 +26,7 @@ import pytest
 
 from server.code.app.index import compiler_tier, gitrepo, tier_caches, tier_checkout
 from server.code.app.index import tier_health as tier_health_app
-from server.code.app.index.entry_lock import claim_tier_rows
+from server.code.app.index.entry_lock import EntryLockLost, claim_tier_rows
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
 from server.code.app.index.tier_checkout import CHECKOUT_MARKER
@@ -455,6 +455,25 @@ async def test_a_stopped_pass_leaves_the_gc_to_the_next(
 
 
 @pytest.mark.asyncio
+async def test_a_pass_whose_lease_was_lost_leaves_the_gc_to_the_next(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lease lost mid-pass (the apply's check_held raises EntryLockLost) hands the entry
+    to another host: the pass runs no gc of a checkout that may be that host's now, and
+    writes no watermark or record."""
+    _delta_out(host, ["src/main/java/App.java"])
+
+    async def lost(*_a: Any, **_kw: Any) -> None:
+        raise EntryLockLost("code_tier:jvm")
+
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", lost)
+    res = await _pass(repo := _Repo(git_head=HEAD, scip_commit_jvm=BASE))
+    assert res.errors == ["code-jvm: EntryLockLost: code_tier:jvm"]
+    assert repo.state["scip_commit_jvm"] == BASE and repo.record() is None
+    w.gc_tier_checkout.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_the_note_is_written_before_the_gc(
     host: _Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -579,7 +598,8 @@ def test_scip_java_found_in_bin_dir(
     tools, why = w._tools()
     assert tools is not None, why
     assert tools.scip_java == bin_dir / "scip-java"
-    dirs = w.JvmDirs(*(tmp_path / n for n in ("e", "e/work", "e/work/home", "m2", "m2u", "g")))
+    names = ("e", "e/work", "e/work/home", "m2", "m2u", "g", "sbt", "coursier")
+    dirs = w.JvmDirs(*(tmp_path / n for n in names))
     env = w._harness_env(dirs, tools, repo_config(), None)
     assert env["SCIP_JAVA"] == str(bin_dir / "scip-java")
     (bin_dir / "scip-java").unlink()
@@ -883,8 +903,9 @@ async def test_full_run_empties_entry(host: _Host) -> None:
     host.on_harness = lambda co, b, h, dirs: seen.append(sorted(os.listdir(dirs.entry)))
     res = await _pass(_Repo(git_head=HEAD))
     assert not res.errors, res.errors
-    assert seen == [[tier_caches.MARKER, "gradle", "m2", "m2-user", "work"]]
-    assert sorted(os.listdir(entry)) == [tier_caches.MARKER, "gradle", "m2", "m2-user"]
+    caches = ["coursier", "gradle", "m2", "m2-user", "sbt"]
+    assert seen == [[tier_caches.MARKER, *caches, "work"]]
+    assert sorted(os.listdir(entry)) == [tier_caches.MARKER, *caches]
     assert os.listdir(entry / "m2") == []  # the caches start empty again
     assert tier_caches.marker_tier(entry) == "jvm"
 
@@ -1007,7 +1028,16 @@ async def test_entry_and_org_dir_modes(host: _Host) -> None:
 def _dirs(tmp_path: Path) -> w.JvmDirs:
     entry = tmp_path / "cache" / "org" / "code-jvm"
     work = entry / "work"
-    return w.JvmDirs(entry, work, work / "home", entry / "m2", entry / "m2-user", entry / "gradle")
+    return w.JvmDirs(
+        entry,
+        work,
+        work / "home",
+        entry / "m2",
+        entry / "m2-user",
+        entry / "gradle",
+        entry / "sbt",
+        entry / "coursier",
+    )
 
 
 def test_harness_env_holds_no_secret(
@@ -1026,6 +1056,7 @@ def test_harness_env_holds_no_secret(
     assert Path(env["DELTA_OUT"]).parent == dirs.work
     assert env["JVM_M2"] == str(dirs.m2) and env["MAVEN_USER_HOME"] == str(dirs.m2_user)
     assert env["JVM_GRADLE_HOME"] == str(dirs.gradle) == str(dirs.entry / "gradle")
+    assert env["JVM_SBT_DIR"] == str(dirs.sbt) and env["JVM_COURSIER"] == str(dirs.coursier)
     assert env["JAVA_HOME"] == str(host.tools.java_home)
     assert env["PATH"] == host.tools.path and env["MAVEN"] == "mvn"
 
@@ -1084,7 +1115,9 @@ async def test_caches_are_their_own_mounts(
     assert seen["timeout_s"] == 1234
     assert seen["readonly"] == host.tools.mounts
     # each cache a mount of its own; the entry, which holds the marker, in no list
-    assert seen["writable"] == [dirs.entry / n for n in ("m2", "m2-user", "gradle")]
+    assert seen["writable"] == [
+        dirs.entry / n for n in ("m2", "m2-user", "gradle", "sbt", "coursier")
+    ]
     assert dirs.entry not in seen["readonly"] and dirs.entry not in seen["writable"]
 
 
@@ -1519,6 +1552,98 @@ async def test_a_lost_build_tool_keeps_the_note(
     assert repo.record() == note
 
 
+_SBT_NOT_BUILT = "./ (sbt: not built by this Loom version)"
+_SBT_MISSING = "./ (sbt: sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR)"
+
+
+@pytest.mark.asyncio
+async def test_sbt_note_rebuilt_by_the_release_that_builds_sbt(host: _Host) -> None:
+    """An sbt root an earlier release skipped as not built is rebuilt once by the one that
+    builds sbt: the harness's own root rules are higher than the note's."""
+    repo = _noted(_inputs(w._root_rules() - 1, "mvn"))
+    repo.state["tier_health:jvm"] = tier_health.unavailable(
+        None, "jvm", _SBT_NOT_BUILT, T0, kind="jvm_not_built"
+    ).to_json()
+    host.on_harness = lambda co, b, h, dirs: _write_delta(
+        dirs.work / "delta.json", h, ["src/main/scala/example/User.scala"]
+    )
+    res = await _pass(repo)
+    assert not res.errors, res.errors
+    assert host.harness == [("--full", HEAD)]
+    assert repo.record().state == "ok" and repo.state[_KEY] == ""
+
+
+@pytest.mark.asyncio
+async def test_sbt_installed_rebuilds_the_skipped_root(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A root skipped because sbt was not on the job's PATH stays skipped while sbt is
+    missing, and is rebuilt by the first pass that finds it: sbt joins the build tools,
+    and its home is mounted for the launcher's jar."""
+    _jdk, bin_dir = _toolchain(host.root / "tc")
+    monkeypatch.setattr(settings, "code_scip_jvm_bin_dir", str(bin_dir))
+    monkeypatch.setattr(settings, "code_scip_java_path", "scip-java")
+    sbt_home = bin_dir.parent / "sbt"
+    empty = host.root / "empty"
+    empty.mkdir()
+    # the real _tools over a server PATH that holds nothing; the pass's git keeps the test's
+    with monkeypatch.context() as m:
+        m.setenv("PATH", str(empty))
+        without, why = _REAL_TOOLS()
+        assert without is not None and without.build_tools == ("mvn",), why
+        _exe(sbt_home / "bin" / "sbt")
+        (bin_dir / "sbt").symlink_to(sbt_home / "bin" / "sbt")
+        found, why = _REAL_TOOLS()
+    assert found is not None, why
+    assert found.build_tools == ("mvn", "sbt") and sbt_home in found.mounts
+    repo = _noted(_inputs(w._root_rules(), "mvn"))
+    repo.state["tier_health:jvm"] = tier_health.unavailable(
+        None, "jvm", _SBT_MISSING, T0, kind="jvm_not_built"
+    ).to_json()
+    note = repo.record()
+    monkeypatch.setattr(w, "_tools", lambda: (without, ""))
+    res = await _pass(repo)
+    assert not res.errors and host.harness == [] and repo.writes == []
+    assert repo.record() == note
+    monkeypatch.setattr(w, "_tools", lambda: (found, ""))
+    host.on_harness = lambda co, b, h, dirs: _write_delta(
+        dirs.work / "delta.json", h, ["src/main/scala/example/User.scala"]
+    )
+    res = await _pass(repo)
+    assert not res.errors, res.errors
+    assert host.harness == [("--full", HEAD)]
+    assert repo.record().state == "ok" and repo.state[_KEY] == ""
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["home-under-home", "link-under-home"])
+def test_sbt_the_job_cannot_see_is_no_build_tool(
+    host: _Host, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    """An sbt the server's PATH finds under HOME is not mounted into the job, since
+    `tool_mounts` refuses a directory under HOME: its home there (sdkman's, coursier's),
+    or a link in a PATH directory there (`~/.local/bin/sbt`) to a home outside it, which
+    the job, looking sbt up by name on its PATH, never reaches. The harness inside the
+    sandbox skips every sbt root for it: it is no build tool of the note's key, which
+    agrees with the harness's `--missing sbt`, and the pass after sbt is installed where
+    the job sees it finds a new tool and rebuilds."""
+    _jdk, bin_dir = _toolchain(host.root / "tc")
+    monkeypatch.setattr(settings, "code_scip_jvm_bin_dir", str(bin_dir))
+    monkeypatch.setattr(settings, "code_scip_java_path", "scip-java")
+    home = host.root / "home"
+    if linked:
+        sbt = home / ".local" / "bin" / "sbt"
+        sbt.parent.mkdir(parents=True)
+        sbt.symlink_to(_exe(host.root / "opt" / "sbt" / "bin" / "sbt"))
+    else:
+        sbt = _exe(home / ".sdkman" / "candidates" / "sbt" / "current" / "bin" / "sbt")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", str(sbt.parent))
+    found, why = _REAL_TOOLS()
+    assert found is not None, why
+    assert found.build_tools == ("mvn",)
+    assert not any(mount.is_relative_to(home) for mount in found.mounts)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "key", [None, "not json", '{"tools": ["mvn"]}'], ids=["missing", "unreadable", "no-rules"]
@@ -1743,9 +1868,9 @@ async def test_a_skipped_root_beside_a_built_one_counts_on_the_pass(host: _Host)
 @pytest.mark.asyncio
 async def test_gradle_note_rebuilt_by_the_release_that_builds_gradle(host: _Host) -> None:
     """A note written before Gradle roots built, under rules 1, at the current target: this
-    release's harness counts rules 2, so its first pass runs in full, and the Gradle root's
-    documents apply with no note line: the note and its key are gone."""
-    assert w._root_rules() == 2  # the harness's own, not a patched value
+    release's harness counts higher rules, so its first pass runs in full, and the Gradle
+    root's documents apply with no note line: the note and its key are gone."""
+    assert w._root_rules() > 1  # the harness's own, not a patched value
     repo = _noted(_inputs(1, "mvn"))
     assert repo.record().error == NOT_BUILT
     gradle = ["app/src/main/kotlin/com/acme/Item.kt", "app/src/main/java/com/acme/Legacy.java"]
@@ -1777,7 +1902,7 @@ async def test_gradle_note_rebuilt_after_a_failure_at_the_upgrade(
         repo.state["git_head"] = C2
         assert (await _pass(repo)).errors
     assert repo.record().failing and repo.state["scip_commit_jvm"] == C1
-    assert w._root_rules() == 2
+    assert w._root_rules() > 1
     repo.state["git_head"] = C3
     rebuilt = ["svc/src/main/java/A.java", "g/src/main/java/G.java", "g/src/main/kotlin/K.kt"]
     _delta_out(host, rebuilt)

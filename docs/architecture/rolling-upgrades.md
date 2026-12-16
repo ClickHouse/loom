@@ -6506,15 +6506,16 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names five steps:
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names six steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
-     (rule 356), `learnings_copied`, which copies the learnings queue (rule 370), and
-     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380). A step
-     may be added only by a release whose upgrade is a full stop: a process of the build
-     before it would run sagas while the step copies. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
+     (rule 356), `learnings_copied`, which copies the learnings queue (rule 370),
+     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380), and
+     `state_copied:chunk_vector_state`, which copies the document vector index state (rule
+     383). A step may be added only by a release whose upgrade is a full stop: a process of
+     the build before it would run sagas while the step copies. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7229,13 +7230,15 @@ full stop covers it.
 
 375. **A content send takes no refusal fence** (Postgres authority; migration
      `068_content_deliveries.sql` in `schemas/pg_migrations/`, no setting and no gate): an
-     evidence, chunk or user-correction send commits a `loom.content_deliveries` row before
-     its checked transaction instead of taking `memory_refusal/` stripes, and deletes it
-     once its send answered. The `memory.refusals` step's drain therefore no longer waits
-     for these sends and the step reads neither `loom.memory_evidence` nor
-     `loom.memory_chunks`: `pg_memory.delete` waits until the rows of its scope are gone,
-     and `memory.refusals.delivered` (rule 153) captures both tables after it. A 1.4 process
-     fences these sends and reads both tables in its first capture, before any wait, so its
+     evidence, chunk or user-correction send, and a search document or vector retirement no
+     delivery owes (`inserts.insert_embedding_rows` without `delivered`), commits a
+     `loom.content_deliveries` row before its checked transaction instead of taking
+     `memory_refusal/` stripes, and deletes it once its send answered. The `memory.refusals`
+     step's drain therefore no longer waits for these sends and the step reads neither
+     `loom.memory_evidence` nor `loom.memory_chunks`: `pg_memory.delete` waits until the
+     rows of its scope are gone, and `memory.refusals.delivered` (rule 153) captures both
+     tables, with the search documents, after it. A 1.4 process fences these sends and reads
+     both tables and the search documents in its first capture, before any wait, so its
      saga would miss what N's unfenced send lands after its refusal step. N is the first
      release after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it,
      and a saga a 1.4 process started and N resumes runs the wait and the capture in N's
@@ -7246,6 +7249,7 @@ full stop covers it.
      tables. A rollback is the full stop's restore, which leaves the table empty: N-1 reads
      nothing of it and fences these sends again. `tests/unit/test_content_deliveries.py`
      checks the send, its row and its fence under ClickHouse alone,
+     `tests/unit/test_refusal_fence_census.py` the senders that keep their stripes,
      `tests/unit/test_memory_refusals.py` the capture split,
      `tests/unit/test_decision_purge.py` the purge's wait, and
      `tests/integration/test_content_deliveries.py` the statements on a real Postgres; the
@@ -7349,14 +7353,56 @@ full stop covers it.
      `tests/unit/test_schema_checks_pg.py` and `tests/integration/test_schema_checks_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
-381. **A Go module the tier moved past without building** (no migration): N's
+381. **The restricted-access audit row of a call addressed by a row's id** (no migration,
+     no stored form, no statement): on N a call addressed by a row's id that
+     [tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
+     lists writes the `namespace.restricted_access` audit row of the namespace that holds
+     the row, once its handler has admitted the caller there, and the calls it lists whose
+     namespace only their handler checks write it for that namespace. A call is answered
+     by the build of the replica it reaches, so this holds for every call once every
+     replica runs N. The audit rows are ordinary ones: a rollback needs no step.
+     `tests/unit/test_restricted_access_row_by_id.py` checks N's side, and the
+     mixed-version gate does not check this rule.
+
+382. **`scip_producer: "jvm"` on `code.repo.add`** (no migration): N takes `jvm` as a
+     self-service repository's compiler tier, which N's dashboard offers in the add
+     dialog as **Java / Kotlin / Scala (scip-java)**. N-1's input model does not list
+     the value: it refuses the call with 422 `VALIDATION_FAILED`, its error naming the
+     values N-1 takes, and writes nothing, so the same call succeeds once it reaches an
+     N replica. N-1's dashboard offers no such option. Both builds read the stored
+     `scip_producer` as a string, so N-1's JVM worker runs the tier for an entry N added
+     with `jvm`, its `code.repo.add_branch` copies the value to the branch it adds, and
+     its `code.repos` and `code.index_status` serve it. A rollback keeps the value, which
+     N-1 reads as above. The mixed-version gate does not check this rule.
+
+383. **The document vector index state in Postgres** (`loom.chunk_vector_state` in
+     Postgres): under the Postgres authority, N reads and writes the document index's
+     state and its postings' state in Postgres alone, each write one compare-and-set under
+     the row's lock, and never reads the ClickHouse table as a fallback. Before a process
+     of N serves under the Postgres authority, its boot copies once the rows a
+     ClickHouse-only deployment left in the ClickHouse table: those of 1.4 under the
+     Postgres authority, which kept the state in ClickHouse, or of a deployment moved from
+     the ClickHouse authority (the one-time step `state_copied:chunk_vector_state`,
+     `server/knowledge/app/vector_state_boot.py`). One process walks, under the step's
+     lock, and commits each page with its cursor; the others wait for the step to pass.
+     N-1 writes and reads ClickHouse alone, so neither build would serve the other's
+     writes: N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process serves beside it, and the copy ends before the first process of N serves.
+     N's namespace erasure deletes the rows of both stores. Under the ClickHouse authority
+     N writes and reads ClickHouse alone, with N-1's statements, and the memory index's
+     state stays in ClickHouse in both modes. A rollback is the full stop's restore: the
+     state written under N is in Postgres alone. `tests/unit/test_vector_state_pg_mode.py`
+     and `tests/unit/test_chunk_vector_state_boot.py` check the reads, writes, copy and
+     erasure; the mixed-version gate does not check this rule.
+
+384. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 382), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 385), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -7365,7 +7411,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 382)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 385)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -7429,7 +7475,7 @@ full stop covers it.
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
      deletions; the mixed-version gate does not check this rule.
 
-382. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+385. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -7444,7 +7490,7 @@ full stop covers it.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 381). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 384). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM one, which reads no row, takes and gives up that fence after it

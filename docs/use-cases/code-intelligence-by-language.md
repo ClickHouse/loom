@@ -11,7 +11,7 @@ ClickHouse Loom's code index answers a coding agent's structure questions in the
 
 ## Short answer
 
-Use ClickHouse Loom when agents need definitions, callers and impact for the languages in the [language table](../features/code-index/overview.md#language-support). Every language with a parser gets the fast tier. C/C++, Python, TypeScript and Go, Java and Scala under Maven, and Java and Kotlin under Gradle, can add a compiler tier that resolves names the way the compiler does. Other source languages are indexed as text, found by search and grep, with no symbols or callers. The published file-localization and caller numbers are not broken out by language. [Code index](code-intelligence.md#short-answer).
+Use ClickHouse Loom when agents need definitions, callers and impact for the languages in the [language table](../features/code-index/overview.md#language-support). Every language with a parser gets the fast tier. C/C++, Python, TypeScript and Go, Java and Scala under Maven, Java and Kotlin under Gradle, and Scala under sbt can add a compiler tier that resolves names the way the compiler does. Other source languages are indexed as text, found by search and grep, with no symbols or callers. The published file-localization and caller numbers are not broken out by language. [Code index](code-intelligence.md#short-answer).
 
 It answers where a symbol is defined, who calls it, and what a change touches.
 Needs a repository added. The fast tier is parsed with tree-sitter grammars or
@@ -19,6 +19,12 @@ hand-written scanners. The full list of extensions and edges is the
 [language support table](../features/code-index/overview.md#language-support), and the
 compiler tiers' setup is in
 [code index operations](../operations/code-index-operations.md#compiler-tier).
+
+A repository's build manifests choose its compiler tier. One added in the dashboard can
+name the tier instead, under **Advanced** → **Compiler tier**: Java, Kotlin and Scala
+take **Java / Kotlin / Scala (scip-java)**, which an SDK call to `code.repo.add` sends as
+`scip_producer: "jvm"`
+([adding repositories](../features/code-index/repositories.md#repository-profiles-and-compiler-preflight)).
 
 An answer names the tier behind it (`tier: "scip"` for the compiler tier, `"treesitter"`
 for the fast tier), and `code.coverage` reports what a namespace holds per language and
@@ -62,12 +68,13 @@ Rust gets calls, `use` imports and trait implementations; Java gets calls, impor
 include edges (Java, Kotlin and Scala files), inheritance, Spring, JAX-RS and Micronaut
 routes, SQL in Java strings, and the HTTP calls it makes as contract facts. Rust has the
 fast tier only; Java's compiler tier is a `scip-java` run over a Maven or Gradle build, by
-the `code_scip_jvm_delta` worker (on by default), else uploaded. Java only in
-modules a Maven profile adds, or in a pom directory the root's `<modules>` does not list,
-gets no compiler rows: a build runs each root's default reactor. In the fast tier, a call
-bound in the same file has confidence 1.0, through the enclosing class 0.8 and by a
-repository-wide name match 0.6, a call it cannot bind is declined rather than guessed,
-and `code.impact` adds mapped tests and co-change partners at file level.
+the `code_scip_jvm_delta` worker (on by default), else uploaded. Java only in modules a
+Maven profile adds, or in a pom directory the root's `<modules>` does not list, gets no
+compiler rows: a build runs each root's default reactor. Java in an sbt build gets none
+either. In the fast tier, a call bound in the same file has confidence 1.0, through the
+enclosing class 0.8 and by a repository-wide name match 0.6, a call it cannot bind is
+declined rather than guessed, and `code.impact` adds mapped tests and co-change partners
+at file level.
 
 ## C# and PHP
 
@@ -102,8 +109,11 @@ Scala (`.scala`, `.sc`) gets calls (constructions included), inheritance and `im
 includes to Scala, Java and Kotlin files, with members named as its compiler tier names them
 (`Type.member`). A type name binds only to a type in a file it can come from: the file its
 import names, its own package's, or a repository package's it imports with a wildcard. Its
-compiler tier is a `semanticdb-scalac` run over a Maven build, by the `code_scip_jvm_delta`
-worker (on by default), else uploaded.
+compiler tier comes from the SemanticDB the compiler writes in a Maven build
+(`semanticdb-scalac`) or an sbt 1.9.0 to 1.x build (Scala 2 and Scala 3), by the
+`code_scip_jvm_delta` worker (on by default), else uploaded. Its names fold with the fast
+tier's: a package object's members under `package`, and a Scala 3 top-level definition by
+its file's scope, as `src.main.scala.example.Util::helper`.
 
 ## Files indexed before an upgrade
 

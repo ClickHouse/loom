@@ -93,7 +93,7 @@ Erase the rows about a user or namespace (the audit trail is kept).
 
 Preview one person's words in the meetings and chats of one or more namespaces: the documents and turns that match, what could not be checked, names the person may appear under, titles that name them…
 
-`POST /v1/erasure.speaker_preview` · MCP `loom_erasure_speaker_preview` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/erasure.speaker_preview` · MCP `loom_erasure_speaker_preview` · role `writer` · idempotent, no replay · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
