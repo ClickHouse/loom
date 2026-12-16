@@ -1127,8 +1127,10 @@ session's recent turns to Loom now (the next prompt says what was kept),
 `loom: save "<sentence>"` keeps one sentence as written, as a memory the person
 said, and answers with its key (the lines after it are not run: send them
 again), `loom: work <name>` binds the session to a named workstream
-(`work new <name>` starts one, `work close` closes it), and `loom: help` says
-where the session stands. Only the person sets one; the plugin's prompt hook
+(`work new <name>` starts one, `work close` closes it, `loom: work` alone lists
+the open ones), and `loom: help` says where the session stands, its workstream
+included. A new session on a branch is pointed at the workstream saved from it,
+and a resumed or forked one is told which it continues. Only the person sets one; the plugin's prompt hook
 applies it ([off the record](../../docs/features/integrations/claude-code.md#off-the-record),
 [workstreams](../../docs/features/plans-and-handoffs.md#workstreams)). Right after
 loom: save, a compaction or another work switch, a work switch can answer that Loom

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 265 tables + 6 views + 26 materialized views.
+-- Counts: 266 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (265)
+-- Tables (266)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1035,6 +1035,39 @@ CREATE TABLE IF NOT EXISTS loom.code_index_state
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, state_key)
 SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+
+-- loom.code_pr_decision_reads
+CREATE TABLE IF NOT EXISTS loom.code_pr_decision_reads
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT 'loom-decisions',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `pr_number` UInt32,
+    `body_sha256` FixedString(64),
+    `requeue` UInt16 DEFAULT 0,
+    `repo_id` String,
+    `title` String DEFAULT '',
+    `body` String DEFAULT '' CODEC(ZSTD(3)),
+    `block_claims` Array(String) DEFAULT [],
+    `files` Array(String) DEFAULT [],
+    `merged_at` DateTime,
+    `author_association` LowCardinality(String) DEFAULT '',
+    `forge` LowCardinality(String) DEFAULT '',
+    `state` LowCardinality(String) DEFAULT 'queued',
+    `reason` LowCardinality(String) DEFAULT '',
+    `attempts` UInt16 DEFAULT 0,
+    `queued_at` DateTime64(3),
+    `read_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `decisions_written` UInt16 DEFAULT 0,
+    `decisions_already_in_block` UInt16 DEFAULT 0,
+    `version` UInt64,
+    INDEX idx_pr_reads_state state TYPE set(4) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, pr_number, body_sha256, requeue)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.code_pr_history
 CREATE TABLE IF NOT EXISTS loom.code_pr_history
