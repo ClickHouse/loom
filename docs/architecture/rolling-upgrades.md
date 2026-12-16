@@ -6540,7 +6540,53 @@ full stop covers it.
      ships no statement that deletes those rows: they hold documents' declared links and
      their mark history. The mixed-version gate does not check this rule.
 
-337. **An MCP message with no `id`, a session id header, a client name and a refused
+337. **Kind state on reads, and kind rows judged alone** (no migration): N serves
+     `kind_state` on a requirement, hypothesis or experiment row, and on a decision while
+     it is set aside, on `memory.get`, `memory.get_by_id`, `memory.list` (a
+     `fields`-projected entry included), `memory.search`, `memory.for_file`,
+     `memory.stack`, `context.pack` and `namespace.worklist`, reading it from the row's
+     own tags; it accepts `requirement`, `hypothesis` and `experiment` as
+     `memory.search`'s `memory_type`; it judges a row of those three types against no row
+     under another key, and `memory.consolidate` takes none. N-1 serves no `kind_state`
+     and refuses the three filter values with 422. An N-1 replica judges a write of those
+     types against its peers as it judges any row (a merge, a duplicate or a conflict),
+     and a flag it sets waits for a person. An N-1 replica can also retire an older row
+     of those types, one N wrote included, through a `refines` verdict under
+     `newest_wins`, the value-update pass, its resolver's update verdict or a
+     `memory.consolidate` merge; the row stays retired after the rollout until a person
+     restores it. N stores nothing N-1 does not read, and a rollback leaves nothing
+     behind but such a retirement. The mixed-version gate does not check this rule.
+
+338. **Brief saves commit under a claim per brief** (`session.brief_save`; no migration):
+     N reads the brief's head again under a claim on the brief, checks `if_revision`
+     against it, and rebases its revision onto a head another save wrote since its first
+     read, so two concurrent saves keep both sessions' decisions, dead ends and done
+     items. N answers 503 `OVERLOADED` (`retry_after_s` 2) when another save held the
+     claim past its 10 s wait, and 503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true`
+     when its insert was sent and not confirmed. N answers 409 `BRIEF_REVISION_MISMATCH`
+     when the brief was deleted, or deleted and created again, during the save's model
+     calls, where an N-1 save writes over the deletion. An N-1 save takes no claim and can
+     still overwrite a concurrent save's history until every replica is N. Rollback:
+     nothing stored; the claim's key expires by its TTL. The mixed-version gate does not
+     check this rule.
+
+339. **The mirror latch in Postgres** (`loom.knowledge_mirror_latch`, Postgres migration
+     `056_knowledge_mirror_latch.sql`): under the Postgres authority, N reads and sets the
+     knowledge mirror latch in Postgres alone and sends no ClickHouse statement for it on a
+     request or a heartbeat. Before a process of N serves under the Postgres authority, its
+     boot copies the KeeperMap latch once into the Postgres row, by the ordered Keeper
+     proof, and marks the row (`server/knowledge/app/latch_boot.py`), so a latch that 1.4 or
+     the ClickHouse authority set still refuses under N. N-1 reads and sets the KeeperMap
+     row alone, so the two builds would not see each other's latch: N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it, and the
+     copy ends before the first process of N serves. N never writes or deletes the
+     KeeperMap row. Under the ClickHouse authority N proves the KeeperMap latch as N-1 does.
+     A rollback is the full stop's restore, and the KeeperMap row is as N found it.
+     `tests/unit/test_latch_boot.py` and `tests/unit/test_mirror_latch_pg.py` check the
+     copy and the proofs, and `tests/integration/test_mirror_latch_pg.py` checks them on a
+     live ClickHouse and Postgres; the mixed-version gate does not check this rule.
+
+340. **An MCP message with no `id`, a session id header, a client name and a refused
      namespace follow N's rules on N only** (`POST /mcp`, `DELETE /mcp`; no migration,
      no stored form): N runs nothing and sends no answer for a message with no `id`
      member, whatever its method; N-1 runs it and answers it under a null id. A client

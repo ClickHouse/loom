@@ -18,6 +18,7 @@ from pydantic import (
 
 from server.core.past_time import Coverage
 from server.memory.api.models_common import IdentityName, _Identity
+from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.event_refs import EventFlag
@@ -573,7 +574,7 @@ class MemoryStackInput(_Identity):
     procedure_limit: int = Field(default=3, ge=0, le=20)
 
 
-class _StackEntry(DecisionTrustOptional):
+class _StackEntry(DecisionTrustOptional, KindStateOptional):
     # Not on the wire: the document passage a knowledge entry is, for its read receipt
     # (the entry names the document's address, not its revision or the passage).
     _document: Any = PrivateAttr(default=None)

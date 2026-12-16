@@ -22,7 +22,7 @@ import {
 } from "../lib/run-code.mjs";
 import { completeBody } from "../lib/run-hook.mjs";
 import { lastActionOf, progressBody, progressDue, signalOf } from "../lib/run-progress.mjs";
-import { briefBody, journalEvents } from "../lib/session-brief.mjs";
+import { briefBody, journalEvents, resolveBriefKey } from "../lib/session-brief.mjs";
 import { cdTarget, gitCall } from "../lib/shell-command.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -528,6 +528,7 @@ test("the bodies the wire fixture records for commits, a pull request, the close
     { role: "assistant", content: "Fixed the parser test.", at: "2025-12-14T08:21:00.000Z" },
   ]);
   const built = briefBody(briefScope, {
+    key: resolveBriefKey({ env: {}, view: null, scope: briefScope, branch: brief.branch }),
     sessionId: sid,
     runId: brief.run_id,
     branch: brief.branch,
@@ -535,7 +536,6 @@ test("the bodies the wire fixture records for commits, a pull request, the close
     trigger: brief.trigger,
     events,
     cursor: brief.event_cursor,
-    env: {},
   });
   assert.deepEqual(built, brief);
 });

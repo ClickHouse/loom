@@ -1390,6 +1390,85 @@ async def test_a_write_is_flagged_from_the_kept_count_and_never_waits_for_it(
     assert not _flagged()
 
 
+async def test_a_read_is_sized_from_the_kept_count_alone(counts: dict[str, Any]) -> None:
+    counts["rows"] = 1001
+    # nothing kept yet: the answer is no, and the count starts beside it
+    assert not scan_ceiling.past_rows("o", "n", 1000)
+    assert set(scan_ceiling._refreshing) == {("o", "n")}
+    await _refreshed()
+    assert scan_ceiling.past_rows("o", "n", 1000) and counts["calls"] == 1
+    assert not scan_ceiling.past_rows("o", "n", 1001)  # at the bound, not past it
+    # an expired count still answers while it is counted again
+    counts["clock"].advance(300)
+    counts["rows"] = 10
+    assert scan_ceiling.past_rows("o", "n", 1000) and set(scan_ceiling._refreshing) == {("o", "n")}
+    await _refreshed()
+    assert not scan_ceiling.past_rows("o", "n", 1000) and counts["calls"] == 2
+    # a bound of 0 is off: it answers no and asks for no count
+    counts["clock"].advance(300)
+    assert not scan_ceiling.past_rows("o", "n", 0)
+    assert not scan_ceiling._refreshing and counts["calls"] == 2
+
+
+async def test_only_a_read_the_codes_can_serve_asks_for_the_namespaces_count(
+    counts: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from server.core.vectors import codes_state, patch_parts
+    from server.memory.app.retrieval.fact_sql import _neighbours_from_codes
+    from tests.unit.test_memory_search_service import _q
+
+    codes = "SETTINGS vector_search_use_quantized_codes = 1"
+    whole = _q(org="o", namespace="n", agent="*", search_mode="bm25_hybrid")
+    counts["rows"] = 1001
+    bound = SimpleNamespace(memory_search_bm25_codes_min_rows=1000)
+
+    def asks(q: Any, codes_sql: str = codes) -> bool:
+        return _neighbours_from_codes(q, codes_sql, bound)
+
+    def coded_and_patch_free() -> None:
+        codes_state.set_coded({f"{patch_parts.TABLE}.embedding"})
+        patch_parts.set_reading(0)
+
+    # a narrowed search, a search at another time and an exact read never ask
+    coded_and_patch_free()
+    for q in (
+        _q(org="o", namespace="n", agent="bot", search_mode="bm25_hybrid"),
+        _q(org="o", namespace="n", agent="*", user_id="u", search_mode="bm25_hybrid"),
+        _q(org="o", namespace="n", agent="*", session_ids=["s"], search_mode="bm25_hybrid"),
+        _q(org="o", namespace="n", scope="shared", agent="*", search_mode="bm25_hybrid"),
+        _q(org="o", namespace="n", agent="*", as_of_set=("SELECT 1", {})),
+    ):
+        assert not asks(q)
+    assert not asks(whole, "")
+    # nor does a read of a column without codes, of one never read, or of a table whose
+    # last reading found a patch part or failed
+    for reading in (set(), None):
+        codes_state.set_coded(reading)
+        assert not asks(whole)
+    for reading in (1, None):
+        coded_and_patch_free()
+        patch_parts.set_reading(reading)
+        assert not asks(whole)
+    assert not scan_ceiling._refreshing and counts["calls"] == 0
+
+    # the read the codes serve asks: no count yet answers as for a smaller namespace
+    coded_and_patch_free()
+    assert not asks(whole)
+    assert set(scan_ceiling._refreshing) == {("o", "n")}
+    await _refreshed()
+    assert asks(whole) and counts["calls"] == 1
+    scan_ceiling._keep(("o", "n"), 1000)  # at the bound, not past it
+    assert not asks(whole)
+    # the scan ceiling, which flags writes, is another bound: it does not size this read
+    scan_ceiling._keep(("o", "n"), 1001)
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 10_000_000)
+    assert asks(whole)
+    bound.memory_search_bm25_codes_min_rows = 0  # off
+    assert not asks(whole)
+
+
 async def test_a_namespace_at_the_ceiling_is_not_flagged(counts: dict[str, Any]) -> None:
     counts["rows"] = 1000  # at the ceiling, not past it, as namespace.audit counts it
     scan_ceiling.flag_write("o", "n")

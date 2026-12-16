@@ -36,6 +36,7 @@ def _row(key: str, value: str, *, status: str = "active") -> SimpleNamespace:
         user_id="-",
         session_id="-",
         memory_key=key,
+        memory_type="semantic",
         value=value,
         confidence=1.0,
         pinned=False,

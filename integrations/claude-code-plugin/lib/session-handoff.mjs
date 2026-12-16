@@ -3,7 +3,10 @@
 // session.brief_save (`briefHandOff`), for Stop, PreCompact and SessionEnd.
 // Each reads the window after this session's cursor (a byte offset into the
 // transcript, or a row of the turn journal), moves the cursor past it and
-// hands the post to the detached flusher (lib/flush-job.mjs).
+// hands the post to the detached flusher (lib/flush-job.mjs). A session bound
+// to a workstream tags its memory windows `work:<name>` and saves its brief
+// to `work/<name>`, unless LOOM_SESSION_BRIEF_KEY names another
+// (`resolveBriefKey`).
 //
 // One window per cursor is in flight at a time: a hand-off takes the cursor's
 // lease (lib/cursor-lease.mjs) before it reads the cursor, and its flusher
@@ -25,7 +28,16 @@ import { LEASE_SLACK_MS, releaseLease, waitLease } from "./cursor-lease.mjs";
 import { dispatchFlush } from "./flush-job.mjs";
 import { readRecording } from "./recording.mjs";
 import { readRecalledStash, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
-import { briefBody, briefCheckout, journalEvents, transcriptEvents, worthSaving } from "./session-brief.mjs";
+import {
+  briefBody,
+  briefBranch,
+  briefCheckout,
+  journalEvents,
+  resolveBriefKey,
+  transcriptEvents,
+  worthSaving,
+} from "./session-brief.mjs";
+import { boundWorkName } from "./session-lineage.mjs";
 import {
   changeCommit,
   changedFiles,
@@ -267,6 +279,13 @@ const handOffResult = (status, lastAt, extra) => ({
   ...extra,
 });
 
+/** The tag a memory hand-off carries for the session's workstream:
+ *  `["work:<name>"]` when it is bound in `scope`'s org and namespace, else []. */
+export function workTags(view, scope) {
+  const name = boundWorkName(view, scope);
+  return name ? [`work:${name}`] : [];
+}
+
 /** The memory.set_from_messages body for `window`, or null, so the cursor
  *  stays and the turns join the next window: no turn follows the cursor, a
  *  Stop's window is not due, or the window has too little to extract. */
@@ -289,9 +308,10 @@ async function memoryBody(trigger, payload, window, lastAt, view) {
     declaration: captureDeclaration({ scopeKey: `${resolveServerUrl()}|${scope.org}|${scope.namespace}` }),
     servedKeys: readRecalledStash(payload.session_id),
   });
+  if (!body) return null;
+  body.extra_tags.push(...workTags(view, scope));
   // What the session changed is known only once it ends, and read from the whole session.
-  if (body && trigger === "SessionEnd" && !view.everOff)
-    await addChange(body, payload, payload.transcript_path || "", objs);
+  if (trigger === "SessionEnd" && !view.everOff) await addChange(body, payload, payload.transcript_path || "", objs);
   return body;
 }
 
@@ -347,12 +367,12 @@ export async function memoryHandOff(trigger, payload, opts) {
 const PASS_OVER = { passOver: true };
 
 /** What goes for the brief `window` after the cursor `from`: `{body}`, the
- *  session.brief_save body; `{passOver: true}` for a window that touches an
- *  off-the-record span or comes while recording is off, which the cursor
- *  moves past and is never sent; `{}` when none goes and the cursor stays (no
- *  window, or one below the save bar), so the window grows until it is worth
- *  a brief. */
-function briefWindowBody({ trigger, payload, sid, window, from, view }) {
+ *  session.brief_save body, saved to `key` or else to `resolveBriefKey`'s;
+ *  `{passOver: true}` for a window that touches an off-the-record span or
+ *  comes while recording is off, which the cursor moves past and is never
+ *  sent; `{}` when none goes and the cursor stays (no window, or one below the
+ *  save bar), so the window grows until it is worth a brief. */
+function briefWindowBody({ trigger, payload, sid, window, from, view, key }) {
   const { objs, rows, next } = window;
   if (next <= from) return {};
   // An `off-record` line the prompt hook did not see becomes a span of the
@@ -375,11 +395,13 @@ function briefWindowBody({ trigger, payload, sid, window, from, view }) {
   // off. The server refuses the save too; this only spares the round trip.
   if (readRecording(resolveServerUrl(), scope.org, scope.namespace) === false) return PASS_OVER;
   const head = git(["rev-parse", "--verify", "HEAD"], cwd);
+  const branch = briefBranch(cwd);
   const body = briefBody(scope, {
+    key: key || resolveBriefKey({ view, scope, branch }),
     sessionId: sid,
     // The run the session works under, unless the run ledger is off.
     runId: planeEnabled("ledger") && runLedgerEnabled() ? sessionRunId(sid) : "",
-    branch: git(["rev-parse", "--abbrev-ref", "HEAD"], cwd),
+    branch,
     head,
     checkout: briefCheckout(cwd, head),
     trigger: BRIEF_TRIGGERS[trigger] || "manual",
@@ -391,10 +413,11 @@ function briefWindowBody({ trigger, payload, sid, window, from, view }) {
 
 /**
  * Hand the events after the brief cursor to session.brief_save through the
- * flusher. A session with no id, or one that is off the record, saves nothing.
+ * flusher, saved to `opts.key`, else to the brief `resolveBriefKey` names. A
+ * session with no id, or one that is off the record, saves nothing.
  * @param {HandOffTrigger} trigger  "save" goes on the wire as "stop"
  * @param {object} payload  the hook payload (session_id, transcript_path, cwd)
- * @param {{view: object, timeoutMs?: number, headers?: Record<string, string>,
+ * @param {{view: object, key?: string, timeoutMs?: number, headers?: Record<string, string>,
  *          leaseWaitMs?: number, dispatch?: typeof dispatchFlush}} opts
  * @returns {Promise<HandOffResult>}
  */
@@ -411,7 +434,7 @@ export async function briefHandOff(trigger, payload, opts) {
     const from = readCursor(cursorFile);
     const lastAt = writtenAt(cursorFile);
     const window = briefWindowSince(String(payload.transcript_path || ""), sid, from);
-    const { body, passOver } = briefWindowBody({ trigger, payload, sid, window, from, view: opts.view });
+    const { body, passOver } = briefWindowBody({ trigger, payload, sid, window, from, view: opts.view, key: opts.key });
     if (passOver) writeCursor(cursorFile, window.next);
     if (!body) return handOffResult("nothing", lastAt);
     const post = { op: "session.brief_save", body, ...(opts.headers && { headers: opts.headers }) };
