@@ -141,6 +141,15 @@ def _decision_keys(row: Mapping[str, Any] | None) -> tuple[str, ...]:
     return tuple(row.get("decision_keys") or ()) if row is not None else ()
 
 
+async def waiting_decision_keys(
+    org: str, namespace: str, erasure_id: str, uri: str
+) -> tuple[str, ...]:
+    """The decision keys the erasure's waiting row for `uri` names: those a purge for its
+    document may have left unconfirmed; none for a done row, whose release confirmed them."""
+    row = (await store.stored_rows(org, namespace, erasure_id, [uri])).get(uri)
+    return _decision_keys(row) if row is not None and row["state"] == WAITING else ()
+
+
 async def note_decision_keys(row: dict[str, Any], keys: Collection[str]) -> None:
     """Write a new version of a waiting row that names `keys` too: the decisions a purge
     for its document must confirm before the row is done. Written before that purge,

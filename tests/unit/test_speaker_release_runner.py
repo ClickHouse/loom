@@ -6,8 +6,9 @@ A defect these fail on: a runner hold_waits does not find, a document still held
 conflicted twice reported done, a narrowed label or a kept title erased, a decision
 outside the entry's reach purged, a document rewritten or reported done before its
 quoting decisions are confirmed purged, a key an unconfirmed purge left that no later
-pass purges (its head is gone, so no read finds it again), a deleted document whose
-removal a hold deferred purged, and a silent attendee left on a document reported done.
+pass purges (its head is gone, so no read finds it again), also once a namespace erasure
+removed the entry, a deleted document whose removal a hold deferred purged, and a silent
+attendee left on a document reported done.
 """
 
 from __future__ import annotations
@@ -63,7 +64,7 @@ async def _release(world: World, *uris: str) -> list[str]:
 def test_the_runner_is_registered_and_hold_waits_does_not_import_the_saga() -> None:
     runner = hold_waits.RELEASE_RUNNERS["speaker"]
     assert runner.run is speaker_saga.erase_released
-    assert runner.finished is speaker_saga.after_waits_done
+    assert runner.finished is None
     assert "server.erasure.app.speaker_saga" in hold_waits.RUNNER_MODULES
     imports = re.findall(r"^\s*(?:from|import) .*$", inspect.getsource(hold_waits), re.M)
     assert not [line for line in imports if "speaker_saga" in line]
@@ -92,6 +93,24 @@ async def test_a_removed_entry_erases_nothing(
     world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP)]))
     assert await _release(world, PLANNING) == []
     assert world.rewritten == [] and world.calls == []
+
+
+async def test_a_missing_entry_still_purges_the_keys_its_rows_name_in_other_namespaces(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace erasure removes the entry with its namespace's rows, not a quoting
+    decision of the entry's org-wide reach that an earlier purge left unconfirmed."""
+    _entry(monkeypatch, None)
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP)]))
+    key = sw.decision("k1", PLANNING, ns="repo").key
+    world.stored_keys.add(key)
+    world.unconfirmed.add(key)
+    world.rows([PLANNING, STANDUP], ENTRY)[0]["decision_keys"] = [key_text(key)]
+    assert await _release(world, PLANNING, STANDUP) == [PLANNING]
+    world.unconfirmed.clear()
+    assert await _release(world, PLANNING, STANDUP) == []
+    assert world.purged_keys == [[key], [key]]
+    assert world.rewritten == [] and not world.stored_keys
 
 
 async def test_a_document_still_held_waits(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

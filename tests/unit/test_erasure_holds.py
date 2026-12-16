@@ -345,6 +345,18 @@ def test_a_rewritten_row_keeps_its_decision_keys_and_gains_new_ones(waits: _Wait
     assert by_uri["doc://b"]["decision_keys"] == []
 
 
+@pytest.mark.parametrize(("state", "keys"), [("waiting", ("k1",)), ("done", ())])
+def test_a_waiting_rows_decision_keys_are_read_and_a_done_rows_are_not(
+    waits: _WaitStore, state: str, keys: tuple[str, ...]
+) -> None:
+    """A done row's release confirmed its keys: purging them again buys nothing."""
+    waits.stored = {"doc://a": {"state": state, "decision_keys": ["k1"]}}
+    read = hold_waits.waiting_decision_keys("o", "legal", ERASURE, "doc://a")
+    assert asyncio.run(read) == keys
+    waits.stored = {}
+    assert asyncio.run(hold_waits.waiting_decision_keys("o", "legal", ERASURE, "doc://a")) == ()
+
+
 def test_noting_decision_keys_writes_a_version_above_the_row_and_updates_it(
     waits: _WaitStore,
 ) -> None:

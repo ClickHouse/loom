@@ -1320,10 +1320,13 @@ async def _discussion_head(org: str, namespace: str, source_uri: str) -> bool:
 async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     """The decisions just mined from a held discussion document that quote a person an
     entry of the namespace keeps out: memory is not held, so they go now. Their keys are
-    written on the document's wait row first, so the release purges again by key what
-    this purge leaves unconfirmed. 0, with one keyed read, in a namespace with no entry;
-    0 for a head that is absent, deleted or no meeting or chat, also when the entries
-    cannot be read (SuppressionUnreadable only for a meeting or chat)."""
+    written on the document's wait row first, and the keys that row names already, which
+    an earlier purge left unconfirmed and no read finds again, are purged with them.
+    SpeakerPurgeIncomplete when a key is still unconfirmed: the mining try fails, and the
+    next one, or the release, purges the row's keys again. 0, with one keyed read, in a
+    namespace with no entry; 0 for a head that is absent, deleted or no meeting or chat,
+    also when the entries cannot be read (SuppressionUnreadable only for a meeting or
+    chat)."""
     try:
         sup = await suppression.suppressor(org, namespace)
     except suppression.SuppressionUnreadable:
@@ -1354,29 +1357,35 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
         if not hold_ids:
             return 0
         se = await speaker_entries.entry(org, namespace, hit.entry_id)
-        if se is None:
-            continue
-        if mine := await _in_reach(org, namespace, d, m, se):
-            found.append((se, mine, len(m.turn_ids)))
+        if se is not None:
+            found.append((se, await _in_reach(org, namespace, d, m, se), len(m.turn_ids)))
     keys: set[MemoryKey] = set()
+    left: set[MemoryKey] = set()
     for se, mine, turns in found:
-        await hold_waits.record_waits(
-            org,
-            namespace,
-            se.erasure_id,
-            "speaker",
-            {source_uri: hold_ids or ()},
-            reference=se.reference,
-            suppression_entry=se.entry_id,
-            turns={source_uri: turns},
-            source_names={source_uri: d.source_name},
-            reopen_done=True,
-            decision_keys={source_uri: [key_text(k) for k in mine]},
-        )
-        await speaker_decisions.purge(org, sorted(mine), erasure_id=se.erasure_id)
-        keys |= mine
+        recorded = await hold_waits.waiting_decision_keys(org, namespace, se.erasure_id, source_uri)
+        if mine:
+            await hold_waits.record_waits(
+                org,
+                namespace,
+                se.erasure_id,
+                "speaker",
+                {source_uri: hold_ids or ()},
+                reference=se.reference,
+                suppression_entry=se.entry_id,
+                turns={source_uri: turns},
+                source_names={source_uri: d.source_name},
+                reopen_done=True,
+                decision_keys={source_uri: [key_text(k) for k in mine]},
+            )
+        if wanted := mine | {key_of(k) for k in recorded}:
+            left.update(
+                await speaker_decisions.purge(org, sorted(wanted), erasure_id=se.erasure_id)
+            )
+            keys |= wanted
     if keys:
         await _drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
+    if left:
+        raise SpeakerPurgeIncomplete(f"{len(left)} decisions wait for a purge to finish")
     return len(keys)
 
 
@@ -1443,7 +1452,10 @@ async def erase_released(
         return
     se = await speaker_entries.entry(org, namespace, entry_id)
     if se is None:
-        return  # a namespace erasure removed the entry with everything else
+        # A namespace erasure removed the entry with the namespace's documents. The keys
+        # the rows name may lie in other namespaces of the entry's reach: they still go.
+        await _purge_recorded(org, namespace, erasure_id, rows)
+        return
     row_of = {str(r["source_uri"]): r for r in rows}
     left: set[str] = set()
     removed: dict[str, frozenset[str]] = {}
@@ -1585,15 +1597,37 @@ async def _release_decisions(
     on the row before the purge. Whether every one was confirmed: until then the caller
     keeps the text and the row waits."""
     found = await _in_reach(org, namespace, d, m, se) if d and m and m.turn_ids else set()
-    keys = set(found)
     if row is not None:
         await hold_waits.note_decision_keys(row, [key_text(k) for k in found])
-        keys |= {key_of(k) for k in row.get("decision_keys") or ()}
+    return not await _purge_keys(org, namespace, found | _recorded(row), erasure_id=erasure_id)
+
+
+def _recorded(row: Mapping[str, Any] | None) -> set[MemoryKey]:
+    """The decision keys a wait row names."""
+    return {key_of(k) for k in row.get("decision_keys") or ()} if row is not None else set()
+
+
+async def _purge_keys(
+    org: str, namespace: str, keys: set[MemoryKey], *, erasure_id: str
+) -> set[MemoryKey]:
+    """`keys` purged and the cached answers of their namespaces dropped: the keys still
+    unconfirmed."""
     if not keys:
-        return True
+        return set()
     left = await speaker_decisions.purge(org, sorted(keys), erasure_id=erasure_id)
     await _drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
-    return not left
+    return set(left)
+
+
+async def _purge_recorded(
+    org: str, namespace: str, erasure_id: str, rows: Sequence[Mapping[str, Any]]
+) -> None:
+    """The decision keys `rows` name purged. ReleaseLeft naming each row a key of which is
+    still unconfirmed."""
+    by_uri = {str(r["source_uri"]): _recorded(r) for r in rows}
+    keys: set[MemoryKey] = set().union(*by_uri.values())
+    if left := await _purge_keys(org, namespace, keys, erasure_id=erasure_id):
+        raise hold_waits.ReleaseLeft(sorted(u for u, ks in by_uri.items() if ks & left))
 
 
 async def document_residue(
@@ -1628,11 +1662,4 @@ async def document_residue(
     return out
 
 
-async def after_waits_done(org: str, erasure_ids: Sequence[str]) -> None:
-    """After a speaker erasure's waits are done: nothing more yet."""
-    return None
-
-
-hold_waits.RELEASE_RUNNERS["speaker"] = hold_waits.ReleaseRunner(
-    run=erase_released, finished=after_waits_done
-)
+hold_waits.RELEASE_RUNNERS["speaker"] = hold_waits.ReleaseRunner(run=erase_released)

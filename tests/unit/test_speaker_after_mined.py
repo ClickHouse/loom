@@ -1,7 +1,8 @@
 """`speaker_saga.after_mined`: after a document's decisions are mined, a namespace with
 no suppression entry costs one keyed read, a document that is no meeting or chat never
 fails its mining over entries that cannot be read, and a held meeting's quoting decisions
-are written on its wait row before they are purged."""
+are written on its wait row before they are purged, and purged again by key from that row
+by each later pass until a purge confirms them."""
 
 from __future__ import annotations
 
@@ -94,7 +95,7 @@ async def _world(monkeypatch: pytest.MonkeyPatch, *, held: bool) -> tuple[Any, A
         world.holds[(sw.NS, URI)] = (7,)
     decision = sw.decision("k1", URI)
     world.quoting[URI] = [decision]
-    world.unconfirmed.add(decision.key)
+    world.stored_keys.add(decision.key)
     se = sw.entry_of(sw.stored(sw.request()))
 
     async def suppressor(org: str, ns: str) -> Any:
@@ -129,6 +130,27 @@ async def test_a_held_meetings_quoting_decision_is_written_on_its_wait_row_befor
     assert wait["turns"] == {URI: 1}
     assert world.calls.index("waits") < world.calls.index("purge_decisions")
     assert world.purged_keys == [[decision.key]]
+    assert not world.stored_keys
+
+
+async def test_a_key_left_unconfirmed_fails_the_try_and_the_next_purges_it_by_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first purge deletes the decision's head, so the next mining pass finds it
+    again only on the wait row: each pass purges the row's keys until they are confirmed,
+    and fails its try until then, so the document is mined again."""
+    world, _se = await _world(monkeypatch, held=True)
+    [decision] = world.quoting[URI]
+    world.unconfirmed.add(decision.key)
+    for _ in range(2):
+        with pytest.raises(speaker_saga.SpeakerPurgeIncomplete):
+            await speaker_saga.after_mined("o", "eng", URI)
+    assert world.quoting[URI] == []
+    world.unconfirmed.clear()
+    assert await speaker_saga.after_mined("o", "eng", URI) == 1
+    assert world.purged_keys == [[decision.key]] * 3
+    assert not world.stored_keys
+    assert len(world.waits) == 1  # only the pass that found the key writes it on the row
 
 
 async def test_an_unheld_meeting_leaves_its_decisions_to_the_saga(

@@ -265,6 +265,7 @@ class World:
                     "source_uri": uri,
                     "suppression_entry": entry_id,
                     "decision_keys": [],
+                    "state": hold_waits.WAITING,
                     "version": 1,
                 },
             )
@@ -439,6 +440,14 @@ class World:
         async def record_waits(*a: Any, **kw: Any) -> None:
             w.calls.append("waits")
             w.waits.append({"namespace": a[1], "docs": a[4], **kw})
+            for uri, keys in (kw.get("decision_keys") or {}).items():
+                [row] = w.rows([uri], kw["suppression_entry"])
+                row["decision_keys"] = sorted({*row["decision_keys"], *keys})
+
+        async def stored_rows(
+            org: str, ns: str, erasure_id: str, uris: Sequence[str]
+        ) -> dict[str, dict[str, Any]]:
+            return {u: w.wait_rows[u] for u in uris if u in w.wait_rows}
 
         async def write_waits(rows: Sequence[Mapping[str, Any]]) -> None:
             w.calls.append("wait_row")
@@ -490,6 +499,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "residue", residue)
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
         monkeypatch.setattr(hold_waits.store, "write", write_waits)
+        monkeypatch.setattr(hold_waits.store, "stored_rows", stored_rows)
         monkeypatch.setattr(source_rules, "retitle_document_notes", retitle_document_notes)
         monkeypatch.setattr(speaker_saga, "_drop_answer_caches", drop_caches)
         return w

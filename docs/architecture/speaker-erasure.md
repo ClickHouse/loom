@@ -208,8 +208,11 @@ hashes), and a requester who is the person as `person:<hash>`. The request answe
 `in_progress` at once: the saga runs detached, and `erasure.status` follows it.
 
 Who may erase is who may preview: admin on the one namespace named, or an org admin for
-several. Status and list show a speaker saga to the admins of its namespaces and to org
-admins (`speaker_authz.saga_visible`, one rule for both). `erasure.list` with
+several. Status and list show a speaker saga by one rule (`speaker_authz.saga_visible`):
+to a caller who administers at least one of its namespaces, org admins included, and
+whose view reaches every one of them. A restricted namespace hidden from the caller, or
+a collection the caller may not read, hides the saga from an org admin too. A scope that
+does not parse is shown to org admins only. `erasure.list` with
 `person_email` finds the speaker sagas of one person by the email's hash; the ledger
 holds no email.
 
@@ -296,8 +299,9 @@ document is stored; a mirrored source's lands in its mirror. More than
 `MAX_ACTIVE_ENTRIES` entries, or one that does not decode, reads as unreadable: the write
 fails closed. Decisions mined from a held document that quote the person are purged as
 soon as they are mined (`speaker_saga.after_mined`): memory is not held. Their keys are
-written on the document's wait row first, so the release purges again what that purge
-leaves unconfirmed.
+written on the document's wait row first. A key that purge leaves unconfirmed fails the
+mining try: each later try purges the keys the row names with those it finds, and so
+does the release.
 
 Entries stay until a namespace erasure or the org's deletion removes them
 (`speaker_suppressions.delete`); no TTL, since a re-sync would bring the person back.
@@ -317,7 +321,10 @@ written on the wait row (`decision_keys`) before the purge, which deletes their 
 first: a key the purge leaves unconfirmed is found by no later read, so each pass purges
 the keys its row names as well as those it finds, and the document keeps its text and
 waits until every one is confirmed. A document that conflicts twice, whose removal a
-hold defers, or that still holds the person stays waiting.
+hold defers, or that still holds the person stays waiting. When the entry is gone (a
+namespace erasure removed it with the namespace's documents), the runner rewrites
+nothing and still purges the keys its rows name, which may lie in other namespaces of the
+entry's reach.
 
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:

@@ -1129,7 +1129,10 @@ a completed user erasure's **Details** offers **Also erase their words in meetin
 chats…**, with the user id filled in when it is an email. A speaker erasure's **Details**
 offers **Preview again** beside the name-only documents it did not erase: the page opens
 with the erasure's namespaces, and the identifiers are typed again, since the record holds
-only their hashes.
+only their hashes. An org admin can preview again from any erasure. A namespace admin can
+only from an erasure of the namespace they are on: the record tells them to switch to its
+namespace, or, for an erasure of several namespaces, that an org admin can preview them
+again.
 
 A `document` exclusion rule's note that names the person is retitled as its document is.
 
