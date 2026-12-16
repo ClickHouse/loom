@@ -359,7 +359,8 @@ read them, in Claude Code and in Codex:
 | `loom: save`              | hands this session's recent turns to Loom now; the next prompt says what was kept              |
 | `loom: save "<sentence>"` | keeps that sentence as you wrote it, as a memory you said, and answers with its key            |
 | `loom: work <name>`       | binds this session to a named workstream; `work new <name>` starts one, `work close` closes it |
-| `loom: help`              | says what the switches do and where this session stands                                        |
+| `loom: work`              | lists the open workstreams                                                                     |
+| `loom: help`              | says what the switches do and where this session stands, its workstream included               |
 
 `/clickhouse-loom:loom-switch <switch>` in Claude Code and `$loom-switch <switch>` in
 Codex do the same. Only the person sets a switch: no op and no tool sets it, and the agent
@@ -422,6 +423,18 @@ and `loom: work close` closes the session's workstream and unbinds it. A `work` 
 holds anything else, such as `loom: work in progress`, is refused with the forms and the
 name rule. Right after loom: save, a compaction or another work switch, a work switch can
 answer that Loom is still saving the brief; send it again in a minute.
+
+`loom: work` alone (plugin 1.2.527 and later, with a server that serves the
+`session.brief_list` filters `key_prefixes` and `state`) lists the open workstreams you can
+read, most recently saved first, up to 10, one line each: its name, marked `(this session)`
+for this session's; its last branch, with the repository when it is not this one and the
+branch count when it has several; who saved it last, unless you did; how long ago; and its
+goal's first line. `loom: help` names this session's workstream and says `(closed)` when it
+is. A new session on a branch other than the default, bound to none, is pointed at the
+workstream saved from that branch in the last 30 days when there is exactly one and the
+branch's own brief is not newer: the start shows the line to type, at most once a day for
+one workstream. A resumed, compacted or forked session that is bound shows the workstream
+it continues; a fork also says that `loom: work new <name>` starts separate work.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory

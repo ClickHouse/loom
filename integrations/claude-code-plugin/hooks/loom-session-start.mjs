@@ -14,9 +14,11 @@
 // recorded where that capture runs (lib/asked-decisions.mjs), first-session notices,
 // and last the "needs attention" section with at most one notice for the
 // person (lib/attention.mjs), among them the agents' questions that wait for
-// the person, which the task inbox read counts (lib/task-inbox.mjs), and the
+// the person, which the task inbox read counts (lib/task-inbox.mjs), the
 // once notice that answers given in a session become team decisions
-// (lib/asked-decisions.mjs). Each part is one plane's (`planeEnabled`): the code
+// (lib/asked-decisions.mjs), and the workstream saved from this branch, or the
+// one a resumed session continues (lib/workstream-start.mjs). Each part is one
+// plane's (`planeEnabled`): the code
 // namespace and the repo map are code, every other part memory, so an install
 // in one mode asks for and prints that plane's parts alone; the health probe
 // and the notices run in every mode. Where the code plane runs, a checkout
@@ -170,6 +172,7 @@ import {
   offerYields,
   syncFromDefaultBranch,
 } from "../lib/instructions.mjs";
+import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mjs";
 
 /** Where another plane adds items to the "needs attention" section: each
  *  provider is `async ({ scope, token, serverUrl, root, client, payload,
@@ -180,7 +183,7 @@ import {
  *  off), `client` the coding agent, `payload` the hook's, `namespaceState`
  *  the promise of this start's `namespaceState` (null without the memory
  *  plane). */
-const attentionProviders = [instructionsOfferProvider, captureReviewItems];
+const attentionProviders = [instructionsOfferProvider, captureReviewItems, workPointerProvider];
 
 async function main() {
   const payload = await readStdinJson();
@@ -425,6 +428,7 @@ async function main() {
     codeNotices: codeIndex?.notices || [],
     presence,
     personNotices: [questions, asked],
+    workstream: memory ? workStartNotice(view, payload.source, scope) : null,
     memory,
     healthBody,
     nsState,
@@ -491,7 +495,9 @@ async function main() {
  *  (lib/native-memory.mjs), the namespace's notices, who sees the presence of
  *  the person's runs (`presence`, lib/run-presence.mjs), the questions that
  *  wait for the person and the capture of their answers in a session
- *  (`personNotices`, first among the notices of their priority), what the
+ *  (`personNotices`, first among the notices of their priority), the
+ *  workstream a resumed, compacted or forked session continues
+ *  (`workstream`, lib/workstream-start.mjs), what the
  *  providers found, the session and branch memories that ended (`ended`), a start that
  *  could not keep an off or copied session's record (`startWriteLost`), once
  *  the switches where the client's wiring applies them (`switches`), and the
@@ -509,6 +515,7 @@ function attentionFor(
     codeNotices,
     presence,
     personNotices,
+    workstream,
     memory,
     healthBody,
     nsState,
@@ -543,6 +550,7 @@ function attentionFor(
       ...(presence ? [presence] : []),
       ...offers.notices,
       ...personNotices.filter(Boolean),
+      ...(workstream ? [workstream] : []),
       ...conflicts.notices,
       ...(switches ? [SWITCHES_NOTICE] : []),
       ...native.notices,
