@@ -162,12 +162,41 @@ the same routes), and the curated `agent.deployment` methods over them.
 <!-- END GENERATED: admin_routes -->
 
 Monitoring use of these routes is in [Monitoring](../operations/monitoring.md),
-and tokens in [Tokens and grants](../guides/tokens-and-grants.md).
-
-There is no inbound webhook route: GitHub and tracker data are pulled by
-workers, and task-inbox webhooks are outbound (`task_webhook_deliver`). There
-is no `/metrics` scrape endpoint either; metrics leave over OpenTelemetry (see
+and tokens in [Tokens and grants](../guides/tokens-and-grants.md). There is no
+`/metrics` scrape endpoint; metrics leave over OpenTelemetry (see
 [Telemetry](../features/observability/telemetry.md)).
+
+### Provider callbacks
+
+A document source's provider posts its change notifications to one route, the only
+inbound webhook route: GitHub and tracker data are pulled by workers, and task-inbox
+webhooks are outbound (`task_webhook_deliver`). The route is not a registry op and
+takes no bearer token: the delivery's signature or channel token is checked against
+the source's push setup.
+
+| Method and path                                                        | Auth                 | What it is                                                                                                                                                                                                                                              |
+| ---------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /hooks/knowledge/{namespace}/{source_id}/{generation}?org=<org>` | the provider's proof | A `gdrive`, `notion` or `linear` source's change notification, which asks for the source's sync turn; `knowledge.source.push_configure` answers this address as `callback_url` ([change notifications](../features/knowledge.md#change-notifications)). |
+
+The route answers a delivery in the order it checks it:
+
+- 422 for an address without `org`, or whose `source_id` or `generation` is not a
+  UUID, before the handler runs.
+- 403 for an org this server does not serve.
+- 413 for a body over 64 KiB.
+- 403 while `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` is off. The switch is read after
+  the checks above, so a deployment with push off still answers them.
+- 403 for a setup that is not current and for a proof that does not verify; 409
+  `ERASURE_RUNNING` while an erasure of the namespace will still run; 422
+  `SOURCE_NOT_SERVED` for a source this build does not serve, and
+  `NAMESPACE_INACTIVE` or `PERSONAL_NAMESPACE` for a namespace that holds no source.
+- 200 for a delivery it accepts.
+
+A delivery the handler has not answered within 4 seconds fails with 500 and no error
+code, including one still waiting for the lease that serializes writes to the
+namespace's sources. Other refusals, such as a 503 while a store the handler reads does
+not answer, carry their code in the
+[error envelope](./errors.md#the-error-envelope-over-http).
 
 ## Request
 
