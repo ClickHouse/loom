@@ -119,8 +119,8 @@ async def _finish_the_write(
     return rows, bool(older)
 
 
-# Not a setting: a recording source holds a few dozen meetings a day at most, and the
-# clients say when a check reached this many.
+# The clients say when a check reached this many.
+# not a setting: a recording source holds a few dozen meetings a day at most
 MAX_DAY_DOCUMENTS = 100
 
 
