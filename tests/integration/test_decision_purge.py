@@ -23,6 +23,7 @@ from server.core.ch import get_client
 from server.memory.app import decision_purge
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _lineage as lineage
+from tests.integration._held_insert import HeldInsert
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -166,31 +167,13 @@ async def test_a_purged_decision_leaves_postgres_and_its_id_stays_as_evidence(or
     assert (await _pg_left(org, [kept_id]))["heads"] == 1
 
 
-class _HeldInsert:
-    """A ClickHouse client whose first insert into `table` sets `entered`, then waits for
-    `release` before it is sent."""
-
-    def __init__(self, client: Any, table: str) -> None:
-        self.client, self.table = client, table
-        self.entered, self.release = asyncio.Event(), asyncio.Event()
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.client, name)
-
-    async def insert(self, table: str, *args: Any, **kwargs: Any) -> Any:
-        if table == self.table and not self.entered.is_set():
-            self.entered.set()
-            await self.release.wait()
-        return await self.client.insert(table, *args, **kwargs)
-
-
 @pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's content delivery rows")
 async def test_a_vector_send_held_over_a_purged_key_leaves_no_vector(org: str) -> None:
-    """A search document of a decision no delivery owes, held inside its insert with the
-    key's head locked when the purge starts, takes no stripe the purge's forget fence
-    waits for: the purge waits for the head lock instead, and deletes what the send
-    landed before it confirms the key."""
-    from server.memory.store import inserts, pg_memory
+    """A search document of a decision no delivery owes, held inside its insert when the
+    purge starts, holds a content delivery row and none of the refusal stripes the purge's
+    forget fence takes. The purge deletes what the send landed before it confirms the
+    key."""
+    from server.memory.store import inserts, pg_memory, refusals
     from server.memory.store.rows import search_document_row
 
     ns = "decisions"
@@ -214,11 +197,17 @@ async def test_a_vector_send_held_over_a_purged_key_leaves_no_vector(org: str) -
         key_text="",
         excerpt=excerpt,
     )
-    held = _HeldInsert(get_client(), "loom.memory_embeddings")
+    stripes = [n for group in refusals.fence_slots([document]) for n in group.slots]
+    held = HeldInsert(get_client(), "loom.memory_embeddings")
     sending = asyncio.create_task(inserts.insert_embedding_rows([document], ch=held))
     purging: asyncio.Task[list[int]] | None = None
     try:
         await asyncio.wait_for(held.entered.wait(), timeout=30)
+        async with pg.connection() as conn:
+            rows = "SELECT count(*) FROM loom.content_deliveries WHERE org = $1"
+            assert await conn.fetchval(rows, org) == 1
+            taken = "SELECT count(*) FROM loom.leases WHERE name = ANY($1::text[])"
+            assert await conn.fetchval(taken, stripes) == 0
         purging = asyncio.create_task(_purge(org, ns, gone))
         await asyncio.sleep(1)
         held.release.set()

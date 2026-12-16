@@ -119,7 +119,8 @@ class Send:
     def __call__(self, may_land: bool) -> None:
         if may_land and time.monotonic() >= self.deadline:
             raise BackendUnavailableError(
-                "the content send's checks outlasted its lease; nothing was sent",
+                "the content send outlasted its lease: no statement starts past it, and "
+                "nothing it sent is still running",
                 operation="content_send",
             )
         self.may_land = may_land

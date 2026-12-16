@@ -307,7 +307,7 @@ async def test_checks_that_outlast_the_lease_send_nothing(
         await asyncio.sleep(0.1)
 
     world.on_lock = slow
-    with pytest.raises(BackendUnavailableError, match="nothing was sent") as e:
+    with pytest.raises(BackendUnavailableError, match="no statement starts past it") as e:
         await _send(world)
     assert e.value.extra["outcome_unknown"] is False
     assert "insert" not in world.log and world.rows == {}
@@ -420,7 +420,7 @@ async def test_under_clickhouse_alone_a_content_send_keeps_its_fence(
         fences.append({"names": names, **kwargs})
         yield lambda _v: None
 
-    async def no_pg() -> Any:
+    def no_pg() -> Any:
         raise AssertionError("ClickHouse alone opens no Postgres connection")
 
     monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
@@ -799,28 +799,12 @@ def _session_scope(namespace: str, session_id: str) -> str:
     return json.dumps({"namespace": namespace, "session_id": session_id})
 
 
-async def _fence(vectors: _Vectors, ch: Any) -> int:
-    return await embeddings.fence_vectors([(identity_key(_head(vectors)), 300)], model="m", ch=ch)
-
-
-async def _reject_bare(vectors: _Vectors, ch: Any) -> int:
-    head = _head(vectors)
-    vectors.live = [_document(head, version=100)]
-    return await embeddings.reject_embedding_rows([(identity_key(head), 300, None)], ch=ch)
-
-
 async def _reject_hash(vectors: _Vectors, ch: Any) -> int:
     head = _head(vectors)
     head["status"] = "rejected"
     vectors.live = [_document(head, version=100, status="active")]
     item = (identity_key(head), 300, head["content_sha256"])
     return await embeddings.reject_embedding_rows([item], ch=ch)
-
-
-async def _retire_bare(vectors: _Vectors, ch: Any) -> int:
-    head = _head(vectors)
-    vectors.live = [_document(head, version=100)]
-    return await embeddings.retire_vectors_for_keys([(identity_key(head), 300)], ch=ch, bare=True)
 
 
 async def _copy_mirrors(vectors: _Vectors, ch: Any) -> int:
@@ -845,11 +829,9 @@ async def _heal(vectors: _Vectors, ch: Any) -> int:
     return await entities.heal_divergent_entities(ch=_Pairs(vectors))
 
 
+# The vector senders test_delivery_sends_unfenced.py does not cover.
 _SENDERS = {
-    "fence_vectors": _fence,
-    "reject_embedding_rows, no hash": _reject_bare,
     "reject_embedding_rows, a hash": _reject_hash,
-    "retire_vectors_for_keys, bare": _retire_bare,
     "entities._copy_mirrors": _copy_mirrors,
     "heal_divergent_entities": _heal,
 }
@@ -878,7 +860,7 @@ async def test_under_clickhouse_alone_each_vector_sender_keeps_its_fence(
         fences.append({"names": names, **kwargs})
         yield lambda _v: None
 
-    async def no_pg() -> Any:
+    def no_pg() -> Any:
         raise AssertionError("ClickHouse alone opens no Postgres connection")
 
     monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
