@@ -35,15 +35,16 @@ of the window that no module of the target holds, as when the window removed the
 module's files that the nearest module above it now holds run with that module as
 changed files do (`_handed_on`). A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, and every later
-pass runs it again from that base until it builds, whether or not the branch moved;
-a module noted `unavailable` runs again when a window changes it, or with a module
-that failed or was held beside it. A module failure that no retry key names clears the
-watermark, so every module runs until a run gets as far as naming the modules that
-failed; the commit it clears is kept first (`DELETED_SINCE`), so the full run, in that
-pass or a later one, still retires the Go files the branch deleted since, and so does a
-pass that finds the watermark set to its target since by another writer. Each refused
-delta holds the run it came from (a retry's base, or the window's), and a pass runs the
-runs that are not held. A held module is still owed. Every pass
+pass runs it again from that base until it builds, whether or not the branch moved, or
+in full once a window removed a module that leaves it a file that base's run would miss
+(`_rebuilt_whole`); a module noted `unavailable` runs again when a window changes it, or
+with a module that failed or was held beside it. A module failure that no retry key
+names clears the watermark, so every module runs until a run gets as far as naming the
+modules that failed; the commit it clears is kept first (`DELETED_SINCE`), so the full
+run, in that pass or a later one, still retires the Go files the branch deleted since,
+and so does a pass that finds the watermark set to its target since by another writer.
+Each refused delta holds the run it came from (a retry's base, or the window's), and a
+pass runs the runs that are not held. A held module is still owed. Every pass
 writes the record its own modules give, whatever record it finds (`_record_pass`): a
 module that failed to build in it (kind `module`), else a held run (`file_refused`,
 whose fix names the cap to raise), else a module it could not fetch (`unavailable`),
@@ -861,7 +862,7 @@ async def _rebuilt_whole(
     """`retry` with each module that runs again from a base before the `window`'s, and that
     holds a Go file of a module the window removed that its run from that base does not
     answer for (`_answers_of`), retried from a full run's base "" instead. Such a file is
-    one the window `handed` on, or one it deleted with the module that holds compiler rows
+    one the window `handed` on, or one with compiler rows that it deleted with that module
     (`answers` under the window's base holds both). A module added after that base and
     removed again holds no `go.mod` in the base's diff, so that run would neither hand
     its files on nor delete the ones the window deleted with it, and their rows, the

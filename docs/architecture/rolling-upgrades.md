@@ -7160,10 +7160,10 @@ full stop covers it.
      added and removed since leaves its rows of such a file reading as current on both
      builds until N's next run of the module that applies or retires the file). N-1
      reads such a mark as in force and empties it when it applies the file. A window N-1
-     runs writes none of these: it leaves those rows unmarked,
-     reading as current on both builds, as they do on N-1 alone, until N's next full run
-     or a window N runs that changes the file again. N's TypeScript harness likewise lists
-     as deleted, in a window whose config change rebuilds projects, each tracked file that
+     runs writes none of these: it leaves those rows unmarked, reading as current on
+     both builds, as they do on N-1 alone, until N's next full run or a window N runs
+     that changes the file again. N's TypeScript harness likewise lists as deleted, in a
+     window whose config change rebuilds projects, each tracked file that
      no project left out of the rebuild owns and that the rebuilt index holds no document
      for, in any other window that runs the indexer each such file it changed (under an
      umbrella root, one no member owns only beside a changed file a member owns), and
@@ -7231,20 +7231,20 @@ full stop covers it.
      the pass read, and the same version when it is not (a replica whose clock runs
      ahead wrote that row), and then whichever of the two inserts lands last is the
      key's row. N-1's apply worker records a batch applied before it moves the
-     watermark, so a restamp between the two finds no batch waiting:
-     the restamp writes only once no write that read the row can still land at the
-     version past it, counted from before it reads the row: the deadline of the read that
-     took that version, every attempt of the insert after it (its describe and its send,
-     both again after a stale column cache, with their reconnects), and the servers'
-     clock margin, about 12 minutes with the default ClickHouse timeouts, and never while
-     a ClickHouse class has no deadline. Until then it leaves the stamp to a later pass,
-     so an N-1 batch's move lands past it too. N-1's native passes write their moves at
-     the key's next version, as before. So while N-1 applies the batches or runs the
-     native passes, a batch can be written over by a native pass's move: a batch at a
-     later commit goes back to the build's commit until the next move, and a Go batch at
-     the target loses its batch id, so the next N pass reads it as a native one and does
-     not run every module. An N native pass, a worker's or a `loom code scip-full`
-     run's, holds its tier's compiler rows of the entry from its first apply, or from
+     watermark, so a restamp between the two finds no batch waiting: the restamp writes
+     only once no write that read the row can still land at the version past it, counted
+     from before it reads the row: the deadline of the read that took that version,
+     every attempt of the insert after it (its describe and its send, both again after a
+     stale column cache, with their reconnects), and the servers' clock margin, about 12
+     minutes with the default ClickHouse timeouts, and never while a ClickHouse class
+     has no deadline. Until then it leaves the stamp to a later pass, so an N-1 batch's
+     move lands past it too. N-1's native passes write their moves at the key's next
+     version, as before. So while N-1 applies the batches or runs the native passes, a
+     batch can be written over by a native pass's move: a batch at a later commit goes
+     back to the build's commit until the next move, and a Go batch at the target loses
+     its batch id, so the next N pass reads it as a native one and does not run every
+     module. An N native pass, a worker's or a `loom code scip-full` run's, holds its
+     tier's compiler rows of the entry from its first apply, or from
      before its first read of the marks when it applies nothing, to the end of its run,
      and an N batch from its apply through its move, through the lease
      `scip_rows:<watermark>:<org>/<namespace>` (a key of the lease store, no migration),
@@ -7259,20 +7259,19 @@ full stop covers it.
      watermark again and applies, marks, moves and clears nothing when a
      batch of any process moved it since the pass read it before it built; a Go pass that
      clears it for a module failure, and a JVM pass that clears it for a note, before it
-     builds read it the same way first. N-1
-     takes no such lease, so while N-1's workers run beside N's (a handover) an N-1
-     native pass and an N batch, or an N pass and an N-1 batch, can still overlap from
-     the pass's first apply to its move, as N-1's always can: a native pass that applies
-     between a batch's apply and its move leaves its older rows, which read current under
-     the batch's watermark until an apply of the file. Once no N-1 process applies
-     batches or runs native passes, no pass and batch of one tier overlap. A rollback
-     leaves the marks, which read stale as above until an apply of the file, and the
-     lease keys, which expire. `tests/integration/test_code_scip_tier_watermark.py`
-     checks N's marks, the fence, the version an N batch takes past a pass's write and
-     the stamp a restamp leaves on a row ahead of ClickHouse's clock,
-     `tests/unit/test_code_file_rows_fence.py` the rows it stamps, and
-     `tests/unit/test_scip_entry_lock.py` the claim; the mixed-version gate does not
-     check this rule.
+     builds read it the same way first. N-1 takes no such lease, so while N-1's workers
+     run beside N's (a handover) an N-1 native pass and an N batch, or an N pass and an
+     N-1 batch, can still overlap from the pass's first apply to its move, as N-1's
+     always can: a native pass that applies between a batch's apply and its move leaves
+     its older rows, which read current under the batch's watermark until an apply of
+     the file. Once no N-1 process applies batches or runs native passes, no pass and
+     batch of one tier overlap. A rollback leaves the marks, which read stale as above
+     until an apply of the file, and the lease keys, which expire.
+     `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the fence,
+     the version an N batch takes past a pass's write and the stamp a restamp leaves on
+     a row ahead of ClickHouse's clock, `tests/unit/test_code_file_rows_fence.py` the
+     rows it stamps, and `tests/unit/test_scip_entry_lock.py` the claim; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

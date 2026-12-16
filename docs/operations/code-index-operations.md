@@ -2443,11 +2443,11 @@ is in no build, and its compiler rows are retired with its mark (in a full run, 
 file with compiler rows that no module holds). The files of a removed module that a
 module above it now holds build against that module's `go.mod`: the window runs that
 module and applies them, also those it left as they were, and when the module does not
-build they are marked as its changed files are. A module still to retry from an earlier
-window runs in full instead when a module the window removed leaves it a file, handed on
-or deleted with that module, that its run from that window's base would not apply or
-retire: a module added after that base and removed again leaves no `go.mod` in the base's
-diff, and the file's rows are the removed module's. An
+build they are marked as its changed files are. A module still to retry from an
+earlier window runs in full instead when a module the window removed leaves it a
+file, handed on or deleted with that module, that its run from that window's base
+would not apply or retire: a module added after that base and removed again leaves no
+`go.mod` in the base's diff, and the file's rows are the removed module's. An
 unreachable module that no failed or held module keeps owed is not retried, so once its
 dependency can be fetched, the files it left marked stay so until each changes again or a
 full run of the tier applies it. The next pass runs in full once the watermark is gone:
