@@ -19,11 +19,12 @@
 //
 // It prints the lines `loom pr decisions` prints (lib/pr-lines.json) and exits as it does:
 // 0 shown, applied, already current or nothing to add; 1 nothing written; 2 could not run.
-// It differs in that its commands are absolute, an edited block's diff ends with an
-// instruction to the agent (edited_agent), it takes no --run, --namespace or --json, its
-// token and server are the hooks', and where an apply stores what the PR's block now is it
-// stores `offer_hash` in ~/.loom/pr-decisions.json, which the offer reads. The description
-// goes to gh through a file in ~/.loom only this user reads, deleted after.
+// It differs in that its commands are absolute, the CLI's lines that ask for --run, name
+// the CLI or print a `loom` command are its own (helper_*), an edited block's diff ends
+// with an instruction to the agent (edited_agent), it takes no --run, --namespace or
+// --json, its token and server are the hooks', and where an apply stores what the PR's
+// block now is it stores `offer_hash` in ~/.loom/pr-decisions.json, which the offer reads.
+// The description goes to gh through a file in ~/.loom only this user reads, deleted after.
 
 import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -65,8 +66,10 @@ const OP = "decision.pr_block";
 const GH_TIMEOUT_S = 20; // one gh call: a hung gh never holds the helper
 const OP_TIMEOUT_MS = 30_000;
 const BRANCH_PRS_READ = 30; // open PRs of one branch name read: PRs from forks share names
-const APPLY_EVERYWHERE_SHOWN = 3; // private keys printed with their command
+const APPLY_EVERYWHERE_SHOWN = 3; // private keys printed with the op that lets them in
 const FIELDS = "body,url,headRefName,files,changedFiles";
+// The server's block hash, or "" for no block: the apply command prints it unquoted.
+const BLOCK_HASH = /^(?:[0-9a-f]{12})?$/;
 // Degraded parts of the sent description, each with a line of its own.
 const BODY_PARTS = new Set(["block_markers_broken", "body_too_long"]);
 const FLAGS = new Set(["--apply", "--overwrite", "--raw"]);
@@ -123,10 +126,11 @@ const headOwner = (pr) => String(pr?.headRepositoryOwner?.login || "").toLowerCa
 
 /** The repository `branch` is pushed to, host/owner/name, at the push URL of the remote
  *  git resolves for a push (`branch.<name>.pushRemote`, `remote.pushDefault`, then the
- *  `branch.<name>.remote` that `git push -u` sets); "" when git names none. */
+ *  `branch.<name>.remote` that `git push -u` sets), or at the URL git names there in place
+ *  of a remote, as `gh pr checkout` sets for a fork's PR; "" when git names none. */
 function pushRemote(root, branch) {
   const name = git(["for-each-ref", "--format=%(push:remotename)", `refs/heads/${branch}`], root);
-  return (name && repoIdentity(git(["remote", "get-url", "--push", "--", name], root))?.canonical) || "";
+  return (name && repoIdentity(git(["remote", "get-url", "--push", "--", name], root) || name)?.canonical) || "";
 }
 
 /** The PR on github.com: the one named, else the open PR of the checkout's `branch`
@@ -174,12 +178,14 @@ async function githubPr(args, { checkout, branch, repo, gh }) {
 /** The result of an answer that is no 200: the op's refusal, in the helper's words. */
 function refusal(res, repo) {
   if (res.status === 404)
-    return failed(res.body?.detail === "Not Found" ? L.older_server : fill(L.not_readable, { repo }));
+    return failed(res.body?.detail === "Not Found" ? L.helper_older_server : fill(L.not_readable, { repo }));
+  // Every 401 is AUTH_INVALID with the verifier's message: the token is the cause.
+  if (res.status === 401) return failed(L.token_refused);
   const detail = res.body?.detail;
   if (res.status >= 400 && res.status < 500 && typeof detail?.message === "string") {
     return failed(fill(L.helper_error, { error: `${detail.message} (${detail.code})` }));
   }
-  return failed(res.status === 401 ? L.token_refused : L.no_answer);
+  return failed(L.no_answer);
 }
 
 /** The degraded line's `{part}`: each code's words, in the answer's order. */
@@ -208,7 +214,7 @@ function nothingToShow(answer) {
     const where = spaces.size === 1 ? [...spaces][0] : L.private_where_many;
     const shown = keys.slice(0, APPLY_EVERYWHERE_SHOWN);
     const out = [text + fill(L.all_private_apply, { where })];
-    for (const k of shown) out.push(fill(L.apply_everywhere, { key: k.key, namespace: k.namespace }));
+    for (const k of shown) out.push(fill(L.helper_apply_everywhere, { key: k.key, namespace: k.namespace }));
     if (priv > shown.length) out.push(fill(L.and_more, { count: priv - shown.length }));
     return out;
   }
@@ -239,7 +245,8 @@ function paste(args, ask, answer) {
     const pasted = fill(L.paste_forge, { repo_name: ask.repoName, forge, n: ask.pr.number });
     return result([...block, pasted], [], code);
   }
-  return result([fill(L.paste_forge_unnumbered, { forge }), ...block], [], code);
+  const command = helperCommand(["<n>", "--repo", ask.repo], { platform: ask.platform });
+  return result([fill(L.helper_paste_forge_unnumbered, { forge, command }), ...block], [], code);
 }
 
 /** dry_header: the decisions shown, the runs by how they were found, and the decisions
@@ -327,7 +334,7 @@ async function write(args, ask, answer, head) {
     }
   } catch (e) {
     // A home this user cannot write: no file for gh to read.
-    return failed(fill(L.no_body_file, { error: e.message }));
+    return failed(fill(L.helper_no_body_file, { error: e.message }));
   }
   // gh answered `auth status` a moment ago: the edit did not finish.
   if (!done) return failed(fill(L.edit_timeout, { seconds: GH_TIMEOUT_S }));
@@ -350,7 +357,7 @@ function dryRun(args, ask, answer, head) {
   const runs = list(answer.runs);
   const sources = list(answer.runs_from);
   if (sources.length && sources.every((source) => source === "branch")) {
-    out.push(fill(L.using_branch_runs, { runs: runs.join(", "), branch: ask.pr.branch }));
+    out.push(fill(L.helper_using_branch_runs, { runs: runs.join(", "), branch: ask.pr.branch }));
   }
   const count = Number(answer.elsewhere?.count) || 0;
   if (count) {
@@ -385,7 +392,7 @@ async function outcome(args, ask, answer) {
   const unread = degraded.filter((d) => !BODY_PARTS.has(d));
   if (unread.length) return result([head + fill(L.degraded, { part: parts(unread) })], [], 1);
   if (!list(answer.runs).length) {
-    const noRun = fill(L[ask.pr.branch ? "no_run" : "no_run_no_branch"], {
+    const noRun = fill(L[ask.pr.branch ? "helper_no_run" : "helper_no_run_no_branch"], {
       branch: ask.pr.branch,
       namespace: ask.namespace,
     });
@@ -455,6 +462,7 @@ export async function run(
   };
   const res = await post(OP, body, { token, serverUrl, timeoutMs: OP_TIMEOUT_MS });
   if (res.status !== 200 || !res.body || typeof res.body !== "object") return refusal(res, repo);
+  if (!BLOCK_HASH.test(String(res.body.hash ?? ""))) return failed(L.no_answer);
   const repoName = repo.slice(repo.indexOf("/") + 1);
   const ask = { repo, repoName, pr, namespace: scope.namespace, server: withoutUserInfo(serverUrl), gh, platform };
   return outcome(args, ask, res.body);

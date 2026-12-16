@@ -17,6 +17,7 @@ import {
   PRUNE_MS,
   helperCommand,
   lineDiff,
+  linesOf,
   offerFor,
   offerStateFile,
   offered,
@@ -182,7 +183,7 @@ test("no stored hash and an empty answer is silent; empty over a stored hash off
   const b = box(t);
   const empty = answer({ hash: "", offer_hash: "", decisions: [], withheld: {} });
   const { post } = stubPost(empty);
-  assert.deepEqual(await offer(b, created(b), { post }), { skipped: "offered already" });
+  assert.deepEqual(await offer(b, created(b), { post }), { skipped: "nothing to offer" });
   assert.deepEqual(readOffers(), {});
   rememberOffer(REPO, 4182, "9c1e04b7aa21");
   const { text } = await offer(b, created(b), { post });
@@ -454,6 +455,14 @@ test("the offer state keeps the file's format and drops entries past 90 days", (
   assert.equal(offered(readOffers(file), REPO, 43), undefined);
 });
 
+test("a text splits into lines where Python's splitlines splits it, as the CLI splits a description", () => {
+  const text = "a\rb\r\nc\vd\fe\x1cf\x1dg\x1eh\x85i\u2028j\u2029k\n\nl\n";
+  assert.deepEqual(linesOf(text), ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "", "l"]);
+  assert.deepEqual(linesOf("a\tb\x1fc"), ["a\tb\x1fc"]);
+  assert.deepEqual(linesOf("a\r\r\nb"), ["a", "", "b"]);
+  assert.deepEqual(linesOf(""), []);
+});
+
 test("an edited block's diff is unified, with one line of context, and cut past 400 lines a side", () => {
   const before = "intro\n<!-- loom:decisions-start -->\nx\ny\n<!-- loom:decisions-end\n-->\n";
   const after = "intro\n<!-- loom:decisions-start -->\nx\nz\n<!-- loom:decisions-end\n-->\n";
@@ -467,6 +476,7 @@ test("an edited block's diff is unified, with one line of context, and cut past 
     " <!-- loom:decisions-end",
   ]);
   assert.deepEqual(lineDiff("a\r\nb\n", "a\nb"), []);
+  assert.deepEqual(lineDiff("a\u2028b", "a\nb"), []);
   assert.deepEqual(lineDiff("", "a"), ["--- ", "+++ ", "@@ -0,0 +1 @@", "+a"]);
   const long = Array.from({ length: 401 }, (_, i) => `l${i}`).join("\n");
   assert.deepEqual(lineDiff(long, "x"), [L.diff_too_long]);

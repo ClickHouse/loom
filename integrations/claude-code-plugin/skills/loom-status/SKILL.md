@@ -52,12 +52,12 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    `source` names where the token was found (in Codex, only the lookup).
    It checks the MCP entry's server in Claude Code, the hooks' in Codex
    (reference.md, `server`).
-   It ships with the plugin: it needs no Loom checkout or Python CLI. It
-   sends no test write; a listed grant shows permission, not that a write
-   landed. If `loom` is on PATH,
+   It ships with the plugin: do not look for a Loom checkout or install the
+   Python CLI. It sends no test write; a listed grant shows permission, not
+   that a write landed. If `loom` is on PATH,
    `loom doctor --client --json` adds deeper checks.
 3. **Plugin registration.** `claude plugin list` (or `codex plugin list`)
-   shows `clickhouse-loom` enabled (Codex: `loom`); `/mcp` in a session (or `codex mcp list`)
+   shows `clickhouse-loom` enabled (Codex: `loom`); `/mcp` (or `codex mcp list`)
    shows the `loom` server connected. A missing entry is the cause even when
    every check above passed.
 4. **WARN only.** `flush`: stranded captures. `instructions`: the block

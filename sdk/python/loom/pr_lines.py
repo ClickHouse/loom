@@ -148,6 +148,33 @@ PR_LINES: Final[dict[str, str]] = {
     "no_token": "No Loom token found (run the loom-status skill).",
     "token_refused": "Loom refused the token (run the loom-status skill).",
     "no_answer": "Loom did not answer; try again in a minute.",
+    # The helper's words for the lines above that name `--run` or a `loom` command.
+    "helper_no_run": (  # PR
+        "no Loom run is linked to it and none of your runs reported branch {branch}; with "
+        "the Loom CLI, loom pr decisions --run <id> reads one run (loom runs list "
+        "--namespace {namespace} lists runs)."
+    ),
+    "helper_no_run_no_branch": (  # PR
+        "no Loom run is linked to it; with the Loom CLI, loom pr decisions --run <id> reads "
+        "one run (loom runs list --namespace {namespace} lists runs)."
+    ),
+    "helper_using_branch_runs": (
+        "Using runs {runs} (yours, on branch {branch}); with the Loom CLI, loom pr decisions "
+        "--run <id> reads one run."
+    ),
+    # apply_everywhere as the op the agent calls (loom_op), not a command.
+    "helper_apply_everywhere": (
+        "  memory.apply_everywhere with namespace {namespace} and memory_key {key}"
+    ),
+    "helper_no_body_file": (
+        "loom-pr-decisions: could not write the description to a file for gh ({error}); the "
+        "PR is unchanged."
+    ),
+    # `{command}` is the helper's own, with `<n>` for the number.
+    "helper_paste_forge_unnumbered": (
+        "On {forge}, name the PR: {command}. Paste this when you open it:"
+    ),
+    "helper_older_server": "loom-pr-decisions needs a newer Loom server (decision.pr_block).",
     # An edited block's diff past 400 lines a side, which the helper does not print.
     "diff_too_long": "(diff too long; compare the description on GitHub)",
     # The offer the coding plugins add to the agent's context after `gh pr create` or

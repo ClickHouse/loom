@@ -197,13 +197,13 @@ test("row 2: a degraded answer prints its parts as words and exits 1, also with 
   assert.deepEqual(gh.named("pr edit"), []);
 });
 
-test("row 3: no run exits 1, and the call sends the PR's body, branch and paths", async (t) => {
+test("row 3: no run exits 1 with no --run to pass, and the call sends the PR's body, branch and paths", async (t) => {
   const { dir } = checkout(t);
   const post = stubPost(answer({ runs: [], runs_from: [], decisions: [] }));
   assert.deepEqual(await helper(dir, ["42"], { post }), [
     1,
     [
-      `${head()}no Loom run is linked to it and none of your runs reported branch feat/x; pass --run <id> (loom runs list --namespace coding lists runs).`,
+      `${head()}no Loom run is linked to it and none of your runs reported branch feat/x; with the Loom CLI, loom pr decisions --run <id> reads one run (loom runs list --namespace coding lists runs).`,
     ],
     [],
   ]);
@@ -217,6 +217,12 @@ test("row 3: no run exits 1, and the call sends the PR's body, branch and paths"
     pr_files_complete: true,
     body: BODY,
   });
+  // A number on another forge, from a detached HEAD: no branch to name.
+  const forgejo = checkout(t, { origin: "https://codeberg.org/acme/shop.git" });
+  forgejo.g("checkout", "-q", "--detach");
+  const [code, out] = await helper(forgejo.dir, ["12"], { gh: stubGh(), post });
+  assert.deepEqual([code, out], [1, [`${head(12)}${fill(L.helper_no_run_no_branch, { namespace: "coding" })}`]]);
+  assert.doesNotMatch(L.helper_no_run_no_branch, /pass --run/);
 });
 
 test("rows 4 and 5: a broken block and a description with no room refuse in the dry run as with --apply", async (t) => {
@@ -255,8 +261,8 @@ test("row 6: nothing to show prints why and exits 0; with --apply it stores the 
   };
   assert.deepEqual((await helper(dir, ["42"], { post: stubPost(answer({ decisions: [], withheld: held })) }))[1], [
     `${head()}4 decisions, all kept private (3 for a person, session or branch, 1 sensitive); nothing added. A decision kept for a person, session or branch is added once it applies everywhere, which also serves it to every session in coding:`,
-    `  loom memory apply-everywhere ${a} --namespace coding`,
-    `  loom memory apply-everywhere ${b} --namespace coding`,
+    `  memory.apply_everywhere with namespace coding and memory_key ${a}`,
+    `  memory.apply_everywhere with namespace coding and memory_key ${b}`,
     "  and 1 more",
   ]);
   const gh = stubGh();
@@ -298,6 +304,12 @@ test("row 7: with no open PR the block is printed to paste, and --apply exits 1;
   const fromFork = stubPost(answer());
   assert.equal((await helper(pushed.dir, [], { gh: stranger, post: fromFork }))[0], 0);
   assert.deepEqual([fromFork.sent[0].pr_number, "body" in fromFork.sent[0]], [42, true]);
+  // A fork's PR checked out by gh: the push remote is a URL, not a remote's name.
+  const checkedOut = checkout(t);
+  checkedOut.g("config", "branch.feat/x.pushRemote", "https://github.com/Stranger/shop.git");
+  const fromUrl = stubPost(answer());
+  assert.equal((await helper(checkedOut.dir, [], { gh: stranger, post: fromUrl }))[0], 0);
+  assert.deepEqual([fromUrl.sent[0].pr_number, "body" in fromUrl.sent[0]], [42, true]);
 
   const forgejo = checkout(t, { origin: "https://codeberg.org/acme/shop.git" });
   const none = stubGh();
@@ -310,7 +322,7 @@ test("row 7: with no open PR the block is printed to paste, and --apply exits 1;
   assert.equal((await helper(forgejo.dir, ["12", "--apply"], { gh: none, post: pasted }))[0], 1);
   assert.deepEqual(
     (await helper(forgejo.dir, [], { gh: none, post: pasted }))[1][0],
-    fill(L.paste_forge_unnumbered, { forge: "Forgejo" }),
+    fill(L.helper_paste_forge_unnumbered, { forge: "Forgejo", command: `${HELPER} <n> --repo codeberg.org/acme/shop` }),
   );
   assert.deepEqual(none.calls, []);
 });
@@ -439,6 +451,16 @@ test("row 12: the dry run lists the decisions, the preview, what applying change
   );
 });
 
+test("a dry run from the branch's runs names the CLI to choose a run, the helper taking no --run", async (t) => {
+  const { dir } = checkout(t);
+  const post = stubPost(added({ runs_from: ["branch"], body_chars: BODY.length }));
+  const [code, out] = await helper(dir, ["42"], { post });
+  assert.equal(code, 0);
+  assert.equal(out[0], `${head()}2 decisions from run ${RUN} (yours, on branch feat/x)`);
+  assert.ok(out.includes(fill(L.helper_using_branch_runs, { runs: RUN, branch: "feat/x" })), out.join("\n"));
+  assert.ok(!out.some((x) => x.includes("pass --run")));
+});
+
 test("a public emptying dry run prints an apply command, which empties the block", async (t) => {
   const { dir } = checkout(t);
   const empty = [
@@ -562,7 +584,7 @@ test("the could-not-run rows exit 2: another repository, gh missing, an older se
   assert.deepEqual(await helper(dir, ["42"], { post: stubPost({ status: 404, body: { detail: "Not Found" } }) }), [
     2,
     [],
-    [L.older_server],
+    [L.helper_older_server],
   ]);
   const missing = { status: 404, body: { detail: { code: "NOT_FOUND", message: "No repository you can read" } } };
   assert.deepEqual(await helper(dir, ["42"], { post: stubPost(missing) }), [
@@ -576,7 +598,16 @@ test("the could-not-run rows exit 2: another repository, gh missing, an older se
     [],
     ["loom-pr-decisions: pr_files: too many (VALIDATION)"],
   ]);
+  // Every 401 the server sends is coded: the token line, never its message.
+  const expired = { status: 401, body: { detail: { code: "AUTH_INVALID", message: "token expired" } } };
+  assert.deepEqual(await helper(dir, ["42"], { post: stubPost(expired) }), [2, [], [L.token_refused]]);
   assert.deepEqual(await helper(dir, ["42"], { post: stubPost({ status: 0, body: null }) }), [2, [], [L.no_answer]]);
+  // A hash that is not the server's 12 hex digits never reaches a printed command.
+  for (const hash of ["9c1e04b7aa21; rm -rf ~", "$(id)", "9C1E04B7AA21"]) {
+    const gh = stubGh();
+    assert.deepEqual(await helper(dir, ["42"], { gh, post: stubPost(added({ hash })) }), [2, [], [L.no_answer]]);
+    assert.deepEqual(gh.named("pr edit"), []);
+  }
   // A ~/.loom that is no folder: no file for gh to read, and the PR is not edited.
   const folder = path.dirname(offerStateFile());
   fs.rmSync(folder, { recursive: true, force: true });
@@ -587,7 +618,7 @@ test("the could-not-run rows exit 2: another repository, gh missing, an older se
     assert.deepEqual([code, out], [2, []]);
     assert.match(
       said,
-      /^loom pr decisions: could not write the description to a file for gh \(.+\); the PR is unchanged\.$/,
+      /^loom-pr-decisions: could not write the description to a file for gh \(.+\); the PR is unchanged\.$/,
     );
     assert.deepEqual(gh.named("pr edit"), []);
   } finally {

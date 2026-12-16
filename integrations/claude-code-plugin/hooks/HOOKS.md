@@ -2771,11 +2771,10 @@ pr decisions` writes too) and adds the offer as additionalContext: the
     `LOOM_PR_DECISIONS=off`, through a marker in the temp folder
     (`loom-pr-offer-<hash>.json`). Every line is from lib/pr-lines.json.
   - **Silence.** Offers off, a session off the record, a PR of another
-    repository, a gh call that fails, a server without the op (404), a
-    degraded answer, another host than github.com and 5 s past its start each
-    end it with no offer and no state written; so does any error.
-    LOOM_HOOK_DEBUG=on prints `offered` or `skipped (<why>)` on stderr, never
-    the block's text.
+    repository, a failed `gh pr view` or read of the changed paths, a server
+    without the op (404), a degraded answer, another host than github.com and
+    5 s past its start each end it with no offer and no state written; so does
+    any error.
   - LOOM_PR_DECISIONS=off, then `"pr_decisions": "off"` in
     ~/.loom/config.json, then the `pr_decisions` option set to false, stops
     the offers; the `loom-status` line `decisions block offers` names the one

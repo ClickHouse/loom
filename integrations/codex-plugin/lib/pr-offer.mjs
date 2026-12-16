@@ -13,9 +13,10 @@
 // `offer_hash`, which leaves out runs found by branch, is the one an apply stores.
 //
 // Silent, writing no state, when offers are off for the install, the session is off the
-// record, the PR is not of the session's repository, a gh call fails, the server lacks
-// the op, the answer is degraded or not for a github.com repository (the helper applies
-// on github.com alone), or the calls pass OFFER_BUDGET_MS.
+// record, the PR is not of the session's repository, `gh pr view` or the read of the
+// changed paths fails, the server lacks the op, the answer is degraded or not for a
+// github.com repository (the helper applies on github.com alone), or the calls pass
+// OFFER_BUDGET_MS.
 
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -49,7 +50,7 @@ const POST_RESERVE_MS = 1500;
 // Paths a page of GitHub's REST list of a PR's files.
 const FILES_PAGE = 100;
 // A repository as a printed command names it, host/owner/name in the characters GitHub
-// allows: no word of a command needs quoting.
+// allows, none of which a shell reads.
 export const REPO_WORD = /^[\w.-]+\/[\w.-]+\/[\w.-]+$/;
 export const GITHUB = "github.com";
 const VISIBILITY = { PRIVATE: "private", INTERNAL: "private", PUBLIC: "public" };
@@ -72,10 +73,10 @@ export function fill(template, values = {}) {
 /** `1 decision`, `2 decisions`. */
 export const countNoun = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
-/** `text` split into lines as Python's `splitlines` splits a description: no last empty
- *  line for a closing newline. */
+/** `text` split into lines at each line boundary Python's `splitlines` splits at, as the
+ *  CLI splits a description: no last empty line for a closing one. */
 export function linesOf(text) {
-  const lines = String(text ?? "").split(/\r?\n/);
+  const lines = String(text ?? "").split(/\r\n|[\n\v\f\r\x1c-\x1e\x85\u2028\u2029]/);
   if (lines.at(-1) === "") lines.pop();
   return lines;
 }
@@ -115,7 +116,7 @@ export async function allFiles(gh, repo, n, timeoutMs) {
   const [host, owner, name] = repo.split("/");
   const page = `repos/${owner}/${name}/pulls/${n}/files?per_page=${FILES_PAGE}`;
   const done = await gh(["api", "--paginate", "--hostname", host, page, "--jq", ".[].filename"], { timeoutMs });
-  return done?.code === 0 ? done.stdout.split(/\r?\n/).filter(Boolean) : null;
+  return done?.code === 0 ? linesOf(done.stdout).filter(Boolean) : null;
 }
 
 /** The pages of GitHub's REST list that hold `count` paths. */
@@ -148,7 +149,9 @@ export function rememberOffer(repo, n, hash, { file = offerStateFile(), now = Da
 // --- the offer ----------------------------------------------------------------------
 
 /** The helper's command with `words` after it, absolute: through bin/loom-node, or on
- *  Windows through node. */
+ *  Windows through node. The words are printed unquoted: a caller passes only words a shell
+ *  takes as they are (a REPO_WORD, a number, a flag, a checked hash) or the placeholder
+ *  `<n>`. */
 export function helperCommand(words, { platform = process.platform, root = PLUGIN_ROOT } = {}) {
   const launch =
     platform === "win32"
@@ -303,7 +306,8 @@ export async function offerFor(
   if (a.forge !== "github") return { skipped: "not a github.com repository" };
   const hash = typeof a.offer_hash === "string" ? a.offer_hash : "";
   const before = offered(readOffers(), repo, n);
-  if (before === undefined ? hash === "" : hash === before) return { skipped: "offered already" };
+  if (before === undefined && hash === "") return { skipped: "nothing to offer" };
+  if (hash === before) return { skipped: "offered already" };
   rememberOffer(repo, n, hash, { now });
   const visibility = VISIBILITY[vis?.visibility] ?? "unknown";
   const first = firstOffer(payload.session_id);

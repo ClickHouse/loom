@@ -3151,15 +3151,16 @@ Run it if the user asked you to open or edit this PR, then tell the user which d
   current any more, the offer is the update that empties the block. The first offer of a
   session also has the agent tell you that `LOOM_PR_DECISIONS=off` stops them.
 - **Silent** while the session is off the record, for a pull request of another
-  repository (a fork's), when a gh call fails or does not list every changed path, when
-  the server does not serve `decision.pr_block` or answers that a part could not be read,
-  for a repository on another host than github.com (`loom pr decisions` prints the block
-  to paste there), and past 5 seconds.
+  repository (a fork's), when `gh pr view` fails or the changed paths are not read
+  whole, when the server does not serve `decision.pr_block` or answers that a part could
+  not be read, for a repository on another host than github.com (`loom pr decisions`
+  prints the block to paste there), and past 5 seconds.
 - **The helper.** `bin/loom-pr-decisions.mjs` takes `[<n>] [--repo host/owner/name]
 [--apply] [--expect <hash>] [--overwrite] [--raw]` and prints and exits as
   [`loom pr decisions`](../../reference/cli.md#decisions-in-a-pull-request) does, with
-  its commands in the absolute form above, and after the diff of a block edited by hand,
-  the line that has the agent ask you before `--overwrite`. It sends the description and
+  its commands in the absolute form above, its own words where the CLI asks for `--run`
+  or prints a `loom` command, and after the diff of a block edited by hand, the line that
+  has the agent ask you before `--overwrite`. It sends the description and
   head branch too, writes the description with `gh pr edit --body-file` from a file in
   `~/.loom` only you can read, removed after, and stores the block's hash.
 - **Off.** `LOOM_PR_DECISIONS=off`, then `"pr_decisions": "off"` in
