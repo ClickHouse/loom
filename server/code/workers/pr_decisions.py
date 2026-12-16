@@ -31,7 +31,7 @@ from typing import Any, Final
 
 from server.code.app import pr_decisions_state
 from server.code.app.index import erasing
-from server.code.app.index.pass_budget import PassBudget, rotate_to
+from server.code.app.index.pass_budget import PassBudget, cut_key, rotate_to
 from server.code.app.index.repo_registry import refresh_db_repos
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain.event_coverage import display_repo
@@ -137,15 +137,16 @@ async def _run(result: PassResult) -> None:
         pass_context.mark_idle()
         return
     budget = _pass_budget()
-    ordered = rotate_to(trunks, pass_context.resume_cursor())
+    # The cursor names a trunk by org and namespace: two orgs may use one namespace.
+    ordered = rotate_to(trunks, pass_context.resume_cursor(), key=cut_key)
     for i, cfg in enumerate(ordered):
         pass_context.check_stop()
         if budget.exhausted():
-            pass_context.set_cursor(cfg.namespace)
-            result.note = f"budget reached; the next pass starts at {cfg.namespace}"
+            pass_context.set_cursor(cut_key(cfg))
+            result.note = f"budget reached; the next pass starts at {cut_key(cfg)}"
             return
         # A pass cut inside this trunk resumes at the next one.
-        pass_context.set_cursor((ordered[i + 1] if i + 1 < len(ordered) else trunks[0]).namespace)
+        pass_context.set_cursor(cut_key(ordered[i + 1] if i + 1 < len(ordered) else trunks[0]))
         try:
             await _trunk(cfg, switches[(cfg.org, cfg.namespace)], budget, result)
         except (leases.LeaseBusy, leases.LeaseLost):

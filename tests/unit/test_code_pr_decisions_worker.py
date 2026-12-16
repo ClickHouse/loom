@@ -691,6 +691,46 @@ async def test_a_lost_lease_stops_the_trunk(world: World) -> None:
     assert world.read == [] and world.queue.marks == []
 
 
+async def test_a_cut_pass_resumes_at_the_cut_org_s_trunk_when_two_orgs_share_its_namespace(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the cursor names a trunk by its namespace alone: with two orgs' trunks on
+    `code-shop`, a pass the budget cut before the second resumes at the first, and the
+    second is starved."""
+    world.entries = [_entry(), replace(_entry(), org="globex")]
+    visits: list[tuple[str, str]] = []  # (trunk, the cursor while it is read)
+
+    async def trunk(cfg: Any, switch: Any, budget: Any, result: Any) -> None:
+        ctx = pass_context.current()
+        assert ctx is not None
+        visits.append((cfg.label, ctx.cursor))
+
+    class Budget:
+        def __init__(self, trunks: int) -> None:
+            self.left = trunks
+
+        def exhausted(self) -> bool:
+            self.left -= 1
+            return self.left < 0
+
+    async def one_pass(cursor: str, trunks: int) -> tuple[worker.PassResult, str]:
+        monkeypatch.setattr(worker, "_pass_budget", lambda: Budget(trunks))
+        ctx = pass_context.begin(worker.WORKER, resume_cursor=cursor)
+        try:
+            return await worker.run_pass(), ctx.cursor
+        finally:
+            pass_context.clear()
+
+    monkeypatch.setattr(worker, "_trunk", trunk)
+    cut, cursor = await one_pass("", trunks=1)
+    assert visits == [("acme/code-shop", "globex/code-shop")]
+    assert cursor == "globex/code-shop" and cut.note.endswith("starts at globex/code-shop")
+    visits.clear()
+    _, cursor = await one_pass(cursor, trunks=2)
+    assert visits == [("globex/code-shop", "acme/code-shop"), ("acme/code-shop", "acme/code-shop")]
+    assert cursor == "acme/code-shop"
+
+
 async def test_public_counts_are_registered() -> None:
     from dataclasses import fields
 
