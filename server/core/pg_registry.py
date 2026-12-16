@@ -181,8 +181,8 @@ def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def as_row(record: Mapping[str, Any]) -> dict[str, Any]:
-    """The columns of a head row read as a ClickHouse read of the mirror returns them:
-    times naive UTC, a NULL list empty."""
+    """The columns of a head row read as a ClickHouse read of the mirror returns them: times
+    naive UTC, a NULL list empty."""
     out = dict(record)
     for column in NAMES:
         if column not in out:
