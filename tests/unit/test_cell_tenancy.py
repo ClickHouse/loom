@@ -915,6 +915,13 @@ _EVERY_ORG_READS: dict[str, tuple[str, Any]] = {
 }
 # The reads above that read the orgs of their window before their own statements.
 _ORGS_READ_FIRST = sorted(set(_EVERY_ORG_READS) - {"admin_audit_summary"})
+# The listings that read every org and take no input model: the case of
+# `test_admin_listings_keep_to_admitted_orgs.py` that lists each with an org refusing the
+# admin.
+_EVERY_ORG_LISTINGS = {
+    "bots_list": "test_the_bot_listing_keeps_to_the_orgs_that_admit_the_caller",
+    "revocations": "test_the_revocations_leave_out_the_rows_that_name_a_refusing_org",
+}
 
 
 class _Counted:
@@ -1299,7 +1306,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/audit.summary POST": "named",
     "/v1/admin/bots.create POST": "named",
     "/v1/admin/bots.disable POST": "named",
-    "/v1/admin/bots.list POST": "lists this cell's bots",
+    "/v1/admin/bots.list POST": "every org",
     "/v1/admin/bots.provision_agent POST": "named",
     "/v1/admin/budget.set POST": "a per-cell budget setting row, not tenant data",
     "/v1/admin/budget.violations POST": "named",
@@ -1329,7 +1336,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/namespace.adopt POST": "named",
     "/v1/admin/prompts.evaluate POST": "evaluates prompts: no org's data",
     "/v1/admin/ratelimit.set POST": "named",
-    "/v1/admin/revocations GET": "lists this cell's revocations",
+    "/v1/admin/revocations GET": "every org",
     "/v1/admin/revoke_subject POST": "named",
     "/v1/admin/schema.status GET": "the cell's schema",
     "/v1/admin/settings.history POST": "the cell's settings",
@@ -1342,7 +1349,8 @@ ROUTES: dict[str, str] = {
     "/v1/admin/sso.password_link POST": "named",
     "/v1/admin/sso.unlink POST": "named",
     "/v1/admin/token.mint POST": "named",
-    "/v1/admin/workers.status GET": "the cell's workers",
+    "/v1/admin/workers.status GET": "the cell's workers; its repositories keep to the orgs "
+    "the caller may read",
     "/v1/api/openapi.json GET": "the API description",
     "/v1/assistant/chat/completions POST": "token",
     "/v1/auth/agent-signup POST": "named",
@@ -1530,8 +1538,16 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     unchecked = [key for key in every if not _checks(endpoints[key], {"admitted_orgs"})]
     assert not unchecked, f"these routes read every org but keep to none: {unchecked}"
     # The tests that read every org with an org refusing the admin drive each such route.
-    undriven = {endpoints[key].__name__ for key in every} - set(_EVERY_ORG_READS)
-    assert not undriven, f"add these routes to _EVERY_ORG_READS: {sorted(undriven)}"
+    from tests.unit import test_admin_listings_keep_to_admitted_orgs as listings
+
+    driven = set(_EVERY_ORG_READS) | {
+        route for route, case in _EVERY_ORG_LISTINGS.items() if hasattr(listings, case)
+    }
+    undriven = {endpoints[key].__name__ for key in every} - driven
+    assert not undriven, (
+        f"add these routes to _EVERY_ORG_READS, or to _EVERY_ORG_LISTINGS with the case "
+        f"that lists each: {sorted(undriven)}"
+    )
     # The cell check, called beside a gate check, could run before the subject check.
     bare = [key for key in gated if _checks(endpoints[key], _CELL_CHECKS)]
     assert not bare, (
