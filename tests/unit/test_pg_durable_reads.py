@@ -89,8 +89,6 @@ _CALLERS = {
     "through a claim",
     "server/knowledge/app/pg_serving.py": "filters what a knowledge search serves; sends nothing",
     "server/knowledge/store/blobs.py": "keeps originals a commit owes; deletes none of them",
-    "server/knowledge/store/document_purge.py": "counts what a purge left behind for its "
-    "verification; sends nothing",
     "server/knowledge/store/datasets.py": "catalog rows to the caller; a write it decides "
     "(a carry, an approval) projects only its own commit",
     "server/knowledge/store/document_purge.py": "a removed document's purge deletes in "
@@ -115,8 +113,6 @@ _CALLERS = {
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
-    "server/memory/app/decision_purge.py": "a head the authority still holds keeps its key "
-    "unconfirmed; only the edges of keys with nothing left are written",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
