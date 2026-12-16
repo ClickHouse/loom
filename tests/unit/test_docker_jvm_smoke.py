@@ -18,6 +18,7 @@ from scripts.gates import docker_jvm_smoke as smoke
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.workers import scip_jvm_delta as w
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "scip_jvm"
 _LINE = re.compile(
@@ -30,11 +31,12 @@ class _Fakes:
     """The calls the smoke made, in order, and what the fakes do: the harness writes the
     delta and prints the built roots a real pass over the fixture would. Each harness
     call adds 2.5 s to the container's CPU time when `cgroup` holds a cpu.stat. The full
-    pass downloads `cache_bytes` into the entry's m2/ and takes `full_s`; the window
-    takes `window_s`."""
+    pass downloads `cache_bytes` into the entry's m2/ and advances the gate's `clock` by
+    `full_s`; the window advances it by `window_s`."""
 
-    def __init__(self, cgroup: Path) -> None:
+    def __init__(self, cgroup: Path, clock: ManualClock) -> None:
         self.cgroup = cgroup
+        self.clock = clock
         self.calls: list[tuple[str, ...]] = []
         self.raises: Exception | None = None
         self.full_paths = {name: dict(fx.full) for name, fx in smoke.FIXTURES.items()}
@@ -61,7 +63,7 @@ class _Fakes:
             raise self.raises
         name = checkout.parent.name  # the smoke's ROOT/<fixture>/src
         await asyncio.to_thread(self._write, name, checkout, base, head, dirs)
-        await asyncio.sleep(self.full_s if base == "--full" else self.window_s)
+        self.clock.advance(self.full_s if base == "--full" else self.window_s)
         built = self.roots[name][0 if base == "--full" else 1]
         return "".join(f">> jvm build: {root} (maven)\n" for root in built.split(","))
 
@@ -102,7 +104,9 @@ class _Fakes:
 
 @pytest.fixture
 def fakes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Fakes:
-    f = _Fakes(tmp_path / "cgroup")
+    clock = ManualClock()
+    monkeypatch.setattr(smoke.time, "monotonic", clock.monotonic)
+    f = _Fakes(tmp_path / "cgroup", clock)
     monkeypatch.setattr(smoke, "ROOT", tmp_path / "jvm-smoke")
     monkeypatch.setattr(smoke, "sandbox_available", lambda: True)
     monkeypatch.setattr(smoke, "_CGROUP", f.cgroup)
@@ -173,18 +177,18 @@ def test_a_full_pass_that_leaves_no_cache_fails_it(
     assert [c[0] for c in fakes.calls] == ["harness"]
 
 
+@pytest.mark.parametrize("window_s", [2.0, 3.0], ids=["as-long", "longer"])
 def test_a_window_no_faster_than_the_full_pass_fails_it(
-    fakes: _Fakes, capsys: pytest.CaptureFixture[str]
+    fakes: _Fakes, capsys: pytest.CaptureFixture[str], window_s: float
 ) -> None:
     """A window that took as long as the full pass did not build from the warm cache."""
-    fakes.full_s, fakes.window_s = 0.0, 0.3
+    fakes.full_s, fakes.window_s = 2.0, window_s
     rc, lines = _run(capsys)
-    assert rc == 1
-    assert re.fullmatch(
-        r"FAIL reactor window: the window took \d+\.\d s, not less than the full pass's "
-        r"\d+\.\d s: it did not build from the kept cache",
-        lines[-1],
-    ), lines[-1]
+    assert (rc, lines[-1]) == (
+        1,
+        f"FAIL reactor window: the window took {window_s:.1f} s, not less than the full "
+        "pass's 2.0 s: it did not build from the kept cache",
+    )
 
 
 def test_without_cgroup_v2_cpu_and_peak_are_minus_1(
