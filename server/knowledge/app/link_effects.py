@@ -58,10 +58,11 @@ INLINE_DOCS_MAX = 100
 EFFECT_WAVE_MAX = 100  # not a setting: documents one effects wave claims together
 UNREADABLE = "source:unreadable"
 UNAVAILABLE = "source:unavailable"
-# What a write over a deleted document does to the derived_from edges its delete left
-# live and inert: a restore observes them again ("revive"), a move ended them when it
-# carried the moved page's own ("ended"), and any other write ends them ("end"): a new
-# document names only the sources it sends.
+# What a write over a deleted document does to the edges its delete left live (derived_from
+# edges inert by design, rests_on edges when the delete's effects did not land): a restore
+# observes them again ("revive"), a move ended them when it carried the moved page's own
+# ("ended"), and any other write ends them ("end"): a new document names only the sources
+# it sends and the decisions its text names.
 InertEdges = Literal["end", "revive", "ended"]
 
 
@@ -151,7 +152,7 @@ class LinkItem:
             and not self.fm_links
             and not self.previous_fm_links
             and not self.older_record
-            and not self.drops_decisions
+            and not self.drops_rests_on
             and not self.revived
             and not self.identity_moved
         )

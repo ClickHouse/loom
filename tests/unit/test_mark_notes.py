@@ -796,14 +796,14 @@ def test_a_decision_mark_is_never_worded_as_code() -> None:
     sent to a repository's reader to check it, or gets no note on its hit and its mark,
     which this build serves to no one as readable."""
     m = _decision_mark()
-    unreadable = (
+    line = (
         "may be stale: a decision this document rests on changed; treat it as unverified, "
         "or ask someone who can read its decisions"
     )
-    assert _note(m) == f" ({unreadable})"
-    assert _note(mark(), m, checks=[check()]).endswith(f"and commit) ({unreadable})")
+    assert _note(m) == f" ({line})"
+    assert _note(mark(), m, checks=[check()]).endswith(f"and commit) ({line})")
     mode = mark_notes.write_mode(REPO)
-    assert mark_notes.mark_note(m, None, owner=REPO, mode=mode, draft_clears=False) == unreadable
+    assert mark_notes.mark_note(m, None, owner=REPO, mode=mode, draft_clears=False) == line
     assert mark_notes.trust_class(m) == "possibly_stale"
     assert mark_notes.cannot_check_note(m) == (
         "Only someone who can read the decisions this document names can check this; "

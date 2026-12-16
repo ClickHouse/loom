@@ -1085,22 +1085,31 @@ async def test_a_revision_without_a_decisions_key_ends_rests_on_edges_and_closes
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("inert", "ends"), [("end", True), ("revive", False), ("ended", False)])
+@pytest.mark.parametrize(
+    ("inert", "user", "ends"),
+    [("end", "ada", True), ("end", "bob", True), ("revive", "ada", False), ("ended", "ada", False)],
+)
 async def test_a_new_document_over_a_deleted_one_ends_the_rests_on_edges_left_live(
-    store: _Store, inert: link_effects.InertEdges, ends: bool
+    store: _Store, inert: link_effects.InertEdges, user: str, ends: bool
 ) -> None:
     """Fails when a new document over a deleted one, whose delete's effects did not land,
     keeps that document's rests_on edges (it would rest on decisions its text never
-    named, under its identity) or leaves its decision mark's parts open. A restore
-    revives the edges the delete ended, and a move ended them when it carried its own."""
+    named, under its identity) or leaves its decision mark's parts open; under another
+    identity, when the identity move writes the ended edge again live. A restore revives
+    the edges the delete ended, and a move ended them when it carried its own."""
     store.edges = [_rests_on_edge()]
     store.marks[PAGE] = [_decision_mark()]
-    item = replace(_item(None, prior=_doc(superseded_at=AT)), inert_edges=inert)
+    item = replace(
+        _item(None, prior=_doc(superseded_at=AT)),
+        row=_doc(revision=3, sha="p3", user_id=user),
+        inert_edges=inert,
+    )
+    assert item.quick == (inert == "ended")  # the move's arrival plans nothing
     wave = LinkWave(ORG, AT)
     await link_effects.plan_links(wave, [item], store.marks)
     plan = wave.to_plan()
-    assert [(r["edge_id"], r["tombstoned_at"]) for r in plan.links] == (
-        [("d1", AT)] if ends else []
+    assert [(r["edge_id"], r["tombstoned_at"], r["user_id"]) for r in plan.links] == (
+        [("d1", AT, user)] if ends else []
     )
     assert [p["how"] for t in plan.marks.transitions for p in t.after.parts] == (
         ["decision_dropped"] if ends else []

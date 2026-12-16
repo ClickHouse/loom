@@ -584,10 +584,16 @@ A document rests on a decision of Loom's memory (a `decision:<hex>` key) through
 `rests_on` link. A change to such a decision marks the document: a document-level mark
 with `cause: "decision"`, one part per changed decision, which ranks the document
 `possibly_stale`. The mark does not name what changed: every caller gets
-`change_readable: false` and a `cannot_check_note`, and a reader of the decision confirms
-it with the version they read (below). A stale list with `cause: "decision"` keeps the
-documents with such a mark, and `rests_on` lists the documents that rest on one decision
-([the stale list](#the-stale-list)).
+`change_readable: false` and a `cannot_check_note`, and the mark's `note` and the
+`stale_note` of a search hit on the document say only that a decision changed:
+
+```text
+ (may be stale: a decision this document rests on changed; treat it as unverified, or ask someone who can read its decisions)
+```
+
+A reader of the decision confirms it with the version they read (below). A stale list
+with `cause: "decision"` keeps the documents with such a mark, and `rests_on` lists the
+documents that rest on one decision ([the stale list](#the-stale-list)).
 
 When the document still holds, confirm each decision at the version you read:
 `knowledge.update_metadata` with `confirm` entries that name `seen_decision`:

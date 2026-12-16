@@ -2229,7 +2229,7 @@ purged). Feature:
 
 **Readers before writers.** Migration `254_decision_mark_cause.sql` appends the two enum
 values, and a build that writes them waits for `fleet_at(ch, DECISION_LINKS_MIGRATION)`
-([rolling upgrades](./rolling-upgrades.md), rule 330). Every build at or above it reads
+([rolling upgrades](./rolling-upgrades.md), rule 332). Every build at or above it reads
 them: `anchoring._links` keeps only the `LINK_KEYS` pairs of a parse record and
 `_decision_pairs` reads the `decisions` ones, and a write that keeps a record writes it
 again with the record's `decisions` link warnings beside its own
@@ -2267,7 +2267,11 @@ marks) and lists the documents that rest on one decision with `rests_on`
 (`document_links.resting_term`, a prefix read of the reverse table by
 `(org, target_namespace, target_key, kind)`). A decision part serves no `change_kind`
 and no repository: a decision's change is named only in its reader's scope, so the
-caller is served `change_readable: false` and the mark's `cannot_check_note`.
+caller is served `change_readable: false` and the mark's `cannot_check_note`, and the
+mark's `note` and a hit's `stale_note` carry the unreadable decision line
+(`hit.decision_unreadable`, added by `mark_notes._clauses`): " (may be stale: a decision
+this document rests on changed; treat it as unverified, or ask someone who can read its
+decisions)".
 
 ## Invariants
 

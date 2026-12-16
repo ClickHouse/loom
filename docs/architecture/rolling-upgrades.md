@@ -6512,8 +6512,10 @@ full stop covers it.
      `decisions` key keeps them (its version-6 parse record names decisions, which a
      writer re-parses once); a revision that removes the whole key ends them and closes
      the decision parts `decision_dropped` (`LinkItem.drops_decisions`), since a writer
-     reads that record as current; a delete ends them, a restore that revives the parse
-     record revives the edges the delete ended, and an identity move and a
+     reads that record as current; a delete ends them, a new document written over a
+     deleted one ends any the delete left live when its effects did not land and closes
+     their parts `decision_dropped` (`LinkItem.drops_rests_on`), a restore that revives
+     the parse record revives the edges the delete ended, and an identity move and a
      `knowledge.move` carry them. N writes a `rests_on` edge only on an edge a writer
      made: those tolerances, a confirm of a decision mark (`seen_decision`), which closes
      its parts and records the version read on the edge, and the links leg's reindex of
