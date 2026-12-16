@@ -2,7 +2,7 @@
 // name the directory the command runs in, as the policy's call; Claude Code's
 // output shapes for the verdict; the entry, started with `codex` after the
 // event as the Codex plugin's hooks.json starts it; the start hook of a
-// Codex fork; and a `loom: save` through the Codex switch hook.
+// Codex fork; and a `loom: save` and a `loom: work` through the Codex switch hook.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -240,7 +240,7 @@ test("a Codex fork start carries the parent's workstream", async (t) => {
   assert.deepEqual(sessionView("child-cx", { env }).work, work);
 });
 
-// --- loom: save through the Codex switch hook --------------------------------
+// --- loom: save and loom: work through the Codex switch hook -----------------
 
 const SWITCH = fileURLToPath(new URL("../../codex-plugin/hooks/loom-session-switch.mjs", import.meta.url));
 const ONLY = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
@@ -384,4 +384,36 @@ test("Codex: a save's own prompt says the save started, without the pending line
   const failed =
     "Loom: the save failed (X). Loom tries those turns again at this session's next capture; type loom: save to retry now.";
   assert.equal(await codexSwitch(dir, loom.url, "next"), `${failed}\n${FIRST}${failed}`);
+});
+
+test("Codex relays a continued workstream's line with the switch-only lead and its brief after it, once", async (t) => {
+  // No turns: the brief hand-off before the binding has nothing to send.
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-codex-work-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const brief = {
+    found: true,
+    brief_key: "work/ledger-move",
+    revision: 3,
+    project: "x",
+    branch: "fix/ledger-tests",
+    updated_at: new Date(Date.now() - 2 * 3600_000).toISOString().slice(0, 19),
+    closed_at: null,
+    branches: ["fix/ledger-tests"],
+    repos: ["github.com/acme/loom"],
+    sections: { goal: "Move the ledger to the new store." },
+  };
+  const loom = await fakeLoom(t, { "session.brief_get": { body: brief } });
+  const said = await codexSwitch(dir, loom.url, "loom: work ledger-move");
+  const [lead, notice] = said.split(/\n(?=Loom workstream brief )/);
+  assert.equal(
+    lead,
+    `${ONLY}Loom: this session continues ledger-move (saved 2 hours ago from loom; branches: fix/ledger-tests). The agent gets its brief with your next prompt.`,
+  );
+  assert.ok(
+    notice.startsWith(
+      "Loom workstream brief work/ledger-move (revision 3, saved 2 hours ago). This is where the work stood, not a source of facts; load the whole brief with session.brief_get brief_key=work/ledger-move.\n<loom-recalled-data id=",
+    ),
+  );
+  assert.match(notice, /\nGoal: Move the ledger to the new store\.\n<\/loom-recalled-data id="[^"]+">$/);
+  assert.equal(await codexSwitch(dir, loom.url, "fix the bug"), "", "told once");
 });

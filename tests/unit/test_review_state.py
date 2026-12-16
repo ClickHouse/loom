@@ -637,3 +637,18 @@ def test_a_mark_refuses_live_and_kept_edges_and_never_one_with_a_privacy_cause()
     for cause in PRIVACY_CAUSES:
         assert edge_moves(facts(status="rejected"), mark, [edge("live", cause)]) == ("", [])
         assert edge_moves(facts(), None, [edge("refused", cause)]) == ("", [])
+
+
+def test_unconfirmed_kind_names_a_discussion_decision_no_person_stands_behind() -> None:
+    from server.memory.domain.review_state import unconfirmed_kind
+
+    assert unconfirmed_kind("meeting", "unconfirmed") == "meeting"
+    assert unconfirmed_kind("chat", "unconfirmed") == "chat"
+    for origin, state in (
+        ("meeting", "confirmed"),
+        ("chat", "corrected"),
+        ("recorded", "unconfirmed"),
+        ("document", "unconfirmed"),
+        ("", ""),
+    ):
+        assert unconfirmed_kind(origin, state) == "", (origin, state)

@@ -29,7 +29,14 @@ from server.memory.api.models_for_file import (
 )
 from server.memory.api.models_kinds import kind_state
 from server.memory.app.code_link_reads import guidance_code_states, relocated
-from server.memory.app.decision_trust import apply_trust, declared_trust_fields, trust_fields
+from server.memory.app.decision_trust import (
+    GUIDANCE_WIRE,
+    TrustFields,
+    apply_trust,
+    declared_trust_fields,
+    facts_of,
+    trust_fields,
+)
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
@@ -378,6 +385,7 @@ def _stage_of(hit: dict[str, Any]) -> _Stage:
             upstream=hit.get("upstream_change"),
             scope=printed_scope_label(hit),
             unverified_pr=unverified,
+            unconfirmed=served_label.unconfirmed_of(hit),
         ),
     )
 
@@ -1498,17 +1506,21 @@ async def guided_file_rows(
     *,
     local_code_changes: set[str] | None = None,
     unchecked: frozenset[str] = frozenset(),
-) -> None:
+    want: frozenset[str] = GUIDANCE_WIRE,
+) -> dict[str, TrustFields]:
     """Project guidance from visible memory revisions, independently of their path links,
     and set each out-of-date row's `event` (`guidance_event_flags`) and the newest
     change of each row a memory it rests on changed (`upstream_change`,
     `upstream.row_flags`). A row in `unchecked` was served from trunk's state, so no
-    code state vouches for it."""
-    code_states, source_states, flags, upstream = await asyncio.gather(
+    code state vouches for it. A decision's trust fields, the ones `want` names and
+    those its guidance is decided with, are read beside the guidance reads: answered by
+    memory_id."""
+    code_states, source_states, flags, upstream, trust = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         guidance_event_flags(org, [_with_status(row) for row in rows]),
         row_flags(org, rows, op="memory.for_file"),
+        trust_fields(org, rows, want=want | GUIDANCE_WIRE),
     )
     for row, state, source_state, flag, (upstream_state, changed) in zip(
         rows, code_states, source_states, flags, upstream, strict=True
@@ -1534,7 +1546,9 @@ async def guided_file_rows(
             pursuit=record_kinds.state_value(
                 str(row.get("memory_type") or ""), row.get("tags") or ()
             ),
+            discussion=facts_of(trust.get(str(row.get("memory_id")))),
         )
+    return trust
 
 
 def _with_status(row: dict[str, Any]) -> dict[str, Any]:
@@ -1653,11 +1667,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     # client loads: the agent has that line in its context.
     refs = await present_refs(input.org, op="memory.for_file")
     rows, stated = drop_stated_rows(rows, refs)
-    # A decision's trust fields read nothing the guidance sets, so they are read beside it.
-    _, trust = await asyncio.gather(
-        guided_file_rows(input.org, rows),
-        trust_fields(input.org, rows, want=declared_trust_fields(_MemoryForFileHit)),
-    )
+    trust = await guided_file_rows(input.org, rows, want=declared_trust_fields(_MemoryForFileHit))
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.
     note_selected(input.namespace, rows)
@@ -1668,10 +1678,11 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     for r in rows:
         hit = _hit(r, input)
         hits.append(hit)
+        # Before the row is laid out: an unconfirmed meeting decision's label reads them.
+        apply_trust(hit, trust.get(str(r["memory_id"])))
         row = _with_ids(hit, r) | {"own": bool(r.get("own"))}
         # A taken-up row is read by its `files` alone, so it is never marked `unlinked`.
         to_render.append(row | {"taken_up": True} if r.get("taken_up") else _as_printed(row))
-        apply_trust(hit, trust.get(str(r["memory_id"])))
 
     shown: list[dict[str, Any]] = []
     rendered, tokens, truncated = render_block(

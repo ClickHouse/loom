@@ -1838,7 +1838,9 @@ new op, a context-pack leg or an export that nobody taught the check shows no mi
 document; an N-1 replica has no mirror leg, and the rollback procedure keeps it off a
 mirror that holds rows. A permission column on `loom.documents` read by every path would
 make the opposite the default; [sharing](sharing.md#alternatives-not-taken) rejected
-that for collections, since one missed path leaks.
+that for collections, since one missed path leaks. A speaker preview is such a path: it
+reads no mirror, and names each mirrored Google Drive source as a line of what it could
+not check ([speaker erasure](speaker-erasure.md#what-could-not-be-checked)).
 
 Search discovers chunk keys and scores without returning chunk text. Each leg checks
 candidates in batches of at most 64 until its admitted pool fills or its stream ends;

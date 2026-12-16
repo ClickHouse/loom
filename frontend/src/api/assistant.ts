@@ -583,8 +583,15 @@ export interface DocumentChunks {
 
 export interface DecisionStage {
   total: number;
+  /** A person's confirmation at the current content. */
   confirmed: number;
+  /** Pinned, with no person's confirmation; absent from a server a release behind. */
+  pinned?: number;
+  /** The rest: confirmed + pinned + unconfirmed = total. */
   unconfirmed: number;
+  /** Of the unconfirmed, those a service account checked; absent from a server a release
+   *  behind. */
+  process_checked?: number;
   source_changed: number;
   outcome_known: number;
 }

@@ -41,6 +41,9 @@ export const PAGE_OP_MIN_ROLE = {
   "namespace.get": "viewer",
   "namespace.taxonomy": "viewer",
   "knowledge.list": "viewer",
+  // The speaker erasure page's preview: the registry's writer; the handler asks admin on
+  // each namespace it names.
+  "erasure.speaker_preview": "writer",
   // A legal hold's panel and its writes: namespace admins only.
   "knowledge.legal_hold.get": "admin",
   "knowledge.legal_hold.place": "admin",

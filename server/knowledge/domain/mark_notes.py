@@ -27,6 +27,7 @@ from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind, parse_ref
 from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
+from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
 from server.memory.domain import code_change, review_policy, trust
@@ -350,6 +351,25 @@ TEMPLATES: dict[str, str] = {
     "decision_warning.limit_exceeded": (
         "Stored; decisions: names {detail} keys; only the first {max} are linked."
     ),
+    # An item of a write's `decisions` argument that was not merged into its text
+    # (`merge_warning_text`).
+    "decision_merge.not_a_key": (
+        "Not merged; decisions: {item} was not added: it is not a decision key. Send "
+        "decision:<16 hex>, <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, "
+        "optionally followed by a # comment on the same line."
+    ),
+    "decision_merge.property": (
+        "Not merged; decisions: {item} was not added: decisions: in this document's frontmatter "
+        "is not a list. Make it a list to name decisions."
+    ),
+    "decision_merge.multiline": (
+        "Not merged; decisions: {item} was not added: decisions: in this document's frontmatter "
+        "is a bracketed list over more than one line, or holds an entry over more than one "
+        "line. Write each entry on a line of its own after a dash to name decisions."
+    ),
+    "decision_merge.unreadable": (
+        "Not merged; decisions: {item} was not added: the frontmatter could not be read ({fault})."
+    ),
     # What a page built from other documents is told of a source that changed
     # (`source_clause`); `display` is the source's address, with its namespace when it is
     # not the page's, and `more` counts the note's other parts.
@@ -658,6 +678,8 @@ REFUSALS: dict[str, str] = {
     "cause_needs_stale": (
         "cause lists stale documents by what marked them: send it with stale: true."
     ),
+    # knowledge.add or knowledge.upsert sending `decisions` with no text (422).
+    "decisions_need_text": "decisions is merged into the document's text: send it with content.",
     # knowledge.list `rests_on` that names no decision (422).
     "rests_on_invalid": (
         "rests_on takes decision:<16 hex>, <namespace>/decision:<16 hex> or "
@@ -1687,6 +1709,17 @@ def decision_warning_text(
             )
         return text + TEMPLATES["decision_warning.argument_adds"] if loom_held else text
     return TEMPLATES[f"decision_warning.{w.code}"].format(max=DECISIONS_MAX, **fields)
+
+
+def merge_warning_text(item: str, code: str, detail: str) -> str:
+    """Why an item of a `decisions` argument was not merged into the document's text:
+    `code` not_a_key, or not_merged with `detail` property, multiline or the fault that
+    left the frontmatter unread."""
+    if code == "not_a_key":
+        return TEMPLATES["decision_merge.not_a_key"].format(item=item)
+    if detail in (PROPERTY, MULTILINE):
+        return TEMPLATES[f"decision_merge.{detail}"].format(item=item)
+    return TEMPLATES["decision_merge.unreadable"].format(item=item, fault=detail)
 
 
 def reason_words(state: str, reason: str) -> str:

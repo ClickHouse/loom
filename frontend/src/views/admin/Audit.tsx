@@ -255,6 +255,11 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "erasure.request":
       return `Erasure request for ${s("subject_id") || s("user_id")}`;
+    case "erasure.speaker_preview": {
+      // The subject holds the namespaces and counts, never an identifier.
+      const n = Number(s("documents"));
+      return `Speaker erasure previewed${s("documents") ? ` (${n} document${n === 1 ? "" : "s"})` : ""}`;
+    }
     case "claim_release":
       return `Released namespace ${s("namespace")} for re-claim`;
     case "auth.signup":

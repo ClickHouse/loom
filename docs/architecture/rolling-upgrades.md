@@ -6136,9 +6136,9 @@ full stop covers it.
      forgets the record. The mixed-version gate does not check this rule.
 
 317. **A delivery's send takes no refusal fence** (Postgres authority; no migration, no
-     setting and no gate): a flush's memory rows, search documents and old vectors'
-     retirement, and the publication lanes' sends, take no `memory_refusal/` stripe and hold
-     only the refusal locks and checks in Postgres, under their delivery lease. The
+     setting and no gate): the publication lanes' memory rows, search documents and old
+     vectors' retirement take no `memory_refusal/` stripe and hold only the refusal locks
+     and checks in Postgres, under their delivery lease. The
      `memory.refusals` step's drain therefore no longer waits for them, and the step reads
      neither `loom.memory_versions` nor `loom.memory_embeddings`:
      `memory.refusals.delivered` (rule 153) is the one capture of both, after
@@ -6156,7 +6156,7 @@ full stop covers it.
      call. Under the ClickHouse authority every sender keeps its fence and the first capture
      reads both tables, since that saga runs no second capture. A rollback is the full
      stop's restore: N stores nothing for this rule, and N-1's sends take the fence again.
-     `tests/unit/test_delivery_sends_unfenced.py` checks the four sends, that one outside a
+     `tests/unit/test_delivery_sends_unfenced.py` checks the three sends, that one outside a
      delivery lease raises and the senders that keep their fence,
      `tests/unit/test_decision_purge.py` that such a key stays unconfirmed,
      `tests/unit/test_memory_refusals.py` that under Postgres the two captures read each
@@ -6541,14 +6541,14 @@ full stop covers it.
      and the planners of the other kinds leave them alone, so a revision that keeps the
      `decisions` key keeps them (its version-6 parse record names decisions, which a
      writer re-parses once); a revision that removes the whole key ends them and closes
-     the decision parts `decision_dropped` (`LinkItem.drops_decisions`), since a writer
+     the decision parts `decision_dropped` (`LinkItem.plans_decisions`), since a writer
      reads that record as current; a revision whose frontmatter cannot be read keeps
      them and the mark, and a record whose frontmatter was not read
      (`anchor_grammar.frontmatter_unread`) counts as naming decisions, so the next
      revision that is read and names none ends them (a writer applies the same two
      tests: a record N wrote outlives the rollout); a delete ends them, a new document
      written over a deleted one ends any the delete left live when its effects did not
-     land and closes their parts `decision_dropped` (`LinkItem.drops_rests_on`), a
+     land and closes their parts `decision_dropped` (`link_effects._decision_closes`), a
      restore that revives the parse record revives the edges the delete ended, and an
      identity move and a `knowledge.move` carry them. N writes a `rests_on` edge only on an edge a writer
      made: those tolerances, a confirm of a decision mark (`seen_decision`), which closes
@@ -6981,7 +6981,67 @@ full stop covers it.
      rollback needs no step. `tests/unit/test_admin_users_restricted_namespace.py` checks
      N's side, and the mixed-version gate does not check this rule.
 
-361. **The ledger row and the rate buckets of a call whose namespace the gate does not
+361. **Documents link the decisions they name once the whole fleet reads the links**
+     (parse version 7; no migration): N reads the `decisions:` frontmatter list and the
+     `decisions` argument of `knowledge.add` and `knowledge.upsert`, and writes new
+     `decisions` pairs on parse records and new `rests_on` edges only while
+     `decision_gate.links_open` reads `fleet_at(ch, DECISION_LINKS_MIGRATION)` true.
+     Before, it writes parse version 6 with each entry stored `not_linked_yet` and no
+     new pair or edge; a record whose frontmatter cannot be read keeps the pairs of the
+     record before it. The gate opens once every replica holds migration 255, so the
+     build beside N may be any build at or above rule 336, which carries the reader-side
+     tolerances N relies on: it skips `decisions` pairs, keeps `rests_on` edges on a
+     revision that keeps the `decisions` key (writing a version-6 record that names
+     decisions, which N parses again once: the crash probe reads one written after its
+     watermark, and the `decisions_behind` focus item those written before the gate
+     opened), ends them and closes their parts on a revision that removes the key (whose
+     version-6 record N reads as current), ends them on a delete and carries them on a
+     move. It reads a version-7 record as current and does not rewrite it. A server
+     without `decisions` names it in `ignored_args` (`APPLIED_FIELDS`), and the SDKs
+     raise `NotAppliedError`. **Rollback** to any build at or above rule 336 is safe,
+     also after the gate opened: the edits made there are parsed again once when N
+     returns. No rollback goes below rule 336 once any `rests_on` or `decision` mark row
+     exists, as rule 336 says. The mixed-version gate does not check this rule.
+
+362. **Served labels, guidance reasons, inspect buckets and reviewed corrections** (no
+     migration): the `use_guidance` reasons `discussion_unconfirmed`, `check_flags_open`
+     and `source_removed`, the served labels `(unconfirmed meeting)`, `(unconfirmed chat)`
+     and ` source_gone=true` with their legend parts, and `use_guidance` on `memory.get`,
+     `memory.get_by_id` and the review queue's rows are N's only and additive: a client
+     that branches on `next_step` reads both builds, and one that lists reasons reads
+     three new values from N. `knowledge.inspect` changes meaning, which is a break: N
+     counts `confirmed` as a person's confirmation at the current content and adds
+     `pinned` and `process_checked`, while N-1 answers the old `confirmed` (pinned or
+     attested) without them, so the same namespace reads more confirmed decisions on an
+     N-1 replica. The dashboard reads a missing `pinned` or `process_checked` as 0.
+     `reviewed_only` on N also serves a decision the extractor mined whose current content
+     is its reviewer's confirmed correction, which N-1 drops: until every replica is N,
+     the same `reviewed_only` search answers differently by replica, and a later page of
+     one search can disagree with an earlier one. Nothing is stored: a rollback leaves
+     nothing behind but stops serving those decisions under `reviewed_only`, and no
+     erasure is affected. The mixed-version gate does not check this rule.
+
+363. **`erasure.speaker_preview`** (no migration): N-1 answers it as an unknown operation,
+     404 on `/v1/erasure.speaker_preview` and the unknown-operation catalog through
+     `loom_op`. The Python SDK raises `NotFound`, `loom erasure speaker preview` exits 1
+     with the server's words, and the dashboard's preview shows the error and keeps the
+     entries. It reads only tables both builds write and writes nothing but its audit
+     row, so a rollback leaves nothing behind. `tests/unit/test_speaker_preview.py` and
+     `tests/integration/test_speaker_preview.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+364. **A repository's PR decision offers switch** (`code.repo.set_pr_decisions`, no
+     migration): the op is N's only; N-1 answers 404 for it. N-1's `code.repos` sends no
+     `pr_decisions`, which the card reads as no **Decisions and pull requests** group, and
+     N-1 reads no `pr_decisions` row of a trunk's index state. N stores `read_back` off
+     and no call sets it. While N-1 replicas that serve `decision.pr_block` remain, they
+     ignore the switch, so an offer can still appear for a repository whose offers are
+     off; nothing is written, and offers stop once every replica runs N. A status
+     snapshot an N-1 replica published keeps no `pr_decisions` row, so for up to
+     `code_status_ttl_s` an N listing served from it shows offers on.
+     The mixed-version gate does not check this rule.
+
+365. **The ledger row and the rate buckets of a call whose namespace the gate does not
      check follow N's rules on N only** (no migration, no stored form, no statement):
      N files the ledger row of a call to an op that skips the gate's namespace check and
      names a namespace in one of its input fields, or to a code op that skips that check,

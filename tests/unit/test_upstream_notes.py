@@ -15,7 +15,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import upstream
 from server.memory.domain import code_change
 from server.memory.domain.upstream import Edge, Version
-from server.memory.store import operator_edges, upstream_reads
+from server.memory.store import MemoryRow, operator_edges, upstream_reads
 
 pytestmark = pytest.mark.upstream_edges
 
@@ -130,6 +130,37 @@ async def test_a_row_with_no_watched_edge_costs_one_read(store: Store) -> None:
     store.edges = [Edge("decisions/db", "assumption/pg", "related_to", T0)]
     assert await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE) == {}
     assert store.ladder_reads == 0
+
+
+async def test_a_row_read_alone_serves_its_changes_with_the_state_its_guidance_reads(
+    store: Store,
+) -> None:
+    """Fails when memory.get's upstream read answers its changes without the row's state,
+    which the same answer's `use_guidance` is decided with."""
+    row = MemoryRow(
+        memory_id="dep",
+        org="o",
+        namespace=NS,
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="decisions/db",
+        memory_type="decision",
+        value="pick a store => ClickHouse",
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=T0,
+        expires_at=None,
+    )
+    read = await upstream.upstream_changes("o", row, scope=WHOLE_NAMESPACE, op="memory.get")
+    assert (len(read.changes), read.more, read.state) == (1, 0, "changed")
+    store.edges = []
+    assert await upstream.upstream_changes("o", row, scope=WHOLE_NAMESPACE, op="memory.get") == (
+        [],
+        0,
+        "not_applicable",
+    )
 
 
 async def test_a_whitespace_edit_reads_the_texts_and_settles(store: Store) -> None:
