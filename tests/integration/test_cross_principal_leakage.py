@@ -925,51 +925,53 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     assert r.status_code == 200, r.text
     # Schema checks plane: the first canary memory holds a check whose declared column
     # and whose source name are nonces. The row is inserted, because attaching a check
-    # needs a registered source and this server dials none. knowledge.schema_checks.get
-    # and knowledge.schema_checks.list as B on namespace A must show neither.
+    # needs a registered source and this server dials none; under the Postgres authority
+    # the definitions are read from Postgres, so it goes there too.
+    # knowledge.schema_checks.get and knowledge.schema_checks.list as B on namespace A
+    # must show neither.
     n_column, n_source = _canary(), _canary()
     s.nonces.extend([n_column, n_source])
     definition_id = str(uuid.uuid4())
+    check = {
+        "org": org,
+        "namespace": s.ns_a,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "target_kind": "memory",
+        "target_key": s.keys[0],
+        "at": datetime.now(UTC).replace(tzinfo=None, microsecond=0),
+        "event": "define",
+        "event_id": definition_id,
+        "definition_id": definition_id,
+        "target_sha256": "a" * 64,
+        "target_version": 1,
+        "source_name": n_source,
+        "objects": json.dumps(
+            [{"database": "sales", "table": "orders", "column": n_column, "type": ""}],
+            separators=(",", ":"),
+        ),
+        "actor": "process:alice",
+        "source_class": "asserted",
+    }
     ch_client.insert(
         "loom.knowledge_schema_checks",
-        [
-            [
-                org,
-                s.ns_a,
-                "a",
-                "memory",
-                s.keys[0],
-                datetime.now(UTC).replace(tzinfo=None, microsecond=0),
-                "define",
-                definition_id,
-                definition_id,
-                "a" * 64,
-                n_source,
-                json.dumps(
-                    [{"database": "sales", "table": "orders", "column": n_column, "type": ""}],
-                    separators=(",", ":"),
-                ),
-                "process:alice",
-                "asserted",
-            ]
-        ],
-        column_names=[
-            "org",
-            "namespace",
-            "agent",
-            "target_kind",
-            "target_key",
-            "at",
-            "event",
-            "event_id",
-            "definition_id",
-            "target_sha256",
-            "source_name",
-            "objects",
-            "actor",
-            "source_class",
-        ],
+        [[*check.values()]],
+        column_names=list(check),
     )
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        authority = c.get("/v1/health").json()["storage_authority"]
+    if authority == "postgres":
+        from server.core import pg
+        from server.knowledge.store import pg_schema_checks
+
+        assert pg.enabled(), "the pytest process needs LOOM_STORAGE_AUTHORITY=postgres too"
+
+        async def held_in_postgres() -> None:
+            async with pg.transaction() as conn:
+                await pg_schema_checks.put(conn, check)
+
+        _in_process.run(held_in_postgres)
     s.schema_check_nonces = (n_column, n_source)
     # The worklist names an item whose review needs a person by its key: a second
     # memory, whose key holds a nonce, is put under stewardship and never reviewed.

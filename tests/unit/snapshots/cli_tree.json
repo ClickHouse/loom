@@ -16354,7 +16354,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Organization ID",
        "metavar": null
       },
       {
@@ -16399,7 +16399,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Loom server base URL (defaults to LOOM_BASE_URL or http://127.0.0.1:7777)",
        "metavar": null
       },
       {
@@ -16447,7 +16447,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Maximum number of concurrent replay requests",
        "metavar": null
       },
       {
@@ -17465,7 +17465,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Organization ID",
        "metavar": null
       },
       {
@@ -17540,7 +17540,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Max divergent identity rows per namespace (and max namespaces selected with --all-namespaces)",
        "metavar": null
       },
       {
@@ -17648,7 +17648,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Organization ID",
        "metavar": null
       },
       {
@@ -17663,7 +17663,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Target namespace",
        "metavar": null
       },
       {
@@ -17693,7 +17693,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Maximum number of identities to process",
        "metavar": null
       },
       {
@@ -17708,7 +17708,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Maximum number of periods per identity",
        "metavar": null
       },
       {
@@ -17831,7 +17831,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Organization ID",
        "metavar": null
       },
       {
@@ -17846,7 +17846,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Target namespace",
        "metavar": null
       },
       {
@@ -17864,7 +17864,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Action to apply to matched rows (demote or label)",
        "metavar": null
       },
       {
