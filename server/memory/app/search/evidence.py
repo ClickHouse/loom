@@ -8,7 +8,6 @@ from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.scoring import _score_explanation
-from server.memory.domain.search_types import hit_sort_key
 from server.memory.domain.transcript_rows import HINT_KEY_PREFIX
 
 log = logging.getLogger(__name__)
@@ -258,24 +257,14 @@ def _floor_exempt(h: Any) -> bool:
     return bool(comps.get("compound_match")) or float(comps.get("identifier_match") or 0.0) >= 1.0
 
 
-def _hint_serve_order(h: Any, window: set[int]) -> tuple[bool, bool, float, float]:
-    """How likely the answer serves and keeps a hint, as a sort key (higher first)."""
-    return (
-        id(h) in window,  # inside the top_k the rank order cuts
-        _floor_exempt(h),  # the noise floor does not judge it
-        float(getattr(h, "similarity", 0.0) or 0.0),  # what the noise floor reads
-        float(getattr(h, "rank_score", 0.0) or 0.0),
-    )
-
-
-def keep_one_hint(hits: list[Any], top_k: int) -> tuple[list[Any], int]:
+def keep_one_hint(hits: list[Any]) -> tuple[list[Any], int]:
     """`hits` with one session hint note (`hint:<session>`) from the vector legs, and (kept,
     hints dropped). Sessions in one place write hints that restate each other in other words.
-    The kept one is the hint the answer would serve and keep (`_hint_serve_order`): run on
-    the ranked pool just before the window is cut, so the rank order is the window's. A hint
-    the entity/temporal anchor pool brought (`source="anchor"`) passes untouched, as it did
-    before vector-leg hints were served, so no hint an earlier build served is lost. A gate
-    after the cut (the noise floor, the block's caps) can still drop the kept hint."""
+    The kept one is a hint the noise floor does not judge (`_floor_exempt`), else the
+    closest: the floor reads similarity, while rank score carries the entity boost a hint
+    gets from its paths. A hint with `source="anchor"` (the anchor and key-match pools) is
+    never capped. A gate after the cap, such as the `top_k` cut, can still drop the kept
+    hint."""
     hints = [
         h
         for h in hits
@@ -284,8 +273,14 @@ def keep_one_hint(hits: list[Any], top_k: int) -> tuple[list[Any], int]:
     ]
     if len(hints) < 2:
         return hits, 0
-    window = {id(h) for h in sorted(hits, key=hit_sort_key)[: max(top_k, 0)]}
-    best = max(hints, key=lambda h: _hint_serve_order(h, window))
+    best = max(
+        hints,
+        key=lambda h: (
+            _floor_exempt(h),
+            float(getattr(h, "similarity", 0.0) or 0.0),
+            float(getattr(h, "rank_score", 0.0) or 0.0),
+        ),
+    )
     extra = {id(h) for h in hints if h is not best}
     return [h for h in hits if id(h) not in extra], len(extra)
 

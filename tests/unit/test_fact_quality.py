@@ -219,15 +219,15 @@ def test_a_hint_note_and_a_fact_never_restate_each_other(hint_first):
 _OTHER_HINT = "Checkout notes\n- Run tests with the 3.10 pytest."
 
 
-def _keep_one_hint(hits, top_k=10):
+def _keep_one_hint(hits):
     from server.memory.app.search.evidence import keep_one_hint
 
-    return keep_one_hint(hits, top_k)
+    return keep_one_hint(hits)
 
 
-def test_the_hint_kept_is_the_closest_inside_the_window():
+def test_the_hint_kept_is_the_closest():
     # An entity boost ranks the first above the second; the noise floor (0.64) after the
-    # cut reads similarity and would take it, leaving no hint.
+    # cap reads similarity and would take it, leaving no hint.
     boosted = _hit("hint:aa", _ENV_HINT, sim=0.60, rank=0.80)
     fact = _hit("user_coffee_type", "User's coffee type is espresso", sim=0.7, rank=0.75)
     closer = _hit("hint:bb", _OTHER_HINT, sim=0.68, rank=0.72)
@@ -238,20 +238,14 @@ def test_the_hint_kept_is_the_closest_inside_the_window():
     assert _keep_one_hint([boosted, fact]) == ([boosted, fact], 0)
 
 
-def test_the_hint_kept_is_one_the_window_serves():
-    # A reranker put the less similar hint in the window and the closer one past it.
-    reranked_in = _hit("hint:aa", _ENV_HINT, sim=0.62, rank=0.9)
-    fact = _hit("user_coffee_type", "User's coffee type is espresso", sim=0.7, rank=0.8)
-    past_window = _hit("hint:bb", _OTHER_HINT, sim=0.70, rank=0.3)
-    assert _keep_one_hint([reranked_in, fact, past_window], top_k=2) == ([reranked_in, fact], 1)
-    # Inside the window, a row the floor does not judge (the query's identifier) first.
-    named = _hit("hint:dd", _OTHER_HINT, sim=0.40, rank=0.85)
+def test_a_hint_the_floor_does_not_judge_is_kept_first():
+    closer = _hit("hint:aa", _ENV_HINT, sim=0.70)
+    named = _hit("hint:bb", _OTHER_HINT, sim=0.40)  # names the query's identifier
     named.score_components = {"identifier_match": 1.0}
-    assert _keep_one_hint([reranked_in, named, fact], top_k=3) == ([named, fact], 1)
+    assert _keep_one_hint([closer, named]) == ([named], 1)
 
 
-def test_an_anchor_pool_hint_is_never_capped():
-    # The anchor pool's hints passed on main; the cap keeps one of the vector legs' alone.
+def test_a_hint_with_source_anchor_is_never_capped():
     pooled = _hit("hint:aa", _ENV_HINT, sim=0.66)
     anchor = _hit("hint:bb", _OTHER_HINT, source="anchor", sim=0.70)
     other_anchor = _hit("hint:cc", _OTHER_HINT, source="anchor", sim=0.5)
@@ -260,11 +254,18 @@ def test_an_anchor_pool_hint_is_never_capped():
     assert _keep_one_hint(hits) == (hits, 0)
 
 
-def test_an_anchor_pool_hint_is_no_restated_evidence():
-    fact = _hit("python_default", "Python 3.10 is the default", rank=0.9)
-    anchor = _hit("hint:aa", _ENV_HINT, source="anchor", rank=0.6)
-    kept, dropped = fq.drop_junk_and_restatements([fact, anchor])
-    assert kept == [fact, anchor] and "restated_evidence" not in dropped
+@pytest.mark.parametrize("hint_source", ["fact", "anchor"])
+def test_a_hint_note_neither_drops_evidence_nor_is_dropped_as_it(hint_source):
+    short = _hit("hint:aa", "Tests\n- run .venv/bin/pytest", source=hint_source, rank=0.9)
+    # The session's summary holds every word of the short hint; the cap may drop the hint.
+    summary = _hit(
+        "summary:s1", "Tests: the session would run .venv/bin/pytest.", source="summary", rank=0.7
+    )
+    fact = _hit("python_default", "Python 3.10 is the default", rank=0.8)
+    env = _hit("hint:bb", _ENV_HINT, source=hint_source, rank=0.6)  # holds the fact's words
+    kept, dropped = fq.drop_junk_and_restatements([short, fact, summary, env])
+    assert {h.memory_key for h in kept} == {"hint:aa", "python_default", "summary:s1", "hint:bb"}
+    assert "restated_evidence" not in dropped
 
 
 def _pool(monkeypatch, hits, *, quality_filter=True, dated_out=()):
@@ -687,3 +688,18 @@ async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter
     keys = [h.memory_key for h in ctx.final_hits]
     assert keys == (["hint:bb"] if quality_filter else ["hint:bb", "hint:aa"])
     assert ctx.actual_work.get("quality_dropped") == ({"hint": 1} if quality_filter else None)
+
+
+@pytest.mark.asyncio
+async def test_the_lift_count_leaves_out_the_hints_the_cap_took(monkeypatch):
+    from server.memory.app.search import assemble
+
+    chunk = _hit(
+        "chunk:1", "[assistant @ 09-24] the setup notes", source="chunk", sim=0.72, rank=0.9
+    )
+    near = _hit("hint:aa", _ENV_HINT, sim=0.7)
+    far = _hit("hint:bb", _OTHER_HINT, sim=0.65)
+    ctx = _pool(monkeypatch, [chunk, near, far])
+    await assemble._drop_excluded_and_duplicates(ctx)
+    assert [h.memory_key for h in ctx.all_hits] == ["hint:aa", "chunk:1"]
+    assert ctx.actual_work["quality_dropped"] == {"fact_first_lift": 1, "hint": 1}

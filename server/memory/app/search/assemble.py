@@ -118,11 +118,14 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     if getattr(ctx.input, "quality_filter", False):
         from server.memory.app.search.evidence import keep_one_hint
 
-        ctx.all_hits, extra_hints = keep_one_hint(
-            ctx.all_hits, int(getattr(ctx.input, "top_k", 0) or 0)
-        )
+        ctx.all_hits, extra_hints = keep_one_hint(ctx.all_hits)
         if extra_hints:
-            ctx.actual_work.setdefault("quality_dropped", {})["hint"] = extra_hints
+            dropped = ctx.actual_work.setdefault("quality_dropped", {})
+            dropped["hint"] = extra_hints
+            if "fact_first_lift" in dropped:  # counted before the cap took some lifted hints
+                dropped["fact_first_lift"] = sum(
+                    1 for h in ctx.all_hits if "fact_first_lift" in (h.score_components or {})
+                )
 
 
 def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:

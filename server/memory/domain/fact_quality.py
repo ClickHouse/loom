@@ -27,7 +27,8 @@ distiller wrote for the next agent in the same place) is a note of several claim
 one: no class applies to it ("command 'pytest' was not found" is a pitfall there, a
 tool outcome in a fact), and no fact is tested as its restatement, nor it as a fact's.
 A pool keeps one hint from the vector legs (`search.evidence.keep_one_hint`): sessions
-that worked in one place write hints that restate each other in different words.
+that worked in one place write hints that restate each other in different words. A hint
+with `source="anchor"` (the anchor and key-match pools) is never capped.
 """
 
 from __future__ import annotations
@@ -362,13 +363,13 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
 def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[Any]:
     """A summary or chunk that states a fact ranked above it adds nothing the
     fact does not (the fact was distilled from it): the non-fact whose words
-    contain a higher-ranked kept fact's claim leaves; a hint note the anchor pool brought
-    is no evidence for a fact and stays."""
+    contain a higher-ranked kept fact's claim leaves. A hint note is a note of several
+    claims: it neither drops evidence nor is dropped as evidence."""
     out: list[Any] = []
     facts: list[frozenset[str]] = []
     for h in hits:
         src = str(getattr(h, "source", "fact") or "fact")
-        if src == "anchor" and str(getattr(h, "memory_key", "") or "").startswith(HINT_KEY_PREFIX):
+        if str(getattr(h, "memory_key", "") or "").startswith(HINT_KEY_PREFIX):
             out.append(h)
             continue
         words = content_words(_hit_text(h))

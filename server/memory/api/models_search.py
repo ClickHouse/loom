@@ -212,12 +212,11 @@ class MemorySearchInput(BaseModel):
     # the rows that keep their places (rows placed by something other than rank, rows the
     # stale-code move placed), each group in rank order; empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
-    # Drop stored rows that are not facts (trajectory steps,
-    # session narration, code-location trivia, probes, one-moment
-    # status — server/memory/domain/fact_quality.py), restatements of a
-    # higher-ranked fact and every vector-leg session hint note but one from
-    # the pool before the window is cut, so the window is filled with real
-    # facts. The agent-facing reads (loom_search,
+    # Keep one vector-leg session hint note and drop stored rows that are not
+    # facts (trajectory steps, session narration, code-location trivia, probes,
+    # one-moment status — server/memory/domain/fact_quality.py) and restatements
+    # of a higher-ranked fact from the pool before the window is cut, so the
+    # window is filled with real facts. The agent-facing reads (loom_search,
     # context.pack) set it; memory.search leaves it off for benches and SDK
     # callers.
     quality_filter: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
