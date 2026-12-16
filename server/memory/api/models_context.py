@@ -193,10 +193,12 @@ class OutOfDateSlot(BaseModel):
 
     # What slot 1 prints, newest event first: one under the Codex client, else two.
     items: list[OutOfDateItem] = Field(default_factory=list)
-    # The caller's own out-of-date memories of this repository, at most 50. Those not in
-    # `items` stay in the pack's sections with their label.
+    # The caller's own out-of-date memories of this repository, at most 50: for a request
+    # narrowed to one user or session, those inside its read scope. Those not in `items`
+    # stay in the pack's sections with their label.
     total: int = 0
     # The line under the items: when to ask the user and how to keep one; "" with no item.
+    # A request narrowed to one user or session is named no keep operation.
     instruction: str = ""
     # Why out-of-date checks are off or partial and who fixes it: set only when `items` is
     # empty, coverage is not on, a fix exists, and a memory here names this repository's

@@ -186,6 +186,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.summary_deliveries": (
         "a digest's send in flight; a user id, a random token and a lease end, no content"
     ),
+    "loom.content_deliveries": "a content send in flight; a random token and a lease end",
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (
         "the method, reset requests and build state of the name's document vector index, "

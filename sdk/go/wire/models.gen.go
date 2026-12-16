@@ -3043,16 +3043,21 @@ type CodeRepoGroupSetOutput struct {
 
 // CodeRepoPrDecisions is a model used by Loom operations.
 type CodeRepoPrDecisions struct {
-	Namespace string                      `json:"namespace"`
-	Offers    *bool                       `json:"offers,omitempty"`
-	Effects   *CodeRepoPrDecisionsEffects `json:"effects,omitempty"`
-	Undecided Optional[int64]             `json:"undecided,omitempty"`
-	SetAt     *string                     `json:"set_at,omitempty"`
+	Namespace       string                      `json:"namespace"`
+	Offers          *bool                       `json:"offers,omitempty"`
+	ReadBack        *bool                       `json:"read_back,omitempty"`
+	ReadBackSince   *string                     `json:"read_back_since,omitempty"`
+	Effects         *CodeRepoPrDecisionsEffects `json:"effects,omitempty"`
+	InactiveBecause *[]string                   `json:"inactive_because,omitempty"`
+	InactiveLines   *[]string                   `json:"inactive_lines,omitempty"`
+	Undecided       Optional[int64]             `json:"undecided,omitempty"`
+	SetAt           *string                     `json:"set_at,omitempty"`
 }
 
 // CodeRepoPrDecisionsEffects is a model used by Loom operations.
 type CodeRepoPrDecisionsEffects struct {
-	Offers *string `json:"offers,omitempty"`
+	Offers   *string `json:"offers,omitempty"`
+	ReadBack *string `json:"read_back,omitempty"`
 }
 
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
@@ -3207,20 +3212,26 @@ type CodeRepoSetPrDecisionsInput struct {
 	Org       string         `json:"org"`
 	Namespace string         `json:"namespace"`
 	Offers    Optional[bool] `json:"offers,omitempty"`
+	ReadBack  Optional[bool] `json:"read_back,omitempty"`
 }
 
 // CodeRepoSetPrDecisionsOutput is the response from code.repo.set_pr_decisions.
 type CodeRepoSetPrDecisionsOutput struct {
-	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                      `json:"mirrored,omitempty"`
-	Degraded       *[]string                  `json:"degraded,omitempty"`
-	Org            string                     `json:"org"`
-	Namespace      string                     `json:"namespace"`
-	Offers         bool                       `json:"offers"`
-	PreviousOffers bool                       `json:"previous_offers"`
-	Effects        CodeRepoPrDecisionsEffects `json:"effects"`
-	SetAt          *string                    `json:"set_at,omitempty"`
+	IgnoredArgs      *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                      `json:"mirrored,omitempty"`
+	Degraded         *[]string                  `json:"degraded,omitempty"`
+	Org              string                     `json:"org"`
+	Namespace        string                     `json:"namespace"`
+	Offers           bool                       `json:"offers"`
+	PreviousOffers   bool                       `json:"previous_offers"`
+	ReadBack         bool                       `json:"read_back"`
+	PreviousReadBack bool                       `json:"previous_read_back"`
+	ReadBackSince    *string                    `json:"read_back_since,omitempty"`
+	Effects          CodeRepoPrDecisionsEffects `json:"effects"`
+	InactiveBecause  *[]string                  `json:"inactive_because,omitempty"`
+	InactiveLines    *[]string                  `json:"inactive_lines,omitempty"`
+	SetAt            *string                    `json:"set_at,omitempty"`
 }
 
 // CodeRepoSetSourceInput is the request to code.repo.set_source.

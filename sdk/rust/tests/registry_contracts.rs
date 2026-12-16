@@ -16841,9 +16841,24 @@ fn code_repo_set_pr_decisions() {
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::CodeRepoSetPrDecisionsOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"offers\":false,\"previous_offers\":false,\"effects\":{}}").unwrap();
+    let value: clickhouse_loom::CodeRepoSetPrDecisionsOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"offers\":false,\"previous_offers\":false,\"read_back\":false,\"previous_read_back\":false,\"effects\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["read_back_since"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_pr_decisions:read_back_since"
+    );
+    assert_eq!(
+        encoded["inactive_because"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_pr_decisions:inactive_because"
+    );
+    assert_eq!(
+        encoded["inactive_lines"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_pr_decisions:inactive_lines"
+    );
     assert_eq!(
         encoded["set_at"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),

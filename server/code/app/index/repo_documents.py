@@ -8,27 +8,39 @@ with a link to the code host from the option's template and the date of the comm
 last changed the path. The pass already holds the tree, so the leg reads no second
 clone and no credential.
 
-One comparison brings the tree over. When the head, the option and the entry's deny
-rules are the ones `repo_documents_head` records, nothing is read. Otherwise: one
-`ls_tree_blobs` at the head, the paths the globs select, the stored documents under the
-address prefix in keyset pages, and only the files whose blob id or link differs from
-the stored one are read and written; a document of this actor whose path left the tree
-or the selection is retired. A path the entry's deny rules refuse (its `exclude` globs,
-its ignore file, the `.gitattributes` patterns: `denylist.Denylist.reason`) is not
-selected, whatever the globs say; the entry's path prefixes do not narrow the selection,
-since a README and a docs folder sit outside a source scope. A document another writer
-holds at such an address is never overwritten or retired. The head row is written once
-the tree is brought over, so a pass its budget cut repeats the comparison and writes
-nothing twice; the mirror is a cache, and a replica that cloned it again compares with
-the same stored documents.
+One comparison brings the tree over. When the head, the option, the entry's deny rules
+and the repository id are the ones `repo_documents_head` records, nothing is read.
+Otherwise: one `ls_tree_blobs` at the head, the paths the globs select, the stored
+documents under the address prefix in keyset pages, and only the files whose blob id or
+link differs from the stored one are read and written; a document of this actor whose
+path left the tree or the selection is retired. A path the entry's deny rules refuse
+(its `exclude` globs, its ignore file, the `.gitattributes` patterns:
+`denylist.Denylist.reason`) is not selected, whatever the globs say; the entry's path
+prefixes do not narrow the selection, since a README and a docs folder sit outside a
+source scope. A document another writer holds at such an address is never overwritten
+or retired. The head row is written once the tree is brought over, so a pass its budget
+cut repeats the comparison and writes nothing twice; the mirror is a cache, and a
+replica that cloned it again compares with the same stored documents.
 
-Off, or on an entry that is no longer the repository's trunk, the same comparison runs
-with nothing selected: it retires the documents the leg wrote.
+The documents follow the entry's id, which its remote names. After the writes, the
+comparison retires every document of this actor at a `repo-doc:` address of the
+namespace whose id is not the entry's: the ones written before the remote changed. A
+file the leg writes so has its document under the new id, a new document, before the
+one under the former id goes; a file whose address under the new id another writer
+holds keeps no document of the leg. A comparison under another id than the head row
+names first writes the row with no id, which is never a short cut: a pass that is cut
+while a file has documents under two ids, or under the former one alone, is repeated
+whatever id the entry holds next.
+
+Off, on an entry that is no longer the repository's trunk, or on one whose remote names
+no id, the same comparison runs with nothing selected: it retires the documents the leg
+wrote, under every id.
 """
 
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import logging
 from collections.abc import Callable, Iterator, Mapping
@@ -135,16 +147,25 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     options = docs.parse((state.get(docs.STATE_KEY) or {}).get("detail"))
     if options is None:
         return  # the option was never set here: nothing is read
+    # Read whatever the option says: unread entries raise here, before any document is
+    # read or retired.
+    trunk = _is_trunk(cfg)
     row = state.get(docs.HEAD_KEY) or {}
     was = docs.brought(row.get("value"), row.get("detail"))
-    on = options.enabled and _is_trunk(cfg)
+    rid = docs.repo_id(cfg.git_remote, cfg.repo)
+    on = options.enabled and trunk and bool(rid)  # no id: its files have no address
     target = head if on else ""
     digest = options.digest(_entry_rules(cfg))
-    if was.head == target and was.digest == digest:
+    if (was.head, was.digest, was.repo_id) == (target, digest, rid):
         return
-    rid = docs.repo_id(cfg.git_remote, cfg.repo)
-    if not rid:
-        return  # no host, owner and name: its files have no address
+    if was.repo_id is not None and was.repo_id != rid:
+        # The documents are about to be under two ids: the row names none until a pass
+        # ends, so neither a cut pass nor an id set back meets the short cut.
+        pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
+        unnamed = dataclasses.replace(was, repo_id=None)
+        await repo.set_state(
+            cfg.org, cfg.namespace, docs.HEAD_KEY, unnamed.head, detail=unnamed.detail()
+        )
     wanted: dict[str, str] = {}
     left_out = 0
     if on:
@@ -155,40 +176,72 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
             options.paths,
             settings.knowledge_source_max_documents,
         )
-    compared = await _compare(cfg, rid, options, wanted, budget)
+    # An entry with no id has no prefix of its own to compare.
+    compared = await _compare(cfg, rid, options, wanted, budget) if rid else (0, {}, [])
     if compared is None:
         result.cut(f"{cfg.namespace}:documents", cfg=cfg)
         return
     kept, changed, gone = compared
-    done = 0
-    for uri in gone:
+    retired = 0
+    for done, uri in enumerate(gone):
         if budget.exhausted():
             result.cut(f"{cfg.namespace}:documents@retire {done}/{len(gone)}", cfg=cfg)
             return
-        await _retire(cfg, uri)
-        done += 1
+        retired += await _retire(cfg, uri)
     written = 0
     for i, path in enumerate(changed):
         if budget.exhausted():
             result.cut(f"{cfg.namespace}:documents@{i}/{len(changed)}", cfg=cfg)
             return
         written += await _write(cfg, rid, options, head, path, changed[path])
-    prefix = docs.address_prefix(rid)
-    if await address_copies.owed(cfg.org, cfg.namespace, prefix, ACTOR):
-        # A page read now would miss the commit that waits: the head stays, and the
-        # next pass compares again.
+    former = await _retire_former(cfg, rid, budget, result)
+    if former is None:
         return
-    now = docs.Brought(head=target, count=kept + written, left_out=left_out, digest=digest)
+    if await address_copies.owed(cfg.org, cfg.namespace, docs.ADDRESS_ROOT, ACTOR):
+        # A page read now would miss the commit that waits, under whichever id it was
+        # written: the head stays, and the next pass compares again.
+        return
+    now = docs.Brought(
+        head=target, count=kept + written, left_out=left_out, digest=digest, repo_id=rid
+    )
     await repo.set_state(cfg.org, cfg.namespace, docs.HEAD_KEY, now.head, detail=now.detail())
     logger.info(
         "code_ingest: documents of %s at %s: %d written, %d retired, %d unchanged, %d left out",
         cfg.label,
         target[:12] or "off",
         written,
-        len(gone),
+        retired + former,
         kept,
         left_out,
     )
+
+
+async def _retire_former(
+    cfg: Any, rid: str, budget: PassBudget, result: CodeIngestResult
+) -> int | None:
+    """Retire the leg's documents of the namespace at a `repo-doc:` address whose id is
+    not `rid`, read in keyset pages: the ones written under an id the entry no longer
+    holds, and every one of them for an entry with no id. How many it retired; None
+    when the budget ended first, with the cut recorded."""
+    keep = docs.address_prefix(rid) if rid else ""
+    retired = done = read = 0
+    after = ""
+    while not budget.exhausted():
+        uris = await address_copies.outside(
+            cfg.org, cfg.namespace, docs.ADDRESS_ROOT, keep, ACTOR, after, COPIES_PAGE
+        )
+        read += len(uris)
+        for uri in uris:
+            if budget.exhausted():
+                result.cut(f"{cfg.namespace}:documents@former {done}/{read}", cfg=cfg)
+                return None
+            retired += await _retire(cfg, uri)
+            done += 1
+        if len(uris) < COPIES_PAGE:
+            return retired
+        after = uris[-1]
+    result.cut(f"{cfg.namespace}:documents@former {done}/{read}", cfg=cfg)
+    return None
 
 
 async def _compare(
