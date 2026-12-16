@@ -1,9 +1,9 @@
 import { type ReactNode, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import type { ConfirmIn, MarkOut, PartOut } from "../../api/knowledge";
+import type { ConfirmIn, MarkOut } from "../../api/knowledge";
 import { CONFIRM_NOTE_MAX, confirmSections } from "../../api/livingDocs";
-import { decisionKindWords, decisionParts, rememberDecisionVersion } from "../../lib/decisionParts";
+import { decisionKindWords, decisionParts, type ReadablePart, rememberDecisionVersion } from "../../lib/decisionParts";
 import { docsCount, docsText } from "../../lib/docsText";
 import { ApiError } from "../../lib/errors";
 import { asSentence, errorLine } from "../../lib/errorWords";
@@ -69,19 +69,17 @@ export function confirmEntries(mark: MarkOut): ConfirmIn[] {
 }
 
 /** A readable decision part as the dialog lists it: its scenario and change, whole, then
- *  what a confirm keeps for a decision that left. `pageNs` prints the key as the notes do:
- *  bare in the document's namespace. */
-function decisionLine({ decision: d }: PartOut, pageNs: string): ReactNode {
-  if (!d) return null;
+ *  what a confirm keeps for a decision that left, naming the successor only when the reader
+ *  reads it. `pageNs` prints the key as the notes do: bare in the document's namespace. */
+function decisionLine({ decision: d }: ReadablePart, pageNs: string): ReactNode {
   const scenario = d.scenario ?? "";
   const key = d.namespace === pageNs ? (d.key ?? "") : `${d.namespace}/${d.key}`;
+  const successor = d.successor_readable ? (d.successor_scenario ?? "") : "";
   const keeps =
     d.change_kind === "superseded"
-      ? docsText("ui.still_accurate.decision_keeps_superseded", {
-          scenario,
-          key,
-          successor: d.successor_scenario ?? "",
-        })
+      ? successor
+        ? docsText("ui.still_accurate.decision_keeps_superseded", { scenario, key, successor })
+        : docsText("ui.still_accurate.decision_keeps_superseded_none", { scenario, key })
       : d.change_kind === "retired"
         ? docsText("ui.still_accurate.decision_keeps_withdrawn", { scenario, key })
         : "";
@@ -224,17 +222,11 @@ export function StillAccurateDialog({
           </>
         )}
         <ul className="m-0 list-disc space-y-1 pl-5 text-xs">
-          {(decision ? readable : parts).map((p) => (
-            <li key={p.key}>
-              {decision ? (
-                decisionLine(p, target.namespace)
-              ) : mode === "ignore" ? (
-                <code>{declaration(p)}</code>
-              ) : (
-                partLine(p, target.namespace)
-              )}
-            </li>
-          ))}
+          {decision
+            ? readable.map((p) => <li key={p.key}>{decisionLine(p, target.namespace)}</li>)
+            : parts.map((p) => (
+                <li key={p.key}>{mode === "ignore" ? <code>{declaration(p)}</code> : partLine(p, target.namespace)}</li>
+              ))}
         </ul>
         {decision && unreadable.length > 0 && (
           <p className="m-0 text-xs">

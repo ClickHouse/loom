@@ -333,7 +333,9 @@ describe("MarkCallout on a decision mark", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(onReload).not.toHaveBeenCalled();
     again(decisionMark([decisionPart({ version_now: 4 })]));
-    expect(document.activeElement).toBe(within(region()).getByRole("button", { name: "Retry" }));
+    const retry = within(region()).getByRole("button", { name: "Retry" });
+    expect(document.activeElement).toBe(retry);
+    await userEvent.click(retry);
     again(decisionMark([decisionPart({ version_now: 5 })]));
     expect(within(region()).getByRole("button", { name: "Still accurate" })).toBeInTheDocument();
     expect(document.activeElement).toBe(region());
@@ -368,9 +370,23 @@ describe("MarkCallout on a decision mark", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(onReload).not.toHaveBeenCalled();
     again(decisionMark([hiddenPart(1, true)]));
-    expect(document.activeElement).toBe(within(region()).getByRole("button", { name: "Retry" }));
+    const retry = within(region()).getByRole("button", { name: "Retry" });
+    expect(document.activeElement).toBe(retry);
+    await userEvent.click(retry);
     again(decisionMark([decisionPart()]));
     expect(document.activeElement).toBe(region());
+  });
+
+  it("a read another Retry asked for leaves the focus where it is", async () => {
+    const { again } = decisionCallout(decisionMark([hiddenPart(1, true)]), { onRetry: () => {} });
+    await userEvent.click(within(region()).getByRole("button", { name: "Retry" }));
+    again(decisionMark([hiddenPart(1, true)]));
+    // The Rests on panel's Retry, pressed next, reads the document again and succeeds.
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    elsewhere.focus();
+    again(decisionMark([decisionPart()]));
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
   });
 
   it("a readable and an unread part: the unread line, no cannot_check_note, Still accurate offered", () => {

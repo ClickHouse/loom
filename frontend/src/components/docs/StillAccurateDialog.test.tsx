@@ -225,6 +225,28 @@ describe("StillAccurateDialog", () => {
       );
     });
 
+    it("a superseded decision whose successor the reader cannot read or is gone names none", () => {
+      const keeps = `The document keeps resting on "${D_SCENARIO}" (code-shop/${D_KEY}), which was superseded.`;
+      const dialog = openOn(
+        decisionMark([
+          decisionPart({ successor: "", successor_readable: false, successor_scenario: "" }),
+          decisionPart({
+            key: "decision:0000000000000002",
+            successor: "",
+            successor_readable: false,
+            successor_scenario: "a decision you cannot read",
+          }),
+        ]),
+      );
+      const [gone, hidden] = within(dialog).getAllByRole("listitem");
+      expect(gone.textContent).toBe(`${D_SCENARIO} · superseded${keeps}`);
+      expect(hidden.textContent).toBe(
+        `${D_SCENARIO} · superseded by a decision you cannot read${keeps.replace(D_KEY, "decision:0000000000000002")}`,
+      );
+      expect(dialog).not.toHaveTextContent('""');
+      expect(dialog).not.toHaveTextContent("A later change");
+    });
+
     it("an unread part is named and stays open", async () => {
       vi.mocked(confirmSections).mockResolvedValue({ outcome: "updated", confirm_results: [] });
       const dialog = openOn(decisionMark([decisionPart(), hiddenPart(1, true)]));

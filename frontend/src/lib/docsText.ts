@@ -95,6 +95,8 @@ export const DOCS_TEXT = {
   "ui.still_accurate.decision_parts_some": "This confirms these parts of the mark:",
   "ui.still_accurate.decision_keeps_superseded":
     'The document keeps resting on "{scenario}" ({key}), which was superseded. A later change to "{successor}" will not mark it.',
+  "ui.still_accurate.decision_keeps_superseded_none":
+    'The document keeps resting on "{scenario}" ({key}), which was superseded.',
   "ui.still_accurate.decision_keeps_withdrawn":
     'The document keeps resting on "{scenario}" ({key}), which was withdrawn; nothing marks it for that decision again.',
   "ui.still_accurate.decision_unreadable_parts_one": "1 decision you cannot read stays open.",

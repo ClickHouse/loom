@@ -846,7 +846,12 @@ export function AddDocumentDialog({
                   {namesDecisions ? docsText("ui.write.upload_decisions") : ""}
                 </p>
                 {namesDecisions && file && (
-                  <Button type="secondary" htmlType="button" onClick={() => void pasteInstead(file)}>
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    disabled={busy !== null || reading !== null}
+                    onClick={() => void pasteInstead(file)}
+                  >
                     {docsText("ui.write.paste_instead")}
                   </Button>
                 )}

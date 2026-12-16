@@ -1304,6 +1304,18 @@ describe("AddDocumentDialog", () => {
       expect(uploadKnowledgeFile).not.toHaveBeenCalled();
     });
 
+    it("Paste its text instead is off while the upload runs", async () => {
+      vi.mocked(uploadKnowledgeFile).mockImplementation(() => new Promise(() => {}));
+      const { dialog } = mount();
+      await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+      const user = await upload(new File([SPEC_TEXT], "spec.md", { type: "text/markdown" }));
+      expect(await within(dialog).findByText(LINE)).toBeInTheDocument();
+      await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+      expect(await within(dialog).findByText("Uploading…")).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Paste its text instead" })).toBeDisabled();
+      expect(within(dialog).getByRole("tab", { name: "Upload a file" })).toHaveAttribute("aria-selected", "true");
+    });
+
     it("no line for a file that names no decision, a PDF or a batch", async () => {
       const slice = vi.spyOn(Blob.prototype, "slice");
       const { dialog } = mount();

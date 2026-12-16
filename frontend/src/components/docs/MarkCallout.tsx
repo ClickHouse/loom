@@ -143,8 +143,9 @@ export function MarkCallout({
 }: MarkCalloutProps) {
   const [confirming, setConfirming] = useState<ConfirmMode | null>(null);
   const region = useRef<HTMLElement>(null);
-  // Set by Retry: the Retry buttons leave once every part is read and the mark has caught
-  // up with the versions a 409 named, and the focus then goes to the callout.
+  // Set by Retry until its answer: the Retry buttons leave once every part is read and the
+  // mark has caught up with the versions a 409 named, and the focus then goes to the
+  // callout; otherwise a Retry button stays and keeps it.
   const retried = useRef(false);
   const decision = mark.cause === "decision";
   const parts = openParts(mark);
@@ -165,9 +166,10 @@ export function MarkCallout({
   };
   useEffect(() => {
     if (!retried.current) return;
-    if (decisionParts(parts).unread.length > 0 || decisionConfirm(parts, target.org) === "updating") return;
     retried.current = false;
-    region.current?.focus();
+    if (decisionParts(parts).unread.length === 0 && decisionConfirm(parts, target.org) !== "updating") {
+      region.current?.focus();
+    }
   }, [mark]);
   return (
     <section

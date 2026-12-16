@@ -107,15 +107,32 @@ describe("RestsOnPanel", () => {
   it("Retry moves the focus to the heading once the decisions are read", async () => {
     const onRetry = vi.fn();
     const { rerender } = panel([UNREAD, UNREAD], { onRetry });
-    const retry = screen.getByRole("button", { name: "Retry" });
-    await userEvent.click(retry);
-    expect(onRetry).toHaveBeenCalledTimes(1);
+    const answer = (restsOn: RestsOnOut[]) =>
+      rerender(<RestsOnPanel restsOn={restsOn} owner={null} onShowMark={() => {}} onRetry={onRetry} />);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     // The read fails again: the line stays and Retry keeps the focus.
-    rerender(<RestsOnPanel restsOn={[UNREAD, UNREAD]} owner={null} onShowMark={() => {}} onRetry={onRetry} />);
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry" }));
-    rerender(<RestsOnPanel restsOn={[entry({})]} owner={null} onShowMark={() => {}} onRetry={onRetry} />);
+    answer([UNREAD, UNREAD]);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(document.activeElement).toBe(retry);
+    await userEvent.click(retry);
+    expect(onRetry).toHaveBeenCalledTimes(2);
+    answer([entry({})]);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Rests on" }));
+  });
+
+  it("a read another Retry asked for leaves the focus where it is", async () => {
+    const { rerender } = panel([UNREAD]);
+    const answer = (restsOn: RestsOnOut[]) =>
+      rerender(<RestsOnPanel restsOn={restsOn} owner={null} onShowMark={() => {}} onRetry={() => {}} />);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    answer([UNREAD]);
+    // The callout's Retry, pressed next, reads the document again and succeeds.
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    elsewhere.focus();
+    answer([entry({})]);
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
   });
 
   it("an unknown bare key shows the namespace hint", () => {

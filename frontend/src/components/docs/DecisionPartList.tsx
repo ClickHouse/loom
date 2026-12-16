@@ -46,7 +46,6 @@ export function DecisionPartList({
       {readable.length > 0 && (
         <ul id={id} className="m-0 list-none space-y-1 p-0">
           {shown.map(({ key, decision: d }) => {
-            if (!d) return null;
             const scenario = d.scenario ?? "";
             return (
               <li key={key} className="flex flex-wrap items-center gap-x-2">

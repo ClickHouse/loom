@@ -30,14 +30,14 @@ export function RestsOnPanel({
   onRetry: () => void;
 }) {
   const heading = useId();
-  // Set by Retry: once a read answers with every decision read, the line and its button
-  // leave, so the focus moves to the heading.
+  // Set by Retry until its answer: when every decision is read the line and its button
+  // leave, so the focus moves to the heading; when not, Retry stays and keeps it.
   const retried = useRef(false);
   const unread = !!restsOn?.some((e) => e.state === "unread");
   useEffect(() => {
-    if (!retried.current || unread) return;
+    if (!retried.current) return;
     retried.current = false;
-    document.getElementById(heading)?.focus();
+    if (!unread) document.getElementById(heading)?.focus();
   }, [restsOn]);
   if (restsOn == null) return null;
   return (

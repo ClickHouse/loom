@@ -4,8 +4,8 @@ import { frontmatterNamesDecisions, isMarkdownFile } from "./frontmatterDecision
 describe("frontmatterNamesDecisions", () => {
   it("finds a decisions: key at column 0 of a closed frontmatter", () => {
     expect(frontmatterNamesDecisions("---\ndecisions:\n- x\n---\n# Spec")).toBe(true);
-    expect(frontmatterNamesDecisions("﻿---\r\ndecisions:\r\n  - x\r\n---\r\n")).toBe(true);
-    expect(frontmatterNamesDecisions("---\ntitle: Spec\ndecisions: [x]\n...\n")).toBe(true);
+    expect(frontmatterNamesDecisions("\uFEFF---\r\ndecisions:\r\n  - x\r\n---\r\n")).toBe(true);
+    expect(frontmatterNamesDecisions("---\ntitle: Spec\ndecisions: [x]\n---")).toBe(true);
   });
 
   it("finds none indented under another key, unclosed in the head, or after the frontmatter", () => {
@@ -13,6 +13,12 @@ describe("frontmatterNamesDecisions", () => {
     expect(frontmatterNamesDecisions("---\ndecisions:\n- x\n")).toBe(false);
     expect(frontmatterNamesDecisions("---\ntitle: Spec\n---\ndecisions:\n- x\n")).toBe(false);
     expect(frontmatterNamesDecisions("# Spec\ndecisions:\n")).toBe(false);
+  });
+
+  it("reads only the delimiters the server reads: no `...` line, no trailing space", () => {
+    expect(frontmatterNamesDecisions("---\ndecisions:\n  - decision:3f9a0c2e7b1d4a55\n...\n# Spec")).toBe(false);
+    expect(frontmatterNamesDecisions("--- \ndecisions:\n- x\n---\n")).toBe(false);
+    expect(frontmatterNamesDecisions("---\ndecisions:\n- x\n--- \n")).toBe(false);
   });
 });
 

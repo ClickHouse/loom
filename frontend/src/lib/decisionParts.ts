@@ -30,16 +30,21 @@ export function decisionKindWords(d: DecisionPartOut, cut?: number): string {
   }
 }
 
+/** A decision part the reader may read: its decision is served. */
+export type ReadablePart = PartOut & { decision: DecisionPartOut };
+
+const isReadable = (p: PartOut): p is ReadablePart => !!p.decision?.readable;
+
 /** The open parts of a decision mark by what the reader may see of them, in served order:
  *  a part served with no decision counts as one the reader may not read. */
 export function decisionParts(parts: readonly PartOut[]): {
-  readable: PartOut[];
+  readable: ReadablePart[];
   unreadable: PartOut[];
   unread: PartOut[];
 } {
-  const out = { readable: [] as PartOut[], unreadable: [] as PartOut[], unread: [] as PartOut[] };
+  const out = { readable: [] as ReadablePart[], unreadable: [] as PartOut[], unread: [] as PartOut[] };
   for (const p of parts) {
-    if (p.decision?.readable) out.readable.push(p);
+    if (isReadable(p)) out.readable.push(p);
     else if (p.decision?.unread) out.unread.push(p);
     else out.unreadable.push(p);
   }
@@ -76,7 +81,7 @@ export function forgetDecisionVersions(): void {
 export function decisionConfirm(parts: readonly PartOut[], org: string): "offer" | "updating" | "unread" | "none" {
   const { readable, unread } = decisionParts(parts);
   if (readable.length === 0) return unread.length ? "unread" : "none";
-  const lags = ({ decision: d }: PartOut) =>
-    (d?.version_now ?? 0) < (behind.get(versionKey(org, d?.namespace ?? "", d?.key ?? "")) ?? 0);
+  const lags = ({ decision: d }: ReadablePart) =>
+    (d.version_now ?? 0) < (behind.get(versionKey(org, d.namespace ?? "", d.key ?? "")) ?? 0);
   return readable.some(lags) ? "updating" : "offer";
 }
