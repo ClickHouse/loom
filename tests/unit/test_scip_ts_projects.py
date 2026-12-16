@@ -588,6 +588,23 @@ def test_a_member_stop_config_selects_only_its_member() -> None:
     assert select_projects_for_delta(projects, ["libs/core/tools/tsconfig.json"]) == projects
 
 
+def test_an_explicit_file_member_stop_config_selects_only_that_member() -> None:
+    """A member named by its config file has that file as its stop config:
+    changing it selects only that member, and a sibling member is untouched."""
+    projects = ["packages/app/tsconfig.build.json", "libs/core"]
+    assert select_projects_for_delta(projects, ["packages/app/tsconfig.build.json"]) == [
+        "packages/app/tsconfig.build.json"
+    ]
+
+
+def test_a_config_change_in_another_path_spelling_keeps_the_full_set() -> None:
+    """Changed paths are normalized before matching: a leading `./` or a
+    backslash does not let a walked config past the conservative rule."""
+    projects = ["libs/core", "libs/util"]
+    assert select_projects_for_delta(projects, ["./libs/core/tools/tsconfig.json"]) == projects
+    assert select_projects_for_delta(projects, ["libs\\core\\tools\\tsconfig.json"]) == projects
+
+
 def test_a_member_directory_named_like_a_config_stays_conservative() -> None:
     """A member *directory* named `x.json` is a member, not an explicit file:
     discovery reads `x.json/tsconfig.json`, which is not that member's stop
