@@ -6956,7 +6956,17 @@ full stop covers it.
      retires it with a 422 `bad_cursor`, after which a client reads the first page again.
      A rollback leaves nothing behind. The mixed-version gate does not check this rule.
 
-359. **The ledger row and the rate buckets of a call whose namespace the gate does not
+359. **A distilled event disputes nothing** (no migration): N lands the `conflict` or
+     `refines` verdict of an event `observe_extract` writes (source trace
+     `observe.extract:event:…`) `clear` with no peers (`memory_stage.disputes_nothing`),
+     so neither the event nor its peers are marked `conflicted`; its revision probes no
+     restatement, and it owes the conflict resolver no judgement. N-1 still marks both
+     for the events it writes, and the conflict resolver judges those rows as before. A
+     rollback changes no data. `tests/unit/test_memory_stage.py` and
+     `tests/integration/test_conflicts_stage.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+360. **The ledger row and the rate buckets of a call whose namespace the gate does not
      check follow N's rules on N only** (no migration, no stored form, no statement):
      N files the ledger row of a call to an op that skips the gate's namespace check and
      names a namespace in one of its input fields, or to a code op that skips that check,
