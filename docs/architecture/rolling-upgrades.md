@@ -6102,10 +6102,12 @@ full stop covers it.
      `scip_commit_jvm` and that names no `indexed_at` before it writes a row, while N-1
      applies a version 1 or 2 batch under `scip-java` as C++ rows that move
      `scip_commit`: during the upgrade, the replica that picks such a batch decides
-     which. A delta file that a worker or
-     `scip-full --apply-delta` reads applies as the reader's own tier, so it stays at
-     versions 1 and 2. N-1 applies versions 1 and 2 only and maps a
-     producer it does not know to the C++ tier, so it fails a version-3 batch
+     which. The JVM worker reads its own delta file at version 3
+     (`open_delta(…, versions=(3,))`); every other delta-file reader,
+     `scip-full --apply-delta` included, applies the file as its own tier, so it stays at
+     versions 1 and 2. N-1 runs no JVM worker, and the worker's file lives in the entry's
+     work directory, which only N's worker opens. N-1 applies versions 1 and 2 only and
+     maps a producer it does not know to the C++ tier, so it fails a version-3 batch
      (`unsupported delta_version 3`) and moves no watermark, instead of applying the
      upload as C++ rows and advancing `scip_commit`; a rollback past N does the same.
      The harness reads the failed batch from `code.scip_status` and exits nonzero, so
@@ -6370,6 +6372,111 @@ full stop covers it.
      A rollback to N-1 leaves the Slack documents and turn maps searchable and the state
      keys unread: Slack edits, deletions and stopped channels are followed again once N
      serves. The mixed-version gate does not check this rule.
+
+329. **The JVM worker** (`code_scip_jvm_delta`, off by default; no migration). The JVM
+     worker writes `scip_commit_jvm` and `tier_health:jvm`, as JVM uploads do, and
+     `scip_commit_jvm_refused`, which only N's worker reads (`refusal_held`). Its delta
+     files stay in the entry's work directory, which N-1 never reads. N-1 runs no JVM
+     worker, and its upload harness does not yield to N's worker: the worker is off by
+     default, and an operator stops host runs of the upload harness before turning it
+     on. Under the Postgres authority an N-1 workers pod runs its own shard's entries
+     and never hands them over (rule 6), so an entry in that shard gets no JVM pass
+     until an N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere
+     no JVM pass runs while N-1 leads the workers. N-1's checkout sweep may remove a
+     `.jvm` checkout of an entry that names no producer; N's worker clones it again. N-1
+     shows the `jvm_not_built` note with an unknown kind. N-1 neither reads nor writes
+     the checkout marker in `.git`, and runs no JVM worker that would clean the
+     checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
+     create is refused by N's worker with kind `permission`, where N-1's upload harness
+     read it through a worktree. A rollback to a build without the worker leaves
+     `code_scip_jvm_cache` on disk; the operator removes it. The mixed-version gate does
+     not check this rule.
+
+330. **A validation refusal's error list is bounded by N only** (no migration, no stored
+     form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
+     of the MCP tool error of the same call in `structuredContent.errors` and of a
+     route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
+     `ctx`, within the lengths of the
+     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none
+     has `input`; `errors_more` counts the errors left out. N-1 lists every error, over
+     HTTP each with its `input`, and sends no count. A client reads `type`, `loc` and
+     `msg` of the errors listed, which both builds serve, and reads an absent
+     `errors_more` as no error left out. The ledger row's and the code trace row's
+     error text are built from the list each build answers, so the same refused call
+     can read differently on the two builds; the code, the class and the
+     200-character bound are the same. N's MCP `ORG_MISMATCH` refusal names the org the
+     call sent only when the name can be listed; N-1 names it always. No fleet gate,
+     and a rollback leaves nothing behind.
+     `tests/unit/test_validation_refusal_bounds.py` and
+     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version
+     gate does not check this rule.
+
+331. **Clients read upstream change kinds they do not know** (no migration, no wire
+     change): the Rust SDK reads a `change` it does not know on `UpstreamChange`,
+     `UpstreamFlag` and `SettledNote` as `Unknown`, where an older build fails to parse
+     the whole answer. The dashboard and `loom worklist` print any change kind as words
+     (`set_aside` reads "set aside") with its Still holds settle, which the worklist
+     prints as the `settle:` line, and the dashboard offers Compare only for a revision,
+     a supersession or a retirement. No server sends `refuted` or `set_aside` until a
+     published release carries these readers. Nothing is stored, so a rollback changes
+     nothing. The mixed-version gate does not check this rule.
+
+332. **Decision review corrections, marks and reopen** (`decision.review` `correct` and
+     `reject`; no migration): N accepts `correct` and `reject` and a `withdraw` that
+     reopens a rejected decision; N-1 refuses `correct` and `reject` at request
+     validation. N-1's extractor holds the review guards (rule 318), so a quote marked
+     wrong through N is not mined back by either build. Four differences are accepted
+     while both serve: (1) N-1's `memory.reject` still rejects an extractor decision and
+     writes no record, where N refuses it with `use_decision_review`; (2) N-1's
+     `memory.reject` does not stamp `updated_at`, so N's review worker can reopen a
+     decision an N-1 replica rejected after a newer withdraw, and rejecting it again
+     restores it; (3) N-1's review worker converges the projection only, and N reads a
+     cursor whose `converges` lacks `status` or `edges` as no cursor; (4) an N-1 replica
+     answers a reopen (the rejecter's or a namespace admin's `withdraw` on a rejected
+     decision) with `marked_wrong` and writes nothing, because N-1 offers no action on a
+     rejected decision; the caller retries once the rollout is done. **Rollback** to a
+     build with rule 318 or 325 holds (1) to (4) while it serves; N-1's review worker
+     stores a cursor N reads as none, so N's first run after the roll forward re-reads
+     every record and applies the status and edges N-1 left. A rollback to a build before
+     rule 318 has no guards: its extractor can revive a decision marked wrong through a
+     reworded re-mine, or delete it in the retire step, and serves a revived one while it
+     serves alone. Once N serves, the review worker's reject sweep (every
+     `BACKFILL_EVERY_S`, six hours) rejects a revived decision again, because a standing
+     reject beats a later extractor write, and a deleted one stays deleted with its quote
+     refused. Nothing is done by hand, and the mixed-version gate does not check this
+     rule.
+
+333. **`refutes` and `tests` are canonical relations, and `refutes` opens no conflict**
+     (no migration): N stores a `memory.link` with `refutes` or `refute` as `refutes` and
+     with `tests` or `test` as `tests`, from `from_key` to `to_key`, and `refuted_by` and
+     `tested_by` as the same relations from `to_key` to `from_key`. It opens a conflict
+     only for `contradicts`. An N-1 replica stores `refutes` as `contradicts`, which
+     opens a conflict between two live memories that waits for a person as any other
+     does, and stores `refute`, `test`, `refuted_by` and `tested_by` each as itself. N-1
+     reads an edge N wrote as it reads any other relation. A tombstone reaches only the
+     relation the build serving it stores: one an N-1 replica serves for `refutes` leaves
+     N's `refutes` edge live. An edge stored as `contradicts` for `refutes`, before N or
+     by an N-1 replica, stays `contradicts` and is rescinded with a `contradicts`
+     tombstone; one N-1 stored under its other four verbs cannot be rescinded through N,
+     which folds each onto `refutes` or `tests`. A rollback leaves the `refutes` and
+     `tests` edges. The mixed-version gate does not check this rule.
+
+334. **Source controls wait for the whole fleet** (migration 254,
+     `knowledge_source_controls`, `knowledge_source_changes`,
+     `knowledge_source_kept_items`): N-1 reads none of the three tables and never rewrites
+     them, so it cannot drop a retention N set: the values are not fields of the source
+     row's `options_json`, which every writer rewrites whole. Every write of source
+     controls (`knowledge.source.set_retention` that writes, and `knowledge.source.add`
+     with `retention`) answers 503 `OVERLOADED` with `retry_after_s` 30 until every live
+     replica runs migration 254 (`machines.fleet_at`), so no N-1 sync turn fetches an item
+     past a retention it does not read; a dry run is answered. N-1 names `retention` of an
+     add in `ignored_args` and has no `set_retention` route, which the SDKs and the CLI
+     report as not supported. The governance worker's sources leg runs on an N leader only;
+     the release leg's `("*", "retention")` evaluator is N's, and an N-1 leader leaves a
+     deferral of that cause waiting. A rollback leaves the tables, which N-1 never reads:
+     documents past a retention set by N stay until N runs again
+     ([source governance](source-governance.md)). The mixed-version gate does not check this
+     rule.
 
 ## What checks them
 

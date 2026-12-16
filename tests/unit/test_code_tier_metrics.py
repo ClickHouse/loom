@@ -293,8 +293,7 @@ async def test_the_full_run_counts_its_own_entries_while_the_delta_worker_is_off
 def test_each_tier_names_the_registered_worker_that_writes_its_records() -> None:
     from server.workers.registry import worker_meta
 
-    # the jvm tier has no worker: `entry-lock --tier jvm` records the operator's run
-    assert set(recorder.RECORDED_BY) == set(tier_health.TIERS) - {"jvm"}
+    assert set(recorder.RECORDED_BY) == set(tier_health.TIERS)
     assert set(recorder.RECORDED_BY.values()) <= set(worker_meta())
 
 

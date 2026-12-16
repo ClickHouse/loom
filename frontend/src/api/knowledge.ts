@@ -90,6 +90,10 @@ export interface KnowledgeEntry {
   decisions_restorable?: number;
   decisions_restorable_until?: string | null;
   decisions_restorable_ids?: string[];
+  /** Its source's retention has passed for it: a restore would be deleted for good at the
+   *  next retention pass. `retention_days` is that retention, 0 when it has not passed. */
+  past_retention?: boolean;
+  retention_days?: number;
 }
 
 /** Why a deleted document was deleted (`knowledge.list` `deleted_only`). */

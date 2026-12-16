@@ -214,14 +214,15 @@ refused, in the server's words. It is not offered when more than 1,000 rows matc
 
 All off by default (0 = keep forever).
 
-| Where                        | Set by                                                                                                     | Effect                                                                                                                                                                           |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.                           |
-| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                              |
-| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                         |
-| A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                      |
-| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.               |
-| The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)). |
+| Where                        | Set by                                                                                                     | Effect                                                                                                                                                                                                                                                     |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.                                                                                                     |
+| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                                                                                                        |
+| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                                                                                                   |
+| A document source            | `knowledge.source.set_retention` (namespace admin)                                                         | Each document past N days after its item's own time (a meeting's start, a file's last change) is removed by the next governance pass and deleted for good within 24 hours, with the decisions mined only from it; no restore ([below](#source-retention)). |
+| A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                                                                                                |
+| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.                                                                                         |
+| The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)).                                                                           |
 
 Under the Postgres authority neither of the last two rows puts a retention TTL on
 `memory`, `memory_versions`, `memory_embeddings` or `documents`: it would delete
@@ -231,6 +232,19 @@ ClickHouse's copy of rows Postgres still serves, so the boot refuses
 ([storage authority](../../architecture/storage-authority.md)). A namespace's
 `retention_days` leaves `chunks` too, so a document that stays keeps the chunks search
 finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
+
+#### Source retention
+
+A source's retention is a third layer below namespace and org retention, set per source
+by a namespace admin and counted from each item's own time rather than from when Loom
+stored the copy. It is no table TTL: the governance pass removes each document past it
+as a privacy removal, the purge worker deletes it for good within 24 hours, and Recently
+deleted offers no restore. A change that deletes stored documents is previewed, confirmed
+with the source's name and waits one hour, during which a namespace admin cancels it. A
+document under a legal hold is deferred until the hold is released. Under the Postgres
+authority, where document TTLs are refused, it is how a source's documents are bounded
+([source governance](../../architecture/source-governance.md),
+[document sources](../knowledge.md#retention-of-a-source)).
 
 Namespace `retention_days` never expires `audit_log` rows. Only
 `LOOM_RETENTION_AUDIT_LOG_DAYS` sets their deletion window; its default of 0 keeps them

@@ -516,7 +516,8 @@ async def _address(args: argparse.Namespace, agent: Agent, cmd: str) -> tuple[st
     if args.row is not None:
         row = next((r for r in _saved(agent) if r["row"] == args.row), None)
         if row is None:
-            warn("cli.review.row_missing", cmd=cmd, n=args.row)
+            listing = shell_command(["loom", "docs", "drafts"], session_words(args))
+            warn("cli.review.row_missing", cmd=cmd, n=args.row, listing=listing)
             raise Stop(EXIT_FAILED)
         return row["namespace"], row["source_uri"], row["draft_id"]
     if not args.draft_id:

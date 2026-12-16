@@ -3,6 +3,7 @@ budget violations, op audits."""
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import uuid
@@ -14,7 +15,8 @@ from server.auth.single_user import single_user_subject
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
-    loads_keeping_non_finite,
+    items_keeping_non_finite,
+    listed_errors,
 )
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
@@ -24,6 +26,8 @@ if TYPE_CHECKING:
 
     from server.auth.jwt import AuthInfo
     from server.core.request_work import RequestWork
+
+log = logging.getLogger(__name__)
 
 # The actor recorded when a request carries no auth. One spelling for both
 # transports, so unauthenticated traffic is one identity in every by-user view;
@@ -538,16 +542,31 @@ def validation_note(errors: list[dict[str, Any]]) -> Exception:
     return ValidationError(validation_error_text(errors))
 
 
+# The one error that stands for a list that cannot be written. It names no field.
+_UNWRITTEN: dict[str, Any] = {"type": "validation_error", "msg": "Input validation failed"}
+
+
 def validation_errors(e: Any) -> list[dict[str, Any]]:
-    """A pydantic ValidationError as JSON-safe dicts for a 422 body.
+    """The errors of a pydantic ValidationError that a refusal lists (`listed_errors`),
+    as JSON-safe dicts.
 
     `e.errors()` keeps the raising exception object under `ctx.error` for a
     `value_error` (any `@model_validator` / `@field_validator` that raises
     ValueError), and the response encoder then fails on it — the client would see
     a 500 for what is a 422. `e.json()` is the serialiser pydantic itself
-    guarantees; round-tripping through it drops nothing a client can use. A
-    non-finite input (`1e400`) comes back as a string: JSON has no inf."""
+    guarantees. It writes no `input`, and only the errors listed are decoded from
+    its text. A list that cannot be written is one error with a fixed message
+    (`_UNWRITTEN`) and one log line that names the exception's class, never the
+    exception's own text, which quotes the call's values."""
     try:
-        return list(loads_keeping_non_finite(e.json(include_url=False)))
-    except Exception:  # noqa: BLE001 — never let the error report itself fail
-        return [{"type": "validation_error", "msg": str(e)}]
+        text = e.json(include_url=False, include_input=False)
+        return listed_errors(items_keeping_non_finite(text))
+    except Exception as error:  # noqa: BLE001 — never let the error report itself fail
+        log.warning("validation errors not listed: %s", type(error).__name__)
+        return [dict(_UNWRITTEN)]
+
+
+def errors_more(e: Any, listed: list[dict[str, Any]]) -> int:
+    """How many errors of `e` the refusal that lists `listed` leaves out; 0 beside
+    `_UNWRITTEN`, which stands for every error."""
+    return 0 if listed == [_UNWRITTEN] else e.error_count() - len(listed)

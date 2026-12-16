@@ -932,6 +932,24 @@ def _end_session(entry: dict[str, Any]) -> bool:
         return False
 
 
+def _header_text(value: str) -> bool:
+    """Whether `value` is printable ASCII: what an HTTP header value carries."""
+    return value.isascii() and value.isprintable()
+
+
+def _bearer(token: str, source: str) -> str:
+    """The `Authorization` value for `token`, its ends stripped. A token that is not
+    printable ASCII is refused before a request is built on it, in an error that names
+    `source` and holds no part of the token."""
+    stripped = token.strip()
+    if not _header_text(stripped):
+        raise AuthInvalid(
+            f"{source} must be printable ASCII: it holds a line break or another character "
+            "outside printable ASCII"
+        )
+    return f"Bearer {stripped}"
+
+
 def whoami(profile: str | None = None) -> dict[str, Any]:
     """Who the profile's token says you are, as the server verifies it. `server` is
     the address the profile signed in to, without any `user:password@`, query or
@@ -939,8 +957,9 @@ def whoami(profile: str | None = None) -> dict[str, Any]:
     profile = profile or default_profile()
     server = _entry_for(profile, None)["server"]
     token = access_token(profile, server=server)  # this server's token, or none
+    bearer = _bearer(token, f"the token from login:{profile}")
     with _server(server) as client:
-        r = client.get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+        r = client.get("/v1/whoami", headers={"Authorization": bearer})
     if r.status_code != 200:
         raise _failed(r, "asking the server who you are")
     info = _json(r)
@@ -979,23 +998,26 @@ class StoredLogin(httpx.Auth):
     def sync_auth_flow(
         self, request: httpx.Request
     ) -> Generator[httpx.Request, httpx.Response, None]:
+        source = f"the token from login:{self.profile}"
+        # The header takes the stripped form; a 401 hands back the token as read.
         token = self._token(request)
-        request.headers["Authorization"] = f"Bearer {token}"
+        request.headers["Authorization"] = _bearer(token, source)
         response = yield request
         if response.status_code == 401:
-            request.headers["Authorization"] = f"Bearer {self._token(request, token)}"
+            request.headers["Authorization"] = _bearer(self._token(request, token), source)
             yield request
 
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         # File locking and the refresh call block; keep them off the loop.
+        source = f"the token from login:{self.profile}"
         token = await asyncio.to_thread(self._token, request)
-        request.headers["Authorization"] = f"Bearer {token}"
+        request.headers["Authorization"] = _bearer(token, source)
         response = yield request
         if response.status_code == 401:
             token = await asyncio.to_thread(self._token, request, token)
-            request.headers["Authorization"] = f"Bearer {token}"
+            request.headers["Authorization"] = _bearer(token, source)
             yield request
 
 

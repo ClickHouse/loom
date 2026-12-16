@@ -79,6 +79,8 @@ _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _hidden_recheck: Any = None
 _document_purge: Any = None
+_governance_removed: Any = None
+_governance_deferred: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
@@ -158,6 +160,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
+        _init_governance_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_document_purge_instruments(meter)
         _init_lineage_instruments(meter)
@@ -384,6 +387,22 @@ def _init_anchor_instruments(meter: Any) -> None:
     _anchor_marks_cleared = meter.create_counter(
         name="loom.knowledge.anchor_marks_cleared",
         description="Parts of document section marks closed, by how",
+        unit="1",
+    )
+
+
+def _init_governance_instruments(meter: Any) -> None:
+    """The instruments of the documents source governance deletes or defers."""
+    global _governance_removed, _governance_deferred
+    _governance_removed = meter.create_counter(
+        name="loom.knowledge.governance.removed",
+        description="Documents source governance deleted for good, by source kind and cause",
+        unit="1",
+    )
+    _governance_deferred = meter.create_counter(
+        name="loom.knowledge.governance.deferred",
+        description="Documents source governance recorded as deferred by a legal hold, by "
+        "source kind and cause",
         unit="1",
     )
 
@@ -1282,6 +1301,21 @@ def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
         for (reason, excluded), n in reasons.items():
             attrs = {"reason": str(reason)[:32], "excluded": "true" if excluded else "false"}
             _hidden_marked.add(n, attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_governance_removals(*, kind: str, cause: str, removed: int, deferred: int) -> None:
+    """Add one privacy_remove answer of source governance. `kind`: the source kind
+    (recording, gdrive, notion, linear, slack); `cause`: retention, rule or store_deleted.
+    No org, namespace, source name or address. Never raises."""
+    try:
+        attributes = {"kind": kind, "cause": cause}
+        if _governance_removed is not None and removed > 0:
+            _governance_removed.add(removed, attributes=attributes)
+        if _governance_deferred is not None and deferred > 0:
+            _governance_deferred.add(deferred, attributes=attributes)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -6,8 +6,14 @@ from __future__ import annotations
 
 import pytest
 
-from server.memory.domain.review_copy import ERROR_COPY, REFUSAL_COPY, refusal_text
+from server.memory.domain.review_copy import (
+    ERROR_COPY,
+    PARTICIPANT_COPY,
+    REFUSAL_COPY,
+    refusal_text,
+)
 from server.memory.domain.review_state import (
+    ADMIN_REQUIRED,
     DISCUSSION_ORIGINS,
     NO_PARTICIPANT_EMAILS,
     NOT_PARTICIPANT,
@@ -16,6 +22,7 @@ from server.memory.domain.review_state import (
 )
 
 ASK = "Ask someone with write access to this namespace to confirm it."
+EDIT_NEEDS_WRITE = "Editing or marking a decision wrong needs write access to this namespace."
 SENTENCES = {
     "meeting": {
         ("confirm", NOT_PARTICIPANT): (
@@ -44,6 +51,17 @@ EVERY_ORIGIN = {
         "Only a person withdraws a confirmation or a mark; a service account's confirm is "
         "recorded as checked by a process."
     ),
+    ("correct", WRITER_REQUIRED): EDIT_NEEDS_WRITE,
+    ("reject", WRITER_REQUIRED): EDIT_NEEDS_WRITE,
+    ("correct", PERSON_REQUIRED): (
+        "Only a person edits a decision; a service account's confirm is recorded as checked "
+        "by a process."
+    ),
+    ("reject", PERSON_REQUIRED): "Only a person marks a decision wrong.",
+    ("reject", ADMIN_REQUIRED): (
+        "Another person confirmed, edited or pinned this decision, so marking it wrong needs "
+        "a namespace admin."
+    ),
 }
 EMAILS = ["ana", "ana@acme.com", "ana.ruiz@acme.com"]
 
@@ -63,8 +81,28 @@ def test_each_sentence_is_written_for_the_decisions_origin(origin: str) -> None:
 
 def test_only_the_person_required_sentences_name_a_service_account() -> None:
     for (action, reason), sentence in REFUSAL_COPY.items():
-        names_one = "service account" in sentence
-        assert names_one == (reason == PERSON_REQUIRED), (action, reason)
+        if "service account" in sentence:
+            assert reason == PERSON_REQUIRED, (action, reason)
+
+
+@pytest.mark.parametrize(
+    ("origin", "took_part"),
+    [("meeting", "attended this meeting"), ("chat", "took part in this Slack conversation")],
+)
+def test_a_participant_refused_an_edit_is_told_to_send_the_link(
+    origin: str, took_part: str
+) -> None:
+    assert set(PARTICIPANT_COPY) <= set(REFUSAL_COPY)
+    for action in ("correct", "reject"):
+        said = refusal_text(action, WRITER_REQUIRED, origin=origin, participant=True)
+        assert said == (
+            f"You {took_part}, but fixing this decision needs write access to this namespace. "
+            "Send its link to someone who can edit there."
+        )
+        # A participant flag outside meetings and chat changes nothing.
+        assert refusal_text(action, WRITER_REQUIRED, origin="recorded", participant=True) == (
+            EDIT_NEEDS_WRITE
+        )
 
 
 def test_a_document_or_recorded_decisions_refusal_needs_no_origin_words() -> None:
@@ -94,7 +132,7 @@ def test_the_not_participant_sentence_names_only_the_callers_own_emails() -> Non
 
 def test_a_pair_without_a_sentence_fails_loudly() -> None:
     with pytest.raises(KeyError):
-        refusal_text("confirm", "admin_required", origin="meeting")
+        refusal_text("confirm", ADMIN_REQUIRED, origin="meeting")
     with pytest.raises(KeyError):
         refusal_text("confirm", NOT_PARTICIPANT, origin="document")
 

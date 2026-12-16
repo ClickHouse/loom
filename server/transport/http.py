@@ -48,6 +48,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
+from server.identity.app.me_callers import route_operation
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
@@ -81,6 +82,7 @@ from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
     bind_request,
+    errors_more,
     ledger_arguments,
     ledger_identity,
     op_audit_actor,
@@ -425,12 +427,14 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any) -> Any:
             errors,
             ledger_identity(op.name, body, failed=True),
         )
+        left_out = errors_more(e, errors)
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "VALIDATION_FAILED",
                 "message": "Input validation failed",
                 "errors": errors,
+                **({"errors_more": left_out} if left_out else {}),
             },
         ) from e
     return payload
@@ -1125,42 +1129,62 @@ def attach(app: FastAPI) -> None:
     app.openapi = openapi  # type: ignore[method-assign]
 
 
-def me_operation_name(path: str) -> str:
-    """`/v1/me/service_accounts.create` → `me.service_accounts.create`,
-    `/v1/me/set-default-namespace` → `me.set-default-namespace`."""
-    tail = path[len("/v1/me/") :].strip("/").replace("/", ".")
-    return f"me.{tail}" if tail else "me"
-
-
 async def me_route_measured(request: Request, call_next: Any) -> Response:
-    """A `/v1/me/*` route is an operation. It gets the
-    request id, the query tag, the work bag, `Server-Timing`
-    (`server_timing_header`) and one ledger row (`operation = me.<route>`,
-    `kind = request`, the verified subject the handler recorded on
-    `request.state.loom_caller`), the same as every registered operation.
-    Other paths pass straight through."""
-    if not request.url.path.startswith("/v1/me/"):
+    """A `/v1/me/*` route is an operation. Every request under `/v1/me/` gets
+    the request id, the work bag, `Server-Timing` (`server_timing_header`) and
+    the query tag `me <request_id>`, which the matched route's `tag_route`
+    dependency replaces with `<operation> <request_id>` for its handler. A
+    request a route answers, whatever its status, files one ledger row
+    (`_file_me_row`), the same as every registered operation. So does a request
+    whose route raises an error no handler of the app turns into an answer: the
+    row is `HTTP_500` and the error is raised unchanged, so the server's
+    outermost layer answers it 500, with no request id and no `Server-Timing`.
+    A request no route answers (no template matches, or a layer inside this one
+    answered before routing) files none. Other paths pass straight through."""
+    # The scope's path is the one the router and the layers inside this one match on.
+    if not request.scope["path"].startswith("/v1/me/"):
         passthrough: Response = await call_next(request)
         return passthrough
     from server.transport._common import begin_request
 
-    op_name = me_operation_name(request.url.path)
     request_id = request_id_from(request.headers.get("X-Request-Id"))
-    bind_request(op_name, request_id)
+    bind_request("me", request_id)
     begin_request()
     set_current_consumer("")
     set_current_traffic_class("")
     began = request_work.request_began()
-    response: Response = await call_next(request)
+    try:
+        response: Response = await call_next(request)
+    except Exception:  # re-raised: a route's failure still files the route's own row
+        _file_me_row(request, request_id, request_work.ms_since(began), 500)
+        raise
     elapsed_ms = request_work.ms_since(began)
     response.headers["X-Request-Id"] = request_id
     _stamp_timing(response, elapsed_ms)
+    _file_me_row(request, request_id, elapsed_ms, response.status_code)
+    return response
+
+
+def _file_me_row(request: Request, request_id: str, elapsed_ms: int, status: int) -> None:
+    """The ledger row of a request the router matched to a caller-API route:
+    `operation` from the route's path template (`route_operation`),
+    `kind = request`, the outcome from `status`, and the verified caller the
+    handler recorded on `request.state.loom_caller`. The row is under the org
+    the route acted in for that caller: a caller the handler recorded under
+    the org-wide `*` acted in no single org, so its row is under `-`, as the
+    row of its op call that names no org is. A scope that holds no caller-API
+    route files nothing."""
+    # The router leaves the route it matched in the scope: its template names the row.
+    template = getattr(request.scope.get("route"), "path", "")
+    if not template.startswith("/v1/me/"):
+        return
+    op_name = route_operation(template)
     subject, org = getattr(request.state, "loom_caller", ("", "")) or ("", "")
     try:
         emit_agent_event(
             op_name=op_name,
             identity={
-                "org": org or "-",
+                "org": org if org and org != "*" else "-",
                 "namespace": "-",
                 "agent": "-",
                 "user_id": subject or "-",
@@ -1168,10 +1192,9 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
             },
             request_id=request_id,
             latency_ms=elapsed_ms,
-            success=response.status_code < 400,
-            error_code="" if response.status_code < 400 else f"HTTP_{response.status_code}",
+            success=status < 400,
+            error_code="" if status < 400 else f"HTTP_{status}",
             subject=subject or None,
         )
     except Exception as e:  # noqa: BLE001 — telemetry never fails a caller-API answer
         log.debug("me route %s: ledger row not written: %s", op_name, e)
-    return response

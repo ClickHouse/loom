@@ -91,7 +91,10 @@ Evaluator = Callable[[KnowledgeSource | None, Sequence[Removal]], Awaitable[Mapp
 
 _EVALUATORS: dict[tuple[str, str], Evaluator] = {}  # filled only by register()
 # The modules whose import registers an evaluator; each PR that adds one appends its own.
-EVALUATOR_MODULES: tuple[str, ...] = ("server.knowledge.app.slack_release",)
+EVALUATOR_MODULES: tuple[str, ...] = (
+    "server.knowledge.app.slack_release",
+    "server.knowledge.app.source_governance",
+)
 _loaded: set[str] = set()
 
 

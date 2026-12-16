@@ -1,11 +1,16 @@
 """`loom review`: read a decision with the quote it was mined from, its confirmation and
-its review history, and confirm it or withdraw your confirmation.
+its review history, and confirm, edit or mark it wrong, or withdraw your confirmation or
+mark.
 
   loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json
   loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history
   loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply
   loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng
   loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
+  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
+      --outcome "Keep the in-process cache at 80 MB" --sha256 <content_sha256> --apply
+  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
+      --reason "Not decided in this meeting" --sha256 <content_sha256> --apply
 
 `show` reads the decision with memory.get_by_id and prints it, its origin, the quote with
 its speaker, offset and UTC time, its check flags, its confirmation and the full
@@ -27,12 +32,23 @@ Writers of the namespace confirm any decision; a person whose verified email is 
 meeting's attendee list, or among the people of the Slack conversation, confirms with
 read access.
 
+`correct` writes the outcome, reasoning or alternatives you give (--alternative once per
+alternative) as the decision's new text and confirms it; its category and scenario stay.
+`reject` marks it wrong: it leaves search and is not mined again from its quote; the
+reason is kept on the review record only. Writers of the namespace correct and mark
+wrong; marking wrong a decision another person confirmed or edited, or a pinned one,
+needs a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at
+a terminal may leave it out the same way: the command prints the decision with its full
+content_sha256 and asks. `withdraw` also undoes your own mark, which reopens the
+decision; a namespace admin's withdraw reopens a decision another person marked wrong.
+
 Exit codes of `show`: 0 for a decision printed, 1 when no decision with that id can be
-read, 2 when the server refused the read or could not be reached. Of `confirm` and
-`withdraw`: 0 for a review sent, or without --apply its arguments printed; 1 when the
-server answered the review with an error, nothing was sent, no decision with that id can
-be read at a terminal, or --from FILE holds no hash; 2 when the server refused the read
-or could not be reached, or a confirm off a terminal names no hash.
+read, 2 when the server refused the read or could not be reached. Of `confirm`,
+`correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply its
+arguments printed; 1 when the server answered the review with an error, nothing was
+sent, no decision with that id can be read at a terminal, or --from FILE holds no hash;
+2 when the server refused the read or could not be reached, or a review naming a hash
+is sent off a terminal without one.
 """
 
 from __future__ import annotations
@@ -49,7 +65,7 @@ from typing import TYPE_CHECKING, Any
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _session_options
 from loom.cli_docs import _escaped, line
-from loom.cli_output import print_notes
+from loom.cli_output import option, print_notes, printed_command, session_words
 from loom.cli_person import person_session, refusal, refused, require_op
 from loom.cli_text import actor_text
 from loom.errors import LoomError
@@ -59,12 +75,17 @@ if TYPE_CHECKING:
 
 OP = "memory.get_by_id"
 REVIEW = "decision.review"
+# Read for a correction's current fields, which memory.get_by_id does not serve.
+CHAIN = "decision.chain"
 # The actions that send a review; those naming the text they review take its hash.
-REVIEWS = ("confirm", "withdraw")
-HASHED = ("confirm",)
+REVIEWS = ("confirm", "correct", "reject", "withdraw")
+HASHED = ("confirm", "correct", "reject")
 _YES = ("y", "yes")
 NOTHING_SENT = "Nothing was sent."
 WITHDRAWN = "Confirmation withdrawn. The decision's text stays as it is."
+REOPENED_TEXT = "Decision reopened."
+REOPENED_AS_ADMIN = "Decision reopened as namespace admin."
+UNREAD_FIELD = "(could not be read)"
 # Where a decision came from, as the dashboard's origin badge words it.
 ORIGIN_WORDS: Mapping[str, str] = {
     "meeting": "From a meeting transcript",
@@ -103,8 +124,8 @@ _UNREAD_NOTES = ("decision_trust: review_records_unread", "decision_trust: revie
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "review",
-        help="read a meeting or chat decision with its quote, and confirm it or withdraw"
-        " your confirmation",
+        help="read a meeting or chat decision with its quote, and confirm, edit or mark it"
+        " wrong, or withdraw your confirmation or mark",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -131,16 +152,40 @@ def add_parser(sub: Any) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    withdraw = actions.add_parser(
-        "withdraw",
-        help="withdraw your own confirmation of a decision; its text stays as it is",
+    correct = actions.add_parser(
+        "correct",
+        help="edit a decision's outcome, reasoning or alternatives and confirm it, by the"
+        " hash of the text you read",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    for p_action in (confirm, withdraw):
+    correct.add_argument("--outcome", help="the decision's new outcome")
+    correct.add_argument("--reasoning", help="the decision's new reasoning")
+    correct.add_argument(
+        "--alternative",
+        dest="alternatives",
+        action="append",
+        metavar="TEXT",
+        help="a rejected alternative; once per alternative, replacing the decision's list",
+    )
+    reject = actions.add_parser(
+        "reject",
+        help="mark a decision wrong, by the hash of the text you read; it leaves search and"
+        " is not mined again from its quote",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    reject.add_argument("--reason", default="", help="why it is wrong, kept on the record")
+    withdraw = actions.add_parser(
+        "withdraw",
+        help="withdraw your own confirmation of a decision, or your mark, which reopens it",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    for p_action in (confirm, correct, reject, withdraw):
         p_action.add_argument("memory_id", metavar="ID", help="the decision's memory_id")
         p_action.add_argument("--namespace", required=True, help="its namespace")
-        if p_action is confirm:
+        if p_action is not withdraw:
             given = p_action.add_mutually_exclusive_group()
             given.add_argument(
                 "--sha256", help="the content_sha256 of the text you read (loom review show)"
@@ -200,7 +245,10 @@ def _show(args: argparse.Namespace, answer: dict[str, Any]) -> int:
             "content_sha256": str(answer.get("content_sha256") or ""),
         }
         Path(args.save).write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
-        then = f"loom review confirm {memory_id} --namespace {namespace} --from {args.save} --apply"
+        confirm = ["loom", "review", "confirm", memory_id, *option("--namespace", namespace)]
+        then = printed_command(
+            [*confirm, *option("--from", str(args.save)), "--apply"], session_words(args)
+        )
         print(line(f"Saved {args.save}. Confirm with: {then}"))
     print_notes(answer)
     return 0
@@ -213,6 +261,17 @@ def _review(args: argparse.Namespace, base_url: str | None) -> int:
     body: dict[str, Any] = {"memory_id": args.memory_id, "action": args.action}
     if args.note:
         body["note"] = args.note
+    if args.action == "correct":
+        fields = corrected(args)
+        if not fields:
+            print(
+                "loom review: `correct` needs --outcome, --reasoning or --alternative",
+                file=sys.stderr,
+            )
+            return 2
+        body["fields"] = fields
+    if args.action == "reject" and args.reason:
+        body["reason"] = args.reason
     if args.action in HASHED:
         given = _given_hash(args)
         if isinstance(given, int):
@@ -232,6 +291,16 @@ def _review(args: argparse.Namespace, base_url: str | None) -> int:
         _would_send(args, body)
         return 0
     return asyncio.run(_send(args, base_url, body))
+
+
+def corrected(args: argparse.Namespace) -> dict[str, Any]:
+    """The fields a `correct` sends: those its flags give."""
+    fields: dict[str, Any] = {}
+    for name in ("outcome", "reasoning", "alternatives"):
+        value = getattr(args, name, None)
+        if value is not None:
+            fields[name] = value
+    return fields
 
 
 def _given_hash(args: argparse.Namespace) -> str | int:
@@ -283,12 +352,44 @@ async def _asked(args: argparse.Namespace, base_url: str | None, body: dict[str,
                 print(json.dumps(answer, indent=2, default=str))
             else:
                 print(line("\n".join(render_show(answer))))
+            if "fields" in body:
+                current = await _current_fields(agent, answer)
+                print(line("\n".join(change_lines(current, body["fields"]))))
             if not _yes(f"Send {args.action} for this text? [y/N] "):
                 print(NOTHING_SENT, file=sys.stderr)
                 return 1
             return await _sent(args, agent, {**body, "if_match_sha256": sha})
     except LoomError as e:
         return refused("review", e)
+
+
+async def _current_fields(agent: Agent, answer: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The decision's outcome, reasoning and alternatives as its record holds them (the
+    decision.chain seed); None when they could not be read."""
+    body = {"namespace": answer.get("namespace"), "memory_key": answer.get("memory_key")}
+    try:
+        chain = await agent.call(CHAIN, {**body, "direction": "upstream", "max_hops": 1})
+    except LoomError:
+        return None
+    seed = chain.get("seed_decision")
+    return seed if isinstance(seed, Mapping) else None
+
+
+def change_lines(current: Mapping[str, Any] | None, fields: Mapping[str, Any]) -> list[str]:
+    """One `<field>: <old> -> <new>` line per field a correction sends."""
+    out = []
+    for name, new in fields.items():
+        old = current.get(name) if current is not None else None
+        out.append(f"{name}: {_field_text(old)} -> {_field_text(new)}")
+    return out
+
+
+def _field_text(value: object) -> str:
+    if value is None:
+        return UNREAD_FIELD
+    if isinstance(value, list):
+        return "; ".join(str(v) for v in value) or "(none)"
+    return str(value)
 
 
 def _yes(question: str) -> bool:
@@ -318,20 +419,31 @@ async def _sent(args: argparse.Namespace, agent: Agent, body: dict[str, Any]) ->
     if args.json:
         print(json.dumps(dict(answer), indent=2, default=str))
     else:
-        print(line(review_text(args.action, answer)))
+        print(line(review_text(args.action, answer, namespace=args.namespace)))
     print_notes(dict(answer))
     return 0
 
 
-def review_text(action: str, answer: Mapping[str, Any]) -> str:
-    """What a sent review did, in words: who the confirm is recorded under and the check
-    flags it marked as checked, or that the confirmation was withdrawn."""
+def review_text(action: str, answer: Mapping[str, Any], *, namespace: str = "") -> str:
+    """What a sent review did, in words: who the confirm or correction is recorded under
+    and the check flags it marked as checked, that the decision was marked wrong and how
+    to withdraw the mark, that it was reopened, or that the confirmation was withdrawn."""
     if action == "withdraw":
+        if answer.get("reopened"):
+            return REOPENED_AS_ADMIN if answer.get("as_admin") else REOPENED_TEXT
         return WITHDRAWN
+    if action == "reject":
+        mid = str(answer.get("memory_id") or "")
+        ns = namespace or str(answer.get("namespace") or "")
+        undo = f"loom review withdraw {mid} --namespace {ns} --apply"
+        return f"Marked as wrong. Withdraw the mark with: {undo}"
     actor = str(answer.get("actor") or "")
     if actor.startswith("process:"):
         return f"Checked by {actor_text(actor)}."
     who = actor_text(actor) + (" (participant)" if answer.get("participant") else "")
+    if action == "correct":
+        sha = str(answer.get("content_sha256") or "")
+        return f"Edited and confirmed by {who}. content_sha256 {sha}"
     out = f"Confirmed by {who}." if actor else "Confirmed."
     flags = int(answer.get("check_flags_reviewed") or 0)
     if flags:
@@ -455,12 +567,16 @@ def history_lines(reviews: Sequence[Mapping[str, Any]]) -> list[str]:
     for r in reviews:
         action = str(r.get("action") or "")
         word = ACTION_WORDS.get(action, action)
-        if action == "withdraw" and actions.get(str(r.get("withdraws") or "")) == "reject":
+        withdraws = str(r.get("withdraws") or "")
+        admin = AS_ADMIN in (r.get("fields") or ())
+        if action == "withdraw" and (
+            actions.get(withdraws) == "reject" or (admin and not withdraws)
+        ):
             word = REOPENED
         who = actor_text(str(r.get("actor") or ""))
         if r.get("participant"):
             who += " (participant)"
-        if AS_ADMIN in (r.get("fields") or ()):
+        if admin:
             who += " (namespace admin)"
         head = f"{_utc(r.get('at'))}  {word:<14}  {who}"
         if action == "correct" and r.get("fields"):

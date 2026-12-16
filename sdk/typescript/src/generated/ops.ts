@@ -4789,12 +4789,22 @@ export interface DecisionRecordOutput {
   next?: string;
 }
 
+export interface CorrectFields {
+  outcome?: string | null;
+  reasoning?: string | null;
+  alternatives?: string[] | null;
+  category?: string | null;
+  scenario?: string | null;
+}
+
 export interface DecisionReviewInput {
   org: string;
   namespace: string;
   memory_id: string;
-  action: "confirm" | "withdraw";
+  action: "confirm" | "correct" | "reject" | "withdraw";
   if_match_sha256?: string;
+  fields?: CorrectFields | null;
+  reason?: string;
   note?: string;
 }
 
@@ -4811,6 +4821,8 @@ export interface DecisionReviewOutput {
   check_flags_reviewed?: number;
   sha256_before?: string;
   participant?: boolean;
+  reopened?: boolean;
+  as_admin?: boolean;
 }
 
 export interface EntityDecideInput {
@@ -7708,6 +7720,7 @@ export interface Hold {
   documents: number;
   deferred_deletions?: Record<string, number> | null;
   waiting_erasures?: WaitingErasure[] | null;
+  conflicts?: HoldConflicts | null;
 }
 
 export interface HoldTargetOut {
@@ -7727,6 +7740,10 @@ export interface WaitingErasure {
   reference?: string;
   documents: number;
   turns?: number;
+}
+
+export interface HoldConflicts {
+  past_retention?: number;
 }
 
 export interface HeldDocument {
@@ -7903,6 +7920,8 @@ export interface KnowledgeListEntry {
   decisions_restorable?: number;
   decisions_restorable_until?: string | null;
   decisions_restorable_ids?: string[];
+  past_retention?: boolean;
+  retention_days?: number;
 }
 
 export interface DirectoryPrefix {
@@ -8718,6 +8737,13 @@ export interface KnowledgeSourceCrawlSubject {
   email: string;
 }
 
+export interface SourceRetentionInput {
+  /** Days after an item's own time its copy is deleted for good; 0 or unset: no source retention. */
+  retention_days?: number | null;
+  /** discussions (meeting transcripts and Slack items) or all documents; unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear need all) */
+  retention_scope?: "discussions" | "all" | null;
+}
+
 export interface KnowledgeSourceAddInput {
   /** The org. */
   org: string;
@@ -8749,6 +8775,8 @@ export interface KnowledgeSourceAddInput {
   members_notified?: boolean;
   /** slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added */
   backfill_days?: number | null;
+  /** Shared credential only: retention in force before the source's first sync pass; default none. */
+  retention?: SourceRetentionInput | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
 }
@@ -8954,6 +8982,41 @@ export interface KnowledgeSourceExclusion {
   title?: string;
 }
 
+export interface EffectiveRetention {
+  /** Days the documents are kept. */
+  days: number;
+  /** Whose setting it is: the source's, the namespace's or the org's. */
+  owner: "source" | "namespace" | "org";
+  /** What the days count from: an item's own time (source retention) or when Loom stored it (namespace and org retention). */
+  clock: "item_time" | "ingest_time";
+}
+
+export interface PendingChange {
+  /** The change's id, as `cancel_pending` names it. */
+  id: string;
+  /** retention, store_check, or rule:<rule id> (rule alone for a non-admin). */
+  cause: string;
+  /** When the change applies and its documents are deleted, UTC. */
+  deletes_at: string; // date-time
+  /** Documents it deletes then, never counting a held one. */
+  documents: number;
+  /** documents by item type. */
+  by_type: RetentionByType;
+  /** The values a cancel keeps; namespace admins only. */
+  previous?: Record<string, unknown> | null;
+  /** The values the change sets when it applies; namespace admins only. */
+  next?: Record<string, unknown> | null;
+  /** Who confirmed it; namespace admins only. */
+  confirmed_by?: string | null;
+}
+
+export interface RetentionByType {
+  meeting_transcript?: number;
+  slack_thread?: number;
+  slack_channel_day?: number;
+  other_document?: number;
+}
+
 export interface SourceDecisions {
   unfrozen?: number;
   frozen?: number;
@@ -8994,6 +9057,20 @@ export interface KnowledgeSourceInspectOutput {
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
   deferred_deletions?: Record<string, number> | null;
+  /** Days after an item's own time its copy is deleted for good; 0: none. */
+  retention_days?: number;
+  /** What retention reaches: discussions or all; '' for a source that takes no retention. */
+  retention_scope?: string;
+  /** The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. */
+  effective_retention?: EffectiveRetention | null;
+  /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
+  retention_unknown_time?: number;
+  /** Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. */
+  retention_pending?: number;
+  /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
+  pending_changes?: PendingChange[];
+  /** True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source st */
+  retention_unreadable?: boolean;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
 }
@@ -9037,6 +9114,22 @@ export interface KnowledgeSourceEntry {
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
   deferred_deletions?: Record<string, number> | null;
+  /** Days after an item's own time its copy is deleted for good; 0: none. */
+  retention_days?: number;
+  /** What retention reaches: discussions or all; '' for a source that takes no retention. */
+  retention_scope?: string;
+  /** The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. */
+  effective_retention?: EffectiveRetention | null;
+  /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
+  retention_unknown_time?: number;
+  /** Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. */
+  retention_pending?: number;
+  /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
+  pending_changes?: PendingChange[];
+  /** True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source st */
+  retention_unreadable?: boolean;
+  /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be rea */
+  cascade?: CascadeCounts | null;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -9209,6 +9302,80 @@ export interface KnowledgeSourceRotateOutput {
   name: string;
   probe?: KnowledgeSourceProbe;
   rotated_at?: string;
+}
+
+export interface KnowledgeSourceSetRetentionInput {
+  /** The org. */
+  org: string;
+  /** The namespace the source's documents live in. */
+  namespace: string;
+  /** The source name. */
+  name: string;
+  /** Days after an item's own time its copy is deleted for good; 0 clears source retention; unset leaves it. */
+  retention_days?: number | null;
+  /** discussions or all; unset leaves it. */
+  retention_scope?: "discussions" | "all" | null;
+  /** The id of the source's pending retention change to cancel; nothing else may be sent with it; default none. */
+  cancel_pending?: string;
+  /** Answer would_delete and a preview_sha256, and write nothing. */
+  dry_run?: boolean;
+  /** The source's name; needed when the change deletes at least one document. */
+  confirm?: string;
+  /** The hash of an unexpired dry run of the same values. */
+  preview_sha256?: string;
+}
+
+export interface WouldDelete {
+  /** Documents the change deletes for good when it applies; held documents are counted in documents_on_hold instead. */
+  documents: number;
+  /** documents by item type. */
+  by_type: RetentionByType;
+  /** Mined decisions deleted with them, those no person kept. */
+  decisions_deleted: number;
+  /** Always false: these deletions cannot be restored. */
+  restorable?: false;
+  /** Mined decisions a person kept (pinned, confirmed, edited or with an outcome), which stay and read 'source gone'. */
+  decisions_kept: number;
+  /** False when the change deletes more than 5,000 documents: decisions_deleted and decisions_kept then count the decisions of the first 5,000 only and are lower bou */
+  decisions_exact?: boolean;
+  /** Counted documents under a legal hold, deleted when the hold is released; namespace admins only. */
+  documents_on_hold?: number | null;
+  /** Documents in scope with no item time, which retention never deletes. */
+  unknown_time: number;
+  /** The moment the counts describe, UTC. */
+  as_of: string; // date-time
+  /** When the preview's hash stops confirming the change, UTC. */
+  expires_at: string; // date-time
+  /** The hash a confirming call sends; only a dry run answers one. */
+  preview_sha256?: string;
+}
+
+export interface RetentionValues {
+  retention_days: number;
+  retention_scope: string;
+}
+
+export interface KnowledgeSourceSetRetentionOutput {
+  /** The source name. */
+  name: string;
+  /** Days in force now; a pending change's value is in pending_change.next. */
+  retention_days: number;
+  /** The scope in force now. */
+  retention_scope: string;
+  /** The retention that deletes the source's documents first; null: none. */
+  effective_retention?: EffectiveRetention | null;
+  /** Whether the call wrote anything. */
+  changed: boolean;
+  /** A dry run's counts; null otherwise. */
+  would_delete?: WouldDelete | null;
+  /** The source's pending retention change; null: none. */
+  pending_change?: PendingChange | null;
+  /** The values in force before a call that changed them at once; null otherwise. */
+  previous?: RetentionValues | null;
+  /** What a cancel kept, as a sentence. */
+  restored?: string;
+  /** True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source st */
+  retention_unreadable?: boolean;
 }
 
 export interface KnowledgeSourceSyncNowInput {
@@ -19527,6 +19694,7 @@ export type OpName =
   | "knowledge.source.push_status"
   | "knowledge.source.remove"
   | "knowledge.source.rotate"
+  | "knowledge.source.set_retention"
   | "knowledge.source.sync_now"
   | "knowledge.source.update"
   | "knowledge.source.worker.claim"
@@ -20059,6 +20227,7 @@ export interface OpMap {
   "knowledge.source.push_status": { input: KnowledgeSourcePushStatusInput; output: PushStatusOutput };
   "knowledge.source.remove": { input: KnowledgeSourceRemoveInput; output: KnowledgeSourceRemoveOutput };
   "knowledge.source.rotate": { input: KnowledgeSourceRotateInput; output: KnowledgeSourceRotateOutput };
+  "knowledge.source.set_retention": { input: KnowledgeSourceSetRetentionInput; output: KnowledgeSourceSetRetentionOutput };
   "knowledge.source.sync_now": { input: KnowledgeSourceSyncNowInput; output: KnowledgeSourceSyncNowOutput };
   "knowledge.source.update": { input: KnowledgeSourceUpdateInput; output: KnowledgeSourceUpdateOutput };
   "knowledge.source.worker.claim": { input: KnowledgeSourceWorkerClaimInput; output: KnowledgeSourceWorkerClaimOutput };
@@ -20591,6 +20760,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.push_status", group: "knowledge", method: "sourcePushStatus", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "knowledge.source.remove", group: "knowledge", method: "sourceRemove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.rotate", group: "knowledge", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },

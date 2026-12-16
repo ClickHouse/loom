@@ -1605,6 +1605,13 @@ class _KnowledgeListEntry(ProjectedRow):
     # The memory ids of the decisions `decisions_restorable` counts, at most 50, so a
     # decision's Recently deleted row can offer to restore its document instead.
     decisions_restorable_ids: list[str] = Field(default_factory=list)
+    # Its source's retention has passed for it: a restore makes it live again and the
+    # source's next retention pass deletes it for good. False when no source retention
+    # applies, or when the source's retention settings cannot be read (governance then
+    # deletes nothing).
+    past_retention: bool = False
+    # That retention in days when `past_retention` is true; 0 otherwise.
+    retention_days: int = 0
 
     @model_serializer(mode="wrap")
     def _project(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

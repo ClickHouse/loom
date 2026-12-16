@@ -32,6 +32,7 @@ from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     extractors,
+    legal_holds,
     source_gdrive_items,
     source_sync,
     source_sync_slack,
@@ -40,6 +41,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, convert
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
 from server.knowledge.domain.sources import (
     CUT_DOCUMENTS,
     CUT_REASONS,
@@ -4630,3 +4632,70 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
     )
     asyncio.run(source_sync.run_sync())
     assert [uri for uri, _, _ in world.mined][len(mined) :] == [going]
+
+
+def test_a_slack_turn_whose_holds_cannot_be_read_is_blocked_before_it_starts(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate opens before every served kind's turn, Slack's included: with the
+    namespace's holds unread the Slack turn never runs, nothing is written, and the
+    source reads blocked until a turn reads them."""
+    chat = KnowledgeSource(ORG, NS, "chat", "slack", "id-chat")
+    world.sources = [chat]
+    ran: list[str] = []
+    unread: list[Exception] = [HoldsUnreadable("no")]
+
+    async def _turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+        ran.append(src.name)
+        return source_sync.TurnResult()
+
+    async def _held_set(org: str, ns: str) -> HeldSet:
+        if unread:
+            raise unread[0]
+        return held_set_of([])
+
+    monkeypatch.setattr(source_sync_slack, "turn", _turn)
+    monkeypatch.setattr(legal_holds, "held_set", _held_set)
+
+    def _one_turn() -> source_sync.TurnResult | None:
+        run = source_sync.Pass(source_sync._budget(), left=5)
+        return asyncio.run(source_sync._sync_turn(chat, run, source_sync.PassResult()))
+
+    turn = _one_turn()
+    assert turn is not None and (turn.status, turn.error) == ("blocked", "holds_unreadable")
+    assert ran == [] and not world.upserts
+    shown = sync_of(world.states["chat"]["detail"])
+    assert (shown["status"], shown["reason"]) == ("blocked", "holds_unreadable")
+    unread.clear()
+    _one_turn()
+    assert ran == ["chat"] and "blocked" not in _detail(world, "chat")
+
+
+def test_a_turn_merges_what_its_gate_could_not_read_into_the_stored_block() -> None:
+    from server.knowledge.domain.source_controls import (
+        HOLDS_UNREADABLE,
+        RETENTION_UNREADABLE,
+        SUPPRESSION_UNREADABLE,
+    )
+
+    # Governance found the holds unread; this turn's gate read retention and found it
+    # unreadable, and read the holds again. A reason it does not check is kept.
+    detail: dict[str, Any] = {"blocked": [HOLDS_UNREADABLE, SUPPRESSION_UNREADABLE]}
+    turn = source_sync.TurnResult()
+    turn.blocked = [RETENTION_UNREADABLE]
+    turn.block_checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE)
+    source_sync._record_turn(detail, turn, "2026-12-13T13:00:00+00:00")
+    assert detail["blocked"] == [RETENTION_UNREADABLE, SUPPRESSION_UNREADABLE]
+    # A later turn that reads both clears them; with nothing left, the key goes.
+    detail["blocked"] = [RETENTION_UNREADABLE]
+    turn = source_sync.TurnResult()
+    turn.block_checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE)
+    source_sync._record_turn(detail, turn, "2026-12-13T13:15:00+00:00")
+    assert "blocked" not in detail
+
+
+def test_a_blocked_source_shows_blocked_over_its_last_turn() -> None:
+    detail = {"status": "ok", "last_synced_at": "t", "blocked": ["holds_unreadable"]}
+    shown = sync_of(json.dumps(detail))
+    assert (shown["status"], shown["reason"]) == ("blocked", "holds_unreadable")
+    assert sync_of(json.dumps({"status": "ok", "blocked": []}))["status"] == "ok"

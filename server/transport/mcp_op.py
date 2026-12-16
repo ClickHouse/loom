@@ -322,6 +322,11 @@ _INSTEAD: dict[str, str] = {
         "to run `loom review show <memory_id>`, naming its memory_id. "
         f"{_NO_WORKAROUND}"
     ),
+    "knowledge.source.set_retention": (
+        "only a namespace admin changes a source's retention, with `loom sources retention` "
+        "(the SDK CLI), and cancels a pending deletion there or in the dashboard's Library → "
+        "Sources: tell the user, and read the retention with knowledge.source.inspect"
+    ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",

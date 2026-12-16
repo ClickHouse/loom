@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
@@ -367,9 +367,12 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
 
 
 def attach(app: Any) -> None:
-    """Mount the caller API on the FastAPI app."""
-    app.include_router(me_router)
-    app.include_router(me_service_accounts.router)
+    """Mount the caller API on the FastAPI app. Both routers declare whole
+    paths and are included with no prefix: the ledger row and the query tag of
+    a route are named from the path its router declares."""
+    tagged = [Depends(me_callers.tag_route)]
+    app.include_router(me_router, dependencies=tagged)
+    app.include_router(me_service_accounts.router, dependencies=tagged)
 
 
 __all__ = ["attach", "me_router"]

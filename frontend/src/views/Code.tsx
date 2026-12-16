@@ -1753,7 +1753,7 @@ export function AddRepositoryDialog({
                 </Select>
                 <div className="text-xs text-text-muted mt-1">
                   A parser indexes the repository's files; a compiler tier adds exact cross-file calls on top. Left to
-                  the tree, the tier is detected from go.mod, tsconfig, CMakeLists or pyproject.
+                  the tree, the tier is detected from go.mod, tsconfig, CMakeLists, pyproject or pom.xml.
                 </div>
               </div>
             </div>
@@ -2047,6 +2047,7 @@ const TIER_ICONS: Record<TierIcon, IconName> = {
   typescript: "brackets",
   go: "code-in-square",
   python: "brackets",
+  jvm: "brackets",
   none: "share-network",
 };
 

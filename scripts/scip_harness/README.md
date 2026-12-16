@@ -400,8 +400,8 @@ An upload applies only when the `code_scip_apply` worker runs — enable it
 (`code_scip_apply_enabled`, off by default), or the harness uploads its
 batches, waits out the status poll and exits nonzero with nothing applied.
 
-No worker of this deployment runs the JVM harness. In upload and
-`DELTA_OUT` modes every build goes through `jvm_build.py` as a repository job, which the harness runs from the
+The `code_scip_jvm_delta` worker, off by default, runs the JVM harness in job
+mode (below). In upload and `DELTA_OUT` modes every build goes through `jvm_build.py` as a repository job, which the harness runs from the
 Loom root so the deployment's settings (its `.env`, `LOOM_SETTINGS_FILE`) apply
 wherever the harness was started, and an operator's
 `LOOM_CODE_SANDBOX_REQUIRED` is honoured. The build sees only an allowlist of the
@@ -429,10 +429,10 @@ job may run (default 7200). Every build installs into `JVM_M2` when it is set
 (default: a directory under the pass's temporary directory).
 
 Job mode (`JVM_JOB=1`, which needs `DELTA_OUT`; without it the harness exits 2)
-is for a caller that runs the whole harness as one repository job: every build
+is the worker's: it runs the whole harness as one repository job, and every build
 runs directly inside that job behind `jvm_env.sh`, with no build-job helper, no
 nested sandbox and no worktree. The
-tree is the tier's own checkout, which the caller moves to `<head>` with a forced
+tree is the tier's own checkout, which the worker moves to `<head>` with a forced
 checkout and `git clean -ffdxq` before the job; the harness exits 2 when the
 checkout is at another commit, and only reads git there, since the job cannot
 write its `.git`. Every JVM gets `-Xmx<JVM_HEAP_MB>m` (default 4096) and a

@@ -822,6 +822,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.set_retention": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.sync_now": (
         "sdk_method",
         "dashboard",

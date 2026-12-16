@@ -297,7 +297,9 @@ class MemoryDefinitionsDisputesOutput(BaseModel):
 
 class MemoryRejectInput(_Identity):
     """Mark a memory as explicitly rejected (extractor / user review decided the
-    candidate fact is wrong), so it isn't re-extracted."""
+    candidate fact is wrong), so it isn't re-extracted. A decision the decision extractor
+    mined (agent `loom-decisions`, user `-`) is refused with `reason: use_decision_review`:
+    decision.review's `reject` marks it wrong."""
 
     # The memory to mark `rejected`, matched on org, namespace, agent, user and key.
     memory_key: str

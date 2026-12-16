@@ -331,7 +331,6 @@ async def test_the_422_row_names_the_failing_field_the_knobs_and_a_query_digest(
             "type": "less_than_equal",
             "loc": ["depth"],
             "msg": "Input should be less than or equal to 2",
-            "input": 3,
         }
     ]
     cc.schedule_code_trace_validation_failure("code.impact", body, errors, _FILED)

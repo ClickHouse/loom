@@ -225,17 +225,17 @@ def test_the_op_authorizes_on_the_row_and_is_hidden_from_agents() -> None:
     assert "decision.review" in _MCP_HIDDEN_OPS and "decision.review" in _INSTEAD
 
 
-def test_only_confirm_and_withdraw_are_taken_and_other_fields_are_named_ignored() -> None:
-    for action in ("correct", "reject", "verify"):
-        with pytest.raises(pydantic.ValidationError):
-            DecisionReviewInput(org="o", namespace="ns", memory_id=MID, action=action)  # type: ignore[arg-type]
+def test_the_four_review_actions_are_taken_and_other_fields_are_named_ignored() -> None:
+    for action in ("confirm", "correct", "reject", "withdraw"):
+        DecisionReviewInput(org="o", namespace="ns", memory_id=MID, action=action)  # type: ignore[arg-type]
     with pytest.raises(pydantic.ValidationError):
-        DecisionReviewInput(
-            org="o", namespace="ns", memory_id=MID, action="confirm", note="x" * 501
-        )
-    args = {"memory_id": MID, "action": "confirm", "fields": ["outcome"], "reason": "wrong"}
+        DecisionReviewInput(org="o", namespace="ns", memory_id=MID, action="verify")  # type: ignore[arg-type]
+    for long in ({"note": "x" * 501}, {"reason": "x" * 501}):
+        with pytest.raises(pydantic.ValidationError):
+            DecisionReviewInput(org="o", namespace="ns", memory_id=MID, action="reject", **long)
+    args = {"memory_id": MID, "action": "correct", "fields": {"outcome": "x"}, "stage": "final"}
     block = ignored_block(OPERATIONS_BY_NAME["decision.review"], args)
-    assert sorted(block["ignored_args"]) == ["fields", "reason"]
+    assert block["ignored_args"] == ["stage"]
 
 
 async def test_an_id_the_caller_cannot_read_answers_as_a_missing_one(op: _Op) -> None:

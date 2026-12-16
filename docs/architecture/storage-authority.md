@@ -2343,6 +2343,13 @@ addresses whose locked head was written since the purge read them, maybe not yet
 ClickHouse, and the ClickHouse deletes leave those addresses' rows without a revision. A
 deadlock with a concurrent erasure runs the transaction again, three times in all.
 
+Source retention is how a source's document lifetime is bounded under this authority,
+where document TTLs are refused: the governance pass removes each document past its
+source's retention through the document funnel (`knowledge_heads` first) as a privacy
+removal, and the purge above finishes it. A source's controls, its pending changes and
+the items it keeps out stay in ClickHouse in both modes, placed with
+`knowledge_sources` ([source governance](source-governance.md)).
+
 ### Knowledge search
 
 ClickHouse reads a chunk as live until something retires it, so it also reads as live

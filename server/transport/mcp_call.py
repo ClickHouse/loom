@@ -64,6 +64,7 @@ from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
     begin_call,
     bind_request,
+    errors_more,
     ledger_arguments,
     ledger_identity,
     sli_columns,
@@ -1213,9 +1214,14 @@ def _validated_input(
                 errors,
                 ledger_identity(op.name, arguments, failed=True),
             )
-        return _ok(
-            req_id, tool_error(*feedback(op, arguments, errors, include_example=include_example))
+        told = feedback(
+            op,
+            arguments,
+            errors,
+            left_out=errors_more(e, errors),
+            include_example=include_example,
         )
+        return _ok(req_id, tool_error(*told))
     if (
         isinstance(input_obj, CodeSymbolInput)
         and not input_obj.include_body
