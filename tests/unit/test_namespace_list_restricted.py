@@ -1,12 +1,12 @@
 """namespace.list and a restricted namespace, on clickhouse-local against the real table.
 
 The listing leaves out every restricted namespace the restricted gate refuses its caller
-at viewer, a soft-deleted one and a repository whose rule resolves to approval included.
-The statement leaves them out, so a page holds `limit` rows while more follow and a tag
-only such a namespace carries is answered as a tag no namespace carries. A caller the
-gate admits lists the row with every field. A call repeated with one idempotency key
-runs the handler again. With the restricted set unread the answer lists no namespace and
-`degraded` says so."""
+at viewer: a soft-deleted one, a repository whose rule resolves to approval and one the
+repository configuration alone restricts included. The statement leaves them out, so a
+page holds `limit` rows while more follow and a tag only such a namespace carries is
+answered as a tag no namespace carries. A caller the gate admits lists the row with every
+field. A call repeated with one idempotency key runs the handler again. With the
+restricted set unread the answer lists no namespace and `degraded` says so."""
 
 from __future__ import annotations
 
@@ -184,6 +184,36 @@ async def test_a_tag_only_such_a_namespace_carries_answers_as_a_tag_no_namespace
     assert len(handler_client.sent) == 3 and len(texts) == 1
     assert without_tags[0] == without_tags[1] == without_tags[2]
     assert [p["tags"] for _, p in handler_client.sent] == [["legal"], ["code"], ["nosuchtag"]]
+
+
+class _ConfigRestricts:
+    """The wired directory, whose repository configuration restricts `names` of org `o`."""
+
+    def __init__(self, wired: Any, *names: str) -> None:
+        self._wired, self._names = wired, set(names)
+
+    def restricted_code_namespaces(self, org: str) -> set[str]:
+        return set(self._names) if org == "o" else set()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._wired, name)
+
+
+@needs_clickhouse
+async def test_a_namespace_restricted_by_the_repository_configuration_alone_is_not_listed(
+    handler_client: _Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repository configuration restricts `mem`, whose directory row says
+    `standard`. The listing asks the gate, not the row's own column: a caller whose claim
+    is every name is not listed `mem`, and the statement leaves it out with the three
+    restricted rows."""
+    wired = context.directory()
+    monkeypatch.setattr(context, "directory", lambda: _ConfigRestricts(wired, "mem"))
+    out = await _list(_caller("boss", "*"), active_only=False)
+    assert _names(out) == ["ann", "boss", "gil", "lister", "vic"]
+    assert [params["ns_hidden"] for _, params in handler_client.sent] == [
+        ["crypt", "mem", "repo", "vault"]
+    ]
 
 
 @needs_clickhouse
