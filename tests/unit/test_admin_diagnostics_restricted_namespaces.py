@@ -26,6 +26,7 @@ import server.identity.app.namespace_classification as nc
 from server.auth import aliases, authz, scim, tenancy
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import mint_token, verify_token
+from server.core.ch_params import fits
 from server.core.errors import (
     BackendUnavailableError,
     OrgSuspendedError,
@@ -35,7 +36,7 @@ from server.insights.app import admin_routes
 from server.insights.store import admin as admin_repo
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -363,6 +364,28 @@ def test_every_statement_that_binds_orgs_binds_the_hidden_pairs(state) -> None:
         for params in scoped:
             assert params["orgs"] == ["acme", "globex"]
             assert sorted(map(tuple, params["ns_hidden"])) == ([] if whole else sorted(_HIDDEN))
+
+
+async def test_more_orgs_and_pairs_than_one_parameter_carries_are_bound_in_parameters_that_fit(
+    tmp_path: Path,
+) -> None:
+    """1,102 orgs and 1,102 hidden pairs, each list longer than one parameter may be, on
+    a client that refuses a longer parameter: `events_tail`, which builds its own terms,
+    and `budget_violations`, which takes the shared filter, read the first org and the
+    last and leave out the first hidden pair and the last. Fails when either list is
+    bound whole, and when a statement reads part of one."""
+    many = [f"m{i:063d}" for i in range(1100)]
+    orgs = ["acme", *many, "globex"]
+    hidden = [("acme", "vault"), *(("acme", name) for name in many), ("globex", "crypt")]
+    assert not fits(orgs) and not fits(hidden)
+    ch = FieldBoundCH(tmp_path, *(ddl(t) for t in _TABLES), *_inserts())
+
+    tail = await admin_repo.events_tail(3600, 10, orgs=orgs, hidden=hidden, ch=ch)
+    assert sorted((r["org"], r["namespace"]) for r in tail) == _READABLE
+    violations = await admin_repo.budget_violations(3600, 10, orgs=orgs, hidden=hidden, ch=ch)
+    assert sorted(r["namespace"] for r in violations) == ["triage", "vault", "web"]
+    assert {r["namespace"]: r["violations"] for r in violations}["vault"] == 1  # globex's
+    assert ch.statements == 2
 
 
 def test_with_auth_off_nothing_is_left_out(state, monkeypatch: pytest.MonkeyPatch) -> None:

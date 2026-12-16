@@ -9,7 +9,7 @@ import uuid
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.core.ch_params import FIELD_BYTES, chunks, encodes, fits, fitting
+from server.core.ch_params import FIELD_BYTES, chunks, encodes, fits, fitting, none_of, one_of
 
 
 def _cell_key(i: int) -> tuple[str, ...]:
@@ -100,3 +100,69 @@ def test_a_parameter_holding_a_lone_surrogate_does_not_encode(value: object) -> 
 def test_a_parameter_utf8_can_carry_encodes(value: object) -> None:
     """Fails when the check refuses text that encodes, bytes, or a value with no string."""
     assert encodes(value)
+
+
+# 1,100 names of 64 characters: 74,800 bytes rendered, more than one field carries.
+_LONG = [f"{i:04d}".ljust(64, "n") for i in range(1100)]
+
+
+def test_a_list_that_fits_one_field_is_one_term_under_the_name_given() -> None:
+    """Fails when a short list, or an empty one, is bound under another name or in
+    another text than the one term a statement had."""
+    assert none_of("namespace", ["a", "b"], "ns_hidden") == (
+        "namespace NOT IN {ns_hidden:Array(String)}",
+        {"ns_hidden": ["a", "b"]},
+    )
+    assert none_of("namespace", [], "ns_hidden") == (
+        "namespace NOT IN {ns_hidden:Array(String)}",
+        {"ns_hidden": []},
+    )
+    assert one_of("scope_value", ["a"], "hidden") == (
+        "scope_value IN {hidden:Array(String)}",
+        {"hidden": ["a"]},
+    )
+    assert one_of("scope_value", [], "hidden") == (
+        "scope_value IN {hidden:Array(String)}",
+        {"hidden": []},
+    )
+
+
+def test_a_longer_list_is_bound_in_parameters_that_each_fit_and_hold_it_whole() -> None:
+    """Fails when a parameter is longer than a field, when the cut drops, repeats or
+    reorders a name, or when the terms are not one parenthesized conjunction."""
+    sql, params = none_of("namespace", _LONG, "ns_hidden")
+    assert not fits(_LONG)
+    assert list(params) == ["ns_hidden", "ns_hidden_1"]
+    assert all(fits(part) for part in params.values())
+    assert [name for part in params.values() for name in part] == _LONG
+    assert sql == (
+        "(namespace NOT IN {ns_hidden:Array(String)}"
+        " AND namespace NOT IN {ns_hidden_1:Array(String)})"
+    )
+
+
+def test_the_positive_form_of_a_longer_list_is_a_disjunction_over_the_same_parameters() -> None:
+    """Fails when a value in a later parameter is not matched, or when the two forms
+    cut one list differently, so a statement that names both binds two lists."""
+    sql, params = one_of("scope_value", _LONG, "hidden")
+    assert sql == (
+        "(scope_value IN {hidden:Array(String)} OR scope_value IN {hidden_1:Array(String)})"
+    )
+    assert params == {
+        name.replace("ns_hidden", "hidden"): part
+        for name, part in none_of("x", _LONG, "ns_hidden")[1].items()
+    }
+
+
+def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:
+    """Fails when a pair list is measured as strings, or bound under a string type."""
+    pairs = [("org-" + "o" * 5, name) for name in _LONG]
+    sql, params = none_of("(org, namespace)", pairs, "ns_hidden", of="Tuple(String, String)")
+    assert len(params) > 1 and all(fits(part) for part in params.values())
+    assert [pair for part in params.values() for pair in part] == pairs
+    assert sql.startswith("((org, namespace) NOT IN {ns_hidden:Array(Tuple(String, String))} AND ")
+    one = none_of("(org, namespace)", pairs[:2], "ns_hidden", of="Tuple(String, String)")
+    assert one == (
+        "(org, namespace) NOT IN {ns_hidden:Array(Tuple(String, String))}",
+        {"ns_hidden": pairs[:2]},
+    )

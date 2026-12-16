@@ -10,31 +10,34 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
+from server.core.ch_params import none_of, one_of
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.event_reads import MASKED_EVENTS
 
-# A read kept to the orgs its caller may read (`orgs`), without the namespaces of them
-# it may not (`hidden`, as `(org, namespace)`: a name is another org's too); a read given
-# None for the orgs reads every org and binds neither list.
-_IN_ORGS = "org IN {orgs:Array(String)}"
-_NOT_HIDDEN = "(org, namespace) NOT IN {ns_hidden:Array(Tuple(String, String))}"
 # The pairs a read leaves out: `admin_routes.hidden_namespaces`.
 Hidden = Sequence[tuple[str, str]]
 
 
+def _orgs_terms(orgs: Sequence[str], hidden: Hidden) -> tuple[list[str], dict[str, Any]]:
+    """The terms and parameters that keep a read to the orgs its caller may read (`orgs`),
+    without the namespaces of them it may not (`hidden`, as `(org, namespace)`: a name is
+    another org's too). Each list is bound in as many parameters as it needs, the pair
+    list when it is empty too, so two reads whose lists each fit one parameter send one
+    statement text."""
+    in_orgs, bound = one_of("org", orgs, "orgs")
+    not_hidden, pairs = none_of("(org, namespace)", hidden, "ns_hidden", of="Tuple(String, String)")
+    return [in_orgs, not_hidden], {**bound, **pairs}
+
+
 def _orgs_filter(orgs: Sequence[str] | None, hidden: Hidden = ()) -> tuple[str, dict[str, Any]]:
-    """The `AND` terms and parameters that keep a read to `orgs` without `hidden`; nothing
-    for None. Both lists are bound with the orgs, the pair list empty too, so a read has
-    one statement text whatever its caller may read."""
+    """`_orgs_terms` as `AND` terms with their parameters; nothing for None, a read of
+    every org, which binds neither list."""
     if orgs is None:
         return "", {}
-    return f" AND {_IN_ORGS} AND {_NOT_HIDDEN}", _orgs_params(orgs, hidden)
-
-
-def _orgs_params(orgs: Sequence[str], hidden: Hidden) -> dict[str, Any]:
-    return {"orgs": list(orgs), "ns_hidden": list(hidden)}
+    terms, params = _orgs_terms(orgs, hidden)
+    return "".join(f" AND {term}" for term in terms), params
 
 
 # ----------------------------------------------------------------------
@@ -148,8 +151,9 @@ async def events_tail(
     ]
     params: dict[str, Any] = {"since": int(since_seconds), "lim": int(limit)}
     if orgs is not None:
-        where += [_IN_ORGS, _NOT_HIDDEN]
-        params |= _orgs_params(orgs, hidden)
+        terms, bound = _orgs_terms(orgs, hidden)
+        where += terms
+        params |= bound
     filters = filters or {}
     for key in ("namespace", "agent", "operation"):
         val = filters.get(key)

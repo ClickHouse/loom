@@ -156,8 +156,9 @@ _SAGAS = [
 ]
 
 
-async def _listed(monkeypatch, auth, *, hidden=(), member=()) -> list[str]:
-    """The scope values of `_SAGAS` that `auth`'s erasure.list rows keep."""
+async def _listed(monkeypatch, auth, *, hidden=(), member=(), sagas=None) -> list[str]:
+    """The scope values of `sagas` (`_SAGAS` by default) that `auth`'s erasure.list rows
+    keep."""
     import server.auth.context as ctx
     from server.auth import sharing
     from server.erasure.app import handlers as h
@@ -182,7 +183,7 @@ async def _listed(monkeypatch, auth, *, hidden=(), member=()) -> list[str]:
         " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
         " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
         f" WHERE 1 {where}",
-        {**params, "sagas": _SAGAS},
+        {**params, "sagas": sagas or _SAGAS},
     )
     return sorted(r["scope_value"] for r in rows)
 
@@ -206,3 +207,33 @@ async def test_requester_lists_own_session_deletes(monkeypatch):
     assert await _listed(monkeypatch, member, member=["mine"]) == own
     wildcard = _auth("bob", ("*",), (Role.VIEWER,))
     assert await _listed(monkeypatch, wildcard, hidden=["vault"]) == own
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_list_hides_the_sagas_of_more_hidden_namespaces_than_one_parameter_carries(
+    monkeypatch,
+):
+    """1,100 hidden names, longer together than one parameter may be: the scope binds
+    them in parameters that each fit and together hold every name once, and the fragment
+    leaves out the namespace saga and the session saga of the first hidden name and of
+    the last, keeping those of a readable namespace. Fails when the list is bound whole,
+    and when either form of the term reads part of it."""
+    from server.core.ch_params import fits
+    from server.erasure.app import handlers as h
+
+    many = [f"r{i:063d}" for i in range(1100)]
+    sagas = [("namespace", "mine", "human:ops"), ("session", _session("mine", "s1"), "human:bob")]
+    for name in (many[0], many[-1]):
+        sagas += [
+            ("namespace", name, "human:ops"),
+            ("session", _session(name, "s9"), "human:bob"),
+        ]
+    org_admin = _auth("ops", ("*",), (Role.ORG_ADMIN,))
+    listed = await _listed(monkeypatch, org_admin, hidden=many, sagas=sagas)
+    assert listed == sorted(["mine", _session("mine", "s1")])
+
+    _, params = await h._list_scope("dev")
+    assert not fits(many) and list(params) == ["hidden", "hidden_1"]
+    assert all(fits(part) for part in params.values())
+    assert [name for part in params.values() for name in part] == many

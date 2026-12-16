@@ -20,6 +20,7 @@ from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app.groups import listed_members
 from server.core import ch, pg
+from server.core.ch_params import one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.core.hashing import valid_unicode
@@ -668,12 +669,14 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             params["col_prefix"] = COLLECTION_PREFIX
             params["col_readable"] = await sharing.readable(auth, org)
         if hidden:
+            # Both terms read the one set of parameters.
+            named, bound = one_of("scope_value", hidden, "hidden")
+            in_session, _ = one_of("JSONExtractString(scope_value, 'namespace')", hidden, "hidden")
             where += (
-                " AND NOT ((scope_type = 'namespace' AND scope_value IN {hidden:Array(String)})"
-                " OR (scope_type = 'session'"
-                " AND JSONExtractString(scope_value, 'namespace') IN {hidden:Array(String)}))"
+                f" AND NOT ((scope_type = 'namespace' AND {named})"
+                f" OR (scope_type = 'session' AND {in_session}))"
             )
-            params["hidden"] = hidden
+            params.update(bound)
         return where, params
     ns_list = await auth_context.rollup_member_namespaces(org)
     if not ns_list:
