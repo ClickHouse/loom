@@ -20,6 +20,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.denylist import GENERATED_REFUSAL, Denylist, default_denylist
 from server.code.app.index.describe import _describe_new_chunks
 from server.code.app.index.ingest_chunks import (
@@ -248,7 +249,7 @@ async def ingest_file(
         chunks, structural_prefixes, facets, contracts = (
             ([], {}, [], [])
             if declared_only
-            else await asyncio.to_thread(
+            else await off_loop(
                 chunks_and_facets, pf, path, source, max_chunk_chars, layout, stats.error
             )
         )

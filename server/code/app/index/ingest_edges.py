@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
+from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.ingest_headers import HEADER_EXTS, forget_header, header_context
 from server.code.app.index.ingest_parse import (
     _LANE_INCLUDE_LANGS,
@@ -185,10 +186,8 @@ class _EdgeNames:
 async def _edge_names(
     repo: CodeRepo, org: str, ns: str, pf: ParsedFile, header: HeaderDecls | None
 ) -> _EdgeNames:
-    member_sites = (
-        await asyncio.to_thread(py_member_reads.read_sites, pf) if pf.lang == "python" else []
-    )
-    names = collect_call_names(pf, header)
+    member_sites = await off_loop(py_member_reads.read_sites, pf) if pf.lang == "python" else []
+    names = await off_loop(collect_call_names, pf, header)
     chains = await _reexport_chains(repo, org, ns, pf)
     names.update(declared for _module, declared in chains.values())
     read_names = py_member_reads.read_candidate_names(member_sites)
@@ -198,12 +197,14 @@ async def _edge_names(
         rows = await repo.name_candidates(org, ns, sorted(names)) if names else {}
         read_rows = {}
     # A site binds within its language class. A shell program can share a name with C++.
-    rows = gate_name_table(rows, pf.lang)
+    rows = await off_loop(gate_name_table, rows, pf.lang)
     calls = {name: hits for name, hits in rows.items() if name in names}
     if pf.lang == "shell":
         calls = drop_test_local_shell_defs(calls, pf.path)
-    reads = gate_name_table(
-        {name: read_rows[name] for name in read_names if name in read_rows}, pf.lang
+    reads = await off_loop(
+        gate_name_table,
+        {name: read_rows[name] for name in read_names if name in read_rows},
+        pf.lang,
     )
     return _EdgeNames(calls, reads, member_sites, chains)
 
@@ -216,7 +217,7 @@ async def _python_read_edges(
     names: _EdgeNames,
     context: dict[str, Any] | None,
 ) -> list[Edge]:
-    targets = await asyncio.to_thread(
+    targets = await off_loop(
         py_member_reads.receiver_targets, pf, names.member_sites, names.reads, context
     )
     types = (
@@ -230,8 +231,8 @@ async def _python_read_edges(
         *(_git_text(org, ns, path, settings.code_ingest_max_file_bytes) for path in paths)
     )
     sources = {path: text for path, text in zip(paths, texts, strict=True) if text}
-    modules = await asyncio.to_thread(py_member_reads.module_types, pf, sources)
-    unindexed = await asyncio.to_thread(
+    modules = await off_loop(py_member_reads.module_types, pf, sources)
+    unindexed = await off_loop(
         py_member_reads.unindexed_absolute_modules,
         pf,
         names.member_sites,
@@ -244,7 +245,7 @@ async def _python_read_edges(
             **(context or {}),
             "py_present": (context or {}).get("py_present", set()) | known,
         }
-    return await asyncio.to_thread(
+    return await off_loop(
         py_member_reads.read_edges,
         pf,
         names.member_sites,
@@ -292,7 +293,7 @@ async def _derive_edges(
             lane_context,
         )
         # it may parse a module the file imports
-        edges, misses = await asyncio.to_thread(
+        edges, misses = await off_loop(
             extract_edges_and_misses,
             pf,
             name_table,

@@ -1528,6 +1528,10 @@ class CodeSettings(BaseModel):
     # deadline) the commit phase leaves to the walk (reconcile heal,
     # extractor re-chunk). 0 = commits may take it all.
     code_ingest_walk_budget_share: float = 0.3
+    # CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in
+    # threads at once in one process. More threads do not make a file faster, they only queue
+    # the event loop's own steps behind more of them for the interpreter lock.
+    code_ingest_cpu_threads: int = Field(default=2, ge=1, le=32)
     # Files per round in the walk, the bootstrap slice and a commit's file
     # list; a round prefetches its per-file resolution reads in two
     # statements. 0 = per-file reads.

@@ -1,0 +1,45 @@
+"""CPU-bound extraction work, off the event loop and a few at a time.
+
+The ingest's extractor walks (call names, edge resolution, call guards, chunking) are pure
+Python over a parse tree. Run on the loop they hold it for as long as the file takes (seconds
+for a generated table), and every other worker of the process, the supervisor's lease renewal
+included, waits behind them. Run in threads they hold the interpreter's one GIL instead:
+threads do not make the walks faster (a hundred files of this tree's own edge stage took
+61, 75 and 81 s at 1, 4 and 32 at once), but each runnable thread is a turn in the queue for
+the GIL that the loop's own steps join, so the loop's lag grows with the number of walks at
+once (p99 0.09 s, 0.28 s and 1.8 s; one 2.6 s step at 32). `off_loop` runs `fn` in a thread
+and lets at most `code_ingest_cpu_threads` of them run at once in the process, however many
+lanes, dependents batches and rounds ask.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import weakref
+from collections.abc import Callable
+from typing import Any
+
+from server.settings import settings
+
+# One gate per running loop (a semaphore belongs to the loop that first waits on it).
+_GATES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _gate() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    size = max(1, int(settings.code_ingest_cpu_threads))
+    held = _GATES.get(loop)
+    if held is None or held[0] != size:
+        # A changed setting takes effect for the next waiters; work already inside the old
+        # gate finishes under it.
+        held = (size, asyncio.Semaphore(size))
+        _GATES[loop] = held
+    return held[1]
+
+
+async def off_loop[T](fn: Callable[..., T], /, *args: Any) -> T:
+    """`fn(*args)` in a worker thread, among at most `code_ingest_cpu_threads` such calls."""
+    async with _gate():
+        return await asyncio.to_thread(fn, *args)

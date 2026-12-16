@@ -256,6 +256,7 @@
  "code_graph_stats_unit_risk_budget_s": 2400,
  "code_history_clone_on_read": true,
  "code_host_islands": false,
+ "code_ingest_cpu_threads": 2,
  "code_ingest_denylist_builtin": false,
  "code_ingest_dependents_concurrency": 4,
  "code_ingest_dependents_enabled": true,

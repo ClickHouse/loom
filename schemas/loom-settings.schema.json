@@ -1503,6 +1503,13 @@
           "type": "boolean",
           "description": "Shell inside CI/build files (Actions `run:`, GitLab `script:`, Dockerfile `RUN`, Makefile recipes, Jenkinsfile `sh`) is parsed for facets, script `includes` edges and SQL; jobs, targets and stages become symbols, and extensionless Dockerfile / Makefile / Jenkinsfile index as config. Needs a `--paths-file` backfill."
         },
+        "code_ingest_cpu_threads": {
+          "default": 2,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in threads at once in one process. More threads do not make a file faster, they only queue the event loop's own steps behind more of them for the interpreter lock."
+        },
         "code_ingest_denylist_builtin": {
           "default": false,
           "type": "boolean",
