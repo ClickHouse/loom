@@ -103,7 +103,7 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   const caps = {
     "loom-code": 5550,
     "loom-mentor": 4800,
-    "loom-memory": 6550,
+    "loom-memory": 6650,
     "loom-status": 4400,
     "improve-loom-for-my-repo": 4200,
     "loom-optimize": 9000,
@@ -141,7 +141,7 @@ test("loom-switch is user only, and its body carries the marker the capture filt
   const text = fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
   const frontmatter = text.split("\n---\n")[0];
   assert.match(frontmatter, /^disable-model-invocation: true$/m);
-  assert.match(frontmatter, /^argument-hint: off-record \| on-record \| no-recall <prompt> \| help$/m);
+  assert.match(frontmatter, /^argument-hint: off-record \| on-record \| no-recall <prompt> \| save \| help$/m);
   assert.ok(text.split("\n---\n")[1].startsWith("<!-- loom-switch skill body -->\n"));
   assert.equal(
     fs.readFileSync(path.join(dir, "agents", "openai.yaml"), "utf8"),

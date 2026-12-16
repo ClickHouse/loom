@@ -403,7 +403,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
-    "decision.pr_block": ("sdk_method",),
+    "decision.pr_block": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "decision.precedents": (
         "sdk_method",
         "dashboard",

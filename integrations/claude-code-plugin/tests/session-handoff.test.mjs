@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { leasePath, releaseLease, takeLease } from "../lib/cursor-lease.mjs";
 import { reportFor, runFlushJob } from "../lib/flush-job.mjs";
-import { noticesPath, readNotices, reportExitMs } from "../lib/save-report.mjs";
+import { REPORT_REQUEST_MS, noticesPath, readNotices, reportExitMs } from "../lib/save-report.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 
@@ -259,9 +259,10 @@ test("a hand-off waits leaseWaitMs for a held lease and answers busy past it", a
   assert.equal(r.status, "sent");
   const lease = JSON.parse(fs.readFileSync(memoryLease(s.sid), "utf8"));
   assert.equal(f.jobs[0].lease.id, lease.id);
-  // The wait does not shorten the lease: it lasts the post's bound plus slack from its take.
+  // The wait does not shorten the lease: from its take, it lasts a save's order
+  // check (a report request), the post's bound and slack.
   assert.ok(lease.at >= releasedAt, "taken after the release");
-  assert.equal(lease.until, lease.at + 1000 + 10_000);
+  assert.equal(lease.until, lease.at + REPORT_REQUEST_MS + 1000 + 10_000);
 });
 
 test("the lease lasts the request bound plus slack", async () => {
