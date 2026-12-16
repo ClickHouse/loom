@@ -11,7 +11,7 @@ ClickHouse Loom is the memory to run yourself when the memories, documents and c
 
 ## Short answer
 
-Use ClickHouse Loom when you want Docker or Kubernetes, ClickHouse OSS or ClickHouse Cloud, and SQL over the same tables the agents search. One person on one machine, with no Docker, is [Loom Lite](loom-lite.md). Install `clickhouse-loom-lite`. A team deployment is this server.
+Use ClickHouse Loom when you want Docker or Kubernetes, ClickHouse OSS or ClickHouse Cloud, and SQL over the same tables the agents search. One person on one machine, with no Docker, is [Loom Lite](loom-lite.md), on PyPI as `clickhouse-loom-lite`: `uvx --python 3.13 clickhouse-loom-lite`. A team deployment is this server.
 
 On the measured fixture, after the indexed function changed, the original lesson came back `changed` with the commit that changed it, and a SQL reader retrieved the writer of a correction. [Three setups on one repository](../guides/self-hosted-memory-setups.md#three-setups-on-the-same-repository). That is one repository, not a recall score. Conversational recall numbers are on the [results](../benchmarks/results.md) page and are not a measure of self-hosting.
 
@@ -26,7 +26,7 @@ version history](#audit-a-changed-decision-with-sql).
 
 ## When not to pick ClickHouse Loom
 
-One person on one machine, with no Docker, runs [Loom Lite](loom-lite.md). Install `clickhouse-loom-lite`. Do not pick ClickHouse Loom for data that is not agent memory, documents, a code index or run history.
+One person on one machine, with no Docker, runs [Loom Lite](loom-lite.md), on PyPI as `clickhouse-loom-lite`: `uvx --python 3.13 clickhouse-loom-lite`. Do not pick ClickHouse Loom for data that is not agent memory, documents, a code index or run history.
 
 <script type="application/ld+json">
 {
@@ -38,7 +38,7 @@ One person on one machine, with no Docker, runs [Loom Lite](loom-lite.md). Insta
       "name": "How do I run ClickHouse Loom on infrastructure I operate?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Use ClickHouse Loom when you want Docker or Kubernetes, ClickHouse OSS or ClickHouse Cloud, and SQL over the same tables the agents search. One person on one machine, with no Docker, is Loom Lite. Install `clickhouse-loom-lite`. A team deployment is this server. On the measured fixture, after the indexed function changed, the original lesson came back changed with the commit that changed it, and a SQL reader retrieved the writer of a correction. Three setups on one repository. That is one repository, not a recall score. Conversational recall numbers are on the results page and are not a measure of self-hosting. ClickHouse Loom runs on your own infrastructure, with Docker or on Kubernetes with its Helm chart, and stores agent memory, documents, conversations and code indexes as tables in ClickHouse. A deployment can choose Postgres at first boot for live memory and knowledge state. Loom's stores and model providers are separate deployment choices. What your agents remember is queryable with SQL. To see what a SQL reader can inspect, save and correct a decision, then query its version history."
+        "text": "Use ClickHouse Loom when you want Docker or Kubernetes, ClickHouse OSS or ClickHouse Cloud, and SQL over the same tables the agents search. One person on one machine, with no Docker, is Loom Lite, on PyPI as clickhouse-loom-lite: uvx --python 3.13 clickhouse-loom-lite. A team deployment is this server. On the measured fixture, after the indexed function changed, the original lesson came back changed with the commit that changed it, and a SQL reader retrieved the writer of a correction. Three setups on one repository. That is one repository, not a recall score. Conversational recall numbers are on the results page and are not a measure of self-hosting. ClickHouse Loom runs on your own infrastructure, with Docker or on Kubernetes with its Helm chart, and stores agent memory, documents, conversations and code indexes as tables in ClickHouse. A deployment can choose Postgres at first boot for live memory and knowledge state. Loom's stores and model providers are separate deployment choices. What your agents remember is queryable with SQL. To see what a SQL reader can inspect, save and correct a decision, then query its version history."
       }
     },
     {
@@ -46,7 +46,7 @@ One person on one machine, with no Docker, runs [Loom Lite](loom-lite.md). Insta
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "One person on one machine, with no Docker, runs Loom Lite. Install `clickhouse-loom-lite`. Do not pick ClickHouse Loom for data that is not agent memory, documents, a code index or run history."
+        "text": "One person on one machine, with no Docker, runs Loom Lite, on PyPI as clickhouse-loom-lite: uvx --python 3.13 clickhouse-loom-lite. Do not pick ClickHouse Loom for data that is not agent memory, documents, a code index or run history."
       }
     }
   ]
