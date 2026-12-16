@@ -757,6 +757,10 @@ export interface DecisionCheckFlag {
   said_at: string | null;
   suggestion: string;
   reviewed: boolean;
+  /** 1-based recording the flagged words are in; 0 when unknown. */
+  recording_file?: number;
+  /** Where the words were said, "12:34 into the recording"; "" when no turn timestamps them. */
+  offset_text?: string;
 }
 
 /** A person who confirmed a decision's current content (`ConfirmedBy`). */
