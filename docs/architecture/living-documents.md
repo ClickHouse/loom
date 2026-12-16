@@ -2059,9 +2059,9 @@ built and before the budget counts it, so a heading, a title, a note quoting a c
 or the agent writer a row's line names reaches the agent with each character that renders
 as nothing written as `⟨U+XXXX⟩` (`server/core/invisible_chars.py`, the rule
 `skill_format` checks skill packages by, exported to `tests/fixtures/invisible_chars.json`).
-A value quoted into a ready-to-run call (`json_literal`) carries those characters, the C1
-controls (NEL among them) and the line and paragraph separators as JSON `\uXXXX` escapes
-instead, so the call stays one valid line and the line escape finds nothing in it.
+A value quoted into a ready-to-run call (`json_literal`) carries those characters, DEL and
+the C1 controls (NEL among them) and the line and paragraph separators as JSON `\uXXXX`
+escapes instead, so the call stays one valid line and the line escape finds nothing in it.
 
 **Off repositories.** While a repository's Markdown files are not documents, the answer
 carries `repository_documents`: the person's notice (`mark_notes.documents_off_notice`,

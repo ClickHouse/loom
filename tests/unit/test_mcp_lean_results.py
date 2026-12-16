@@ -497,13 +497,15 @@ def test_tool_text_starts_with_the_coverage_sentence() -> None:
 def test_tool_text_writes_non_ascii_text_as_itself() -> None:
     """Fails when the text block writes a non-ASCII character as a `\\uXXXX` escape (six
     characters for one, twelve past U+FFFF), when a character that renders as nothing or
-    breaks a line (U+0085, U+2028) reaches the model raw, or when a value JSON has no type
-    for stops the answer."""
+    breaks a line (U+007F, U+0085, U+2028) reaches the model raw, or when a value JSON has
+    no type for stops the answer."""
     from server.transport.lean_results import tool_text
 
     assert tool_text(None, {"value": "デプロイ"}) == '{"value": "デプロイ"}'
-    hidden = {"value": "a\u202eb\U000e0041c\u2028d\x85e"}
-    assert tool_text(None, hidden) == '{"value": "a\\u202eb\\udb40\\udc41c\\u2028d\\u0085e"}'
+    hidden = {"value": "a\u202eb\U000e0041c\u2028d\x7fe\x85f"}
+    assert tool_text(None, hidden) == (
+        '{"value": "a\\u202eb\\udb40\\udc41c\\u2028d\\u007fe\\u0085f"}'
+    )
     at = datetime(2030, 3, 1, tzinfo=UTC)
     assert tool_text(None, {"at": at}) == '{"at": "2030-03-01 00:00:00+00:00"}'
 

@@ -31,12 +31,12 @@ def test_an_escape_is_escaped_once() -> None:
 
 def test_a_json_literal_escapes_what_renders_as_nothing() -> None:
     """Fails when a value quoted into a ready-to-run call carries a character the line
-    escape rewrites (the call would then name another value), a C1 control (NEL among
-    them) or a line or paragraph separator raw, or other non-ASCII text as escapes."""
-    value = ["Größe 日本", "a\U000e0041b\u202ec\u200bd\u2028e\u2029f\x85g\x9bh"]
+    escape rewrites (the call would then name another value), DEL or a C1 control (NEL
+    among them) or a line or paragraph separator raw, or other non-ASCII text as escapes."""
+    value = ["Größe 日本", "a\U000e0041b\u202ec\u200bd\u2028e\u2029f\x7fg\x85h\x9bi"]
     literal = json_literal(value)
     assert literal == (
-        '["Größe 日本", "a\\udb40\\udc41b\\u202ec\\u200bd\\u2028e\\u2029f\\u0085g\\u009bh"]'
+        '["Größe 日本", "a\\udb40\\udc41b\\u202ec\\u200bd\\u2028e\\u2029f\\u007fg\\u0085h\\u009bi"]'
     )
     assert json.loads(escape_invisible(literal)) == value
 
