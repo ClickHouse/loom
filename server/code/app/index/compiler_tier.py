@@ -315,7 +315,7 @@ async def _visit[R: TierResult](
         logger.exception("%s: %s failed", worker, cfg.namespace)
         result.errors.append(f"{cfg.namespace}: {type(e).__name__}: {e}")
         pass_context.note_failure(e, cfg.namespace)
-        if not isinstance(e, EntryLockLost):  # the entry is another host's now
+        if not isinstance(e, EntryLockLost):  # the entry or its rows are another process's now
             await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
     if result.deltas_applied > applied or len(result.errors) > failed:
         _note_run(tier, cfg, time.monotonic() - started)

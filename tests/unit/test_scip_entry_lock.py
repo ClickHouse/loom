@@ -1069,12 +1069,12 @@ async def test_a_lost_rows_lease_stops_the_pass_and_keeps_its_entry_lease_s_chec
             assert el._current.get() is entry and store_base.write_fence.get() is el.check_held
             el.check_held()
             entry.lost = True
-            with pytest.raises(el.EntryLockLost, match="entry lease lost"):
+            with pytest.raises(el.EntryLockLost, match="^lease code_tier:go:o/n lost$"):
                 el.check_held()
             entry.lost = False
             rows = el._claim.get().lease  # type: ignore[union-attr]
             rows.lost = True  # type: ignore[union-attr]
-            with pytest.raises(el.EntryLockLost, match=f"rows lease {_ROWS} lost"):
+            with pytest.raises(el.EntryLockLost, match=f"^lease {_ROWS} lost$"):
                 el.check_held()
             rows.lost = False  # type: ignore[union-attr]
     assert keeper.keys == {}
@@ -1088,3 +1088,35 @@ async def test_a_lost_rows_lease_stops_the_pass_and_keeps_its_entry_lease_s_chec
             await asyncio.sleep(3)
             ran_on = True
     assert not ran_on and store_base.write_fence.get() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.rows_lease
+async def test_a_batch_write_after_its_rows_lease_lapsed_names_the_rows_lease(
+    keeper, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A batch's writes are fenced by its rows lease (`batch_held`): one that finds the
+    lease lapsed raises `EntryLockLost` naming that lease, not the entry's, and the batch
+    waits for the next pass."""
+    from server.code.app.index import entry_lock as el
+    from server.code.app.index import scip_delta
+    from server.code.app.index.scip_delta import ScipDelta
+    from server.code.store.index import base as store_base
+    from server.code.workers import scip_apply
+
+    async def apply_delta(*_: Any, **__: Any) -> Any:
+        el._current.get().lost = True  # type: ignore[union-attr]  # not renewed in time
+        write = store_base.write_fence.get()
+        assert write is not None
+        write()  # the check a code-store write makes before it sends
+        pytest.fail("a write went out after the batch's rows lease lapsed")
+
+    monkeypatch.setattr(scip_delta, "apply_delta", apply_delta)
+    batch: Any = {"org": "o", "namespace": "n", "batch_id": "b1", "producer": "go"}
+    with caplog.at_level("WARNING", logger="loom.workers.code_scip_apply"):
+        stats = await scip_apply._apply_held(
+            AsyncMock(), batch, ScipDelta(commit="c" * 40), tier="go", at=None
+        )
+    assert stats is None and keeper.keys == {}
+    assert f"waits for its tier: lease {_ROWS} lost" in caplog.text
+    assert "entry lease" not in caplog.text

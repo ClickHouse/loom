@@ -119,14 +119,9 @@ class EntryLockUnavailable(Exception):
 
 
 class EntryLockLost(Exception):
-    """The entry's lease was lost while the pass held it: another host may
-    run this entry now, so this pass writes nothing further."""
-
-
-def lease_lost() -> bool:
-    """The enclosing fenced block's lease was lost (False outside one)."""
-    lease = _current.get()
-    return lease is not None and not lease.held
+    """A lease was lost while it was held, the entry's or a tier's rows lease
+    (`tier_rows`, `batch_held`), which the message names: another process may run
+    the entry, or write the tier's rows, now, so the holder writes nothing further."""
 
 
 def current_holder() -> str:
@@ -136,14 +131,15 @@ def current_holder() -> str:
 
 
 def check_held() -> None:
-    """Raise `EntryLockLost` when the entry lease of the enclosing fenced block
-    (`entry_lock`, `pass_lease`, `fenced`) was lost, or the rows lease the native pass the
-    current task runs claimed (`claim_tier_rows`). No store call; outside both, nothing."""
-    if lease_lost():
-        raise EntryLockLost("entry lease lost")
+    """Raise `EntryLockLost`, naming the lease, when the lease of the enclosing fenced
+    block (`entry_lock`, `pass_lease`, `fenced`, or a batch's rows lease, `batch_held`)
+    was lost, or the rows lease the native pass the current task runs claimed
+    (`claim_tier_rows`). No store call; outside both, nothing."""
+    lease = _current.get()
     claim = _claim.get()
-    if claim is not None and claim.lease is not None and not claim.lease.held:
-        raise EntryLockLost(f"rows lease {claim.lease.name} lost")
+    for held in (lease, claim.lease if claim is not None else None):
+        if held is not None and not held.held:
+            raise EntryLockLost(f"lease {held.name} lost")
 
 
 def _part(name: str) -> str:
