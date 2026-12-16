@@ -659,7 +659,11 @@ Retained provisioning metadata and database volumes are not erased by a code upg
 ## Model and cost
 
 OpenAI and Anthropic use the shared guarded HTTP model pool; Bedrock uses a signed
-Converse stream through that pool. The fake route is explicit and offline. Real
+Converse stream through that pool. Vertex AI streams `streamGenerateContent` through the
+same pool to the project and location in `LOOM_VERTEX_PROJECT` and `LOOM_VERTEX_LOCATION`,
+authorized by Google Application Default Credentials, and is priced under its
+`vertex:<model>` key. The route refuses while model calls must go through the inference
+gateway ([Vertex AI](llm-architecture.md#vertex-ai)). The fake route is explicit and offline. Real
 providers need configured credentials and a known price. `assistant_price_model`
 names a price-table reference for an alias; its operator must verify that rate for
 the selected route. A `local` server Loom sends no credential (no workload token, no
@@ -726,7 +730,7 @@ requires an approved maintenance window and a separately reviewed rollback plan.
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts.
-- `server/llm/agent.py`, `agent_http.py`, `agent_bedrock.py`: streaming model protocol.
+- `server/llm/agent.py`, `agent_http.py`, `agent_bedrock.py`, `agent_vertex.py`: streaming model protocol.
 - `server/assistant/app/routes.py`, `ask.py`: chat and op surfaces.
 
 ## Invariants

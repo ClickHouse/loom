@@ -2,6 +2,9 @@
 
 import asyncio
 import importlib.util
+import re
+from pathlib import Path
+from typing import get_args
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +14,9 @@ from server.core.errors import AssistantUnavailableError, AssistantUpstreamError
 from server.llm import agent as models
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
+from tests.unit._docs_tables import section
+
+ARCHITECTURE = Path(__file__).resolve().parents[2] / "docs/architecture/assistant.md"
 
 
 @pytest.fixture
@@ -158,6 +164,20 @@ def test_vertex_assistant_requires_a_direct_route(configured, monkeypatch, polic
     monkeypatch.setattr(type(settings), "gateway_required", lambda _: policy == "required")
     monkeypatch.setattr(service.gateway, "keyless", lambda: policy == "keyless")
     assert service.assistant_state() == (False, "vertex_requires_direct_route")
+
+
+def test_the_architecture_page_describes_every_assistant_provider():
+    routes = section(ARCHITECTURE, "## Model and cost").lower()
+    providers = get_args(Settings.model_fields["assistant_provider"].annotation)
+    assert [p for p in providers if p and not re.search(rf"\b{p}\b", routes)] == []
+
+
+def test_the_architecture_page_lists_every_streaming_model_module():
+    entry_points = section(ARCHITECTURE, "## Source entry points")
+    modules = sorted(ARCHITECTURE.parents[2].joinpath("server/llm").glob("agent*.py"))
+    assert [
+        m.name for m in modules if not re.search(rf"`(server/llm/)?{m.name}`", entry_points)
+    ] == []
 
 
 @pytest.mark.parametrize(
