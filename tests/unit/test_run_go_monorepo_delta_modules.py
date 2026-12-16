@@ -9,6 +9,7 @@ converter are stubs; git runs for real.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -40,13 +41,14 @@ while [[ $# -gt 0 ]]; do [[ "$1" == --output ]] && : >"$2"; shift; done
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
 # The path filter runs for real; the converter's last argument is the delta it writes,
-# which holds the module's path prefix. DELETED gets the deletions it tombstones.
+# which holds the module's path prefix (a write that fails fails it, as it does the
+# converter). DELETED gets the deletions it tombstones.
 case "${1-}" in
   *utf8_paths.py) exec "$REAL_PYTHON" "$@" ;;
 esac
 out=${!#}
 while [[ $# -gt 0 ]]; do
-  [[ "$1" == --path-prefix ]] && printf '%s' "$2" >"$out"
+  if [[ "$1" == --path-prefix ]]; then printf '%s' "$2" >"$out" || exit 1; fi
   [[ "$1" == --deleted-files && -n "${DELETED:-}" ]] && cat "$2" >>"$DELETED"
   shift
 done
@@ -169,7 +171,30 @@ def test_each_module_writes_its_delta_under_a_name_no_other_directory_has(
         "a%252Fb.json": "a%2Fb",
         "a%20b.json": "a b",
     }
-    assert {w._delta_module(Path(name)) for name in deltas} == set(modules)
+    assert {w._delta_module(Path(name), modules) for name in deltas} == set(modules)
+
+
+@pytest.mark.parametrize(
+    "long_dir", ["svc/" + "模" * 30, "/".join(["module"] * 40)], ids=["non-ASCII", "nested"]
+)
+def test_a_module_whose_name_is_too_long_for_a_file_writes_its_delta_by_digest(
+    tmp_path: Path, long_dir: str
+) -> None:
+    """A delta's name spells the whole module path, each `/` and each non-ASCII byte in
+    three bytes, and the converter first writes `.<name>.json.partial`: past 241 bytes that
+    passes a file name's 255, the write fails, and the harness with it on every run. Such a
+    module's delta is `=` and the SHA-256 of its directory, which no other name spells, and
+    the worker reads it back against the run's modules."""
+    modules = ["svc", long_dir]
+    repo = _repo(tmp_path, modules)
+    proc, indexed = _run(tmp_path, repo)
+    assert proc.returncode == 0, proc.stderr
+    assert _indexed_dirs(indexed, repo) == sorted(modules)
+    deltas = {p.name: p.read_text() for p in (tmp_path / "deltas").glob("*.json")}
+    digest = hashlib.sha256(long_dir.encode()).hexdigest()
+    assert deltas == {"svc.json": "svc", f"={digest}.json": long_dir}
+    assert {w._delta_module(Path(name), modules) for name in deltas} == set(modules)
+    assert w._delta_module(Path(f"={digest}.json"), ["svc"]) == ""
 
 
 def test_selected_modules_reach_the_harness_nul_separated(tmp_path: Path) -> None:

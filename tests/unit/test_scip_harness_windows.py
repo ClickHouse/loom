@@ -7,6 +7,7 @@ and that a failed configure fails the run."""
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -730,6 +731,32 @@ def test_a_module_directory_is_matched_literally_in_its_window(
     assert out.exists(), w.output
     delta = json.loads(out.read_text())
     assert [f["path"] for f in delta["files"]] == [f"{module}/pkg/x.go"]
+
+
+def test_a_go_delta_keeps_its_directory_s_name_while_the_converter_can_write_it(
+    tmp_path: Path,
+) -> None:
+    """The converter first writes `.<name>.json.partial` beside the delta: a module's delta
+    keeps its directory's own name up to 241 bytes, which makes that file name 255 bytes,
+    and past it is `=` and the directory's SHA-256. A longer name failed the write, and the
+    run with it, on every run."""
+    w = _Window(tmp_path, "go")
+    fits, past = "m" * 241, "m" * 242
+    for d in (fits, past):
+        (w.repo / d).mkdir()
+        (w.repo / d / "go.mod").write_text("module example.com/m\n")
+        (w.repo / d / "x.go").write_text("package m\n")
+    w.base = _commit(w.repo, "add the modules")
+    for d in (fits, past):  # its own go.mod: the module builds, the root does not
+        (w.repo / d / "go.mod").write_text("module example.com/m\n\ngo 1.22\n")
+    head = _commit(w.repo, "edit both")
+    w.run(head, ["x.go"])
+    names = {f"{fits}.json": fits, f"={hashlib.sha256(past.encode()).hexdigest()}.json": past}
+    out = tmp_path / "out"
+    assert sorted(p.name for p in out.glob("*.json")) == sorted(names), w.output
+    for name, d in names.items():
+        delta = json.loads((out / name).read_text())
+        assert [f["path"] for f in delta["files"]] == [f"{d}/x.go"]
 
 
 # One name per way a name fails to be UTF-8: a lone continuation byte, a byte no sequence

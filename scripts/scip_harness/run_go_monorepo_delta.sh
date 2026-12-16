@@ -3,8 +3,8 @@
 # run per `go.mod` directory, each converted with `--path-prefix <dir>` so the
 # delta's paths are repository-relative (the parser tier's), then uploaded as
 # its own batch (or written to DELTA_OUT_DIR/<dir>.json, each byte of <dir> outside
-# `A-Za-z0-9._+@~-` written `%XX`, so `a/b` is `a%2Fb.json`; the root module, prefix "",
-# to DELTA_OUT_DIR/.json).
+# `A-Za-z0-9._+@~-` written `%XX`, so `a/b` is `a%2Fb.json`, or past 241 bytes to
+# `=<SHA-256 of <dir>>.json`; the root module, prefix "", to DELTA_OUT_DIR/.json).
 #
 #   upload mode    run_go_monorepo_delta.sh <checkout> <loom_url> <org> <namespace>
 #   DELTA_OUT_DIR  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> --full <head>
@@ -194,10 +194,17 @@ run_module() {
     return 0
   fi
   if [[ -n "${DELTA_OUT_DIR:-}" ]]; then
-    # The module's token with `/` as `%2F` too, which reads back as this directory alone
+    # The module's token with `/` as `%2F` too, which reads back as this directory alone.
+    # Past 241 bytes the converter's `.<name>.json.partial` would not fit a file name (255):
+    # then `=` and the directory's SHA-256, which no token spells, and which the worker
+    # reads back against the run's modules.
     local name
     name=$(dir_token "$prefix")
-    DELTA_OUT="$DELTA_OUT_DIR/${name//\//%2F}.json" convert_delta "${args[@]}" | tail -1 || return 1
+    name=${name//\//%2F}
+    if ((${#name} > 241)); then
+      name="=$(printf '%s' "$prefix" | sha256sum | cut -c1-64)" || return 1
+    fi
+    DELTA_OUT="$DELTA_OUT_DIR/$name.json" convert_delta "${args[@]}" | tail -1 || return 1
   else
     convert_delta "${args[@]}" | tail -1 || return 1
   fi

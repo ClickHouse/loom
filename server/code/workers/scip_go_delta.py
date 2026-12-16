@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -789,7 +790,7 @@ async def _build(
                 stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
                 del delta  # free this module's paths before the next one is read
                 result.modules_indexed += 1
-                built.add(module := _delta_module(path))
+                built.add(module := _delta_module(path, selected))
                 logger.info(
                     "code_scip_go_delta: %s module %s applied %s",
                     cfg.namespace,
@@ -978,11 +979,17 @@ def _dir_token(module: str) -> str:
     return urllib.parse.quote(module, safe="/+@", errors="surrogateescape")
 
 
-def _delta_module(path: Path) -> str:
+def _delta_module(path: Path, modules: Iterable[str]) -> str:
     """The module dir whose delta `path` is: `run_go_monorepo_delta.sh` names it `<dir>.json`
     with each byte of the dir outside `A-Za-z0-9._+@~-` written `%XX`, '.' for the root
-    module's `.json`."""
-    return urllib.parse.unquote(path.name.removesuffix(".json"), errors="surrogateescape") or "."
+    module's `.json`; a name too long for a file is `=<the dir's SHA-256>.json`, read back
+    against the run's `modules` ("" for none of them)."""
+    stem = path.name.removesuffix(".json")
+    if stem.startswith("="):
+        return next(
+            (m for m in modules if hashlib.sha256(os.fsencode(m)).hexdigest() == stem[1:]), ""
+        )
+    return urllib.parse.unquote(stem, errors="surrogateescape") or "."
 
 
 async def _run_harness(
