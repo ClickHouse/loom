@@ -1556,9 +1556,12 @@ let shared = null;
  * running by then has no answer, and the others keep theirs. Each main is
  * called with a signal that is aborted then: a main that records what its
  * answer showed reads it, since it runs on while another holds the process.
- * Without `waits` every main runs to its end, or to the exit.
+ * Without `waits` every main runs to its end, or to the exit. `waitCapMs`
+ * caps every wait, for a host that kills a hook past its own timeout;
+ * `alongside`, a promise that never rejects, is work the caller runs beside
+ * the scripts, awaited before the exit grace starts, which would cut it.
  */
-export async function runHooksTogether(raw, urls, payload, waits) {
+export async function runHooksTogether(raw, urls, payload, waits, { alongside = null, waitCapMs = Infinity } = {}) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
@@ -1568,7 +1571,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
     // The exit prints nothing: the answers that have come are printed before it.
-    shared.waitMs = waits && (waits[i] || exitMs - 1000);
+    shared.waitMs = waits && Math.max(1, Math.min(waits[i] || exitMs - 1000, waitCapMs));
     try {
       await import(url);
     } catch (e) {
@@ -1598,6 +1601,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   };
   const answers = await Promise.all(shared.mains.map(run));
   shared = null;
+  await alongside;
   scheduleExit(0); // the grace each hook gives its last fire-and-forget post
   return answers;
 }

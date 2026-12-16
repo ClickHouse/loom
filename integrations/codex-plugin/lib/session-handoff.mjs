@@ -12,7 +12,10 @@
 // lease (lib/cursor-lease.mjs) before it reads the cursor, and its flusher
 // releases it once the post's outcome is known. A hand-off that finds the
 // lease held answers `busy` and sends nothing; its turns stay after the cursor
-// for the next one. SessionEnd sends the rest without it.
+// for the next one. SessionEnd sends the rest without it. From the take to the
+// spawn or the release a hand-off yields to no timer or I/O (memoryBody awaits
+// git only for SessionEnd, which takes no lease), so a caller that stops
+// waiting for it (a save at its deadline) never leaves the lease held.
 //
 // The flusher puts the cursor back when the server refused the post or was
 // never reached, so those turns join the next window. A post whose outcome is
@@ -32,7 +35,7 @@ import { LEASE_SLACK_MS, releaseLease, waitLease } from "./cursor-lease.mjs";
 import { dispatchFlush, reportFor } from "./flush-job.mjs";
 import { readRecording } from "./recording.mjs";
 import { readRecalledStash, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
-import { appendNotice, noticesPath, reportExitMs } from "./save-report.mjs";
+import { REPORT_REQUEST_MS, appendNotice, noticesPath, reportExitMs } from "./save-report.mjs";
 import {
   briefBody,
   briefBranch,
@@ -272,7 +275,8 @@ function dispatchWindow(post, { cursorFile, from, next, held, dispatch, timeoutM
   return false;
 }
 
-const newId = () => crypto.randomBytes(6).toString("hex");
+/** A new memory window's id: a save's `save:<id>` tag and its notices' key. */
+export const newWindowId = () => crypto.randomBytes(6).toString("hex");
 
 /** A HandOffResult of `status`: no turns, holder or id unless `extra` names them. */
 const handOffResult = (status, lastAt, extra) => ({
@@ -317,6 +321,8 @@ async function memoryBody(trigger, payload, window, lastAt, view) {
   if (!body) return null;
   body.extra_tags.push(...workTags(view, scope));
   // What the session changed is known only once it ends, and read from the whole session.
+  // Only SessionEnd, which holds no lease, may await here: a held lease must
+  // reach the spawn without yielding (see the header).
   if (trigger === "SessionEnd" && !view.everOff) await addChange(body, payload, payload.transcript_path || "", objs);
   return body;
 }
@@ -337,11 +343,13 @@ async function memoryBody(trigger, payload, window, lastAt, view) {
 export async function memoryHandOff(trigger, payload, opts) {
   const sid = String(payload.session_id || "");
   const ends = trigger === "SessionEnd";
+  const save = trigger === "save";
   const timeoutMs = opts.timeoutMs ?? MEMORY_TIMEOUT_MS;
   const dispatch = opts.dispatch ?? dispatchFlush;
   // With both rules off no Stop hands off: the transcript is not read for it.
   if (trigger === "Stop" && !EVERY_TURNS && !IDLE_MINUTES) return handOffResult("nothing", null);
-  const lease = await handOffLease("memory", sid, trigger, opts, timeoutMs);
+  // A save's flusher may ask the queue's status before its post (runFlushJob).
+  const lease = await handOffLease("memory", sid, trigger, opts, timeoutMs + (save ? REPORT_REQUEST_MS : 0));
   if (!lease.ok) return handOffResult("busy", null, { busySince: lease.busySince });
   // The flusher releases the lease once it started; a return or throw before that releases it here.
   let dispatched = false;
@@ -362,13 +370,12 @@ export async function memoryHandOff(trigger, payload, opts) {
     body.extra_tags.push(...(opts.extraTags ?? []));
     if (opts.defer === false) body.defer = false;
     const post = { op: "memory.set_from_messages", body, ...(opts.headers && { headers: opts.headers }) };
-    const sent = { turns: body.messages.length, offLeftOut: window.offLeftOut(noted), id: opts.id ?? newId() };
+    const sent = { turns: body.messages.length, offLeftOut: window.offLeftOut(noted), id: opts.id ?? newWindowId() };
     if (ends) {
       // The notices file goes with the session.
       dispatched = dispatch({ posts: [post, ...(opts.extraPosts ?? [])] }, { timeoutMs });
       return handOffResult(dispatched ? "sent" : "failed", lastAt, sent);
     }
-    const save = trigger === "save";
     const notice = { path: noticesPath(sid), id: sent.id };
     const extra = { notice, ...(save && { report: reportFor(sent.id, body) }) };
     dispatched = dispatchWindow(post, {

@@ -68,12 +68,21 @@ Commands fall into three kinds:
     holds, the command refuses (exit 2) before it reads a session or sends a request; a run
     that resolves no server, the `--dry-run` or `--list` of `ingest-transcript --file`, is
     not refused. A session's token is sent only to the server it signed in to, and is
-    refreshed once when that server answers 401. A stored session that cannot give a token
-    ends the command (exit 1): no saved token stands in for it. The session is read through
-    the Python SDK (`pip install clickhouse-loom`); without it these commands resolve in
-    the hooks' order and refuse `--profile`. `memory-search` and the `knowledge source`,
-    `knowledge vector-search`, `knowledge schema-checks` and `knowledge query-history`
-    commands print after their text, on standard error,
+    refreshed once when that server answers 401. It is sent without the white space at its
+    ends. When the token a command reads as it starts holds a character outside printable
+    ASCII, the command ends (exit 1) before a request is built, with the reason the SDK's
+    commands print, which names `login:<profile>` and holds no part of the token. When that
+    token is only white space it is no token: the command goes on as one that found none (it
+    sends no `Authorization` header, or refuses with `not signed in` and a `loom login` line,
+    exit 2), and no saved
+    token stands in for it. A token a refresh answers that holds a character outside printable
+    ASCII is not sent: its reason is printed and the 401 stands. A stored session that cannot
+    give a token ends the command (exit 1): no saved token stands in for it. The session is
+    read through the Python SDK (`pip install clickhouse-loom`), which must be of the same
+    release as the server package (from a clone, `pip install ./sdk/python`); without the SDK these
+    commands resolve in the hooks' order and refuse `--profile`. `memory-search` and the
+    `knowledge source`, `knowledge vector-search`, `knowledge schema-checks` and
+    `knowledge query-history` commands print after their text, on standard error,
     `not applied by the server: <field>, ...` for a field the server served the call without
     and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
     answer printed holds both, and `knowledge source search --json`, which prints the `live`
@@ -530,6 +539,7 @@ python scripts/codegen/docs_reference.py
 | `loom code lint-instructions` | Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/.md, skills) whose path or symbol references no longer resolve at the clone's head, and copies `loom instructions sync`… | `--org`, `--namespace`, `--file`, `--glob`, `--symbols`, `--all`, `--json`, `--fail-on-stale` |
 | `loom decisions` | Decision records mined from documents. |  |
 | `loom decisions extract` | Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and… | `--org`, `--namespace`, `--source-uri`, `--repo`, `--into`, `--max-per-section`, `--window-chars`, `--apply`, `--dry-run` |
+| `loom decisions extract-pr` | Read one merged pull request's description into decision records, as read-back would: its title and description without the Loom decisions block, HTML comments, checkbox lines and CI blocks, at most… | `--org`, `--namespace`, `--pr`, `--apply`, `--dry-run` |
 | `loom knowledge` | Knowledge documents, their sources and their schema checks (`loom docs` reaches a server from any terminal with your stored session). |  |
 | `loom knowledge sync` | Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no… | `--org`, `--namespace`, `--source`, `--full` |
 | `loom knowledge source` | A namespace's document sources, over a running server. |  |
