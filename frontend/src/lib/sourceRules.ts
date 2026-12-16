@@ -1,10 +1,14 @@
 /**
  * The words of a source's Exclusion rules section in Privacy and retention…: the rules each
- * source kind takes, what a preview found, the confirm before a rule that deletes, and what
- * removing a rule brings back. Pure: no I/O, no React.
+ * source kind takes, what a preview found, the confirm before a rule that deletes, what
+ * removing a rule brings back, and a refused rules call. Pure: no I/O, no React.
  */
+import { parseChTime } from "./chTime";
+import { ApiError } from "./errors";
+import { humanizeError } from "./errorWords";
 import { momentAhead, utcDate } from "./format";
 import {
+  PRIVACY_WORDS,
   ruleLabel,
   storeStill,
   typedCounts,
@@ -13,6 +17,7 @@ import {
   type RulePreview,
   type WouldDelete,
 } from "./knowledgeSources";
+import { isOpAbsent } from "./opAbsent";
 
 export type RuleKind = "title_contains" | "participant" | "meeting" | "occurrence" | "thread" | "document";
 
@@ -72,6 +77,41 @@ export const RULE_WORDS = {
   notSupported: "This server can't apply exclusion rules yet. Try again after the upgrade.",
 } as const;
 
+/** The server's bound on a rule's note (`source_rules.NOTE_CHARS`). */
+export const NOTE_CHARS = 200;
+/** The `retry_after_s` of the server's rules fleet gate (`require_rules_fleet`). */
+const FLEET_WAIT_S = 30;
+
+/** The rule that deletes one stored document for good: its address, and its title as the
+ *  note, which the source's Excluded list shows in its row. */
+export function documentRule(doc: { source_uri: string; title: string }): RuleInput {
+  return { kind: "document", value: { address: doc.source_uri }, note: doc.title.slice(0, NOTE_CHARS) };
+}
+
+/** Whether a confirm was refused because the stored items moved since its dry run. */
+export function isPreviewStale(e: unknown): boolean {
+  return e instanceof ApiError && e.code === "PRECONDITION_FAILED" && e.detail.reason === "preview_stale";
+}
+
+/** A refused rules call in words, by its code and `detail.reason`; the server's own words
+ *  for a value it refused, and the usual sentence for anything else. */
+export function rulesErrorLine(e: unknown): string {
+  if (isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND")) return RULE_WORDS.notSupported;
+  if (e instanceof ApiError) {
+    const reason = e.detail.reason;
+    if (e.code === "AUTH_INSUFFICIENT") return RULE_WORDS.adminOnly;
+    if (e.code === "OVERLOADED" && e.detail.retry_after_s === FLEET_WAIT_S) return PRIVACY_WORDS.fleet;
+    if (e.code === "RULE_UNCHECKABLE") return RULE_WORDS.uncheckable;
+    if (e.code === "BAD_CONFIG" && reason === "rule_limit") return RULE_WORDS.limit;
+    if (isPreviewStale(e)) return RULE_WORDS.stale;
+    if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;
+    if (e.code === "CONFIRM_REQUIRED") return PRIVACY_WORDS.typeName;
+    if (e.code === "HOLDS_UNREADABLE") return PRIVACY_WORDS.holds;
+    if ((e.code === "BAD_CONFIG" || e.code === "RESOURCE_NOT_FOUND") && e.serverMessage) return e.serverMessage;
+  }
+  return humanizeError(e);
+}
+
 /** A rule's number: r_14 → 14. */
 function ruleNumber(rule: Pick<RuleOut, "rule_id">): number {
   const n = Number(rule.rule_id.replace(/^r_/, ""));
@@ -81,6 +121,21 @@ function ruleNumber(rule: Pick<RuleOut, "rule_id">): number {
 /** The rules by number, as the Exclusion rules section and Excluded list them. */
 export function rulesInOrder<T extends Pick<RuleOut, "rule_id">>(rules: readonly T[]): T[] {
   return [...rules].sort((a, b) => ruleNumber(a) - ruleNumber(b));
+}
+
+/** A source's document rules, newest first: Excluded lists them after the other rules, each
+ *  under its document's title. */
+export function documentRulesNewestFirst(rules: readonly RuleOut[]): RuleOut[] {
+  const at = (r: RuleOut) => parseChTime(r.created_at)?.getTime() ?? 0;
+  return rules.filter((r) => r.kind === "document").sort((a, b) => at(b) - at(a));
+}
+
+/** When a document rule's row in Excluded says it was added: "on Dec 3, 2026" beside
+ *  "Deleted for good", "added on Dec 3, 2026" while a legal hold still keeps the document;
+ *  "" without a time. */
+export function documentRuleWhen(rule: Pick<RuleOut, "created_at" | "removed">): string {
+  const when = utcDate(rule.created_at);
+  return when ? `${rule.removed > 0 ? "on" : "added on"} ${when}` : "";
 }
 
 /** "2 stored transcripts", "1 stored document": a source's stored items by its kind, as the

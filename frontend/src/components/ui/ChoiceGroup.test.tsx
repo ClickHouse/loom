@@ -7,7 +7,7 @@ import { ChoiceGroup } from "./ChoiceGroup";
 
 type Size = "s" | "m" | "l";
 
-function Harness({ onChange }: { onChange?: (v: Size) => void }) {
+function Harness({ onChange, unavailable }: { onChange?: (v: Size) => void; unavailable?: string }) {
   const [size, setSize] = useState<Size>("s");
   return (
     <ChoiceGroup
@@ -20,7 +20,7 @@ function Harness({ onChange }: { onChange?: (v: Size) => void }) {
       options={[
         { value: "s", label: "Small", hint: "Fits a laptop." },
         { value: "m", label: "Medium" },
-        { value: "l", label: "Large", hint: "Needs a desk." },
+        { value: "l", label: "Large", hint: "Needs a desk.", unavailable },
       ]}
     />
   );
@@ -56,6 +56,22 @@ describe("ChoiceGroup", () => {
     expect(onChange).toHaveBeenLastCalledWith("m");
     await press("Large");
     expect(onChange).toHaveBeenLastCalledWith("l");
+  });
+
+  // Fails when an option that cannot be picked leaves the tab order, loses its reason, or
+  // can still be picked by a click.
+  it("keeps an unavailable option focusable, described by its reason, and never picks it", async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} unavailable="Out of stock." />);
+    const large = screen.getByRole("radio", { name: "Large" });
+    expect(large).toHaveAttribute("aria-disabled", "true");
+    expect(large).not.toBeDisabled();
+    expect(large).toHaveAccessibleDescription("Out of stock.");
+    expect(screen.queryByText("Needs a desk.")).toBeNull();
+    await userEvent.setup().click(large);
+    expect(large).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Small" })).toBeChecked();
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("passes axe", async () => {

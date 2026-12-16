@@ -144,9 +144,10 @@ key's UTC window is not compared when a row is decoded: it comes from the time-z
 database, which an update can move, and the match computes it from the value.
 
 Source details' **Excluded** is the one list of what a source excludes: the restorable
-exclusions with **Let back in**, then each rule by number with what it deleted and
-**Open the rule**, which opens **Privacy and retention…** at that rule's **Remove…**. A
-reader who is not an admin is told how many rules there are, never their values or notes.
+exclusions with **Let back in**, then each rule by number with what it deleted, then each
+`document` rule newest first under the title its note holds, all with **Open the rule**,
+which opens **Privacy and retention…** at that rule's **Remove…**. A reader who is not an
+admin is told how many rules there are, never their values or notes.
 
 ## Preview, confirm and the pending hour
 
@@ -362,6 +363,20 @@ previews the matches and asks for the source's name when the rule deletes stored
 the row's **Cancel** of a rule's pending change removes the rule through `set_rules`, and
 a source blocked on unreadable rules offers **Save the exclusion rules again**.
 
+The Library's **Exclude from its source…** sends an admin's `document` rule as a dry run
+first, with the copy's title as the note; that one call says whether the source takes
+rules, what deleting the copy removes, whether a legal hold covers it, and a Zoom
+transcript's series (`meeting_id`). A source that takes none (`not_governable`,
+`kind_not_ready`), a server without the op, and a writer get the restorable exclusion's
+one-step confirm. Otherwise a dialog offers the restorable exclusion
+(`knowledge.source.exclude`), **Delete for good now** (the `document` rule with `confirm`
+and the dry run's hash) and, with a meeting id, **Never read this meeting series**, a
+`meeting` rule whose own dry run is sent only when it is picked. A held copy cannot be
+excluded, since excluding retires it and the hold refuses that, while a `document` rule's
+deletion waits for the hold: the dialog opens on **Delete for good now** with the
+restorable choice unavailable. A refused dry run leaves **Delete for good now**
+unavailable with its words.
+
 A recording source's dialog adds a Links section: turning **Recording links** on asks for
 the source's name under the number of transcripts the server counted; turning them off
 sends at once. The row of a served source with no retention and no pending deletion says
@@ -412,6 +427,7 @@ turn and governance visit of its sources has ended.
 | Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`        | the source's row; Source details' **Privacy and retention**                |
 | Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                            | **Privacy and retention…**; the row's **Cancel**                           |
 | Add, preview, remove an exclusion rule        | `knowledge.source.set_rules`                              | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules`; `loom knowledge source add --rule-json`       | **Privacy and retention…** → Exclusion rules; Source details' **Excluded** |
+| Delete one document or its series for good    | `knowledge.source.set_rules` (`document`, `meeting`)      | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules add --document`, `--meeting`                    | the Library's **Exclude from its source…**                                 |
 | Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`   | the add form's **Delete automatically**                                    |
 | Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | yes | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links` | the Zoom add form's **Recording links** switch; **Privacy and retention…** |
 | Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                        | the hold dialog and the hold page                                          |
