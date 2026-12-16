@@ -1,4 +1,4 @@
-"""Evidence-row synthesis, namespace-scope merge, chunk dedup, and the
+"""Evidence-row synthesis, namespace-scope merge, chunk dedup, the hint cap, and the
 similarity floor for memory.search."""
 
 from __future__ import annotations
@@ -238,7 +238,8 @@ def _dedup_redundant_chunks(hits: list[Any]) -> list[Any]:
             if any(token_set_is_near_duplicate(cand_set, k) for k in kept_sets):
                 continue
         out.append(h)
-        if excerpt:
+        # a hint note holds several claims: its words drop no chunk
+        if excerpt and not is_hint_key(getattr(h, "memory_key", "")):
             kept_sets.append(cand_set)
     return out
 
@@ -261,11 +262,11 @@ def keep_one_hint(hits: list[Any], actual_work: dict[str, Any]) -> list[Any]:
     """The hits without the vector legs' session hint notes (`hint:<session>`) but one; the
     hints dropped are counted in `actual_work["quality_dropped"]["hint"]`. Sessions in one
     place write hints that restate each other in other words.
-    The kept one is a hint the noise floor does not judge (`_floor_exempt`), else the
-    closest: the floor reads similarity, while rank score carries the entity boost a hint
-    gets from its paths. A hint with `source="anchor"` (the anchor and key-match pools) is
-    never capped. A gate after the cap, such as the `top_k` cut, can still drop the kept
-    hint."""
+    The kept one is the closest, rank breaking a tie: the floors after the cap read
+    similarity, while rank score carries the entity boost a hint gets from its paths, and
+    `loom_search`'s floors judge a row the noise floor exempts (`_floor_exempt`) all the
+    same. A hint with `source="anchor"` (the anchor and key-match pools) is never capped.
+    A gate after the cap, such as the `top_k` cut, can still drop the kept hint."""
     hints = [
         h
         for h in hits
@@ -277,7 +278,6 @@ def keep_one_hint(hits: list[Any], actual_work: dict[str, Any]) -> list[Any]:
     best = max(
         hints,
         key=lambda h: (
-            _floor_exempt(h),
             float(getattr(h, "similarity", 0.0) or 0.0),
             float(getattr(h, "rank_score", 0.0) or 0.0),
         ),

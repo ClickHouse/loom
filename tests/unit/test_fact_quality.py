@@ -227,6 +227,17 @@ def _keep_one_hint(hits):
     return kept, work.get("quality_dropped", {}).get("hint", 0)
 
 
+def test_a_hint_drops_no_chunk_whose_words_it_holds():
+    from server.memory.app.search.evidence import _dedup_redundant_chunks
+
+    hint = _hit("hint:aa", _ENV_HINT, rank=0.9)
+    chunk = _hit("chunk:1", "Project checkout: the default python has no pytest.", source="chunk")
+    assert _dedup_redundant_chunks([hint, chunk]) == [hint, chunk]
+    # a fact with those words still drops the chunk
+    fact = _hit("checkout_python", _ENV_HINT, rank=0.9)
+    assert _dedup_redundant_chunks([fact, chunk]) == [fact]
+
+
 def test_the_hint_kept_is_the_closest():
     # An entity boost ranks the first above the second; the noise floor (0.64) after the
     # cap reads similarity and would take it, leaving no hint.
@@ -240,11 +251,12 @@ def test_the_hint_kept_is_the_closest():
     assert _keep_one_hint([boosted, fact]) == ([boosted, fact], 0)
 
 
-def test_a_hint_the_floor_does_not_judge_is_kept_first():
+def test_a_hint_naming_the_identifier_is_no_closer():
+    # loom_search's precision floor reads similarity alone and would take the named one
     closer = _hit("hint:aa", _ENV_HINT, sim=0.70)
     named = _hit("hint:bb", _OTHER_HINT, sim=0.40)  # names the query's identifier
     named.score_components = {"identifier_match": 1.0}
-    assert _keep_one_hint([closer, named]) == ([named], 1)
+    assert _keep_one_hint([named, closer]) == ([closer], 1)
 
 
 def test_a_hint_with_source_anchor_is_never_capped():

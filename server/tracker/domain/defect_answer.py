@@ -31,6 +31,7 @@ import re
 from typing import Any
 
 from server.memory.domain.loom_output import is_loom_output
+from server.memory.domain.transcript_rows import is_hint_key
 
 # The asking clauses of a defect question — what the duplicate check must
 # not read as part of the report.
@@ -88,7 +89,16 @@ def drop_loom_output(payload: dict[str, Any]) -> int:
         if not isinstance(sec, dict) or not isinstance(sec.get("results"), list):
             continue
         rows = sec["results"]
-        kept = [h for h in rows if not (isinstance(h, dict) and is_loom_output(_text_of(h)))]
+        # A hint note holds several claims: a line quoting Loom is one of them.
+        kept = [
+            h
+            for h in rows
+            if not (
+                isinstance(h, dict)
+                and not is_hint_key(h.get("memory_key"))
+                and is_loom_output(_text_of(h))
+            )
+        ]
         if len(kept) != len(rows):
             removed += len(rows) - len(kept)
             sec["results"] = kept

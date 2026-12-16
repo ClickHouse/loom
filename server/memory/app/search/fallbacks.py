@@ -12,6 +12,7 @@ from typing import Any
 
 from server.core.errors import VectorInputTooLargeError
 from server.memory.app.search.context import SearchContext
+from server.memory.app.search.evidence import keep_one_hint
 from server.memory.app.search.scoring import drop_rerank_trail
 from server.memory.app.search.verdict import gate_order
 from server.memory.domain.search_types import hit_row_key, hit_sort_key
@@ -108,8 +109,6 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
             )
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
             if getattr(input, "quality_filter", False):
-                from server.memory.app.search.evidence import keep_one_hint
-
                 # each pass kept its own hint
                 final_hits = keep_one_hint(final_hits, ctx.actual_work)
             final_hits.sort(key=hit_sort_key)

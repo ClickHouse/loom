@@ -851,7 +851,7 @@ A deterministic classifier (`server/memory/domain/fact_quality.py`) runs on agen
 narration, code locations the code index answers exactly, probe or placeholder writes,
 one-moment status, and restatements of a higher-ranked fact. Of the hint notes the
 observe distiller writes (environment facts and pitfalls from one session), it keeps one
-from the vector legs, the one the answer is likeliest to serve: sessions in one place write
+from the vector legs, the closest: sessions in one place write
 hints that restate each other in other words. Nothing is deleted.
 
 To clean stored rows, `loom demote-activity-narration` demotes (confidence × 0.25) or

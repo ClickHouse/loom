@@ -735,7 +735,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             text=_code_now(h, flag or changed) + memory_stage.decided_value(_value_text(r.value)),
             served_label=label,
             source="fact",
-            group=f"fact:{input.namespace}",
+            group=_line_group(h, input.namespace),
             score=float(r.confidence or 0.0),
             temporal_anchor=(
                 r.valid_at.isoformat()
@@ -755,6 +755,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             kind_state=kind_state(r.memory_type, r.tags),
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
             discussion_labels=_gone_label(use_guidance),
+            skip_if_unfit=is_hint_key(r.memory_key),
         )
         for h, use_guidance, flag, changed, label in zip(
             hits, guidance, flags, upstream, labels, strict=True
@@ -1683,7 +1684,8 @@ def _line_group(h: Any, namespace: str) -> str:
     if is_hint_key(h.memory_key):
         return str(h.memory_key)
     source = getattr(h, "source", "fact") or "fact"
-    return getattr(h, "source_resource_id", "") or f"{source}:{h.namespace or namespace}"
+    ns = getattr(h, "namespace", "") or namespace
+    return getattr(h, "source_resource_id", "") or f"{source}:{ns}"
 
 
 def _put_memories(

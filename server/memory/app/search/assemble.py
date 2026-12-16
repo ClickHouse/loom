@@ -16,6 +16,7 @@ from server.memory.app.search.digest_descent import (
     _run_digest_descent,
     digest_descent_enabled,
 )
+from server.memory.app.search.evidence import keep_one_hint
 from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _staged, record_page
@@ -116,8 +117,6 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     if pooled != len(ctx.all_hits):
         ctx.actual_work["code_removed_dropped"] = pooled - len(ctx.all_hits)
     if getattr(ctx.input, "quality_filter", False):
-        from server.memory.app.search.evidence import keep_one_hint
-
         ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
 
 
