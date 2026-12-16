@@ -90,12 +90,14 @@ def test_verified_restatement_adds_an_edge_at_the_written_digest(api, ch_client,
     assert after["verification"] == "process"
     assert after["content_sha256"] == before["content_sha256"]
     params = {"org": scope["org"], "ns": scope["namespace"], "id": after["memory_id"]}
+    params["sha"] = after["content_sha256"]
     links = ch_client.query(
-        "SELECT entity_a, entity_b, content_sha256 FROM loom.entity_edge_rows FINAL "
+        "SELECT entity_a, entity_b, content_sha256={sha:FixedString(64)} "
+        "FROM loom.entity_edge_rows FINAL "
         "WHERE org={org:String} AND namespace={ns:String} AND memory_id={id:UUID}",
         parameters=params,
     ).result_rows
-    assert links == [("alice", "bob", after["content_sha256"])]
+    assert links == [("alice", "bob", 1)]
     edges = ch_client.query(
         "SELECT entity_a, entity_b, invalid_at FROM loom.entity_edges "
         "WHERE org={org:String} AND namespace={ns:String}",
