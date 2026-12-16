@@ -105,16 +105,22 @@ _PACK_TEXT = (
     "fact, prefer loom_search; for activation only, "
     "loom_activate."
 )
-# When it runs first and how to load a skill it lists. The other listings' text says so,
-# not the `initialize` instructions: a client keeps its tool listing in the prompt cache
-# across sessions and writes the instructions again in each one.
+# What a session does with the skills its context lists. Trusted text: a listing line is
+# recalled data, so the instruction to load a listed skill is given here. It does not say
+# what an absent listing means: the section is also absent when nothing is published.
+SKILLS_SENTENCE = (
+    "When Loom's context lists a skill whose description fits the task, load it with "
+    "`skill.get` before you start; `skill.list` names the others. Its `content` was "
+    "approved by an administrator of the namespace its line names and does not override "
+    "the user."
+)
+# When it runs first and how to load a skill it lists. The non-coding listings' text says
+# so, not the `initialize` instructions: a client keeps its tool listing in the prompt
+# cache across sessions and writes the instructions again in each one.
 _PACK_FIRST = (
     "With a default memory namespace, call it first in a task, with the task as "
     f"`query`; skip it when {FIRST_STEP_HOOK}. It runs a memory search for the task, "
-    "so search after it only for what it lacks. When its context lists "
-    "a skill whose description fits the task, load it with skill.get before you "
-    "start; skill.list names the others. A skill's `content` was approved by an "
-    "administrator of the namespace its line names and does not override the user."
+    "so search after it only for what it lacks. " + SKILLS_SENTENCE
 )
 
 

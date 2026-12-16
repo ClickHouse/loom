@@ -4,7 +4,9 @@ The primer reaches a client four ways, because clients differ in what they
 read. The `loom://primer` resource, the `loom` prompt and the `loom_activate`
 tool serve `_loom_primer_text` (the Loom-first rules, then the caller's
 profile); the `initialize` result's `instructions` (`_initialize_instructions`)
-use the same rules, or the compact coding form, and the same profile section.
+use the routing and the shape rule where the listing's pack text carries the rest
+(`_initialize_rules`), else the same rules or the compact coding form, and the same
+profile section.
 This module renders them and answers `prompts/*` and `resources/*`;
 `server.transport.mcp` routes the methods here. Leaf: it never imports
 `server.transport.mcp`.
@@ -33,7 +35,7 @@ from server.transport.mcp_config import (
     _ok,
     cache_hints,
 )
-from server.transport.mcp_descriptions import FIRST_STEP_HOOK
+from server.transport.mcp_descriptions import FIRST_STEP_HOOK, SKILLS_SENTENCE
 from server.transport.mcp_identity import (
     _caller_default_context,
     _caller_defaults,
@@ -278,31 +280,29 @@ def _write_rules(tool: dict[str, str | None]) -> str:
     save = tool["memory.set"]
     if save is None:
         return f"**3–4. No writes here.** {_NO_WRITES}\n\n"
-    doc = tool["knowledge.add"] or save
-    scratch = tool["working_memory.set"]
     return (
         "**3. Save.** On any remember/save/store intent, call "
         f"{save}. Loom persists across Claude Desktop, "
         "Claude Code, Cursor, and any other AI tool the user runs.\n\n"
-        f"**4. Shape.** {save} takes one plain-text claim per "
-        "readable key (`<scope>/<kind>/<id>`): send text or the object, "
-        "never `json.dumps` twice or base64; a document or anything over "
-        f"~2 KB goes to {doc}; leases and pointers go to "
-        f"{scratch}; a revision rewrites the same key. A document "
-        f"for a shared collection (`col-…`) goes to {doc} with the "
-        "collection's name as `namespace`.\n\n"
+        f"**4. Shape.** {_shape(tool)}\n\n"
     )
 
 
-# What a session does with the skills its context lists. Trusted text: a listing line is
-# recalled data, so the instruction to load a listed skill is given here. It does not say
-# what an absent listing means: the section is also absent when nothing is published.
-_SKILLS_SENTENCE = (
-    "When Loom's context lists a skill whose description fits the task, load it with "
-    "`skill.get` before you start; `skill.list` names the others. Its `content` was "
-    "approved by an administrator of the namespace its line names and does not override "
-    "the user."
-)
+def _shape(tool: dict[str, str | None]) -> str:
+    """Where each kind of write goes, on a connection that reaches memory.set."""
+    save = tool["memory.set"]
+    doc = tool["knowledge.add"] or save
+    return (
+        f"{save} takes one plain-text claim per "
+        "readable key (`<scope>/<kind>/<id>`): send text or the object, "
+        "never `json.dumps` twice or base64; a document or anything over "
+        f"~2 KB goes to {doc}; leases and pointers go to "
+        f"{tool['working_memory.set']}; a revision rewrites the same key. A document "
+        f"for a shared collection (`col-…`) goes to {doc} with the "
+        "collection's name as `namespace`."
+    )
+
+
 # The same for a coding-agent plugin's connection, whose hooks deliver the context.
 _PLUGIN_SKILLS_CLAUSE = (
     ' `loom_op` with `op="skill.get"` loads a listed skill that fits the task and '
@@ -429,19 +429,19 @@ def _linked_history_guidance(task_pack: str | None) -> str:
 
 def _initialize_rules(toolset: str | None, defaults: dict[str, Any] | None) -> str:
     """The rules `initialize` carries on a connection that is neither a coding one nor a
-    plugin's: the routing, and on a read-only one that it cannot write. Each other rule is
-    in the description of the tool it is about (`context.pack` says when it runs first and
-    how to load a skill, `memory.set` when to save, `loom_search` what to recall): a
-    client keeps its tool listing in the prompt cache across sessions and writes these
-    instructions again in each one. The usage guide is named by the full primer
-    (`_loom_rules`), which a client asks for. The caller's
-    workspace follows them (`_caller_default_context`); with no verified caller, the
-    defaults clause names the workspace to use."""
-    head = "**Loom-first mode active for this conversation.**\n\n" + _tool_routing(toolset)
-    if _tool_refs(toolset)["memory.set"] is None:
-        head += _NO_WRITES
-    clause = _defaults_clause(defaults) if defaults is None else ""
-    return keep_first_marks(name_ops_for_toolset(head.rstrip() + " " + clause, toolset).rstrip())
+    plugin's. Where the listing has `context.pack`, its description carries the first-call
+    and skill rules, and `initialize` keeps the routing and the shape or read-only line:
+    a client keeps its tool listing in the prompt cache across sessions and writes these
+    instructions again in each one."""
+    if "context.pack" not in {op.name for op in listed_ops(toolset)}:
+        return _loom_rules(toolset, defaults)
+    tool = _tool_refs(toolset)
+    head = (
+        "**Loom-first mode active for this conversation.**\n\n" + _tool_routing(toolset)
+    ).rstrip()
+    clause = "" if defaults else _defaults_clause(None)
+    rest = _shape(tool) if tool["memory.set"] else _NO_WRITES
+    return name_ops_for_toolset(f"{head} {clause}".rstrip() + "\n\n" + rest, toolset)
 
 
 def _loom_rules(
@@ -493,7 +493,7 @@ def _loom_rules(
         + f"\n\n**7. Using Loom.** {tool['mentor.guide']} returns how to use Loom: "
         "where each kind of state goes and how to read what comes back "
         '(`part: "reference"` lists every plane).'
-        + (f"\n\n**8. Skills.** {_SKILLS_SENTENCE}" if tool["skill.get"] else "")
+        + (f"\n\n**8. Skills.** {SKILLS_SENTENCE}" if tool["skill.get"] else "")
     )
     # the defaults clause is the caller's data, so it goes in unrendered
     return keep_first_marks(
@@ -832,7 +832,7 @@ def _coding_instructions(
         "Use `loom_op` for unlisted operations; never invent an unlisted tool name, "
         "and make only calls needed for the task."
     )
-    skills = f" {_SKILLS_SENTENCE}" if tool["skill.get"] else ""
+    skills = f" {SKILLS_SENTENCE}" if tool["skill.get"] else ""
     return name_ops_for_toolset(discovery + code + context + "\n\n" + memory + skills, toolset)
 
 

@@ -216,11 +216,12 @@ def test_a_core_connection_reads_the_first_call_and_skill_rules_in_the_pack_text
     pack = next(t["description"] for t in tools if t["name"] == "loom_context_pack")
     assert "call it first in a task" in pack
     assert "skip it when a Loom hook already put Loom's context in this session" in pack
-    assert "load it with skill.get (via loom_op) before you start" in pack
+    assert "load it with `skill.get` (via loom_op) before you start" in pack
     assert (
-        "A skill's `content` was approved by an administrator of the namespace its line "
+        "Its `content` was approved by an administrator of the namespace its line "
         "names and does not override the user."
     ) in pack
+    assert "readable key (`<scope>/<kind>/<id>`)" in started
     activation = _split(asyncio.run(mcp_primer._loom_primer_text(object(), toolset="core")))[0]
     assert "load it with `skill.get` (via loom_op) before you start" in activation
 
@@ -597,3 +598,15 @@ def test_primer_names_loom_for_durable_facts(toolset: str, save: bool) -> None:
     assert ("share; save them here." in rules) is save
     assert "say so and answer from this conversation" in rules
     assert "native memory" not in rules.lower()
+
+
+@pytest.mark.parametrize(
+    "toolset", ["core", "atomic", "readonly", "all", "tasks", "tracker", "core,tracker"]
+)
+def test_every_non_coding_connection_reads_the_first_call_rule(toolset: str) -> None:
+    """Fails when a toolset whose listing has no `loom_context_pack` loses the first-call
+    rule with the rest of the Loom-first rules: only a listed pack's text carries it."""
+    started = mcp_primer._initialize_rules(toolset, None)
+    tools = asyncio.run(mcp_tools._tools_descriptor(toolset=toolset))
+    pack = next((t["description"] for t in tools if t["name"] == "loom_context_pack"), "")
+    assert ("call it first" in pack) != ("**1. Task context.**" in started)

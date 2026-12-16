@@ -384,7 +384,7 @@ def test_with_no_default_namespace_the_instructions_name_the_readable_claims(
     _wired(_StarTokenCH(saved=None, grants=["agent-box-claude-code", "qa-clickhouse"]))
     text = _initialize_text(_token(("qa-clickhouse",)), toolset)
     assert "name one of `qa-clickhouse` on each memory or tracker call" in text
-    assert "`loom_search`" in text  # it takes no namespace, and needs none
+    assert "`loom_search` searches `qa-clickhouse`" in text
 
 
 def test_a_token_that_can_read_no_claim_is_told_so(_wired) -> None:
