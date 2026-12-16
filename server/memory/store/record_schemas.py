@@ -12,17 +12,17 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import copy_pages, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store import pg_record_schemas
 
 # A schema's loom.memory_schemas row and the loom.memory_schema_fields rows of its id.
 SchemaRows = tuple[dict[str, Any], list[dict[str, Any]]]
-Key = tuple[str, str, str]
 
 
 async def by_name(org: str, namespace: str, name: str) -> dict[str, Any] | None:
-    """The name's schema unless tombstoned: its id, name, description and status."""
+    """The name's schema unless tombstoned: its id, name, description and status. Postgres
+    reads its `fields` in the same row; ClickHouse reads them in `fields`."""
     if pg.enabled():
         return await pg_record_schemas.by_name(org, namespace, name)
     return await _default_client().query_one(
@@ -39,10 +39,15 @@ async def by_name(org: str, namespace: str, name: str) -> dict[str, Any] | None:
     )
 
 
-async def fields(org: str, namespace: str, schema_id: str) -> list[dict[str, Any]]:
-    """The fields of the schema `schema_id`, in field-name order."""
+async def fields(org: str, namespace: str, schema: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The fields of `schema`, a row `by_name` returned, in field-name order: the ones
+    Postgres read with it, or a ClickHouse read by its schema id."""
     if pg.enabled():
-        return await pg_record_schemas.fields(org, namespace, schema_id)
+        return list(schema["fields"])
+    return await _ch_fields(org, namespace, str(schema["schema_id"]))
+
+
+async def _ch_fields(org: str, namespace: str, schema_id: str) -> list[dict[str, Any]]:
     return await _default_client().query_all(
         """
         SELECT field_name, field_type, required, identity, enum_values, constraints,
@@ -129,13 +134,15 @@ async def approve(
 
 
 async def add_fields(
-    org: str, namespace: str, schema_id: str, field_rows: Sequence[Mapping[str, Any]]
+    org: str, namespace: str, schema: Mapping[str, Any], field_rows: Sequence[Mapping[str, Any]]
 ) -> int:
-    """Write `field_rows` to the schema `schema_id`: how many were written. ClickHouse
-    folds two concurrent writes of one field name; Postgres appends only the names the
-    schema lacks."""
+    """Write `field_rows` to `schema`, a row `by_name` returned: how many were written.
+    ClickHouse folds two concurrent writes of one field name; Postgres appends only the
+    names the schema lacks, and none once a register replaced it."""
     if pg.enabled():
-        return await pg_record_schemas.add_fields(org, namespace, schema_id, field_rows)
+        return await pg_record_schemas.add_fields(
+            org, namespace, str(schema["name"]), str(schema["schema_id"]), field_rows
+        )
     await _default_client().insert("loom.memory_schema_fields", [dict(f) for f in field_rows])
     return len(field_rows)
 
@@ -163,19 +170,11 @@ async def namespace_schemas(
         """,
         params={"org": org, "ns": namespace, "lim": limit},
     )
-    return [row | {"fields": await fields(org, namespace, str(row["schema_id"]))} for row in rows]
+    return [
+        row | {"fields": await _ch_fields(org, namespace, str(row["schema_id"]))} for row in rows
+    ]
 
 
-# The rows past the key `{a_org}, {a_ns}, {a_name}`, and those up to `{z_org}, {z_ns},
-# {z_name}`, column by column: ClickHouse's key analysis skips a tuple comparison.
-_PAST = (
-    "(org > {a_org:String} OR (org = {a_org:String} AND (namespace > {a_ns:String}"
-    " OR (namespace = {a_ns:String} AND name > {a_name:String}))))"
-)
-_UP_TO = (
-    "(org < {z_org:String} OR (org = {z_org:String} AND (namespace < {z_ns:String}"
-    " OR (namespace = {z_ns:String} AND name <= {z_name:String}))))"
-)
 _COPIED = (
     "toString(schema_id) AS schema_id, org, namespace, name, description, status, version, "
     "created_at, created_by, tombstoned_at"
@@ -183,30 +182,16 @@ _COPIED = (
 
 
 async def copy_page(
-    after: Key, limit: int, *, ch: _CHClient | None = None
-) -> tuple[list[dict[str, Any]], Key | None]:
-    """The newest row of each of the next `limit` schema names past `after`, in key order,
-    each with the `fields` of its schema id, and the page's last name, None once the table
-    has ended. Three reads: the names, without FINAL so that the LIMIT stops the read; the
-    rows in their range, with FINAL; and the field rows of their schema ids, on the fields'
-    key prefix. Field rows of an id a name no longer holds are not read: no read reads them."""
+    after: copy_pages.Key, limit: int, *, ch: _CHClient | None = None
+) -> copy_pages.CopyPage:
+    """The newest row of each of the next `limit` schema names past `after`, in key order
+    (`copy_pages.page`), each with the `fields` of its schema id, and the page's last name,
+    None once the table has ended. The field rows are read on the fields' key prefix; those
+    of an id a name no longer holds are not read: no read reads them."""
     ch = ch or _default_client()
-    start = {"a_org": after[0], "a_ns": after[1], "a_name": after[2]}
-    keys = await ch.query_one(
-        "SELECT count() AS n, max((org, namespace, name)) AS last FROM ("
-        f"SELECT org, namespace, name FROM loom.memory_schemas WHERE {_PAST} "
-        "ORDER BY org, namespace, name LIMIT {lim:UInt32}) SETTINGS max_threads = 1",
-        params={**start, "lim": int(limit)},
-    )
-    if not keys or not int(keys["n"]):
-        return [], None
-    org, namespace, name = (str(v) for v in keys["last"])
-    rows = await ch.query_all(
-        f"SELECT {_COPIED} FROM loom.memory_schemas FINAL "
-        f"WHERE org >= {{a_org:String}} AND org <= {{z_org:String}} AND {_PAST} AND {_UP_TO} "
-        "ORDER BY org, namespace, name",
-        params={**start, "z_org": org, "z_ns": namespace, "z_name": name},
-    )
+    rows, last = await copy_pages.page(ch, "loom.memory_schemas", "name", _COPIED, after, limit)
+    if not rows:
+        return copy_pages.CopyPage([], last)
     # schema_id stays the UUID column: an alias toString(schema_id) AS schema_id would
     # shadow it in the WHERE, and no field row would match.
     found = await ch.query_all(
@@ -226,4 +211,4 @@ async def copy_page(
     for f in found:
         by_id.setdefault((f["org"], f["namespace"], str(f["schema_id"])), []).append(f)
     out = [r | {"fields": by_id.get((r["org"], r["namespace"], r["schema_id"]), [])} for r in rows]
-    return out, (org, namespace, name) if int(keys["n"]) == limit else None
+    return copy_pages.CopyPage(out, last)

@@ -72,7 +72,7 @@ async def ensure_kind_schema(org: str, namespace: str, spec: KindSpec) -> None:
         sid = str(existing["schema_id"])
         if _COMPLETE.get((org, namespace, sid)):
             return
-        stored = {str(f["field_name"]) for f in await _schema_fields(org, namespace, sid)}
+        stored = {str(f["field_name"]) for f in await _schema_fields(org, namespace, existing)}
         # Optional fields only: a schema that lacks a required one was registered by hand
         # under the name, and the record write refuses its records as it always has.
         missing = [
@@ -81,7 +81,7 @@ async def ensure_kind_schema(org: str, namespace: str, spec: KindSpec) -> None:
             if f["name"] not in stored and not (f.get("required") or f.get("identity"))
         ]
         if missing:
-            await add_schema_fields(org, namespace, sid, missing)
+            await add_schema_fields(org, namespace, existing, missing)
         _COMPLETE.put((org, namespace, sid), True)
         return
     registered = await handle_memory_schema_register(

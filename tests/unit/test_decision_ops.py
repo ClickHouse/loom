@@ -227,7 +227,7 @@ def env(monkeypatch):
     async def fake_schema_by_name(org, ns, name):
         return {"status": "active", "schema_id": "sid"} if calls["schema"] else None
 
-    async def fake_schema_fields(org, ns, schema_id):
+    async def fake_schema_fields(org, ns, schema):
         return [{"field_name": f.name} for f in calls["schema"][-1].fields]
 
     async def fake_register(inp):

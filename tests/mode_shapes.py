@@ -124,11 +124,15 @@ _DOCUMENT_READERS = (
     "knowledge.restore",
 )
 _USER_ERASURE = "erasure.request.user_id"
+# A decision writes its statement as a memory row, then its record.
+_DECISION = "decision.record"
 
 # The changes that take statements off the path, with the release each lands in.
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
 _HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
+_RECORD_HEADS = ("record heads in Postgres", "N")
+_GENERATIONS = ("cache generations for the blacklist checks without policy generations", "N")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -146,9 +150,15 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ["final:namespaces"],
         _SETTINGS,
     ),
-    *_allowed((*_SET, _PROPOSED, *_UPDATE, "memory.promote"), ["final:namespace_types"], _SETTINGS),
+    *_allowed(
+        (*_SET, _PROPOSED, *_UPDATE, "memory.promote", _DECISION),
+        ["final:namespace_types"],
+        _SETTINGS,
+    ),
     # The review policy's read, by its caller, and bulk_set's settings reads.
-    *_allowed(_SET, _seq("memory.app.write._review_outcome", "namespaces"), _SETTINGS),
+    *_allowed(
+        (*_SET, _DECISION), _seq("memory.app.write._review_outcome", "namespaces"), _SETTINGS
+    ),
     *_allowed(_UPDATE, _seq("memory.app.update._commit_revision", "namespaces"), _SETTINGS),
     *_allowed(
         ("memory.amend",), _seq("memory.app.amend.handle_memory_amend", "namespaces"), _SETTINGS
@@ -167,7 +177,19 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _seq("memory.app.review_routes.refuse_non_person", "namespaces"),
         _SETTINGS,
     ),
-    *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:conflict_allowlist"], _HEADS),
+    *_allowed((*_SET, _PROPOSED, *_UPDATE, _DECISION), ["final:conflict_allowlist"], _HEADS),
+    # A record write's read of the key's active record, and a decision's of its own.
+    *_allowed(("memory.record.write", _DECISION), ["final:memory_records"], _RECORD_HEADS),
+    *_allowed(
+        (_DECISION,), _seq("memory.app.decision._write_decision", "memory_records"), _RECORD_HEADS
+    ),
+    # A decision's blacklist check over all its fields carries no policy generations, so it
+    # keeps the timed watermark read.
+    *_allowed(
+        (_DECISION,),
+        _seq("memory.app.blacklist_guard._current_version", "blacklist_version"),
+        _GENERATIONS,
+    ),
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
@@ -225,7 +247,7 @@ P_KEPT: tuple[Kept, ...] = (
     # candidates, and the namespace's identity key, which says whether to read the
     # candidates' decisions sequentially.
     *_kept(
-        (*_SET, _PROPOSED, *_UPDATE),
+        (*_SET, _PROPOSED, *_UPDATE, _DECISION),
         ["final:entity_canonical_map", "final:entity_decisions", "keeper:namespace_write_keys"],
         _IDENTITY,
     ),
@@ -270,7 +292,7 @@ P_KEPT: tuple[Kept, ...] = (
     # The verdict's peers, the triples a revision links, a batch's keepers, and the
     # chunks, datasets and supersessions of a document.
     *_kept(
-        (*_SET, _PROPOSED),
+        (*_SET, _PROPOSED, _DECISION),
         _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
         _VECTORS,
     ),
@@ -423,8 +445,9 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
-    # The operator edges of the rows a read serves, read for their upstream notes.
-    *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
+    # The operator edges of the rows a read serves, read for their upstream notes, and the
+    # watched edges out of a decision's key (`upstream_settle.check_depends_on`).
+    *_kept(("memory.get", "memory.search", _DECISION), ["final:operator_edges"], _CH_FINAL),
     # A search's nearest memory and session-summary vectors, the code links of its hits, and
     # the shared definitions, entity names and queued extractions it scans.
     *_kept(("memory.search",), ["final:memory_embeddings", "final:session_summaries"], _VECTORS),

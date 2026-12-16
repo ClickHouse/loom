@@ -7141,17 +7141,18 @@ full stop covers it.
      (`loom.record_schemas`, Postgres migration `070_record_schemas.sql`): N keeps one
      Postgres row per record schema name, holding its current schema id and that schema's
      fields, and reads and writes `loom.memory_schemas` and `loom.memory_schema_fields` no
-     more. A `memory_schema.register` replaces the row with a new schema id, a
-     `memory_schema.propose` is one upsert that changes nothing while an active schema
-     holds the name, and an added field is appended under the row's lock. The instance
-     export counts the record schemas it leaves behind in Postgres. N's first boot runs the
-     step `heads_copied:record_schemas`, which copies each name's newest ClickHouse row with
-     the field rows of its schema id, and leaves the ClickHouse rows in place, read by no
-     request. N-1 writes record schemas to ClickHouse alone, where N does not read them: N
-     is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
-     beside N. Under the ClickHouse authority N sends the statements N-1 sends. A rollback
-     is the full stop's restore: N-1 ignores the Postgres table, so a schema registered on
-     N is not seen by N-1. `tests/unit/test_record_schemas_pg.py`,
+     more. A `memory_schema.register` replaces the row with a new schema id, a record write
+     reads the schema with its fields in one read of the row, a `memory_schema.propose` is
+     one upsert that changes nothing while an active schema holds the name, and an added
+     field is appended under the row's lock while it holds the schema id it was read with.
+     The instance export counts the record schemas it leaves behind in Postgres. N's first
+     boot runs the step `heads_copied:record_schemas`, which copies each name's newest
+     ClickHouse row with the field rows of its schema id, and leaves the ClickHouse rows in
+     place, read by no request. N-1 writes record schemas to ClickHouse alone, where N does
+     not read them: N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process runs beside N. Under the ClickHouse authority N sends the statements N-1
+     sends. A rollback is the full stop's restore: N-1 ignores the Postgres table, so a
+     schema registered on N is not seen by N-1. `tests/unit/test_record_schemas_pg.py`,
      `tests/unit/test_record_schemas_ch_path.py` and
      `tests/integration/test_record_schemas_pg.py` check the paths; the mixed-version gate
      does not check this rule.

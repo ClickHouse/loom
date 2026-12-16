@@ -5,10 +5,11 @@ branches here; its callers hand in and get back rows in the shape of the ClickHo
 tables loom.memory_schemas and loom.memory_schema_fields.
 
 A register replaces the name's row with a new schema id, as the ClickHouse version row
-replaces it. A proposal is one upsert that changes nothing while an active schema holds the
-name, so a register and a proposal of one name cannot both win. An added field is appended
-under the row's lock, so two concurrent additions keep both. Times are the Postgres
-clock's; a copied row keeps its ClickHouse times.
+replaces it. A read by name returns the schema with its fields, so a record write never
+pairs one schema's id with another's fields. A proposal is one upsert that changes nothing
+while an active schema holds the name, so a register and a proposal of one name cannot both
+win. An added field is appended under the row's lock, so two concurrent additions keep
+both. Times are the Postgres clock's; a copied row keeps its ClickHouse times.
 
 `description`, `created_by` and `fields` hold JSON text (json.dumps), so any string the
 ClickHouse authority stores round-trips byte for byte. A key (org, namespace, name) holding
@@ -40,43 +41,43 @@ FIELD_COLUMNS = (
 # `tombstoned_at` to their defaults (now, NULL), and the copy binds both.
 _WRITTEN = (*KEY, "schema_id", "description", "status", "version", "created_by", "fields")
 _COPIED = (*_WRITTEN, "created_at", "tombstoned_at")
-
-
-def _insert(columns: Sequence[str]) -> str:
-    places = ", ".join(f"${i}" for i in range(1, len(columns) + 1))
-    return f"INSERT INTO loom.record_schemas AS s ({', '.join(columns)}) VALUES ({places}) "
-
-
+_PLACES = ", ".join(f"${i}" for i in range(1, len(_WRITTEN) + 1))
 # A register's update writes every column but the key, `created_at` and `tombstoned_at`
 # from their defaults.
 _REGISTER = (
-    _insert(_WRITTEN)
-    + "ON CONFLICT (org, namespace, name) DO UPDATE SET "
+    f"INSERT INTO loom.record_schemas AS s ({', '.join(_WRITTEN)}) VALUES ({_PLACES}) "
+    "ON CONFLICT (org, namespace, name) DO UPDATE SET "
     + ", ".join(f"{c} = EXCLUDED.{c}" for c in _COPIED if c not in KEY)
 )
 # A proposal never replaces a live active schema: an upsert whose update matches nothing
 # returns no row.
 _PROPOSE = _REGISTER + " WHERE s.status <> 'active' OR s.tombstoned_at IS NOT NULL RETURNING 1"
-_COPY = _insert(_COPIED) + "ON CONFLICT DO NOTHING"
+_COPY = (
+    f"INSERT INTO loom.record_schemas ({', '.join(_COPIED)}) SELECT * FROM unnest("
+    "$1::text[], $2::text[], $3::text[], $4::uuid[], $5::text[], $6::text[], $7::bigint[], "
+    "$8::text[], $9::text[], $10::timestamptz[], $11::timestamptz[]) "
+    "ON CONFLICT (org, namespace, name) DO NOTHING RETURNING 1"
+)
 _APPROVE = (
     "UPDATE loom.record_schemas SET status = $4, version = $5, created_at = now(), created_by = $6 "
     "WHERE org = $1 AND namespace = $2 AND name = $3 AND tombstoned_at IS NULL RETURNING 1"
 )
-_SUMMARY = "schema_id::text AS schema_id, name, description, status"
+_SCHEMA = "schema_id::text AS schema_id, name, description, status, fields"
 _BY_NAME = (
-    f"SELECT {_SUMMARY} FROM loom.record_schemas "
+    f"SELECT {_SCHEMA} FROM loom.record_schemas "
     "WHERE org = $1 AND namespace = $2 AND name = $3 AND tombstoned_at IS NULL"
 )
-# A schema id is unique in its org: the key `record_schemas_id` reads it.
-_BY_ID = "FROM loom.record_schemas WHERE org = $1 AND schema_id = $3 AND namespace = $2"
-_FIELDS = f"SELECT fields {_BY_ID}"
-_LOCK_FIELDS = f"SELECT fields {_BY_ID} FOR UPDATE"
+# The name's row while it holds the schema id the caller read: none once a register
+# replaced it.
+_LOCK_FIELDS = (
+    "SELECT fields FROM loom.record_schemas "
+    "WHERE org = $1 AND namespace = $2 AND name = $3 AND schema_id = $4 FOR UPDATE"
+)
 _SET_FIELDS = (
-    "UPDATE loom.record_schemas SET fields = $4 "
-    "WHERE org = $1 AND schema_id = $3 AND namespace = $2"
+    "UPDATE loom.record_schemas SET fields = $4 WHERE org = $1 AND namespace = $2 AND name = $3"
 )
 _LIST = (
-    f"SELECT {_SUMMARY}, fields FROM loom.record_schemas "
+    f"SELECT {_SCHEMA} FROM loom.record_schemas "
     "WHERE org = $1 AND namespace = $2 AND tombstoned_at IS NULL{active} ORDER BY name LIMIT $3"
 )
 _LIVE = "status <> 'tombstoned' AND tombstoned_at IS NULL"
@@ -115,31 +116,24 @@ def _values(
     return tuple(out[c] for c in columns)
 
 
-def _summary(row: Any) -> dict[str, Any]:
-    """A row as the ClickHouse read of a schema by name answers it."""
+def _schema(row: Any) -> dict[str, Any]:
+    """A row as the ClickHouse read of a schema by name answers it, with its `fields`."""
     return {
         "schema_id": row["schema_id"],
         "name": row["name"],
         "description": json.loads(row["description"]),
         "status": row["status"],
+        "fields": list(json.loads(row["fields"])),
     }
 
 
 async def by_name(org: str, namespace: str, name: str) -> dict[str, Any] | None:
-    """The name's schema unless tombstoned: its id, name, description and status."""
+    """The name's schema unless tombstoned: its id, name, description, status and
+    `fields`, in field-name order, from one row."""
     if pg.unstorable([org, namespace, name]):
         return None
     row = await pg.fetchrow(_BY_NAME, org, namespace, name)
-    return None if row is None else _summary(row)
-
-
-async def fields(org: str, namespace: str, schema_id: str) -> list[dict[str, Any]]:
-    """The fields of the schema `schema_id`, in field-name order; none once a register
-    replaced it."""
-    if pg.unstorable([org, namespace]):
-        return []
-    stored = await pg.fetchval(_FIELDS, org, namespace, schema_id)
-    return [] if stored is None else list(json.loads(stored))
+    return None if row is None else _schema(row)
 
 
 async def register(schema: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]) -> None:
@@ -166,21 +160,22 @@ async def approve(
 
 
 async def add_fields(
-    org: str, namespace: str, schema_id: str, added: Sequence[Mapping[str, Any]]
+    org: str, namespace: str, name: str, schema_id: str, added: Sequence[Mapping[str, Any]]
 ) -> int:
-    """Append to the schema `schema_id` each field of `added` it lacks, under the row's
-    lock, so a concurrent addition is kept: how many were appended."""
-    if pg.unstorable([org, namespace]):
+    """Append to the name's schema each field of `added` it lacks, under the row's lock, so
+    a concurrent addition is kept: how many were appended. None once a register replaced
+    the schema `schema_id`."""
+    if pg.unstorable([org, namespace, name]):
         return 0
     async with pg.transaction() as conn:
-        stored = await conn.fetchval(_LOCK_FIELDS, org, namespace, schema_id)
+        stored = await conn.fetchval(_LOCK_FIELDS, org, namespace, name, schema_id)
         if stored is None:
             return 0
         have = list(json.loads(stored))
         names = {f["field_name"] for f in have}
         new = [f for f in added if f["field_name"] not in names]
         if new:
-            await conn.execute(_SET_FIELDS, org, namespace, schema_id, _fields_text(have + new))
+            await conn.execute(_SET_FIELDS, org, namespace, name, _fields_text(have + new))
         return len(new)
 
 
@@ -193,7 +188,7 @@ async def namespace_schemas(
         return []
     active = "" if include_proposed else " AND status = 'active'"
     rows = await pg.fetch(_LIST.format(active=active), org, namespace, limit)
-    return [_summary(r) | {"fields": list(json.loads(r["fields"]))} for r in rows]
+    return [_schema(r) for r in rows]
 
 
 async def live_counts(orgs: Sequence[str], keys: Sequence[str] | None) -> list[dict[str, Any]]:
@@ -211,7 +206,8 @@ async def live_counts(orgs: Sequence[str], keys: Sequence[str] | None) -> list[d
 
 async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
     """The boot's copy of one page: each loom.memory_schemas row of `rows` with its
-    `fields`, a name Postgres already holds left as it is. The rows written."""
-    if rows:
-        await conn.executemany(_COPY, [_values(r, r["fields"], _COPIED) for r in rows])
-    return len(rows)
+    `fields`, a name Postgres already holds left as it is. The rows inserted."""
+    if not rows:
+        return 0
+    columns = [list(c) for c in zip(*(_values(r, r["fields"], _COPIED) for r in rows), strict=True)]
+    return len(await conn.fetch(_COPY, *columns))

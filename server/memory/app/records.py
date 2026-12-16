@@ -87,8 +87,9 @@ async def _schema_by_name(org: str, namespace: str, name: str) -> dict[str, Any]
     return await record_schemas.by_name(org, namespace, name)
 
 
-async def _schema_fields(org: str, namespace: str, schema_id: str) -> list[dict[str, Any]]:
-    return await record_schemas.fields(org, namespace, schema_id)
+async def _schema_fields(org: str, namespace: str, schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """The fields of `schema`, a row `_schema_by_name` returned."""
+    return await record_schemas.fields(org, namespace, schema)
 
 
 def _stamped_author(body_value: str) -> str:
@@ -175,21 +176,23 @@ def _field_rows(
 
 
 async def add_schema_fields(
-    org: str, namespace: str, schema_id: str, fields: list[SchemaFieldInput]
+    org: str, namespace: str, schema: dict[str, Any], fields: list[SchemaFieldInput]
 ) -> int:
-    """Add `fields` to the schema `schema_id`; how many were written. A schema in use only
-    gains optional fields, since a writer of a build that predates them leaves them out:
-    ValueError for a required or identity field. Two concurrent calls keep both: ClickHouse
-    folds a field name written twice, and Postgres appends under the schema row's lock."""
+    """Add `fields` to `schema`, a row `_schema_by_name` returned; how many were written.
+    A schema in use only gains optional fields, since a writer of a build that predates
+    them leaves them out: ValueError for a required or identity field. Two concurrent calls
+    keep both: ClickHouse folds a field name written twice, and Postgres appends under the
+    schema row's lock."""
     refused = [f.name for f in fields if f.required or f.identity]
     if refused:
         raise ValueError(f"a schema in use gains optional fields only: {refused}")
     if not fields:
         return 0
+    schema_id = str(schema["schema_id"])
     rows = _field_rows(
         org, namespace, schema_id, fields, version=next_version(), now=naive_utc_now()
     )
-    return await record_schemas.add_fields(org, namespace, schema_id, rows)
+    return await record_schemas.add_fields(org, namespace, schema, rows)
 
 
 async def handle_memory_schema_list(
@@ -494,7 +497,7 @@ async def handle_memory_record_write(
             },
         )
     schema_id = str(schema["schema_id"])
-    field_defs = await _schema_fields(input.org, input.namespace, schema_id)
+    field_defs = await _schema_fields(input.org, input.namespace, schema)
     field_map = {str(f["field_name"]): f for f in field_defs}
 
     _check_record_fields(input, field_defs, field_map)

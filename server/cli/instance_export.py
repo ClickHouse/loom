@@ -657,6 +657,7 @@ async def _left_behind(
     the whole orgs, or with `--namespace` of the exported namespaces (org → names) only."""
     from server.core import pg
 
+    postgres = pg.enabled()
     # An org's own settings (namespace '') reach each of its namespaces.
     keys = [f"{o}/{n}" for o, names in (only or {}).items() for n in [*names, ""]]
     resynced = await _resynced_tags(orgs)
@@ -669,7 +670,7 @@ async def _left_behind(
         "AND active",
         params=p,
     )
-    if resynced:
+    if postgres:
         from server.knowledge.store import pg_sources
 
         to_register = await pg_sources.to_register(orgs, keys if only is not None else None)
@@ -679,18 +680,17 @@ async def _left_behind(
             f"WHERE {scope} AND active AND NOT pending_delete",
             params=p,
         )
-    synced = _PG_RESYNCED if resynced else _RESYNCED
+    synced = _PG_RESYNCED if postgres else _RESYNCED
     # Under the Postgres authority the record schemas are Postgres rows, counted there.
-    in_postgres = {"memory_schemas"} if pg.enabled() else set()
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope).replace(_RESYNCED, synced)} "
         "GROUP BY org, namespace"
         for kind, table, live in _LEFT_BEHIND
-        if kind not in in_postgres
+        if not (postgres and kind == "memory_schemas")
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
-    if in_postgres:
+    if postgres:
         from server.memory.store import pg_record_schemas
 
         rows += await pg_record_schemas.live_counts(orgs, keys if only is not None else None)

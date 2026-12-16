@@ -141,7 +141,7 @@ def test_every_path_the_clickhouse_golden_pins_reads_and_writes_postgres(
 ) -> None:
     fake_pg.on("ORDER BY name", []).on("SELECT schema_id::text", None).on("RETURNING 1", 1)
     for label, (_make, call) in ch_path.CALLS.items():
-        if label in ("propose_over_active", "export_left_behind"):
+        if label in ("propose_over_active", "export_left_behind", "schema_fields"):
             continue  # each has a case of its own below
         before = len(fake_pg.calls)
         kind_records._COMPLETE.clear()
@@ -208,20 +208,26 @@ def test_an_approval_is_one_update(fake_pg: FakePG) -> None:
         assert json.loads(args[5]) == ""
 
 
-def test_the_record_write_reads_the_schema_and_its_fields_from_postgres(fake_pg: FakePG) -> None:
-    fake_pg.on("SELECT schema_id::text", {**ROW}).on("SELECT fields", ROW["fields"])
+def test_the_record_write_reads_the_schema_with_its_fields_in_one_statement(
+    fake_pg: FakePG,
+) -> None:
+    """The fields come from the row the schema read returned, so a register between two
+    reads cannot pair the schema with no fields."""
+    fake_pg.on("SELECT schema_id::text", {**ROW})
     schema = asyncio.run(h._schema_by_name(ORG, NS, "ticket"))
-    fields = asyncio.run(h._schema_fields(ORG, NS, SID))
+    assert schema is not None
+    fields = asyncio.run(h._schema_fields(ORG, NS, schema))
 
     assert schema == {"schema_id": SID, "name": "ticket", "description": "a ticket"} | {
-        "status": "active"
+        "status": "active",
+        "fields": STORED,
     }
     assert fields == STORED
-    (_, by_name, name_args), (_, by_id, id_args) = fake_pg.calls
+    ((kind, by_name, name_args),) = fake_pg.calls
+    assert kind == "fetchrow" and by_name.startswith("SELECT schema_id::text AS schema_id")
+    assert "fields FROM loom.record_schemas" in by_name
     assert "WHERE org = $1 AND namespace = $2 AND name = $3 AND tombstoned_at IS NULL" in by_name
     assert name_args == (ORG, NS, "ticket")
-    assert "WHERE org = $1 AND schema_id = $3 AND namespace = $2" in by_id
-    assert id_args == (ORG, NS, SID)
 
 
 def test_a_record_write_naming_no_active_schema_answers_schema_not_found(
@@ -242,13 +248,15 @@ def test_an_added_field_is_appended_under_the_row_lock(fake_pg: FakePG) -> None:
         SchemaFieldInput(name="title", type="string"),
         SchemaFieldInput(name="owner", type="string", description="who"),
     ]
-    assert asyncio.run(h.add_schema_fields(ORG, NS, SID, added)) == 1
+    assert asyncio.run(h.add_schema_fields(ORG, NS, ROW, added)) == 1
 
     kinds = [kind for kind, _, _ in fake_pg.calls]
     assert kinds == ["begin", "conn.fetchval", "conn.execute", "commit"]
     (_, lock, lock_args), (_, update, update_args) = fake_pg.calls[1:3]
-    assert lock.endswith("FOR UPDATE") and lock_args == (ORG, NS, SID)
+    assert "WHERE org = $1 AND namespace = $2 AND name = $3 AND schema_id = $4 FOR UPDATE" in lock
+    assert lock_args == (ORG, NS, "ticket", SID)
     assert update.startswith("UPDATE loom.record_schemas SET fields = $4")
+    assert update.endswith("WHERE org = $1 AND namespace = $2 AND name = $3")
     stored = json.loads(update_args[3])
     assert [f["field_name"] for f in stored] == ["owner", "title"]
     assert stored[1] == STORED[0]
@@ -256,7 +264,7 @@ def test_an_added_field_is_appended_under_the_row_lock(fake_pg: FakePG) -> None:
 
 def test_an_addition_to_a_replaced_schema_writes_nothing(fake_pg: FakePG) -> None:
     owner = [SchemaFieldInput(name="owner", type="string")]
-    assert asyncio.run(h.add_schema_fields(ORG, NS, SID, owner)) == 0
+    assert asyncio.run(h.add_schema_fields(ORG, NS, ROW, owner)) == 0
     assert [kind for kind, _, _ in fake_pg.calls] == ["begin", "conn.fetchval", "commit"]
 
 
@@ -298,8 +306,9 @@ def test_text_postgres_cannot_store_is_refused_before_any_statement(
             )
         )
     assert asyncio.run(h._schema_by_name(ORG, NS, bad)) is None
-    assert asyncio.run(h._schema_fields(ORG, bad, SID)) == []
-    assert asyncio.run(h.add_schema_fields(ORG, bad, SID, [SchemaFieldInput(name="x")])) == 0
+    added = [SchemaFieldInput(name="x")]
+    assert asyncio.run(h.add_schema_fields(ORG, bad, ROW, added)) == 0
+    assert asyncio.run(h.add_schema_fields(ORG, NS, {**ROW, "name": bad}, added)) == 0
     listed = asyncio.run(h.handle_memory_schema_list(MemorySchemaListInput(org=ORG, namespace=bad)))
     assert listed.schemas == []
     assert fake_pg.calls == []
@@ -315,10 +324,10 @@ def test_free_text_round_trips_byte_for_byte(fake_pg: FakePG) -> None:
     )
     ((_, _, args),) = fake_pg.calls
     assert not pg.unstorable(list(args[4:]))
-    fake_pg.on("SELECT schema_id::text", {**ROW, "description": args[4]})
-    fake_pg.on("SELECT fields", args[8])
-    assert asyncio.run(h._schema_by_name(ORG, NS, "ticket"))["description"] == text
-    (stored,) = asyncio.run(h._schema_fields(ORG, NS, SID))
+    fake_pg.on("SELECT schema_id::text", {**ROW, "description": args[4], "fields": args[8]})
+    schema = asyncio.run(h._schema_by_name(ORG, NS, "ticket"))
+    assert schema is not None and schema["description"] == text
+    (stored,) = schema["fields"]
     assert stored["description"] == text and stored["enum_values"] == [text]
 
 
@@ -331,6 +340,22 @@ def test_a_kind_s_first_use_registers_its_schema_in_postgres(
     assert kinds == ["fetchrow", "execute"]
     stored = json.loads(fake_pg.calls[1][2][8])
     assert [f["field_name"] for f in stored] == sorted(f["name"] for f in KIND_FIELDS["decision"])
+
+
+def test_a_kind_s_old_schema_gains_its_missing_fields_from_one_read_of_its_row(
+    fake_pg: FakePG, no_clickhouse: RecordingCH
+) -> None:
+    held = json.dumps([STORED[0] | {"field_name": "title", "required": False}])
+    fake_pg.on("SELECT schema_id::text", {**ROW, "name": "decision", "fields": held})
+    fake_pg.on("FOR UPDATE", held)
+    kind_records._COMPLETE.clear()
+    asyncio.run(kind_records.ensure_kind_schema(ORG, NS, KINDS["decision"]))
+
+    kinds = [kind for kind, _, _ in fake_pg.calls]
+    assert kinds == ["fetchrow", "begin", "conn.fetchval", "conn.execute", "commit"]
+    assert fake_pg.calls[2][2] == (ORG, NS, "decision", SID)
+    appended = {f["field_name"] for f in json.loads(fake_pg.calls[3][2][3])}
+    assert "title" in appended and len(appended) > 1
 
 
 def _copy_ch(rows: list[dict[str, Any]], fields: list[dict[str, Any]], n: int) -> RecordingCH:
@@ -376,10 +401,11 @@ def test_a_copy_page_reads_the_names_then_their_rows_then_their_fields() -> None
     assert [r["fields"] for r in found] == [[], fields]
     keys, page, read_fields = ch.calls
     assert "FINAL" not in keys.sql and "LIMIT {lim:UInt32}" in keys.sql
-    start = {"a_org": "a", "a_ns": "", "a_name": ""}
+    assert "FROM loom.memory_schemas WHERE" in keys.sql and "name > {a_key:String}" in keys.sql
+    start = {"a_org": "a", "a_ns": "", "a_key": ""}
     assert keys.params == start | {"lim": 2}
     assert "FINAL" in page.sql and "FINAL" in read_fields.sql
-    assert page.params == start | {"z_org": ORG, "z_ns": NS, "z_name": "ticket"}
+    assert page.params == start | {"z_org": ORG, "z_ns": NS, "z_key": "ticket"}
     assert read_fields.params == {"orgs": [ORG], "namespaces": [NS], "ids": [ch_path.OTHER, SID]}
 
     # A page shorter than the limit is the table's last.
@@ -391,17 +417,41 @@ def test_a_copy_page_reads_the_names_then_their_rows_then_their_fields() -> None
     )
 
 
+class _CopyConn:
+    """A connection whose copy inserts every row but those of the names in `held`."""
+
+    def __init__(self, held: frozenset[str] = frozenset()) -> None:
+        self.held = held
+        self.written: list[tuple[Any, ...]] = []
+        self.sql: list[str] = []
+
+    async def fetch(self, sql: str, *columns: list[Any]) -> list[int]:
+        self.sql.append(sql)
+        rows = list(zip(*columns, strict=True))
+        self.written.extend(rows)
+        return [1 for r in rows if r[2] not in self.held]
+
+
 def _run(step: mode_steps.Step, after: Any = None) -> tuple[list[Any], Any]:
-    written: list[Any] = []
-
-    class _Conn:
-        async def executemany(self, sql: str, args: list[Any]) -> None:
-            written.extend(args)
-
+    conn = _CopyConn()
     page = asyncio.run(step.page(after))
     if page.insert is not None:
-        asyncio.run(page.insert(_Conn()))
-    return written, page.last
+        asyncio.run(page.insert(conn))
+    return conn.written, page.last
+
+
+def test_a_copy_counts_the_rows_postgres_inserted() -> None:
+    """A page copied again after a stop before its step passed counts no row twice."""
+    rows = [_ch_row(ORG, "bug", ch_path.OTHER) | {"fields": []}]
+    rows.append(_ch_row(ORG, "ticket", SID) | {"fields": [_ch_field(ORG, SID, "title")]})
+    conn = _CopyConn(held=frozenset({"bug"}))
+
+    assert asyncio.run(pg_record_schemas.copy(conn, rows)) == 1
+    assert asyncio.run(pg_record_schemas.copy(conn, [])) == 0
+    (sql,) = conn.sql
+    assert "SELECT * FROM unnest($1::text[]" in sql
+    assert sql.endswith("ON CONFLICT (org, namespace, name) DO NOTHING RETURNING 1")
+    assert [r[2] for r in conn.written] == ["bug", "ticket"]
 
 
 def test_the_copy_step_writes_each_name_and_leaves_an_unstorable_one_in_clickhouse(

@@ -108,13 +108,14 @@ async def test_a_schema_reads_back_field_for_field_and_lands_nothing_in_clickhou
     out = await h.handle_memory_schema_register(_schema(org, description=text))
 
     found = await h._schema_by_name(org, NS, "ticket")
-    assert found == {
+    assert found is not None
+    assert {k: v for k, v in found.items() if k != "fields"} == {
         "schema_id": out.schema_id,
         "name": "ticket",
         "description": text,
         "status": "active",
     }
-    fields = await h._schema_fields(org, NS, out.schema_id)
+    fields = await h._schema_fields(org, NS, found)
     assert fields == [
         {
             "field_name": "score",
@@ -163,11 +164,17 @@ async def test_a_schema_reads_back_field_for_field_and_lands_nothing_in_clickhou
     ]
     assert summary.fields[0].constraints == {"max_value": 10.0, "min_value": 0.0}
 
-    # A register replaces the name's schema with a new id, whose fields alone are read.
+    # A register replaces the name's schema with a new id, whose fields alone are read, and
+    # an addition to the schema it replaced writes nothing.
     again = await h.handle_memory_schema_register(_schema(org, fields=FIELDS[:1]))
     assert again.schema_id != out.schema_id
-    assert await h._schema_fields(org, NS, out.schema_id) == []
-    assert [f["field_name"] for f in await h._schema_fields(org, NS, again.schema_id)] == ["title"]
+    replaced = await h._schema_by_name(org, NS, "ticket")
+    assert replaced is not None and replaced["schema_id"] == again.schema_id
+    assert [f["field_name"] for f in replaced["fields"]] == ["title"]
+    assert await h.add_schema_fields(org, NS, found, [SchemaFieldInput(name="owner")]) == 0
+    replaced = await h._schema_by_name(org, NS, "ticket")
+    assert replaced is not None
+    assert [f["field_name"] for f in replaced["fields"]] == ["title"]
 
     rejected = MemorySchemaDecisionInput(org=org, namespace=NS, name="ticket", decision="reject")
     assert (await h.handle_memory_schema_approve(rejected)).updated
@@ -228,17 +235,38 @@ async def test_a_register_racing_a_proposal_leaves_the_active_schema(ch: Any) ->
 
 
 async def test_concurrent_field_additions_keep_both(ch: Any) -> None:
+    """An addition holding the row's lock makes another wait, which then appends to what
+    the first committed: neither field is lost, and a name both add is stored once."""
     org = unique_org("schemas-pg")
-    out = await h.handle_memory_schema_register(_schema(org, fields=FIELDS[:1]))
-    added = await asyncio.gather(
-        *(
-            h.add_schema_fields(org, NS, out.schema_id, [SchemaFieldInput(name=name)])
-            for name in ("owner", "team", "owner")
+    await h.handle_memory_schema_register(_schema(org, fields=FIELDS[:1]))
+    schema = await h._schema_by_name(org, NS, "ticket")
+    assert schema is not None
+    key = (org, NS, "ticket", schema["schema_id"])
+    conn = await asyncpg.connect(settings.pg_dsn)
+    try:
+        first = conn.transaction()
+        await first.start()
+        held = json.loads(await conn.fetchval(pg_record_schemas._LOCK_FIELDS, *key))
+        second = asyncio.create_task(
+            h.add_schema_fields(
+                org, NS, schema, [SchemaFieldInput(name="team"), SchemaFieldInput(name="owner")]
+            )
         )
-    )
-    assert sorted(added) == [0, 1, 1]
-    names = [f["field_name"] for f in await h._schema_fields(org, NS, out.schema_id)]
-    assert names == ["owner", "team", "title"]
+        await asyncio.sleep(0.5)
+        assert not second.done(), "the second addition waits for the first's lock"
+        owner = {c: "" for c in pg_record_schemas.FIELD_COLUMNS} | {"field_name": "owner"}
+        await conn.execute(
+            pg_record_schemas._SET_FIELDS,
+            *key[:3],
+            pg_record_schemas._fields_text([*held, owner]),
+        )
+        await first.commit()
+        assert await second == 1
+    finally:
+        await conn.close()
+    stored = await h._schema_by_name(org, NS, "ticket")
+    assert stored is not None
+    assert [f["field_name"] for f in stored["fields"]] == ["owner", "team", "title"]
 
 
 async def test_a_record_write_reads_its_schema_from_postgres(ch: Any) -> None:
@@ -327,9 +355,9 @@ async def test_the_first_boot_copies_each_name_s_newest_row_with_its_fields(
     newest row, a proposed and a tombstoned schema their status, and a name holding a NUL
     stays in ClickHouse alone. Every ClickHouse row stays."""
     org = unique_org("schemas-pg")
-    old, new, other, gone = (str(uuid.uuid4()) for _ in range(4))
+    old, new, other, gone, unstorable = (str(uuid.uuid4()) for _ in range(5))
     schemas = [
-        _ch_row(org, "a\x00b", other, 1),
+        _ch_row(org, "a\x00b", unstorable, 1),
         _ch_row(org, "bug", other, 1, status="proposed"),
         _ch_row(org, "old", gone, 1, tombstoned_at=datetime(2026, 1, 3), status="tombstoned"),
         _ch_row(org, "ticket", old, 1),
@@ -365,6 +393,11 @@ async def test_the_first_boot_copies_each_name_s_newest_row_with_its_fields(
     monkeypatch.setattr(record_schemas, "copy_page", walk)
     await mode_steps.run_once(STEP, record_schemas_boot.mode_step(ch, Unfinished()))
     assert await mode_steps.open_steps([STEP]) == []
+    # A page copied again, as after a stop before the step passed, inserts nothing.
+    again = await record_schemas.copy_page((org, NS, "old"), 1, ch=ch)
+    assert [r["name"] for r in again.rows] == ["ticket"]
+    async with pg.transaction() as conn:
+        assert await pg_record_schemas.copy(conn, again.rows) == 0
 
     copied = await pg.fetch(
         "SELECT name, schema_id::text AS schema_id, description, status, version, created_at, "
@@ -388,9 +421,12 @@ async def test_the_first_boot_copies_each_name_s_newest_row_with_its_fields(
 
     # The record write reads the copied schema; the one Postgres cannot hold is not there.
     found = await h._schema_by_name(org, NS, "ticket")
-    assert found == {"schema_id": new, "name": "ticket"} | {
-        "description": "re-registered",
-        "status": "active",
-    }
+    assert found is not None
+    assert (found["schema_id"], found["description"], found["status"]) == (
+        new,
+        "re-registered",
+        "active",
+    )
+    assert [f["field_name"] for f in found["fields"]] == ["owner", "title"]
     assert await h._schema_by_name(org, NS, "a\x00b") is None
     assert await _ch_newest(ch, org) == newest

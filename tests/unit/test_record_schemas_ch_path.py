@@ -78,7 +78,7 @@ def _schemas(*rows: dict[str, Any]) -> RecordingCH:
 # export reads through the client it is handed, the others through `get_client()`.
 CALLS: dict[str, tuple[Callable[[], RecordingCH], Callable[[RecordingCH], Awaitable[Any]]]] = {
     "schema_by_name": (_schemas, lambda _ch: h._schema_by_name(ORG, NS, "ticket")),
-    "schema_fields": (_schemas, lambda _ch: h._schema_fields(ORG, NS, SID)),
+    "schema_fields": (_schemas, lambda _ch: h._schema_fields(ORG, NS, SCHEMA)),
     "register": (_schemas, lambda _ch: h.handle_memory_schema_register(_register())),
     "propose_free": (_schemas, lambda _ch: h.handle_memory_schema_propose(_register())),
     "propose_over_active": (
@@ -102,7 +102,7 @@ CALLS: dict[str, tuple[Callable[[], RecordingCH], Callable[[RecordingCH], Awaita
     "add_fields": (
         _schemas,
         lambda _ch: h.add_schema_fields(
-            ORG, NS, SID, [SchemaFieldInput(name="owner", type="string", description="who")]
+            ORG, NS, SCHEMA, [SchemaFieldInput(name="owner", type="string", description="who")]
         ),
     ),
     "list_active": (
