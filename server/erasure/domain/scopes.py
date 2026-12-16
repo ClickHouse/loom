@@ -43,7 +43,7 @@ HOLD_WAITS_MIGRATION = 253
 
 # The migration that creates loom.speaker_suppressions and the ledger's `reference` and
 # `detail` columns. A `speaker` scope, and a non-empty `reference` on any scope, is written
-# only once every live replica runs it (rolling-upgrade rule 379).
+# only once every live replica runs it (rolling-upgrade rule 386).
 # tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
 SPEAKER_ERASURE_MIGRATION = 261
 

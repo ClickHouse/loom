@@ -57,7 +57,7 @@ ALTER TABLE loom.erasure_hold_waits ADD COLUMN IF NOT EXISTS `decision_keys` Arr
 
 -- A speaker saga's write-ahead lists, one row per item, each written once before the
 -- write it guards: addresses, revisions read, decision keys and hash prefixes, no text.
--- Postgres holds a copy (pg_migrations/070_speaker_erasure_items.sql), so a replay after
+-- Postgres holds a copy (pg_migrations/073_speaker_erasure_items.sql), so a replay after
 -- a restore of either store finds the lists in the other.
 CREATE TABLE IF NOT EXISTS loom.speaker_erasure_items
 (

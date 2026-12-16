@@ -7446,7 +7446,7 @@ full stop covers it.
 386. **Speaker erasure** (migration 261: `loom.speaker_suppressions`,
      `loom.speaker_erasure_items`, the `reference` and `detail` columns of
      `loom.erasure_requests` and the `decision_keys` column of `loom.erasure_hold_waits`;
-     Postgres migration 070, `loom.speaker_erasure_items`): rule 3.
+     Postgres migration 073, `loom.speaker_erasure_items`): rule 3.
      N-1's `ScopeType` refuses `speaker`, and its recovery checkpoints a row without
      `reference` and `detail`. N-1 never writes a speaker wait row (it has no speaker
      runner), so only its rows of other scopes, whose `decision_keys` stay empty, take

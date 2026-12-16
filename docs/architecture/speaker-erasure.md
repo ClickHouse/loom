@@ -339,4 +339,4 @@ runs migration 261 (`machines.fleet_at`); until then `erasure.request` answers 5
 `OVERLOADED` with a retry in 30 seconds. After a rollback, a build N-1 reads an unfinished
 speaker saga as an unknown scope: memory intake in the org waits until it abandons the
 saga, and N-1 applies no suppression entry
-([rolling upgrades](rolling-upgrades.md), rule 379).
+([rolling upgrades](rolling-upgrades.md), rule 386).
