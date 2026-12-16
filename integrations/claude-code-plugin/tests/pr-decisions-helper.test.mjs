@@ -175,6 +175,24 @@ test("the helper takes a number and its flags, and nothing else", () => {
   }
 });
 
+test("row 1: offers off for the repository prints so and exits 0 in every flow, writing nothing", async (t) => {
+  const { dir } = checkout(t);
+  // The switch off answers no block and every other field at its default.
+  const off = { inactive_because: ["offers_off"], forge: "github", degraded: ["registry_unread"] };
+  const said = [fill(L.offers_off, { repo_name: "acme/shop" })];
+  const gh = stubGh();
+  for (const argv of [["42"], ["42", "--apply"], ["42", "--apply", "--expect", HASH]]) {
+    assert.deepEqual(await helper(dir, argv, { gh, post: stubPost(off) }), [0, said, []]);
+  }
+  assert.deepEqual(gh.named("pr edit"), []);
+  assert.deepEqual(readOffers(), {});
+  const noPr = stubGh({ "pr list": { code: 0, stdout: "[]" } });
+  assert.deepEqual(await helper(dir, [], { gh: noPr, post: stubPost(off) }), [0, said, []]);
+  const forgejo = checkout(t, { origin: "https://codeberg.org/acme/shop.git" });
+  const pasted = stubPost({ ...off, forge: "forgejo" });
+  assert.deepEqual(await helper(forgejo.dir, ["12", "--apply"], { gh: stubGh(), post: pasted }), [0, said, []]);
+});
+
 test("row 2: a degraded answer prints its parts as words and exits 1, also with --apply", async (t) => {
   const { dir } = checkout(t);
   const gh = stubGh();
@@ -194,6 +212,14 @@ test("row 2: a degraded answer prints its parts as words and exits 1, also with 
   assert.deepEqual(parts[1], [
     `${head()}some decisions could not be read (decisions in 2 namespaces, another part); not applied. Try again.`,
   ]);
+  // An unread repository switch has its own line, whatever else could not be read.
+  for (const degraded of [["switch_unread"], ["runs_unread", "switch_unread"]]) {
+    assert.deepEqual(await helper(dir, ["42", "--apply"], { gh, post: stubPost(added({ degraded })) }), [
+      1,
+      [`${head()}${L.switch_unread}`],
+      [],
+    ]);
+  }
   assert.deepEqual(gh.named("pr edit"), []);
 });
 
@@ -449,6 +475,17 @@ test("row 12: the dry run lists the decisions, the preview, what applying change
       ),
     ),
   );
+});
+
+test("the request fields the server did not apply are noted after the lines, as the CLI notes them", async (t) => {
+  const { dir } = checkout(t);
+  const cut = added({ ignored_args: ["branch", "pr_files_complete"] });
+  const [code, , err] = await helper(dir, ["42"], { post: stubPost(cut) });
+  assert.deepEqual([code, err], [0, [L.dry_run, "not applied by the server: branch, pr_files_complete"]]);
+  const failed = await helper(dir, ["42"], {
+    post: stubPost(answer({ runs: [], runs_from: [], ignored_args: ["branch"] })),
+  });
+  assert.deepEqual([failed[0], failed[2]], [1, ["not applied by the server: branch"]]);
 });
 
 test("a dry run from the branch's runs names the CLI to choose a run, the helper taking no --run", async (t) => {

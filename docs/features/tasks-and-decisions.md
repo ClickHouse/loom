@@ -962,9 +962,9 @@ with the PR's changed paths and, when the session's run holds the PR, the run, w
 the block when its `offer_hash` differs from the one stored for the PR in `~/.loom/pr-decisions.json`, the file
 `loom pr decisions --apply` also writes. With no hash stored, an answer with nothing to show is not offered; over a
 stored one, it is offered as the update that empties the block. The offer names the plugin's helper, which applies the
-block as `loom pr decisions` does: with `--apply` on a private repository, and on a public one as the dry run whose
-preview the user approves before the agent runs the apply command it prints
-([the offer](integrations/claude-code.md#decisions-blocks-in-pull-requests)).
+block as `loom pr decisions` does: with `--apply` on a private repository, and on a public repository, or one whose
+visibility gh does not report, as the dry run whose preview the user approves before the agent runs the apply command
+it prints ([the offer](integrations/claude-code.md#decisions-blocks-in-pull-requests)).
 
 ## Questions
 

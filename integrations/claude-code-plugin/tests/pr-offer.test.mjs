@@ -15,6 +15,7 @@ import {
   OFFER_BUDGET_MS,
   PR_TEXT,
   PRUNE_MS,
+  ghEnv,
   helperCommand,
   lineDiff,
   linesOf,
@@ -23,6 +24,7 @@ import {
   offered,
   readOffers,
   rememberOffer,
+  runGh,
 } from "../lib/pr-offer.mjs";
 import { prCallOf } from "../lib/run-code.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
@@ -42,7 +44,7 @@ const D2 = {
   stage: "proposed",
   line: "Keep part size at 8 MiB.",
 };
-// PRD §3.3's offer, `<root>` filled.
+// The offer as docs/features/integrations/claude-code.md shows it, `<root>` filled.
 const PRIVATE_SAMPLE = [
   "Loom has 2 decisions to show for acme/shop#4182 from the runs behind it (private repository); 1 more is kept private (for a person, session or branch):",
   "  (1) Retry failed upload parts with exponential backoff and jitter, capped at 60 s.",
@@ -132,9 +134,10 @@ const answer = (extra = {}) => ({
   ...extra,
 });
 
-/** offerFor with the session's state in the box's temp folder. */
-const offer = (b, payload, { gh = stubGh().gh, post, env = {} } = {}) =>
-  withEnv(hostEnv({ TMPDIR: b.tmp }), () =>
+/** offerFor with the session's state in the box's temp folder and `token` the Loom
+ *  token ("" for none). */
+const offer = (b, payload, { gh = stubGh().gh, post, env = {}, token = "test-token" } = {}) =>
+  withEnv(hostEnv({ TMPDIR: b.tmp, LOOM_API_KEY: token }), () =>
     offerFor("PostToolUse", payload, { env, gh, post, root: ROOT, platform: "linux" }),
   );
 
@@ -323,11 +326,15 @@ test("an edit of the PR from the run's branch reports it on the run and sends it
 
 test("an older server, a degraded answer, offers off and a session off the record are silent and store nothing", async (t) => {
   const b = box(t);
+  // The repository's switch off answers no block and every other field at its default.
+  const off = { inactive_because: ["offers_off"], forge: "github", degraded: [] };
   const cases = [
     [{ post: stubPost({ status: 404, body: { detail: "Not Found" } }).post }, "decision.pr_block answered 404"],
     [{ post: stubPost({ status: 0, body: null }).post }, "decision.pr_block answered 0"],
     [{ post: stubPost(answer({ degraded: ["runs_unread"] })).post }, "degraded"],
+    [{ post: stubPost(answer({ degraded: ["switch_unread"] })).post }, "degraded"],
     [{ post: stubPost(answer()).post, env: { LOOM_PR_DECISIONS: "off" } }, "offers are off"],
+    [{ post: stubPost(off).post }, "offers off for the repository"],
   ];
   for (const [opts, why] of cases) {
     assert.deepEqual(await offer(b, created(b), opts), { skipped: why });
@@ -335,6 +342,11 @@ test("an older server, a degraded answer, offers off and a session off the recor
   // None of them stored a hash: the next answer is offered.
   assert.deepEqual(readOffers(), {});
   assert.ok((await offer(b, created(b), { post: stubPost(answer()).post })).text);
+  // Over a stored hash the switch off is no emptied block: no offer, the hash kept.
+  assert.deepEqual(await offer(b, created(b), { post: stubPost(off).post }), {
+    skipped: "offers off for the repository",
+  });
+  assert.equal(offered(readOffers(), REPO, 4182), "9c1e04b7aa21");
   fs.rmSync(offerStateFile(), { force: true });
   const record = { ...created(b), loom_off_record: true };
   const { post, calls } = stubPost(answer());
@@ -350,6 +362,52 @@ test("an older server, a degraded answer, offers off and a session off the recor
     skipped: "no PR of the session's repository",
   });
   assert.deepEqual(failed.calls, []);
+  // No Loom token: no gh read holds the tool result, and nothing is sent.
+  const tokenless = stubGh();
+  const unsent = stubPost(answer());
+  assert.deepEqual(await offer(b, created(b), { post: unsent.post, gh: tokenless.gh, token: "" }), {
+    skipped: "no token",
+  });
+  assert.deepEqual([tokenless.calls, unsent.calls], [[], []]);
+});
+
+test("the offer's calls carry the token it checked", async (t) => {
+  const b = box(t);
+  writeRunBegun(b.sid, "cc-run-1", { tmp: b.tmp });
+  const edit = shell(b, "gh pr edit 4182 --title x", "https://github.com/acme/shop/pull/4182\n");
+  const { post, calls } = stubPost(answer());
+  assert.ok((await offer(b, edit, { post, token: "tok-1" })).text);
+  assert.deepEqual(
+    calls.map((c) => [c.op, c.opts.token]),
+    [
+      ["run.progress", "tok-1"],
+      ["decision.pr_block", "tok-1"],
+    ],
+  );
+});
+
+test("gh's install directories follow PATH, as bin/loom-node searches them for node; none on Windows", () => {
+  assert.equal(
+    ghEnv({ PATH: "/usr/bin:/bin", HOME: "/home/me" }, "linux").PATH,
+    "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/home/me/.linuxbrew/bin:/usr/bin:/bin:/snap/bin:/opt/local/bin",
+  );
+  const windows = { Path: "C:\\bin" };
+  assert.equal(ghEnv(windows, "win32"), windows);
+});
+
+const POSIX_ONLY = { skip: process.platform === "win32" && "the gh stub is a POSIX shell script" };
+
+test("gh is found in its install directories when the agent's PATH lacks it", POSIX_ONLY, async (t) => {
+  // An agent started from the Dock: no gh on PATH, one in ~/.linuxbrew/bin (or in a
+  // directory searched before it, on a host that has one).
+  const home = tmpDir(t);
+  const bin = path.join(home, ".linuxbrew", "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const done = await withEnv({ PATH: path.join(home, "none"), HOME: home }, () =>
+    runGh(["--version"], { timeoutMs: 5000 }),
+  );
+  assert.equal(done?.code, 0);
 });
 
 test("a private PR on a GitHub Enterprise host gets no offer and stores nothing", async (t) => {

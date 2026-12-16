@@ -7,17 +7,17 @@
 // The server renders, splices and hashes the block (decision.pr_block); the plugin never
 // parses it. An offer names the helper's command, with --apply on a private repository
 // and as the dry run whose preview the user approves on a public one or one whose
-// visibility gh did not tell. It comes once per change of the block's decisions:
+// visibility gh does not report. It comes once per change of the block's decisions:
 // ~/.loom/pr-decisions.json keeps, per PR, the `offer_hash` last offered or applied, the
 // file `loom pr decisions` keeps too. The hook sends no description and no branch, so
 // the answer reads the runs linked to the PR and the session's run, and its
 // `offer_hash`, which leaves out runs found by branch, is the one an apply stores.
 //
-// Silent, writing no state, when offers are off for the install, the session is off the
-// record, the PR is not of the session's repository, `gh pr view` or the read of the
-// changed paths fails, the server lacks the op, the answer is degraded or not for a
-// github.com repository (the helper applies on github.com alone), or the calls pass
-// OFFER_BUDGET_MS.
+// Silent, writing no state, when offers are off for the install or for the repository,
+// the session is off the record, there is no Loom token, the PR is not of the session's
+// repository, `gh pr view` or the read of the changed paths fails, the server lacks the
+// op, the answer is degraded or not for a github.com repository (the helper applies on
+// github.com alone), or the calls pass OFFER_BUDGET_MS.
 
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -32,6 +32,7 @@ import {
   postBoundedResult,
   readConfigFile,
   repoIdentity,
+  resolveToken,
   writePrivateFile,
 } from "./loom-client.mjs";
 import { prDecisionsSetting } from "./plugin-options.mjs";
@@ -57,6 +58,19 @@ export const GITHUB = "github.com";
 const VISIBILITY = { PRIVATE: "private", INTERNAL: "private", PUBLIC: "public" };
 // An edited block's diff is printed up to this many lines a side.
 const DIFF_LINES_MAX = 400;
+// Where gh is installed, searched after PATH: a hook starts with the agent's own
+// environment, which for an agent started from the Dock or a desktop launcher lacks them.
+// bin/loom-node searches the same directories for node.
+const ghDirs = (home) => [
+  "/opt/homebrew/bin",
+  "/usr/local/bin",
+  "/home/linuxbrew/.linuxbrew/bin",
+  `${home}/.linuxbrew/bin`,
+  "/usr/bin",
+  "/bin",
+  "/snap/bin",
+  "/opt/local/bin",
+];
 
 /** The lines `loom pr decisions` prints, and the offer's: `lines`, `found_by`,
  *  `reason_words`, `degraded_words`, `forge_words` (scripts/codegen/pr_lines.py). */
@@ -82,13 +96,28 @@ export function linesOf(text) {
   return lines;
 }
 
-/** gh with `args`, run with no shell in `cwd` for at most `timeoutMs`: `{code, stdout,
- *  stderr}`, or null when gh is missing, does not finish in time or prints past the
- *  buffer. A bound of 0 or less runs nothing: execFile reads 0 as no bound. */
+/** `env` with gh's install directories (ghDirs) after its PATH; as it is on Windows,
+ *  where none of them exists. */
+export function ghEnv(env = process.env, platform = process.platform) {
+  if (platform === "win32") return env;
+  return { ...env, PATH: [env.PATH, ...ghDirs(env.HOME || os.homedir())].filter(Boolean).join(":") };
+}
+
+/** gh with `args`, run with no shell in `cwd` for at most `timeoutMs`, found on PATH or
+ *  in its install directories (ghEnv): `{code, stdout, stderr}`, or null when gh is
+ *  missing, does not finish in time or prints past the buffer. A bound of 0 or less runs
+ *  nothing: execFile reads 0 as no bound. */
 export function runGh(args, { timeoutMs, cwd } = {}) {
   if (!(timeoutMs > 0)) return Promise.resolve(null);
   return new Promise((resolve) => {
-    const opts = { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, encoding: "utf8", windowsHide: true };
+    const opts = {
+      cwd,
+      env: ghEnv(),
+      timeout: timeoutMs,
+      maxBuffer: 64 * 1024 * 1024,
+      encoding: "utf8",
+      windowsHide: true,
+    };
     execFile("gh", args, opts, (error, stdout, stderr) => {
       if (error && typeof error.code !== "number") resolve(null);
       else resolve({ code: error ? error.code : 0, stdout, stderr });
@@ -253,9 +282,9 @@ async function changedPaths(view, { gh, repo, n, deadline }) {
  *  op reads the run's decisions through its `run_id`: a `gh pr create`, which the run's
  *  report after the call carries (lib/run-code.mjs), or a `gh pr edit` of the PR whose
  *  head is the checkout's branch, by its name and the owner of the repository it is
- *  pushed to (pushOwner), which is reported here, waited for within what is left before
- *  `deadline` less POST_RESERVE_MS. Neither without the session's begun run. */
-async function reportedRun(call, payload, { env, scope, repo, view, n, post, deadline }) {
+ *  pushed to (pushOwner), which is reported here with `token`, waited for within what is
+ *  left before `deadline` less POST_RESERVE_MS. Neither without the session's begun run. */
+async function reportedRun(call, payload, { env, scope, repo, view, n, post, token, deadline }) {
   const sid = payload.session_id;
   if (!sid || !planeEnabled("ledger", env) || !runLedgerEnabled(env) || readRunState(sid).begun !== true) {
     return false;
@@ -267,7 +296,10 @@ async function reportedRun(call, payload, { env, scope, repo, view, n, post, dea
   }
   const timeoutMs = deadline - POST_RESERVE_MS - Date.now();
   if (timeoutMs <= 0) return false;
-  const res = await post("run.progress", progressBody(scope, sid, { pr_number: n, branch: head }), { timeoutMs });
+  const res = await post("run.progress", progressBody(scope, sid, { pr_number: n, branch: head }), {
+    token,
+    timeoutMs,
+  });
   return res.status === 200;
 }
 
@@ -287,6 +319,9 @@ export async function offerFor(
   if (!call) return { skipped: "no gh pr create or edit ran" };
   if (!prDecisionsSetting(env).on) return { skipped: "offers are off" };
   if (offView(payload, { env }).off) return { skipped: "off the record" };
+  // The bearer every call sends: without one, no gh read holds up the tool result.
+  const token = resolveToken();
+  if (!token) return { skipped: "no token" };
   const scope = checkoutAt(payload.cwd).scope();
   const repo = scope.repo?.canonical ?? "";
   const n = prNumberOf(visibleOutput(payload), repo);
@@ -301,7 +336,7 @@ export async function offerFor(
   if (!view) return { skipped: "gh pr view failed" };
   const paths = await changedPaths(view, { gh, repo, n, deadline });
   if (!paths) return { skipped: "the changed paths were not read whole" };
-  const reported = await reportedRun(call, payload, { env, scope, repo, view, n, post, deadline });
+  const reported = await reportedRun(call, payload, { env, scope, repo, view, n, post, token, deadline });
   const timeoutMs = deadline - Date.now();
   if (timeoutMs <= 0) return { skipped: "out of time" };
   const body = {
@@ -313,9 +348,14 @@ export async function offerFor(
     pr_files_complete: paths.complete,
     ...(reported ? { run_id: sessionRunId(payload.session_id) } : {}),
   };
-  const res = await post("decision.pr_block", body, { timeoutMs });
+  const res = await post("decision.pr_block", body, { token, timeoutMs });
   const a = res.status === 200 && res.body && typeof res.body === "object" ? res.body : null;
   if (!a) return { skipped: `decision.pr_block answered ${res.status}` };
+  // The repository's maintainers turned offers off: its answer holds no block, and an
+  // `offer_hash` of "" that would read as an emptied one.
+  if (Array.isArray(a.inactive_because) && a.inactive_because.includes("offers_off")) {
+    return { skipped: "offers off for the repository" };
+  }
   if (Array.isArray(a.degraded) && a.degraded.length) return { skipped: "degraded" };
   // gh opens PRs on GitHub Enterprise hosts too, where the helper's --apply refuses:
   // `loom pr decisions` prints the block to paste there.
@@ -343,11 +383,11 @@ function range(start, count) {
   return `${count ? start + 1 : start},${count}`;
 }
 
-/** The lines of a unified diff of `before` against `after`, line ends read as the server
- *  reads them: a longest common subsequence of lines, one line of context, a change's
- *  removed lines before its added ones, as `loom pr decisions` prints it; one line
- *  saying so when either side has more than DIFF_LINES_MAX lines; none when they are
- *  equal. */
+/** The lines of a diff of `before` against `after`, line ends read as the server reads
+ *  them, in the unified format `loom pr decisions` prints (one line of context, a
+ *  change's removed lines before its added ones), from a longest common subsequence of
+ *  lines; one line saying so when either side has more than DIFF_LINES_MAX lines; none
+ *  when they are equal. */
 export function lineDiff(before, after) {
   const a = linesOf(String(before).replace(/\r\n/g, "\n"));
   const b = linesOf(String(after).replace(/\r\n/g, "\n"));

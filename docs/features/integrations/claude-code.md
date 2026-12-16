@@ -3141,8 +3141,8 @@ Run it if the user asked you to open or edit this PR, then tell the user which d
   (`run.progress`) first. It sends no description and no branch, so the answer reads the
   runs linked to the pull request and the session's run.
 - **Private and public.** On a private or internal repository the command carries
-  `--apply` and writes the block. On a public repository, or one whose visibility gh did
-  not tell, it is the dry run: the agent shows you its preview and runs the apply command
+  `--apply` and writes the block. On a public repository, or one whose visibility gh does
+  not report, it is the dry run: the agent shows you its preview and runs the apply command
   it prints only if you agree.
 - **Once per change.** `~/.loom/pr-decisions.json` (mode 0600) keeps, for 90 days, the
   hash of each pull request's block last offered or applied; `loom pr decisions` keeps the
@@ -3150,11 +3150,11 @@ Run it if the user asked you to open or edit this PR, then tell the user which d
   same, gets no offer; a new or changed decision gets one. When none of the decisions is
   current any more, the offer is the update that empties the block. The first offer of a
   session also has the agent tell you that `LOOM_PR_DECISIONS=off` stops them.
-- **Silent** while the session is off the record, for a pull request of another
-  repository (a fork's), when `gh pr view` fails or the changed paths are not read
-  whole, when the server does not serve `decision.pr_block` or answers that a part could
-  not be read, for a repository on another host than github.com (`loom pr decisions`
-  prints the block to paste there), and past 5 seconds.
+- **Silent** while the session is off the record, with no Loom token, for a pull request
+  of another repository (a fork's), when `gh pr view` fails or the changed paths are not
+  read whole, when the server does not serve `decision.pr_block` or answers that a part
+  could not be read, for a repository on another host than github.com
+  (`loom pr decisions` prints the block to paste there), and past 5 seconds.
 - **The helper.** `bin/loom-pr-decisions.mjs` takes `[<n>] [--repo host/owner/name]
 [--apply] [--expect <hash>] [--overwrite] [--raw]` and prints and exits as
   [`loom pr decisions`](../../reference/cli.md#decisions-in-a-pull-request) does, with

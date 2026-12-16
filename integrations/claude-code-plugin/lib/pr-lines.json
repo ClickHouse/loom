@@ -63,6 +63,7 @@
     "no_token": "No Loom token found (run the loom-status skill).",
     "token_refused": "Loom refused the token (run the loom-status skill).",
     "no_answer": "Loom did not answer; try again in a minute.",
+    "not_applied": "not applied by the server: {names}",
     "helper_no_run": "no Loom run is linked to it and none of your runs reported branch {branch}; with the Loom CLI, loom pr decisions --run <id> reads one run (loom runs list --namespace {namespace} lists runs).",
     "helper_no_run_no_branch": "no Loom run is linked to it; with the Loom CLI, loom pr decisions --run <id> reads one run (loom runs list --namespace {namespace} lists runs).",
     "helper_using_branch_runs": "Using runs {runs} (yours, on branch {branch}); with the Loom CLI, loom pr decisions --run <id> reads one run.",

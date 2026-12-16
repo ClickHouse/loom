@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from loom.cli_output import ignored_line
 from loom.pr_lines import FOUND_BY, PR_LINES, count_noun
 
 from scripts.codegen import pr_lines as generator
@@ -196,7 +197,7 @@ PRODUCT: list[tuple[str, dict[str, Any], str]] = [
         {},
         "loom pr decisions needs a newer Loom server (decision.pr_block).",
     ),
-    # The plugin offer (lib/pr-offer.mjs), as the PRD's sample reads.
+    # The plugin offer (lib/pr-offer.mjs), as the product's text reads.
     (
         "offer_head",
         {
@@ -276,6 +277,11 @@ def test_the_all_private_line_is_its_two_parts() -> None:
         "nothing added. A decision kept for a person, session or branch is added once it "
         "applies everywhere, which also serves it to every session in coding:"
     )
+
+
+def test_the_helper_notes_fields_not_applied_as_the_cli_does() -> None:
+    answer = {"ignored_args": ["branch", "pr_files"]}
+    assert PR_LINES["not_applied"].format(names="branch, pr_files") == ignored_line(answer)
 
 
 def test_plugin_copy_is_current() -> None:

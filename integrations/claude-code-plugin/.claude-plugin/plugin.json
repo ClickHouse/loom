@@ -113,7 +113,7 @@
     "pr_decisions": {
       "type": "boolean",
       "title": "Decisions block offers",
-      "description": "On by default. After a `gh pr create` or `gh pr edit` of a PR in the session's repository, the agent is offered the PR's Loom decisions block: the current decisions of the runs behind the PR, added at the end of its description by a command the agent runs on a private repository and shows you first on a public one. Off: no offers. LOOM_PR_DECISIONS=off, or \"pr_decisions\": \"off\" in ~/.loom/config.json, does the same and comes first.",
+      "description": "On by default. After a `gh pr create` or `gh pr edit` of a PR in the session's repository, the agent is offered the PR's Loom decisions block: the current decisions of the runs behind the PR, added at the end of its description by a command the agent runs on a private repository and shows you first on a public repository or one whose visibility gh does not report. Off: no offers. LOOM_PR_DECISIONS=off, or \"pr_decisions\": \"off\" in ~/.loom/config.json, does the same and comes first.",
       "default": true
     },
     "code_repo": {

@@ -7,9 +7,9 @@
 // decisions, adds the offer to the tool result as additionalContext: the decisions, and
 // the command that adds or updates the block at the end of the PR description
 // (bin/loom-pr-decisions.mjs), with --apply on a private repository and as a dry run the
-// user approves on a public one. A `gh pr edit` of the PR whose head is the checkout's
-// branch reports the PR on the session's run first (run.progress). lib/pr-offer.mjs has
-// the rules.
+// user approves on a public repository or one whose visibility gh does not report. A
+// `gh pr edit` of the PR whose head is the checkout's branch reports the PR on the
+// session's run first (run.progress). lib/pr-offer.mjs has the rules.
 //
 // Five seconds at most, and silence on every error. Claude Code runs it in loom-record,
 // only after a `gh pr create` or `gh pr edit`; Codex starts it after every shell command,

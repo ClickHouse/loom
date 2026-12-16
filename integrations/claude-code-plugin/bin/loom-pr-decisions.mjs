@@ -377,11 +377,15 @@ function dryRun(args, ask, answer, head) {
  *  holds decides: the states that show nothing come before any block, paste line or
  *  apply command. */
 async function outcome(args, ask, answer) {
+  if (list(answer.inactive_because).includes("offers_off")) {
+    return result([fill(L.offers_off, { repo_name: ask.repoName })], [], 0);
+  }
   const head = ask.pr.number
     ? fill(L.head, { repo_name: ask.repoName, n: ask.pr.number })
     : fill(L.head_branch, { branch: ask.pr.branch, repo_name: ask.repoName });
   const degraded = list(answer.degraded).map(String);
   const unread = degraded.filter((d) => !BODY_PARTS.has(d));
+  if (unread.includes("switch_unread")) return result([head + L.switch_unread], [], 1);
   if (unread.length) return result([head + fill(L.degraded, { part: parts(unread) })], [], 1);
   if (!list(answer.runs).length) {
     const noRun = fill(L[ask.pr.branch ? "helper_no_run" : "helper_no_run_no_branch"], {
@@ -457,7 +461,11 @@ export async function run(
   if (!BLOCK_HASH.test(String(res.body.hash ?? ""))) return failed(L.no_answer);
   const repoName = repo.slice(repo.indexOf("/") + 1);
   const ask = { repo, repoName, pr, namespace: scope.namespace, server: withoutUserInfo(serverUrl), gh, platform };
-  return outcome(args, ask, res.body);
+  const done = await outcome(args, ask, res.body);
+  // After the lines, as the CLI notes them: an answer to a request the server cut.
+  const ignored = list(res.body.ignored_args).map(String);
+  if (ignored.length) done.err.push(fill(L.not_applied, { names: ignored.join(", ") }));
+  return done;
 }
 
 /** `text` for `stream`: on a terminal every control character but a tab is shown

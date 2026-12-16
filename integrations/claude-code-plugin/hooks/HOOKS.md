@@ -2743,7 +2743,10 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   (lib/pr-offer.mjs). Claude Code runs it in loom-record only after such a
   command; Codex starts it after every shell command, and it returns at once
   for any other.
-  - **The reads.** `gh pr view <n> --repo <repo> --json
+  - **The reads.** gh runs from PATH, else from the install directories
+    bin/loom-node searches last for node (Homebrew's among them), which the
+    PATH of an agent started from the Dock lacks: `gh pr view <n>
+--repo <repo> --json
 files,changedFiles,headRefName,headRepositoryOwner` and `gh repo view <repo>
 --json visibility`, side by side, with no shell. gh lists a PR's first 100
     paths; past them `gh api --paginate --hostname <host>
@@ -2769,16 +2772,18 @@ repos/<owner>/<name>/pulls/<n>/files?per_page=100` reads the rest, up to
 pr decisions` writes too) and adds the offer as additionalContext: the
     decisions, the helper's command (bin/loom-pr-decisions.mjs through
     bin/loom-node, `node` on Windows) with `--apply` on a private or internal
-    repository and as the dry run on a public one or one gh did not tell, and
-    what the agent does with it, a line of its own for each of the three. The
-    session's first offer ends with `LOOM_PR_DECISIONS=off`, through a marker
-    in the temp folder (`loom-pr-offer-<hash>.json`). Every line is from
-    lib/pr-lines.json.
-  - **Silence.** Offers off, a session off the record, a PR of another
-    repository, a failed `gh pr view` or read of the changed paths, a server
-    without the op (404), a degraded answer, another host than github.com and
+    repository and as the dry run on a public one or one whose visibility gh
+    does not report, and what the agent does with it, a line of its own for
+    each of the three. The session's first offer ends with
+    `LOOM_PR_DECISIONS=off`, through a marker in the temp folder
+    (`loom-pr-offer-<hash>.json`). Every line is from lib/pr-lines.json.
+  - **Silence.** Offers off for the install, a session off the record, no
+    Loom token, a PR of another repository, a failed `gh pr view` or read of
+    the changed paths, a server without the op (404), an answer whose
+    `inactive_because` holds `offers_off` (the repository's maintainers
+    turned them off), a degraded answer, another host than github.com and
     5 s past its start each end it with no offer and no state written; so does
-    any error.
+    any error. The token check comes before any gh call.
   - LOOM_PR_DECISIONS=off, then `"pr_decisions": "off"` in
     ~/.loom/config.json, then the `pr_decisions` option set to false, stops
     the offers; the `loom-status` line `decisions block offers` names the one

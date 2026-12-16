@@ -148,6 +148,9 @@ PR_LINES: Final[dict[str, str]] = {
     "no_token": "No Loom token found (run the loom-status skill).",
     "token_refused": "Loom refused the token (run the loom-status skill).",
     "no_answer": "Loom did not answer; try again in a minute.",
+    # The answer's `ignored_args`, after the other lines, as the CLI's `ignored_line`
+    # (loom.cli_output) notes them.
+    "not_applied": "not applied by the server: {names}",
     # The helper's words for the lines above that name `--run` or a `loom` command.
     "helper_no_run": (  # PR
         "no Loom run is linked to it and none of your runs reported branch {branch}; with "
