@@ -183,10 +183,14 @@ func TestSearchHitCarriesADecisionsOriginConfirmationAndCheckFlags(t *testing.T)
 		t.Fatal(err)
 	}
 	d := out.Results[0]
+	byHit := map[SearchHit]string{d: "decision"}
+	if byHit[out.Results[0]] != "decision" {
+		t.Fatal("a copy of the hit could not retrieve its map entry")
+	}
 	if d.Origin != "meeting" || d.Confirmation == nil || d.Confirmation.State == nil || *d.Confirmation.State != "unconfirmed" {
 		t.Errorf("decision hit = %+v, want an unconfirmed meeting decision", d)
 	}
-	if len(d.CheckFlags) != 1 || d.CheckFlags[0].Text != "Tuesday" {
+	if d.CheckFlags == nil || len(*d.CheckFlags) != 1 || (*d.CheckFlags)[0].Text != "Tuesday" {
 		t.Errorf("check flags = %+v", d.CheckFlags)
 	}
 	f := out.Results[1]

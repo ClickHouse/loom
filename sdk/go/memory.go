@@ -96,8 +96,9 @@ type SearchHit struct {
 	// a meeting or chat decision whose State is unconfirmed is a lead to check. Nil on any
 	// other row.
 	Confirmation *Confirmation `json:"confirmation,omitempty"`
-	// CheckFlags are a meeting decision's words to check against the recording.
-	CheckFlags []CheckFlagOut `json:"check_flags,omitempty"`
+	// CheckFlags points to the words to check against a meeting recording.
+	// The pointer keeps SearchHit usable as a map key.
+	CheckFlags *[]CheckFlagOut `json:"check_flags,omitempty"`
 }
 
 // SearchResult is what memory.search answers.
