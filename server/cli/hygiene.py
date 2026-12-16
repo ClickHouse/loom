@@ -12,7 +12,7 @@ from typing import Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, check_mode_steps, dry_run_orgs, reads, run_connected, writes
-from server.core import pg_mirrors
+from server.core import pg, pg_mirrors, pg_registry
 from server.core.error_summary import error_summary
 from server.core.usage_counters import RECALL_COUNT, usage_join
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
@@ -200,7 +200,11 @@ async def _gc_memoryless_explicit(
         )
     }
     if not include_registered:
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        if pg.enabled():
+            registered = await pg_registry.select(
+                ("namespace",), "org = $1 AND namespace = ANY($2::text[])", org, list(names)
+            )
+        else:
             registered = await ch.query_all(
                 "SELECT namespace FROM loom.namespaces FINAL "
                 "WHERE org = {org:String} AND namespace IN {names:Array(String)}",
@@ -317,7 +321,6 @@ async def _adopt_run(ch: Any, args: argparse.Namespace) -> int:
 
     import server.operations  # noqa: F401 — wires handlers before importing one
     from server.auth.authz import identity_write
-    from server.core import pg, pg_registry
     from server.identity.api.models import NamespaceRegisterInput
     from server.identity.app.namespace import registry_row
     from server.identity.app.namespace_autoregister import (

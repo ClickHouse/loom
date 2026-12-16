@@ -205,12 +205,10 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ],
         _HEADS,
     ),
-    # Reads a process caches: namespace kinds, retention stamps, capture consent and a
-    # caller's aliases.
+    # Reads a process caches: retention stamps, capture consent and a caller's aliases.
     *_allowed(
         ANY,
         [
-            *_seq("identity.app.namespace_kinds._read", "namespaces"),
             *_seq("identity.app.retention_stamp._read", "namespaces", "org_retention"),
             "final:namespaces",
             "final:sso_links",

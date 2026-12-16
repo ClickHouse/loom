@@ -920,6 +920,65 @@ async def _document_rules_set(
     )
 
 
+# The columns `namespace.list` answers with.
+_LISTED = (
+    "namespace",
+    "kind",
+    "owner_email",
+    "description",
+    "tags",
+    "active",
+    "conversation_logging_enabled",
+    "capture_generation_io",
+    "coverage_sweep",
+    "consolidation_enabled",
+    "daily_cost_cap_usd",
+    "daily_user_cost_cap_usd",
+    "budget_alert_inbox",
+    "reminder_inbox",
+    "conflict_threshold",
+    "retention_days",
+    "warm_days",
+    "visibility",
+    "curator_mode",
+    "review_policy",
+    "user_corrections",
+    "created_at",
+    "updated_at",
+)
+
+
+async def _listed_in_head(
+    input: NamespaceListInput, params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """`namespace.list`'s page from the Postgres head, filtered by what `params` binds for
+    the ClickHouse statement: the readable collections, the cursor and the page's size."""
+    args: list[Any] = [input.org]
+
+    def bound(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    where = ["org = $1"]
+    if "col_readable" in params:
+        prefix, readable = bound(params["col_prefix"]), bound(params["col_readable"])
+        where.append(
+            f"(NOT starts_with(namespace, {prefix}) OR namespace = ANY({readable}::text[]))"
+        )
+    if "after" in params:
+        where.append(f"namespace > {bound(params['after'])}")
+    if input.active_only:
+        where.append("active")
+    if input.tags:
+        # A tag Postgres cannot store is on no row.
+        tags = [t for t in input.tags if not pg.unstorable(t)]
+        where.append(f"tags && {bound(tags)}::text[]")
+    limit = bound(params["lim"])
+    return await pg_registry.select(
+        _LISTED, " AND ".join(where) + f" ORDER BY namespace LIMIT {limit}", *args
+    )
+
+
 async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutput:
     from server.auth.context import collection_clause
 
@@ -937,7 +996,9 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
     if input.tags:
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = input.tags
-    with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+    if pg.enabled():
+        rows = await _listed_in_head(input, params)
+    else:
         rows = await get_client().query_all(
             f"""
             SELECT namespace, kind, owner_email, description, tags, active,

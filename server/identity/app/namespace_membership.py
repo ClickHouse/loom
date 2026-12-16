@@ -15,7 +15,7 @@ from typing import Any, cast
 from server.auth.aliases import lowered
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.sharing import collection_kind, is_collection, owns_personal
-from server.core import pg_mirrors
+from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.api.models import (
@@ -154,7 +154,9 @@ async def _join(
     inheriting service account reads through its creator (`_inherited_role`)."""
 
     ch = get_client()
-    with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+    if pg.enabled():
+        row = await pg_registry.row(input.org, input.namespace)
+    else:
         row = await ch.query_one(
             """
             SELECT toString(visibility) AS visibility, active, requires_approval,
@@ -1096,7 +1098,14 @@ async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str,
     """kind/visibility/title/description for a handful of namespaces; {} on error, noted
     (fail-open to the private defaults and the name's kind — never sink list_mine)."""
     try:
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        if pg.enabled():
+            rows = await pg_registry.select(
+                ("namespace", "kind", "visibility", "title", "description"),
+                "org = $1 AND namespace = ANY($2::text[])",
+                org,
+                namespaces,
+            )
+        else:
             rows = await ch.query_all(
                 """
                 SELECT namespace, kind, toString(visibility) AS visibility, title, description

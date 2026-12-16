@@ -35,10 +35,10 @@ from pydantic import BaseModel, Field
 
 from server.auth import attempts, org_host
 from server.auth.attempts import Attempts, address_key, client_address
-from server.auth.claim_codes import UNCLAIMED_SQL
+from server.auth.claim_codes import UNCLAIMED_SQL, is_unclaimed
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password, verify_password_off_loop
-from server.core import pg_mirrors, pg_registry
+from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 
 log = logging.getLogger(__name__)
@@ -177,6 +177,20 @@ async def _release_quietly(admitted: attempts.Admission) -> None:
         log.warning("login: could not release a crashed attempt: %s", e)
 
 
+async def _head_credentials(ident: str, org: str) -> list[dict[str, Any]]:
+    """`_check_credentials`' rows from the Postgres head: the active password accounts of
+    `org` whose email is `ident`, else the one it names, but an unclaimed agent's."""
+    columns = ("namespace", "owner_email", "org", "password_hash", "contact_email", "tags")
+    for column in ("contact_email", "namespace"):
+        rows = await pg_registry.select(
+            columns, f"org = $1 AND {column} = $2 AND active AND password_hash <> ''", org, ident
+        )
+        rows = [r for r in rows if not is_unclaimed(r)]
+        if rows:
+            return rows
+    return []
+
+
 async def _check_credentials(ident: str, password: str, org: str) -> Identity | None:
     if not ident:
         # Agent accounts name no email: a blank identifier would test the
@@ -190,7 +204,9 @@ async def _check_credentials(ident: str, password: str, org: str) -> Identity | 
     # Both reads name the org, so another org's row is never read, nor picked when the same
     # password verifies it; the name fallback is then a primary-key read.
     params = {"ident": ident, "org": org}
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        rows = await _head_credentials(ident, org)
+    else:
         rows = await ch.query_all(
             """
             SELECT namespace, owner_email, org, password_hash, contact_email
@@ -200,8 +216,7 @@ async def _check_credentials(ident: str, password: str, org: str) -> Identity | 
             """.replace("{unclaimed}", UNCLAIMED_SQL),
             params=params,
         )
-    if not rows:  # fallback: identifier is a namespace name
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        if not rows:  # fallback: identifier is a namespace name
             rows = await ch.query_all(
                 """
                 SELECT namespace, owner_email, org, password_hash, contact_email

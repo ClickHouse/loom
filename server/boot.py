@@ -167,24 +167,29 @@ async def warn_collection_named_namespaces() -> list[str]:
     """Log one WARNING naming the first 20 active namespaces that use a
     collection's reserved prefix (`col-`) without being one: a `col-` name not in
     the collection tree admits only a platform admin. Returns the names."""
-    from server.core import pg_registry
+    from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.principals import COLLECTION_PREFIX
 
     try:
-        # A row that owes the mirror its delivery is reported at the next boot.
-        with pg_registry.skipping() as skip:
-            params: dict[str, Any] = {"prefix": COLLECTION_PREFIX}
-            left_out = await skip.term(params)
+        if pg.enabled():
+            # The prefix holds no LIKE wildcard, and the name index serves it.
+            rows = await pg_registry.select(
+                ("namespace",),
+                "namespace LIKE $1 AND kind NOT IN ('collection', 'personal') AND active "
+                "ORDER BY namespace LIMIT 20",
+                COLLECTION_PREFIX + "%",
+            )
+        else:
             rows = await get_client().query_all(
-                f"""
+                """
                 SELECT namespace FROM loom.namespaces FINAL
-                WHERE startsWith(namespace, {{prefix:String}})
-                  AND kind NOT IN ('collection', 'personal') AND active{left_out}
+                WHERE startsWith(namespace, {prefix:String})
+                  AND kind NOT IN ('collection', 'personal') AND active
                 ORDER BY namespace
                 LIMIT 20
                 """,
-                params=params,
+                params={"prefix": COLLECTION_PREFIX},
             )
     except Exception as e:  # noqa: BLE001 — a boot report, never a boot failure
         logging.getLogger(__name__).warning("could not check for col- namespaces: %s", e)

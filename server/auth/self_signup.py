@@ -254,7 +254,9 @@ def valid_signup_email(email: str) -> bool:
 async def _claim_checked(
     input: SelfSignupInput, org: str, namespace: str, subject: str, ch: Any
 ) -> SelfSignupOutput:
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        existing = await pg_registry.row(org, namespace)
+    else:
         existing = await ch.query_one(
             """
             SELECT toString(ifNull(owner_email, '')) AS owner
@@ -328,18 +330,24 @@ async def email_in_use(ch: Any, org: str, contact_email: str) -> bool:
     """Whether an active password account of `org` already has `contact_email`. One email
     is one human: sharing it across accounts lets login pick one arbitrarily, an
     account-takeover surface."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        existing = await ch.query_one(
-            """
-            SELECT count() AS n
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String}
-              AND lower(contact_email) = {ce:String}
-              AND active = 1
-              AND password_hash != ''
-            """,
-            params={"org": org, "ce": contact_email},
+    if pg.enabled():
+        return await pg_registry.matches(
+            f"org = $1 AND {pg_registry.folded('contact_email')} = $2 "
+            "AND active AND password_hash <> ''",
+            org,
+            contact_email,
         )
+    existing = await ch.query_one(
+        """
+        SELECT count() AS n
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String}
+          AND lower(contact_email) = {ce:String}
+          AND active = 1
+          AND password_hash != ''
+        """,
+        params={"org": org, "ce": contact_email},
+    )
     return bool(existing and int(existing.get("n") or 0) > 0)
 
 
@@ -690,7 +698,9 @@ async def _provision_agent(
     from server.auth.authz import identity_write
 
     ch = get_client()
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        existing = await pg_registry.row(org, namespace)
+    else:
         existing = await ch.query_one(
             """
             SELECT 1 AS x
