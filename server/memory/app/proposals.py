@@ -155,10 +155,13 @@ def _gate(decision: Decision, decider: Decider) -> None:
 
 # (org, namespace) -> (read's start, its policy); the reader checks the start against the
 # live TTL too. Under the Postgres authority a registry notice drops the entry it names.
-_POLICY_CACHE: TtlCache[tuple[str, str], tuple[float, ProposalPolicy]] = TtlCache(
-    lambda: settings.memory_proposals_policy_ttl_s, name="memory.proposal_policies", maxsize=50_000
+_POLICY_CACHE: NamedEntries[tuple[float, ProposalPolicy]] = NamedEntries(
+    TtlCache(
+        lambda: settings.memory_proposals_policy_ttl_s,
+        name="memory.proposal_policies",
+        maxsize=50_000,
+    )
 )
-_POLICIES = NamedEntries(_POLICY_CACHE)
 
 
 async def policy_for(
@@ -171,15 +174,15 @@ async def policy_for(
     now = time.monotonic()
     if hit is not None and not fresh and now - hit[0] < settings.memory_proposals_policy_ttl_s:
         return hit[1]
-    if ch is None:
-        from server.core.ch import get_client
-
-        ch = get_client()
-    heard = _POLICIES.heard(org)
+    heard = _POLICY_CACHE.heard(org)
     try:
         if pg.enabled():
             row = await pg_registry.row(org, namespace, ("proposal_policy",))
         else:
+            if ch is None:
+                from server.core.ch import get_client
+
+                ch = get_client()
             row = await ch.query_one(
                 """
                 SELECT proposal_policy FROM loom.namespaces FINAL
@@ -192,12 +195,12 @@ async def policy_for(
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
         return ProposalPolicy()
     policy = parse_policy((row or {}).get("proposal_policy"))
-    _POLICIES.put(key, (now, policy), heard, started=now)
+    _POLICY_CACHE.put(key, (now, policy), heard, started=now)
     return policy
 
 
 def invalidate_policy(org: str, namespace: str) -> None:
-    _POLICY_CACHE.pop((org, namespace), None)
+    _POLICY_CACHE.pop((org, namespace))
 
 
 @dataclass(frozen=True)

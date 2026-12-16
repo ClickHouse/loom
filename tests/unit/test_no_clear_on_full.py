@@ -10,9 +10,10 @@ site not listed fails, and so does a listed one that no longer matches.
 2. Maps with no bound: a module-level empty dict or set that a function writes into,
    in a module that never calls `len()` on it. Each listed one carries a reason that
    starts with a tag saying why it stays small.
-3. Every `TtlCache(` call in server/ is a module-level assignment and passes `name=`
-   as a string literal no other call uses, the names are `CACHE_NAMES`, and the ones
-   whose `maxsize` is a lambda (a setting of their own) are `OWN_SETTING_CAPS`.
+3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
+   one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
+   other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
+   (a setting of their own) are `OWN_SETTING_CAPS`.
 4. Hand-written evictions: `E.popitem(last=False)`, `E.pop(next(iter(E)))` and
    `del E[next(iter(E))]`, and a pop or `del` from E of a key that `min(E, ...)` or a
    loop over `sorted(E, ...)` picked, outside server/core/ttl_cache.py.
@@ -350,6 +351,7 @@ def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool,
     for node in tree.body:
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
             top.add(id(node.value))
+            top.update(id(arg) for arg in node.value.args)
     out = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "TtlCache":
@@ -506,9 +508,13 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
 
 
 def test_a_planted_ttl_cache_without_a_name_or_inside_a_function_is_found() -> None:
-    source = 'A = TtlCache(1.0)\ndef f():\n    return TtlCache(1.0, name="x", maxsize=lambda: 2)\n'
+    source = (
+        'A = TtlCache(1.0)\nB = Wrap(TtlCache(1.0, name="b"))\n'
+        'def f():\n    return TtlCache(1.0, name="x", maxsize=lambda: 2)\n'
+    )
     assert [(name, top, own) for _, name, top, own in _walk(source, cache_calls)] == [
         (None, True, False),
+        ("b", True, False),
         ("x", False, True),
     ]
 

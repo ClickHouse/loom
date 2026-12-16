@@ -713,15 +713,13 @@ _WRITE_COLUMNS = (
 async def namespace_write_row(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any]:
-    """The namespace row's three write-time conflict columns ({} when the
+    """The namespace row's write-time conflict columns, `_WRITE_COLUMNS` ({} when the
     namespace has no row)."""
     if pg.enabled():
         return await pg_registry.row(org, namespace, _WRITE_COLUMNS) or {}
     ch = ch or _default_client()
     row = await ch.query_one(
-        "SELECT conflict_threshold, duplicate_threshold, default_conflict_policy, "
-        "captured_conflict_policy, captured_conflict_confidence "
-        "FROM loom.namespaces FINAL "
+        f"SELECT {', '.join(_WRITE_COLUMNS)} FROM loom.namespaces FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
         params={"org": org, "ns": namespace},
     )

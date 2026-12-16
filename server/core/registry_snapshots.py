@@ -16,6 +16,7 @@ import random
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
+from typing import Any, overload
 
 from server.core import grant_cache, pg_listen
 from server.core.ttl_cache import TtlCache
@@ -147,29 +148,52 @@ class OrgSnapshots[V]:
 class NamedEntries[V]:
     """A cache of registry values keyed (org, namespace) that notices keep current: a
     notice drops the entry it names, and a move that names nothing every entry of the
-    org. `put` keeps nothing read while a notice of its org arrived: the read may have
-    begun before that change committed. Under ClickHouse-only no notice arrives and the
-    entries live their TTL."""
+    org. An entry holds the count of its org's whole drops when it was put, and a read
+    serves it only while that count stands, so a whole drop touches no entry. `put` keeps
+    nothing read while a notice of its org arrived: the read may have begun before that
+    change committed. Under ClickHouse-only no notice arrives and the entries live their
+    TTL."""
 
-    def __init__(self, cache: TtlCache[tuple[str, str], V]) -> None:
+    def __init__(self, cache: TtlCache[tuple[str, str], tuple[int, V]]) -> None:
         self._cache = cache
         self._heard: dict[str, int] = {}
+        self._dropped: dict[str, int] = {}
         grant_cache.on_namespace(self._drop)
 
     def heard(self, org: str) -> int:
         """How many notices of `org` arrived: taken before a read and handed to `put`."""
         return self._heard.get(org, 0)
 
+    @overload
+    def get(self, key: tuple[str, str]) -> V | None: ...
+    @overload
+    def get[D](self, key: tuple[str, str], default: D) -> V | D: ...
+    def get(self, key: tuple[str, str], default: Any = None) -> Any:
+        hit = self._cache.get(key)
+        if hit is None:
+            return default
+        if hit[0] != self._dropped.get(key[0], 0):
+            self._cache.pop(key)
+            return default
+        return hit[1]
+
     def put(
         self, key: tuple[str, str], value: V, heard: int, *, started: float | None = None
     ) -> None:
         """Keep `value` unless a notice of its org arrived since `heard` was taken."""
-        if self.heard(key[0]) == heard:
-            self._cache.put(key, value, started=started)
+        org = key[0]
+        if self.heard(org) == heard:
+            self._cache.put(key, (self._dropped.get(org, 0), value), started=started)
+
+    def pop(self, key: tuple[str, str]) -> None:
+        self._cache.pop(key)
+
+    def clear(self) -> None:
+        self._cache.clear()
 
     def _drop(self, org: str, namespace: str | None) -> None:
         self._heard[org] = self.heard(org) + 1
         if namespace is None:
-            self._cache.pop_where(lambda key, _: key[0] == org)
+            self._dropped[org] = self._dropped.get(org, 0) + 1
         else:
             self._cache.pop((org, namespace))

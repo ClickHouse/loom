@@ -45,8 +45,7 @@ log = logging.getLogger(__name__)
 _TTL_S = 60.0
 
 # (org, namespace) -> visibility
-_cache: TtlCache[tuple[str, str], str] = TtlCache(_TTL_S, name="identity.visibility", maxsize=5000)
-_entries = NamedEntries(_cache)
+_cache: NamedEntries[str] = NamedEntries(TtlCache(_TTL_S, name="identity.visibility", maxsize=5000))
 
 
 def reset() -> None:
@@ -73,10 +72,9 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
     if not missing:
         return out
 
-    from server.core.ch import get_client
     from server.observability.otel import traced
 
-    heard = _entries.heard(org)
+    heard = _cache.heard(org)
     store = "pg" if pg.enabled() else "ch"
     try:
         with traced(
@@ -92,6 +90,8 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
                     missing,
                 )
             else:
+                from server.core.ch import get_client
+
                 rows = await get_client().query_all(
                     """
                     SELECT namespace, toString(visibility) AS visibility
@@ -107,6 +107,6 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
     for r in rows:
         ns = str(r["namespace"])
         vis = str(r.get("visibility") or "private")
-        _entries.put((org, ns), vis, heard)
+        _cache.put((org, ns), vis, heard)
         out[ns] = vis
     return out
