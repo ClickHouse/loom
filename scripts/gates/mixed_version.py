@@ -1685,7 +1685,12 @@ class Scenario:
             # for the life of its stamp cache, that it holds no assigned source.
             asyncio.run(
                 sources_store.write_state(
-                    **scope, name=source.name, state_value="", detail=state, ch=rows
+                    **scope,
+                    name=source.name,
+                    source_id=source.source_id,
+                    state_value="",
+                    detail=state,
+                    ch=rows,
                 )
             )
             asyncio.run(sources_store.insert_assigned_source(source, ch=rows))
