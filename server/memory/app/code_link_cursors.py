@@ -184,10 +184,10 @@ async def link_revisions(
     pass restarted it."""
     state = await _State.read()
     seen = json.loads(state.keys.get("repos") or "[]")
-    handed = await _first_pass_if_due(batch, state)
-    if handed is None and not seen:
-        handed = await _first_repository(batch, state)
-    generations, clock = handed if handed is not None else await pg_memory.link_generations()
+    placed = await _first_pass_if_due(batch, state)
+    if placed is None and not seen:
+        placed = await _first_repository(batch, state)
+    generations, clock = placed if placed is not None else await pg_memory.link_generations()
     links = _RevisionPass(batch, result, refused, generations, clock, state)
     await links.drop_deleted_orgs()
     # on the first pass too: a repository configured after the queue reader's last pass

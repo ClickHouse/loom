@@ -632,7 +632,7 @@ async def _fenced_boot_migrations(
         if pg.enabled():
             # the code-link queue's view, when a ClickHouse restore brought it back or the
             # link worker failed to drop it: two reads, and the drop when it is due, whose
-            # wait for the replicas is bounded (`link_queue_view.wait_s`)
+            # wait for the replicas is short (`link_queue_view.STEP_WAIT_S`)
             from server.core.schema.migrate import drop_link_queue_view
 
             await asyncio.to_thread(drop_link_queue_view)

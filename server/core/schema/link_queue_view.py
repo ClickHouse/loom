@@ -7,11 +7,12 @@ The drop waits for the marker that pass writes, because the first pass finds the
 the queue's reader had not linked through the queue: a row published between a drop and
 that pass would be neither queued nor above a first-pass cursor. The worker's first pass
 drops the view right after writing the marker (`server.memory.app.code_link_cursors`).
-With boot migrations on, a boot with no migration file pending, and every non-dry
-`loom migrate` run, check the view and the marker and drop it again, so a view a
+A boot with no migration file pending (with boot migrations on, the default), and every
+non-dry `loom migrate` run, check the view and the marker and drop it again, so a view a
 ClickHouse restore brings back, or one the worker failed to drop, goes. The step takes no
 lease and keeps no ledger record: two processes that drop the view at once both succeed.
-Every drop bounds its wait for the replicas (`wait_s`).
+Every drop bounds its wait for the replicas: the step's by `STEP_WAIT_S`, the worker's by
+`wait_s`.
 """
 
 from __future__ import annotations
@@ -28,6 +29,10 @@ VIEW = "memory_code_link_queue_mv"
 # the worker's state namespace (`memory_links.MEMORY_CURSOR_NS`).
 STATE_NAMESPACE = "memory_code_links"
 MARKER = "revisions"
+# The boot's and a migrate run's wait for the replicas. Not a setting: a boot holds its
+# readiness for it, and a view a replica did not drop in time is dropped by the next boot
+# or migrate run.
+STEP_WAIT_S = 10
 
 LISTED_SQL = (
     "SELECT count() AS n FROM system.tables WHERE database = currentDatabase() "
@@ -56,18 +61,19 @@ def due(ch: Client) -> bool:
 
 
 def wait_s() -> int:
-    """How long a drop waits for the replicas on a Replicated database: the link interval,
-    or the link pass's deadline when shorter. A replica that does not answer holds a boot
-    that long at most, rather than the server's default of 180 s."""
+    """How long the worker's drop waits for the replicas on a Replicated database: the
+    link interval, or the link pass's deadline when shorter. A replica that does not
+    answer holds the pass that long at most."""
     interval = settings.memory_code_links_interval_seconds
     return max(1, int(min(interval, settings.memory_code_links_max_pass_seconds)))
 
 
 def drop(ch: Client) -> bool:
-    """Drop the view when it is due, its wait bounded (`drop_within`); whether it did."""
+    """Drop the view when it is due, waiting `STEP_WAIT_S` for the replicas at most
+    (`drop_within`); whether it did."""
     if not due(ch):
         return False
-    drop_within(wait_s())
+    drop_within(STEP_WAIT_S)
     return True
 
 

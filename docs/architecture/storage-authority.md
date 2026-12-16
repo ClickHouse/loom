@@ -1794,17 +1794,17 @@ one drops the view too; with none configured a pass runs nothing else, and the c
 until one is. With `LOOM_MEMORY_CODE_LINKS_ENABLED` off no pass runs, and the view stays.
 The drop waits for the marker, since a row published between a drop and the first pass would
 be neither queued nor above a first-pass cursor; that is also why a pass takes a missing
-view as the marker. Under the Postgres authority, with boot migrations on (the default), a
-boot with no migration file pending, and every `loom migrate` run that is not dry, read
+view as the marker. Under the Postgres authority, a boot with no migration file pending
+(with boot migrations on, the default), and every `loom migrate` run that is not dry, read
 whether the view is listed and the marker written, and drop the view when both are: one a
 ClickHouse restore brought back, or one the worker failed to drop, which costs a part per
 insert until then. That step takes no lease: two processes that drop the view at once both
-succeed. Every drop bounds its wait for the replicas by
-`LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` or `LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS`,
-whichever is shorter, the worker's in a thread, so a replica that does not answer holds a
-boot that long at most rather than the server's default of 180 s. `/v1/admin/schema.status`
-does not count the dropped view as drift. The queue table stays, under erasure, and is empty
-once its TTL has passed. ClickHouse-only keeps the view.
+succeed. Its drop waits for the replicas 10 s at most, and the boot or run goes on: a view a
+replica did not drop in time goes at the next one. The worker sends its drop from a thread,
+and waits for the replicas `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` or
+`LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS` at most, whichever is shorter.
+`/v1/admin/schema.status` does not count the dropped view as drift. The queue table stays,
+under erasure, and is empty once its TTL has passed. ClickHouse-only keeps the view.
 
 A refused org's cursors and entries hold, and are read once the org is active again. The
 keys of an org the generation read returns no namespace of, a deleted org's, are deleted. A
