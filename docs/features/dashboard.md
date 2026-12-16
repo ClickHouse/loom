@@ -1003,9 +1003,10 @@ the upstream, what happened to it, who did it and when, how many memories rest o
 the row that replaced it. A change kind without a wording of its own is printed as words,
 never as its wire name: `set_aside` reads "was set aside on 15 Dec". Inside a group the
 memories are split by the text of the upstream they last stood behind, and each step has
-**Compare** (that text beside the text now, for a revision, a supersession or a
-retirement), **Open upstream**, and, with two memories or more, its actions for all of
-them. Each memory's row has the settles its entry offers, **Edit** and **Open**:
+**Compare** (the text they stood behind, beside the text now or what replaced it, for a
+revision, a supersession or a retirement), **Open upstream**, and, with two memories or
+more, its actions for all of them. Each memory's row has the settles its entry offers,
+**Edit** and **Open**:
 
 - **Still holds after this change** re-affirms the edge (the entry's `keep_call`).
 - **Rest on {key} instead**, on an upstream replaced at another key, re-points the edge to

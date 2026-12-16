@@ -403,8 +403,8 @@ def _member_lines(
 
 
 def _change_words(value: object) -> str:
-    """A change kind as words: `set_aside` is `set aside`, as is a kind this build does not
-    know, never an identifier."""
+    """A change kind as words, underscores as spaces (`set_aside` is `set aside`), a kind this
+    build does not know included, never an identifier."""
     return _line(value).replace("_", " ")
 
 

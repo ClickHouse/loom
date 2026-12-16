@@ -90,6 +90,11 @@ describe("upstream words", () => {
     expect(still.message).toBe(
       "assumption/pg was refuted on 12 Dec. Does this memory still hold? This settles the note on every row at this key: 1 row, 0 of them written by others. Their text is not marked verified.",
     );
+    // An upstream that left can come back, so its confirm keeps the flag promise.
+    for (const kind of ["superseded", "retired"])
+      expect(U.confirmOf("still", change({ change: kind, changed_by: null }), 1, U.rowReach(0)).message).toContain(
+        " If it is written again, they will be flagged.",
+      );
     for (const kind of ["refuted", "set_aside", "a_new_kind", "expired"]) expect(U.comparable(kind)).toBe(false);
     for (const kind of ["revised", "superseded", "retired"]) expect(U.comparable(kind)).toBe(true);
   });

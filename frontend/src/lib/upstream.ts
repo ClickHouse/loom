@@ -90,7 +90,8 @@ export const showOnly = (shown: number, total: number, capped: boolean) =>
  *  is printed the same way, never as an identifier. */
 export const changeWords = (kind: string) => kind.replaceAll("_", " ");
 
-/** Whether a change has two texts to compare: a revision, or a departure with a successor. */
+/** Whether Compare has a text to show: a revision's versions, or the last text of an upstream
+ *  that was superseded or retired, beside what replaced it when that is readable. */
 export const comparable = (kind: string) => kind === "revised" || kind === "superseded" || kind === "retired";
 
 /** What happened to the upstream, after its key: " was revised on 3 Dec by bob", " stopped
