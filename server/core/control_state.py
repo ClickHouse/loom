@@ -538,18 +538,39 @@ def _collect_late(task: asyncio.Future[Any]) -> None:
         task.exception()
 
 
-async def _bounded[T](awaitable: Awaitable[T], left: float, what: str) -> T:
+async def _bounded[T](
+    awaitable: Awaitable[T], left: float, what: str, *, cancel_late: bool = False
+) -> T:
     """Await `awaitable` with `left` seconds of its own bound, independent of cancellation:
     `asyncio.wait`, not `wait_for`, so an await that swallows cancellation (a driver or
     pool wait under a shield) still ends the pass at its budget instead of holding the
-    sweep open. A bound-out await is abandoned to finish on its own — never cancelled:
-    its caller cannot even promise a cancel lands, and a delete that lands late is the
-    wanted outcome (the cursor has already moved past its key, and re-examining the key
-    would only stack a second delete on the same in-flight one) — with its late result
-    collected, and `TimeoutError` ends this pass."""
+    sweep open. A bound-out await is abandoned to finish on its own — never cancelled
+    unless `cancel_late`: its caller cannot even promise a cancel lands, and a delete
+    that lands late is the wanted outcome (the cursor has already moved past its key,
+    and re-examining the key would only stack a second delete on the same in-flight
+    one) — with its late result collected, and `TimeoutError` ends this pass. A
+    predicate's late bool is discarded anyway, so a stalled predicate is worth
+    cancelling (`cancel_late`): the cancel may be swallowed, but abandoning it alive
+    on every pass would accumulate one live task per stalled key. An outer
+    cancellation (the shutdown's drain) always cancels the inner task, gives it its
+    own remaining share to die, and leaves a collector on it either way, so a task
+    never survives the pass that started it holding a driver or pool resource with an
+    unread result."""
     task = asyncio.ensure_future(awaitable)
-    done, _ = await asyncio.wait({task}, timeout=left)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=left)
+    except asyncio.CancelledError:
+        task.cancel()
+        task.add_done_callback(_collect_late)
+        # The cancel may be swallowed (a shield that eats the cancel): give the task
+        # its own remaining share to end, then go on raising — the drain bound, not
+        # this await, is what keeps a cancellation-swallowing await from holding
+        # shutdown open. The collector above consumes whatever lands.
+        await asyncio.wait({task}, timeout=max(left, 0.0))
+        raise
     if not done:
+        if cancel_late:
+            task.cancel()
         task.add_done_callback(_collect_late)
         log.warning("control state sweep %s not returned in %ss: the pass goes on", what, left)
         raise TimeoutError(f"control state sweep {what} outlived its share of the page budget")
@@ -636,6 +657,7 @@ async def sweep_dead(
             done, _ = await asyncio.wait({fetch}, timeout=budget_s)
         except asyncio.CancelledError:
             fetch.cancel()
+            fetch.add_done_callback(_drop_fetch_error)
             raise
         if not done:
             fetch.cancel()
@@ -660,7 +682,7 @@ async def sweep_dead(
             prev = last
             last = doc.key
             try:
-                if not await _bounded(is_dead(doc), left, f"is_dead({doc.key})"):
+                if not await _bounded(is_dead(doc), left, f"is_dead({doc.key})", cancel_late=True):
                     continue
                 left = deadline - time.monotonic()
                 if left <= 0:

@@ -1720,3 +1720,92 @@ async def test_the_intentional_unfenced_delete_still_works(monkeypatch: pytest.M
     # for an unfenced term, so the delete still lands without reading any lease token.
     assert calls[1][0] == pg_control_state.TOMBSTONE_UPDATE_FENCED
     assert calls[1][1][5] is True and calls[1][1][6] is None
+
+
+# — an abandoned `_bounded` task never leaks (review 4947581311 P2-3): the outer
+# cancellation cancels and collects the inner task, and a stalled predicate is
+# cancelled at its bound instead of abandoned alive on every pass.
+
+
+async def test_cancelling_the_sweep_cancels_and_collects_the_inner_task(
+    monkeypatch: pytest.MonkeyPatch, recwarn: pytest.WarningsRecorder
+) -> None:
+    """The shutdown drain's move: the sweep task is cancelled while its predicate is
+    inside `_bounded`. The inner task must not be left running — the cancellation
+    cancels it, awaits its end, and leaves a collector on it, so no task survives the
+    pass holding a driver or pool resource and no late exception goes unread."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    inner: list[asyncio.Task[Any]] = []
+    started = asyncio.Event()
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            return [cs.Versioned("f:k", 1, "g1", "x", {"dead": True})]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            raise AssertionError("the predicate never returned")
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def never_returns(doc: cs.Versioned) -> bool:
+        inner.append(asyncio.current_task())
+        started.set()
+        await asyncio.sleep(100)  # cancellable: the drain's cancel must land
+        return True
+
+    cs.register_dead("f:", never_returns)
+    sweep = asyncio.create_task(cs.sweep_dead(budget_s=30.0))
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    sweep.cancel()  # what `_drain_dead_sweep` does at shutdown
+    with pytest.raises(asyncio.CancelledError):
+        await sweep
+    await asyncio.sleep(0)  # let done callbacks run
+    assert inner and inner[0].cancelled(), "the cancellation left the inner task running"
+    assert not [t for t in inner if not t.done()], "a task survived the cancelled pass"
+    assert not any("never retrieved" in str(w.message) for w in recwarn)
+
+
+async def test_a_never_returning_predicate_is_cancelled_at_its_bound(
+    monkeypatch: pytest.MonkeyPatch, recwarn: pytest.WarningsRecorder
+) -> None:
+    """A predicate that never returns is abandoned alive on every pass today, so one live
+    task per stalled key accumulates. Its late bool is discarded anyway, so `_bounded`
+    cancels it at the bound (`cancel_late`): after two passes over the same stalled key
+    the two abandoned predicate tasks are done, no live task accumulated, and nothing
+    warns unread."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    stalled: list[asyncio.Task[Any]] = []
+    started = asyncio.Event()
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            return [cs.Versioned("f:k", 1, "g1", "x", {"dead": True})]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            raise AssertionError("the predicate never returned")
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def never_returns(doc: cs.Versioned) -> bool:
+        stalled.append(asyncio.current_task())
+        started.set()
+        await asyncio.sleep(100)
+        return True
+
+    cs.register_dead("f:", never_returns)
+    before = len(asyncio.all_tasks())
+    for _ in range(2):  # two passes; the cursor moves past the stalled key each time
+        started.clear()
+        assert await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=0.05), timeout=1.0) == 0
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        await asyncio.sleep(0.05)  # the cancelled predicate task lands
+    assert len(stalled) == 2
+    assert all(t.cancelled() or t.done() for t in stalled), (
+        "a bound-out predicate stayed alive: stalled tasks accumulate per pass"
+    )
+    assert len(asyncio.all_tasks()) <= before, "the passes accumulated live tasks"
+    assert not any("never retrieved" in str(w.message) for w in recwarn)
