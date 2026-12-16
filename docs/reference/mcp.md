@@ -8,7 +8,8 @@ path as `POST /v1/<op>`. The transport is `server/transport/mcp.py`, with a
 tool call in `mcp_call.py` and `mcp_outcome.py`, bearer checks in `mcp_auth.py`, its
 listing in `mcp_tools.py`, schema shaping in `mcp_schemas.py`, protocol and
 session constants in `mcp_config.py`, the curated descriptions in
-`mcp_descriptions.py` and the served skills in `mcp_skills.py`.
+`mcp_descriptions.py`, the served skills in `mcp_skills.py` and the Server Card in
+`mcp_server_card.py`.
 
 Wiring a specific client (Claude Code, Codex, Cursor, VS Code, Claude Desktop
 and others) with `loom install` or by hand is in
@@ -20,6 +21,9 @@ and others) with `loom install` or by hand is in
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A notification answers `202` with no body.                              |
 | `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`. |
+| `GET /mcp/server-card`           | The [MCP Server Card](https://modelcontextprotocol.io/seps/2127-mcp-server-cards), for discovery before a client connects. No token.                                |
+
+The card holds the registry name, title, description, links and icon, this build's `version` and one `streamable-http` remote. The remote's `url` is this host's `/mcp`: `LOOM_PUBLIC_BASE_URL`, an org host's own address, or the request's Host when no public URL is set. It names the optional `Authorization` header and the protocol versions the server serves. The answer is `application/mcp-server-card+json` with `Access-Control-Allow-Origin: *`.
 
 Query parameters on the URL select what `tools/list` shows for that connection:
 
