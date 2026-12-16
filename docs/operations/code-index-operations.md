@@ -1273,9 +1273,9 @@ refuses, with kind `permission`, an existing entry directory that holds anything
 it did not mark, and leaves it as it was. The root must be a directory of its own: one
 that is or holds HOME, the Loom install or the env file, or that is, holds or sits in
 `LOOM_CODE_REPOS_ROOT`, `LOOM_CODE_SCIP_CHECKOUT_DIR` or `LOOM_CODE_SCIP_GO_MODCACHE`, is
-a skip naming the reason: a tier job can write its checkout, so a root inside a checkout
-would let one repository's build write every other entry's cache. The cache sweep
-removes an entry's directory once no active entry names it ([tier cache
+a skip naming the reason: a tier job can write its checkout, so a root inside either of
+the first two would let one repository's build write every other entry's cache. The
+cache sweep removes an entry's directory once no active entry names it ([tier cache
 directories](#tier-cache-directories)).
 
 **The tier's checkout.** The tier builds in its own checkout: `scip_checkout_dir` when the

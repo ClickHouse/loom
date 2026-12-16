@@ -1211,12 +1211,13 @@ _JVM_PROGRESS = "".join(f"[INFO] Compiling /work/tree/src/main/java/F{n}.java\n"
 
 def _jvm_output(*failed: tuple[str, str]) -> str:
     """The JVM harness's output as `print_failures` prints it: for each failed root, the
-    last 40 lines of its log, ended on a line break even when the log's last line has
+    last 40 lines of its log with their own line ends, a line break when the last has
     none, then its fixed line; the closing line after the last."""
-    parts = []
+    out = ""
     for log, line in failed:
-        parts += [*(_JVM_PROGRESS + log).splitlines()[-40:], line]
-    return "\n".join([*parts, _JVM_CLOSING]) + "\n"
+        tail = "".join((_JVM_PROGRESS + log).splitlines(keepends=True)[-40:])
+        out += (tail if tail.endswith("\n") else tail + "\n") + line + "\n"
+    return out + _JVM_CLOSING + "\n"
 
 
 def _jvm_record(out: str) -> tier_health.TierHealth:

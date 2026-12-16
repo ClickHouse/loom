@@ -52,9 +52,10 @@ def unsafe_root(root: str, setting: str = "") -> str:
     """'' when `root` may hold entry directories; otherwise why not: it is `/`; it is or
     holds HOME, the Loom install (REPO_ROOT) or the env file; or it is, holds or sits in
     code_repos_root, code_scip_checkout_dir or the root of a CACHE_ROOTS row other than
-    `setting`'s. A root inside a checkout is refused because a tier job can write its
-    checkout, and from there every other entry's cache. Each path is compared in every
-    spelling, as the sandbox's toolchain check compares them."""
+    `setting`'s. A root inside either of the first two is refused because a tier job can
+    write its checkout, and from there every other entry's cache; a path derived from
+    them, such as the scalar entry's `<code_scip_checkout_dir>.jvm`, is not compared. Each
+    path is compared in every spelling, as the sandbox's toolchain check compares them."""
     forms = _spellings(Path(root))
     if any(p == p.parent for p in forms):
         return f"{root} is the filesystem root"

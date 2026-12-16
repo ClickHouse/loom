@@ -2267,7 +2267,7 @@ _END = "# root rules: end\n"
 # ROOT_RULES and the digest of the block it counts. An edit to the block fails
 # test_root_rules_pinned until the new digest is recorded here; raise ROOT_RULES with it
 # when a root an earlier release skipped can now build, or a skip reason changed.
-PINNED = (3, "af18f6462b067adfc30b7aba03fd42d5751287c5ae6347c1d9ce71e152c2d81c")
+PINNED = (3, "8a8bd793a94855457a6c712d8f0df6d291be2a9992bc24cfc59e12f6ef57ddb4")
 
 
 def _rules_digest(text: str) -> str:

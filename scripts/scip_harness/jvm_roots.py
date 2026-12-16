@@ -220,12 +220,12 @@ def _pom_dirs(root: Root, paths: Sequence[str]) -> set[str]:
 
 
 def reactor_dirs(root: Root, poms: set[str], read: Callable[[str], str | None]) -> set[str]:
-    """The pom directories of `root`'s default reactor, of `poms` (`_pom_dirs`): its own,
-    and each one its poms reach through `modules/module` or Maven 4's
-    `subprojects/subproject`, never through `profiles`. An entry names a directory, or a
-    pom file whose directory counts, relative to the pom that lists it; one outside the
-    root or without a tracked pom.xml is left out, and a pom that does not parse, or
-    cannot be read, lists nothing."""
+    """The directories of `root`'s default reactor: `root.dir`, and each directory in
+    `poms` (`_pom_dirs(root, paths)`) that a reached pom names through `modules/module` or
+    Maven 4's `subprojects/subproject`, never through `profiles`. An entry names a
+    directory, or a pom file whose directory counts, relative to the pom that lists it;
+    one outside the root or without a tracked pom.xml is left out, and a pom that does not
+    parse, or cannot be read, lists nothing."""
     reactor, todo = {root.dir}, [root.dir]
     while todo:
         d = todo.pop()

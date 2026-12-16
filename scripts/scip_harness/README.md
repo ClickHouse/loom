@@ -568,10 +568,10 @@ job may run (default 7200); a job past it is stopped, and its root's log is one 
 that names the limit. Every Maven build resolves its dependencies into `JVM_M2` when
 it is set (default: a directory under the pass's temporary directory), except that in
 these modes without `JVM_HEAP_MB` an operator's `-Dmaven.repo.local` in `MAVEN_OPTS`
-wins; the worker sets it to the entry's `m2/`, which it keeps across passes. Maven
-runs with `-U`, so a build looks again for a dependency an earlier pass of the entry
-did not find and for a newer snapshot instead of reusing what Maven cached there. With
-`JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
+wins. The worker sets `JVM_M2` to the entry's `m2/`, which it keeps across passes.
+Maven runs with `-U`, so a build looks again for a dependency an earlier pass of the
+entry did not find and for a newer snapshot instead of reusing what Maven cached there.
+With `JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
 temporary directory inside its root build's own directory (sbt's only inside the
 sandbox, where `jvm_env.sh` builds `SBT_OPTS`), as job mode does (below), so a rerun by
 hand builds within the worker's limits. In these modes each root's log
