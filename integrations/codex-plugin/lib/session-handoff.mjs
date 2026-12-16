@@ -13,7 +13,8 @@
 // releases it once the post's outcome is known. A hand-off that finds the
 // lease held answers `busy` and sends nothing; its turns stay after the cursor
 // for the next one. SessionEnd sends the rest without it. From the take to the
-// spawn or the release a hand-off awaits nothing, so a caller that stops
+// spawn or the release a hand-off yields to no timer or I/O (memoryBody awaits
+// git only for SessionEnd, which takes no lease), so a caller that stops
 // waiting for it (a save at its deadline) never leaves the lease held.
 //
 // The flusher puts the cursor back when the server refused the post or was
@@ -320,6 +321,8 @@ async function memoryBody(trigger, payload, window, lastAt, view) {
   if (!body) return null;
   body.extra_tags.push(...workTags(view, scope));
   // What the session changed is known only once it ends, and read from the whole session.
+  // Only SessionEnd, which holds no lease, may await here: a held lease must
+  // reach the spawn without yielding (see the header).
   if (trigger === "SessionEnd" && !view.everOff) await addChange(body, payload, payload.transcript_path || "", objs);
   return body;
 }

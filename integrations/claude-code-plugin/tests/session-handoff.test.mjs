@@ -265,7 +265,7 @@ test("a hand-off waits leaseWaitMs for a held lease and answers busy past it", a
   assert.equal(lease.until, lease.at + REPORT_REQUEST_MS + 1000 + 10_000);
 });
 
-test("a save awaits nothing while it holds the lease, so no timer sees it held without a flusher", async () => {
+test("a save yields to no timer while it holds the lease, so none sees it held without a flusher", async () => {
   const s = session();
   say(s, 2);
   const holder = takeLease("memory", s.sid, { trigger: "Stop", holdMs: 25_000 });
@@ -276,8 +276,12 @@ test("a save awaits nothing while it holds the lease, so no timer sees it held w
     seen ||= readLease(memoryLease(s.sid))?.trigger === "save";
   }, 1);
   const view = offView(s.payload);
-  const r = await memoryHandOff("save", s.payload, { view, dispatch: flusher(false).dispatch, leaseWaitMs: 2000 });
-  clearInterval(watch);
+  let r;
+  try {
+    r = await memoryHandOff("save", s.payload, { view, dispatch: flusher(false).dispatch, leaseWaitMs: 2000 });
+  } finally {
+    clearInterval(watch);
+  }
   assert.deepEqual([r.status, seen, fs.existsSync(memoryLease(s.sid))], ["failed", false, false]);
 });
 
