@@ -147,6 +147,37 @@ def test_a_cancelled_walk_keeps_its_slot_until_the_thread_finishes(
     assert asyncio.run(main()) == (False, 1)
 
 
+def test_a_closed_loop_is_collectable_after_a_contended_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`asyncio.run` loops die after a contended `off_loop` wait (zlareb1 P2 on #4481).
+
+    Four separate `asyncio.run` calls, each gathering two concurrent `off_loop` sleeps
+    with the limit at 1, so every second caller waits on the gate. After `gc.collect()`
+    each closed loop must be gone; a gate kept in a weak-keyed cache whose value holds
+    the loop (the semaphore's `_loop`) keeps every loop alive forever.
+    """
+    import gc
+    import weakref
+
+    from server.code.app.index import cpu_gate
+
+    monkeypatch.setattr(settings, "code_ingest_cpu_threads", 1)
+
+    def work() -> int:
+        threading.Event().wait(0.01)
+        return 1
+
+    async def main() -> asyncio.AbstractEventLoop:
+        loop = asyncio.get_running_loop()
+        assert sum(await asyncio.gather(*(cpu_gate.off_loop(work) for _ in range(2)))) == 2
+        return loop
+
+    refs = [weakref.ref(asyncio.run(main())) for _ in range(4)]
+    gc.collect()
+    assert [ref() for ref in refs] == [None, None, None, None]
+
+
 def test_the_bound_is_per_running_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.app.index import cpu_gate
 

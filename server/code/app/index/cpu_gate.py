@@ -18,27 +18,28 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import weakref
 from collections.abc import Callable
 from typing import Any
 
 from server.settings import settings
 
-# One gate per running loop (a semaphore belongs to the loop that first waits on it).
-_GATES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = (
-    weakref.WeakKeyDictionary()
-)
+# The attribute the running loop carries its gate on (a semaphore belongs to the loop
+# that first waits on it). The gate lives on the loop, not in a cache keyed by it: a
+# cache value holding the semaphore would hold the loop through the semaphore's own
+# `_loop` reference, and a weak-keyed cache whose values keep their keys alive never
+# drops an entry — every closed loop would leak.
+_ATTR = "_loom_cpu_gate"
 
 
 def _gate() -> asyncio.Semaphore:
     loop = asyncio.get_running_loop()
     size = max(1, int(settings.code_ingest_cpu_threads))
-    held = _GATES.get(loop)
+    held = getattr(loop, _ATTR, None)
     if held is None or held[0] != size:
         # A changed setting takes effect for the next waiters; work already inside the old
         # gate finishes under it.
         held = (size, asyncio.Semaphore(size))
-        _GATES[loop] = held
+        setattr(loop, _ATTR, held)
     return held[1]
 
 
