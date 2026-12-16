@@ -190,15 +190,17 @@ class TokenMintInput(BaseModel):
             raise ValueError("namespaces (or ns_roles) must name at least one namespace")
         return self
 
-    def requested_role_for(self, ns: str) -> str:
-        """The role this mint asks for on `ns`: its `ns_roles` entry (viewer for
-        a namespace the map leaves out), else the highest of the flat `roles`."""
+    def requested_roles(self) -> dict[str, str | None]:
+        """The role this mint asks for on each namespace it names, each namespace once
+        in the order named: its `ns_roles` entry (viewer for a namespace the map leaves
+        out), else the highest of the flat `roles`, which are read once."""
         if self.ns_roles:
-            return self.ns_roles.get(ns, "viewer")
+            return {ns: self.ns_roles.get(ns, "viewer") for ns in self.namespaces}
         from server.auth.authz import grant_rank
 
         known = [r for r in self.roles if grant_rank(r)]
-        return max(known, key=grant_rank) if known else "viewer"
+        flat = max(known, key=grant_rank) if known else "viewer"
+        return dict.fromkeys(self.namespaces, flat)
 
 
 class NamespaceAdoptInput(BaseModel):
