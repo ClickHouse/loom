@@ -15,15 +15,21 @@ themselves.
 The worklist walks a namespace's watched edges in windows of edge rows in key order
 (`window_end`, then `counted_edge_window`), and `memory.health` asks first whether the
 namespace holds one at all (`any_counted_edge`).
+
+A hypothesis's status is derived from every evidence edge into it (`evidence_into`), read
+a slice of keys at a time and each slice page by page on the sort key, so no status is
+derived from part of a key's edges.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Final
 
+from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.memory.domain.record_kinds import EVIDENCE_RELATIONS
 from server.memory.domain.upstream import WATCHED, Edge
 
 EDGE_COLS = "from_key, to_key, relation, confidence, explanation, created_at"
@@ -232,3 +238,61 @@ async def any_counted_edge(org: str, namespace: str, *, ch: _CHClient | None = N
         _ANY_COUNTED_SQL, {"org": org, "ns": namespace, "watched": sorted(WATCHED)}
     )
     return bool(found)
+
+
+EDGE_PAGE: Final = 1000  # not a setting: edge rows a page
+EDGE_KEYS: Final = 100  # not a setting: keys a slice, and the most keys one recompute takes
+
+# A page's start: past the cursor `(af, at, ar)` on the sort key. The first term lets the
+# primary key skip what lies before the cursor.
+_AFTER = (
+    "AND from_key >= {af:String} "
+    "AND (from_key, to_key, relation) > ({af:String}, {at:String}, {ar:String})"
+)
+
+# A page of the live evidence edges into a key slice (`to_key` has a bloom index).
+_EVIDENCE_INTO_SQL = f"""
+        SELECT from_key, to_key, relation, created_at, declared_at, author, run_id,
+               tombstoned_at
+        FROM loom.operator_edges FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND to_key IN {{keys:Array(String)}}
+          AND relation IN {{relations:Array(String)}}
+          AND tombstoned_at IS NULL {_AFTER}
+        ORDER BY from_key, to_key, relation
+        LIMIT {{page:UInt32}}
+        """
+
+
+async def _paged(
+    ch: _CHClient, sql: str, params: dict[str, Any], keys: Sequence[str]
+) -> list[dict[str, Any]]:
+    """Every row `sql` reads for `keys`: at most EDGE_KEYS keys a slice, cut further to fit
+    one parameter, and each slice a page of EDGE_PAGE rows at a time from the cursor at the
+    last page's last edge, until a page comes back short."""
+    rows: list[dict[str, Any]] = []
+    for start in range(0, len(keys), EDGE_KEYS):
+        for part in chunks(keys[start : start + EDGE_KEYS]):
+            af, at, ar = "", "", ""
+            while True:
+                bound = {"keys": part, "af": af, "at": at, "ar": ar, "page": EDGE_PAGE}
+                page = await ch.query_all(sql, params | bound)
+                rows += page
+                if len(page) < EDGE_PAGE:
+                    break
+                last = page[-1]
+                af, at, ar = str(last["from_key"]), str(last["to_key"]), str(last["relation"])
+    return rows
+
+
+async def evidence_into(
+    org: str, namespace: str, to_keys: Sequence[str], *, ch: _CHClient | None = None
+) -> list[Edge]:
+    """Every live evidence edge (`supports`, `validates`, `refutes`, `tests`) into
+    `to_keys`, with when it was declared."""
+    keys = sorted({k for k in to_keys if k})
+    if not keys:
+        return []
+    params = {"org": org, "ns": namespace, "relations": sorted(EVIDENCE_RELATIONS)}
+    rows = await _paged(ch or _default_client(), _EVIDENCE_INTO_SQL, params, keys)
+    return [as_edge(r) for r in rows]

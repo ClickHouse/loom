@@ -37,7 +37,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
-from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
 from server.memory.store import active_record, next_version, supersede_active_record
 from server.memory.store.record_query import _build_record_query, active_record_tally
@@ -308,6 +308,15 @@ async def handle_memory_schema_approve(
     return MemorySchemaDecisionOutput(name=input.name, status=status, updated=True)
 
 
+def _own(input: MemoryRecordWriteInput) -> tuple[str, str, str] | None:
+    """The writer whose records alone a write reads and supersedes: the caller, for a
+    requirement, hypothesis or experiment record, each its writer's own. None for any other
+    schema, a decision's included, which keeps one record a key."""
+    if input.schema_name not in NON_DECISION_KINDS:
+        return None
+    return (input.agent, input.user_id, input.session_id)
+
+
 @dataclass(frozen=True)
 class _RecordFold:
     """What folding an incoming record onto the key's active record produced."""
@@ -372,15 +381,21 @@ async def _fold_onto_active_record(
 ) -> _RecordFold:
     """Field-level fold onto the active record for this key: an empty incoming field keeps
     the survivor's value, spelling variants are agreement, lists union, and a real
-    disagreement is recorded with both values before the incoming one wins. A decision
-    record keeps nothing of the survivor."""
+    disagreement is recorded with both values before the incoming one wins. A record of a
+    kind (decision, requirement, hypothesis, experiment) keeps nothing of the survivor,
+    which for a requirement, hypothesis or experiment is its own writer's record."""
     fold_out: dict[str, Any] = {}
     superseded_id = ""
     conflict_rows: list[dict[str, Any]] = []
     filled_fields: list[str] = []
     if memory_key:
         prior_row = await active_record(
-            input.org, input.namespace, input.schema_name, memory_key, ch=ch
+            input.org,
+            input.namespace,
+            input.schema_name,
+            memory_key,
+            identity=_own(input),
+            ch=ch,
         )
         if prior_row is not None:
             from server.memory.domain.record_fold import fold, restate
@@ -389,9 +404,10 @@ async def _fold_onto_active_record(
                 prior_json = json.loads(prior_row.record_json or "{}")
             except json.JSONDecodeError:
                 prior_json = {}
-            # A decision is one writer's statement, and the survivor may be another
-            # writer's: keeping its fields would serve them past their writer's delete.
-            combine = restate if input.schema_name == SCHEMA_NAME else fold
+            # A kind's record is one writer's statement, and a decision's survivor may be
+            # another writer's: keeping its fields would serve them past their writer's
+            # delete, and an emptied field could never clear.
+            combine = restate if input.schema_name in KINDS else fold
             result = combine(prior_json, record_json)
             record_json = result.merged
             filled_fields = list(result.filled_from_prior)
@@ -563,6 +579,7 @@ async def handle_memory_record_write(
             close_at=input.valid_at or now,
             version=version,
             now=now,
+            identity=_own(input),
             ch=ch,
         )
 

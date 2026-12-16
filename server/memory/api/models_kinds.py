@@ -5,19 +5,25 @@ decision while it is set aside. The state is read from the row's own tags
 (`record_kinds.state_of`), so serving it costs no statement, except on the worklist, which
 reads its kind items' tags in one statement.
 
-Its own module, imported by every model that serves it, as `models_trust` is.
+Its own module, imported by every model that serves it, as `models_trust` is. It also holds
+the record ops' models (`hypothesis.record`, `requirement.record`), whose operations are in
+`ops_kinds`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.naming import SENTINEL
+from server.memory.api.models_common import IdentityName
+from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain import record_kinds
 from server.memory.domain.record_kinds import Kind, SetAsideReason
+from server.memory.domain.sensitivity import Sensitivity
 
 
 class SetAside(BaseModel):
@@ -84,3 +90,114 @@ class KindStateOptional(BaseModel):
     # The row's kind and state; left out for a row of no kind and for a decision that is
     # not set aside (its stage is `stage`).
     kind_state: KindState | None = None
+
+
+class StatusSet(BaseModel):
+    # The hypothesis row whose status this call set, by key, id and writer identity.
+    memory_key: str
+    memory_id: str
+    agent: str
+    user_id: str
+    session_id: str
+    # Its status now: open, supported or refuted.
+    status: str
+    # What set it: an experiment's key, `writer`, or '' when no assessment is left.
+    status_by: str = ""
+    # The UTC day of that assessment, YYYY-MM-DD; '' when none.
+    status_on: str = ""
+
+
+class KindRecordInput(BaseModel):
+    """The writer identity and options every kind record op takes."""
+
+    org: str
+    namespace: str
+    agent: str
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
+    # The run this was recorded in (run.begin); `-` for none.
+    run_id: str = Field(default=SENTINEL)
+    # The row's key; '' derives it from the name (req:, hyp: or exp: and the name's words
+    # joined by -).
+    memory_key: str = Field(default="", max_length=256)
+    # A short name, the row's title.
+    name: str = Field(min_length=1, max_length=200)
+    # Keys of memories this rests on; each becomes a watched depends_on edge, and a change
+    # to one flags this row.
+    depends_on: list[str] = Field(default_factory=list, max_length=20)
+    # Plain tags on the row; tags under the kind-status and set-aside prefixes are dropped.
+    tags: list[str] = Field(default_factory=list, max_length=16)
+    # The row's sensitivity; unset, the level its text reads as (memory.set's rule).
+    sensitivity: Sensitivity | None = None
+
+
+class HypothesisRecordInput(KindRecordInput):
+    # The claim, as one or two sentences.
+    claim: str = Field(min_length=1, max_length=2000)
+    # What result would show the claim wrong.
+    refutation_criterion: str = Field(default="", max_length=1000)
+    # Why the team expects it to hold.
+    rationale: str = Field(default="", max_length=4000)
+    # open, supported or refuted, stated by the hypothesis's writer; unset keeps the status
+    # it has.
+    status: Literal["open", "supported", "refuted"] | None = None
+
+
+class RequirementRecordInput(KindRecordInput):
+    # What is required, as one or two sentences.
+    statement: str = Field(min_length=1, max_length=2000)
+    # Why it is required.
+    rationale: str = Field(default="", max_length=4000)
+    # Where it comes from: a customer, a contract, a regulation, a person.
+    source: str = Field(default="", max_length=500)
+    # When it does not apply.
+    exception: str = Field(default="", max_length=1000)
+    # Keys of memories it is derived from; each becomes a watched derived_from edge.
+    derived_from: list[str] = Field(default_factory=list, max_length=20)
+
+
+class KindRecordOutput(BaseModel):
+    # The row's key: the one sent, or the one derived from the name.
+    memory_key: str
+    # The id of the writer's row this call wrote.
+    memory_id: str
+    # The id of the record version written.
+    record_id: str
+    # True when the writer's own active record at the key existed and is now superseded by
+    # this one.
+    superseded_prior: bool = False
+    # How many edges this call wrote besides its depends_on and derived_from edges: 0 for a
+    # requirement or a hypothesis, which write no other edge.
+    edges_written: int = 0
+    # The depends_on and derived_from keys now linked.
+    depends_on_linked: list[str] = Field(default_factory=list)
+    # depends_on and derived_from keys no memory has ever been written at, still linked:
+    # check them for a typo. Such a key raises nothing until it is written, and its first
+    # write raises nothing.
+    depends_on_unknown: list[str] = Field(default_factory=list)
+    # depends_on and derived_from keys with memory history and no live row, still linked:
+    # rest on the successor_key instead, where there is one.
+    upstream_not_live: list[NotLive] = Field(default_factory=list)
+    # A depends_on or derived_from edge written raises a note when its upstream changes.
+    watches_upstream: bool = False
+    # Each upstream change this call cleared, with every row it cleared it on: an edge
+    # written again clears its note on every row at the key, and new text clears every
+    # note on the writer's own row. A read in the next few seconds may still show a note
+    # listed here.
+    notes_settled: list[SettledNote] = Field(default_factory=list)
+    # The written row's kind and state, read back.
+    kind_state: KindState
+    # The hypothesis rows whose status this call changed; [] when none changed.
+    status_set: list[StatusSet] = Field(default_factory=list)
+    # Request fields not applied.
+    ignored_args: list[str] = Field(default_factory=list)
+    # Plain-text hint naming the follow-up operations.
+    next: str = ""
+
+
+class HypothesisRecordOutput(KindRecordOutput):
+    pass
+
+
+class RequirementRecordOutput(KindRecordOutput):
+    pass

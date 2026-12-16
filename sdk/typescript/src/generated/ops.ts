@@ -5963,6 +5963,52 @@ export interface HelpSearchOutput {
   hits: HelpHit[];
 }
 
+export interface HypothesisRecordInput {
+  org: string;
+  namespace: string;
+  agent: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  memory_key?: string;
+  name: string;
+  depends_on?: string[];
+  tags?: string[];
+  sensitivity?: "" | "low" | "medium" | "high" | null;
+  claim: string;
+  refutation_criterion?: string;
+  rationale?: string;
+  status?: "open" | "supported" | "refuted" | null;
+}
+
+export interface StatusSet {
+  memory_key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  status: string;
+  status_by?: string;
+  status_on?: string;
+}
+
+export interface HypothesisRecordOutput {
+  memory_key: string;
+  memory_id: string;
+  record_id: string;
+  superseded_prior?: boolean;
+  edges_written?: number;
+  depends_on_linked?: string[];
+  depends_on_unknown?: string[];
+  upstream_not_live?: NotLive[];
+  watches_upstream?: boolean;
+  notes_settled?: SettledNote[];
+  kind_state: KindState;
+  status_set?: StatusSet[];
+  ignored_args?: string[];
+  next?: string;
+}
+
 export interface InboxListInput {
   org: string;
   namespace: string;
@@ -17654,6 +17700,42 @@ export interface QuestionAskOutput {
   ignored_args?: string[];
 }
 
+export interface RequirementRecordInput {
+  org: string;
+  namespace: string;
+  agent: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  memory_key?: string;
+  name: string;
+  depends_on?: string[];
+  tags?: string[];
+  sensitivity?: "" | "low" | "medium" | "high" | null;
+  statement: string;
+  rationale?: string;
+  source?: string;
+  exception?: string;
+  derived_from?: string[];
+}
+
+export interface RequirementRecordOutput {
+  memory_key: string;
+  memory_id: string;
+  record_id: string;
+  superseded_prior?: boolean;
+  edges_written?: number;
+  depends_on_linked?: string[];
+  depends_on_unknown?: string[];
+  upstream_not_live?: NotLive[];
+  watches_upstream?: boolean;
+  notes_settled?: SettledNote[];
+  kind_state: KindState;
+  status_set?: StatusSet[];
+  ignored_args?: string[];
+  next?: string;
+}
+
 export interface RunActiveInput {
   org: string;
   namespace: string;
@@ -20306,6 +20388,7 @@ export type OpName =
   | "grants.unshare_agent"
   | "help.get"
   | "help.search"
+  | "hypothesis.record"
   | "inbox.list"
   | "inbox.policy_list"
   | "inbox.policy_set"
@@ -20605,6 +20688,7 @@ export type OpName =
   | "profile_schema.set"
   | "question.answer"
   | "question.ask"
+  | "requirement.record"
   | "run.active"
   | "run.begin"
   | "run.compare_revisions"
@@ -20847,6 +20931,7 @@ export interface OpMap {
   "grants.unshare_agent": { input: GrantsUnshareAgentInput; output: GrantsUnshareAgentOutput };
   "help.get": { input: HelpGetInput; output: HelpGetOutput };
   "help.search": { input: HelpSearchInput; output: HelpSearchOutput };
+  "hypothesis.record": { input: HypothesisRecordInput; output: HypothesisRecordOutput };
   "inbox.list": { input: InboxListInput; output: InboxListOutput };
   "inbox.policy_list": { input: InboxPolicyListInput; output: InboxPolicyListOutput };
   "inbox.policy_set": { input: InboxPolicySetInput; output: InboxPolicySetOutput };
@@ -21146,6 +21231,7 @@ export interface OpMap {
   "profile_schema.set": { input: ProfileSchemaSetInput; output: ProfileSchemaOutput };
   "question.answer": { input: QuestionAnswerInput; output: QuestionAnswerOutput };
   "question.ask": { input: QuestionAskInput; output: QuestionAskOutput };
+  "requirement.record": { input: RequirementRecordInput; output: RequirementRecordOutput };
   "run.active": { input: RunActiveInput; output: RunActiveOutput };
   "run.begin": { input: RunBeginInput; output: RunBeginOutput };
   "run.compare_revisions": { input: RunCompareRevisionsInput; output: RunCompareRevisionsOutput };
@@ -21388,6 +21474,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "grants.unshare_agent", group: "grants", method: "unshareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "help.get", group: "help", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true },
   { name: "help.search", group: "help", method: "search", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
+  { name: "hypothesis.record", group: "hypothesis", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "inbox.list", group: "inbox", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "inbox.policy_list", group: "inbox", method: "policyList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "inbox.policy_set", group: "inbox", method: "policySet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
@@ -21687,6 +21774,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "question.answer", group: "question", method: "answer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2500, audit: true, readOnly: false },
   { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
+  { name: "requirement.record", group: "requirement", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"my_repos": "", "pr_number": ""} },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },

@@ -1,6 +1,15 @@
-"""The writes shared by the record ops of the kinds of development knowledge (requirement,
-hypothesis, experiment and decision): the fleet gate on reserved tags, each kind's
-built-in record schema, and the live rows of a key's record writers.
+"""The record ops of the kinds of development knowledge, and the writes they share with
+`decision.record`: the fleet gate on reserved tags, each kind's built-in record schema, the
+live rows of a key's record writers and the checks a record's text passes before it is
+written.
+
+`requirement.record` and `hypothesis.record` write, in order, the writer's row (its value
+is `record_kinds.row_text` of the record's fields), the writer's own record at the key
+(restated whole, superseding only that writer's active record), and the watched edges to
+the keys it rests on. A hypothesis's status is then written through
+`kind_status.recompute` when its writer stated one, or when its row was not live and
+assessed before: a first record, or one over a deleted or retired row, reads the evidence
+already at its key.
 
 A reserved tag (`record_kinds.RESERVED`) is written only once every live replica runs
 `KINDS_MIGRATION`: an older build replaces a row's whole tag list on its next write, so it
@@ -9,17 +18,73 @@ would drop the kind status and set-aside tags it does not know.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+import logging
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any, NamedTuple
 
-from server.core.ch import get_client
-from server.core.errors import OverloadedError
+from fastapi import HTTPException
+
+from server.core.ch import get_client, own_write_reads
+from server.core.errors import OverloadedError, ValidationError
+from server.core.naming import SENTINEL, named
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
-from server.memory.api.models_records import MemorySchemaRegisterInput, SchemaFieldInput
-from server.memory.domain.record_kinds import KINDS_MIGRATION, SCHEMA_FIELDS, KindSpec
-from server.memory.store import MemoryRow, memory_rows_by_identity_keys
+from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_kinds import (
+    HypothesisRecordInput,
+    HypothesisRecordOutput,
+    KindRecordInput,
+    KindState,
+    RequirementRecordInput,
+    RequirementRecordOutput,
+    StatusSet,
+)
+from server.memory.api.models_records import (
+    MemoryRecordWriteInput,
+    MemorySchemaRegisterInput,
+    RecordFieldInput,
+    SchemaFieldInput,
+)
+from server.memory.app import upstream_settle
+from server.memory.app.decisions import parse_record_json
+from server.memory.app.kind_edges import edge_keys, link_structural, not_linked
+from server.memory.app.provenance import writer_actor
+from server.memory.app.sensitivity_level import decoded_text, resolve_level
+from server.memory.app.set_commit import count_attribute_tags, count_write
+from server.memory.app.upstream import RowRef
+from server.memory.domain.record_kinds import (
+    KINDS,
+    KINDS_MIGRATION,
+    SCHEMA_FIELDS,
+    STATUS_BY,
+    STATUS_FAMILY,
+    KindSpec,
+    is_reserved,
+    record_key,
+    row_text,
+    state_of,
+    state_writer,
+    tag_value,
+)
+from server.memory.domain.sensitivity import Sensitivity, attribute_tags
+from server.memory.domain.upstream import watches_upstream
+from server.memory.store import (
+    MemoryRow,
+    active_record,
+    memory_rows_by_identity_keys,
+    next_version,
+    tombstone_kind_records,
+)
+from server.memory.store.lifecycle import is_live
+from server.memory.store.reads import kind_heads
+
+log = logging.getLogger(__name__)
+
+# A hypothesis record's stated status: the status, when and by whom, copied forward by a
+# re-record that states none.
+_STATED = ("stated_status", "stated_at", "stated_by")
 
 
 async def kinds_open() -> bool:
@@ -110,3 +175,313 @@ async def writer_heads(
         [i for i in idents.values() if row_in_read_scope(scope, i[3], i[4])]
     )
     return {key: found[i] for key, i in idents.items() if i in found}
+
+
+async def checked_text(
+    org: str,
+    namespace: str,
+    statement: str,
+    *,
+    blacklist_text: str,
+    labels: Sequence[str],
+    tags: Sequence[str],
+    declared: Sensitivity | None = None,
+) -> tuple[Sensitivity, list[str]]:
+    """Run memory.set's blacklist, sensitivity and attribute checks on a whole record
+    before it is written, since the row's `statement` leaves some of its fields out: the
+    blacklist over `blacklist_text`, the level of `labels` and the statement unless
+    `declared` names one, and the attribute labels of each of `labels` beside `tags`.
+    Returns (sensitivity, attribute labels to add). A blacklisted record raises."""
+    from server.memory.app.blacklist_guard import enforce_on_insert
+
+    try:
+        await enforce_on_insert(org=org, namespace=namespace, value=blacklist_text)
+    except HTTPException:
+        count_write("blacklisted")
+        raise
+    except Exception:
+        # An accounting hook, as in memory.set: an outage counts as `error`, re-raised.
+        count_write("error")
+        raise
+    sensitivity = await resolve_level(declared or "", await decoded_text([*labels, statement]))
+    added: list[str] = []
+    for label in labels:
+        added += attribute_tags(label, [*tags, *added])
+    return sensitivity, added
+
+
+class RecordedKind(NamedTuple):
+    """What `record_kind` wrote, as a record op answers it."""
+
+    memory_key: str
+    memory_id: str
+    record_id: str
+    superseded_prior: bool
+    linked: list[str]
+    check: upstream_settle.DependsOnCheck
+    watches_upstream: bool
+    kind_state: KindState
+    status_set: list[StatusSet]
+
+
+async def record_kind(
+    spec: KindSpec,
+    input: KindRecordInput,
+    fields: dict[str, str],
+    *,
+    op: str,
+    edges: Mapping[str, Sequence[str]],
+    status: str | None = None,
+) -> RecordedKind:
+    """Write a requirement or hypothesis from `fields` (its record's, by schema field):
+    the writer's row, then the writer's own record, then the watched edges `edges` names
+    by relation, then for a hypothesis its status (`status` is the one its writer states;
+    None keeps the stated one). Nothing is written while the kinds gate is closed, nor for
+    a key the writer holds a row of another type at."""
+    from server.memory.app.kind_status import recompute
+    from server.memory.app.records import handle_memory_record_write
+    from server.memory.app.write import handle_memory_set
+
+    await require_kinds_open()
+    key = record_key(spec, input.memory_key, input.name)
+    if not key:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "MISSING_IDENTITY_FIELD",
+                "message": "name needs a letter or digit (a-z, 0-9) to key on; or send memory_key",
+                "fields": ["name"],
+            },
+        )
+    by_relation = {rel: edge_keys(keys, key, field=rel) for rel, keys in edges.items()}
+    wanted = [(k, rel) for rel, keys in by_relation.items() for k in keys]
+    org, namespace = input.org, input.namespace
+    identity = (input.agent, input.user_id or SENTINEL, input.session_id or SENTINEL)
+    # Read sequentially, as memory.set reads its head: a lagging replica could show a
+    # deleted or retired row as live and assessed, which would skip the recompute below.
+    with own_write_reads():
+        head = (await writer_heads(org, namespace, {key: {"_identity": identity}})).get(key)
+        prior = await active_record(org, namespace, spec.schema, key, identity=identity)
+    if head is not None and head.memory_type != spec.kind:
+        # A silent retype would turn a fact into a kind.
+        raise ValidationError(
+            f"{key} is a {head.memory_type} row; record the {spec.kind} under another key",
+            reason="field_invalid",
+            field="memory_key",
+        )
+    live = head is not None and is_live(head.status, head.tombstoned_at)
+    assessed = head is not None and live and bool(tag_value(head.tags, STATUS_BY))
+    # The caller's text; the stated status beside it is the server's.
+    texts = [v for v in fields.values() if v]
+    fields = _with_stated(spec, fields, status, prior.record_json if prior else None)
+    text = row_text(spec.kind, fields)
+    writer = RowRef(namespace, *identity, key)
+    check = await upstream_settle.check_edges(org, writer, wanted, text, op=op)
+    with own_write_reads():
+        await ensure_kind_schema(org, namespace, spec)
+    tags = [t for t in input.tags if t and not is_reserved(t)]
+    sensitivity, added = await checked_text(
+        org,
+        namespace,
+        text,
+        blacklist_text="\n".join(texts),
+        labels=texts,
+        tags=tags,
+        declared=input.sensitivity,
+    )
+    run_id = named(input.run_id)
+    # A hypothesis over no live row drops that row's status tags, set against older
+    # evidence: the row holds none until the recompute below writes them.
+    owned = STATUS_FAMILY if spec.kind == "hypothesis" and not live else ()
+    with state_writer(owned):
+        written = await handle_memory_set(
+            MemorySetInput(
+                org=org,
+                namespace=namespace,
+                agent=identity[0],
+                user_id=identity[1],
+                session_id=identity[2],
+                run_id=run_id or SENTINEL,
+                memory_key=key,
+                memory_type=spec.kind,
+                value=text,
+                tags=[*tags, *added],
+                source_trace=f"run:{run_id}" if run_id else spec.kind,
+                sensitivity=sensitivity,
+            )
+        )
+    count_attribute_tags(added)
+    with own_write_reads():
+        record = await handle_memory_record_write(
+            MemoryRecordWriteInput(
+                org=org,
+                namespace=namespace,
+                schema_name=spec.schema,
+                memory_key=key,
+                agent=identity[0],
+                user_id=identity[1],
+                session_id=identity[2],
+                fields={
+                    f["name"]: (
+                        RecordFieldInput(value=v)
+                        if (v := fields.get(f["name"]))
+                        else RecordFieldInput(state="absent")
+                    )
+                    for f in SCHEMA_FIELDS[spec.kind]
+                },
+            )
+        )
+    # Retire the record if the writer's row was deleted before the record landed.
+    try:
+        await tombstone_kind_records(
+            org, namespace, [key], schema=spec.schema, version=next_version()
+        )
+    except Exception as e:  # noqa: BLE001 — the row and record are written
+        log.warning("%s: closing record check failed for %s: %s", op, key, e)
+    failed: dict[str, dict[str, BaseException]] = {}
+    for rel, keys in by_relation.items():
+        if missed := await link_structural(
+            org,
+            namespace,
+            key,
+            keys,
+            rel,
+            op=op,
+            # No text of the call on the edge: an edge's text has no user to erase it by.
+            explanation=lambda _: "",
+            evidence=[op],
+            confidence=1.0,
+            run_id=run_id or SENTINEL,
+            live=check.live,
+        ):
+            failed[rel] = missed
+    # A stated status; a row with no live, served row of its writer before (a first
+    # record, or one over a deleted or retired row), whose key may already hold evidence;
+    # or a live row never assessed, as a failed recompute leaves it. A re-record of a live,
+    # assessed row keeps its tags.
+    status_set = (
+        await recompute(org, namespace, [key], actor=writer_actor())
+        if spec.kind == "hypothesis" and (status is not None or not assessed)
+        else []
+    )
+    if failed:
+        raise not_linked(
+            {k: e for missed in failed.values() for k, e in missed.items()},
+            key,
+            record.record_id,
+            kind=spec.kind,
+            op=op,
+            fields=" and ".join(failed),
+        )
+    return RecordedKind(
+        memory_key=key,
+        memory_id=written.memory_id,
+        record_id=record.record_id,
+        superseded_prior=prior is not None,
+        linked=list(dict.fromkeys(k for k, _ in wanted)),
+        check=check,
+        watches_upstream=any(
+            watches_upstream(rel, key, run_id or SENTINEL)
+            for rel, keys in by_relation.items()
+            if keys
+        ),
+        kind_state=await _written_state(org, namespace, key, identity, spec.kind),
+        status_set=status_set,
+    )
+
+
+def _with_stated(
+    spec: KindSpec, fields: dict[str, str], status: str | None, prior_json: str | None
+) -> dict[str, str]:
+    """`fields` with a hypothesis's stated status: the one its writer states now, at the
+    server's time and as the server's actor, or the one the writer's prior record holds."""
+    if status is not None:
+        stated = {"stated_status": status, "stated_at": datetime.now(UTC).isoformat()}
+        return {**fields, **stated, "stated_by": writer_actor()}
+    if prior_json is None or spec.kind != "hypothesis":
+        return fields
+    kept = parse_record_json(prior_json)
+    return {**fields, **{name: str(kept[name]) for name in _STATED if kept.get(name)}}
+
+
+async def _written_state(
+    org: str, namespace: str, key: str, identity: tuple[str, str, str], kind: str
+) -> KindState:
+    """The kind state of the writer's row at `key`, read back as the caller may read it."""
+    with own_write_reads():
+        mine = [
+            h
+            for h in await kind_heads(org, namespace, [key], scope=request_scope(), held=True)
+            if (h.agent, h.user_id, h.session_id) == identity
+        ]
+    state = state_of(kind, mine[0].tags if mine else ())
+    assert state is not None  # a kind's row reads a state
+    return KindState.of(state)
+
+
+def _answer(done: RecordedKind) -> dict[str, Any]:
+    """The answer fields every record op shares."""
+    return {
+        "memory_key": done.memory_key,
+        "memory_id": done.memory_id,
+        "record_id": done.record_id,
+        "superseded_prior": done.superseded_prior,
+        "depends_on_linked": done.linked,
+        "depends_on_unknown": list(done.check.unknown),
+        "upstream_not_live": list(done.check.not_live),
+        "watches_upstream": done.watches_upstream,
+        "notes_settled": done.check.settled(),
+        "kind_state": done.kind_state,
+        "status_set": done.status_set,
+    }
+
+
+async def handle_hypothesis_record(input: HypothesisRecordInput) -> HypothesisRecordOutput:
+    """Record a hypothesis: its row, its writer's record and its depends_on edges, and the
+    status its writer states or its evidence gives."""
+    done = await record_kind(
+        KINDS["hypothesis"],
+        input,
+        {
+            "name": input.name.strip(),
+            "claim": input.claim.strip(),
+            "refutation_criterion": input.refutation_criterion.strip(),
+            "rationale": input.rationale.strip(),
+        },
+        op="hypothesis.record",
+        edges={"depends_on": input.depends_on},
+        status=input.status,
+    )
+    return HypothesisRecordOutput(
+        **_answer(done),
+        next=(
+            f"hypothesis {done.memory_key} recorded. Link an experiment row that tests it with "
+            "memory.link (relation supports, validates or refutes); its status follows the "
+            "latest assessment."
+        ),
+    )
+
+
+async def handle_requirement_record(input: RequirementRecordInput) -> RequirementRecordOutput:
+    """Record a standing requirement: its row, its writer's record and its depends_on and
+    derived_from edges."""
+    done = await record_kind(
+        KINDS["requirement"],
+        input,
+        {
+            "name": input.name.strip(),
+            "statement": input.statement.strip(),
+            "rationale": input.rationale.strip(),
+            "source": input.source.strip(),
+            "exception": input.exception.strip(),
+        },
+        op="requirement.record",
+        edges={"depends_on": input.depends_on, "derived_from": input.derived_from},
+    )
+    return RequirementRecordOutput(
+        **_answer(done),
+        next=(
+            f"requirement {done.memory_key} recorded. Rows that rest on it are told when it "
+            "changes."
+        ),
+    )

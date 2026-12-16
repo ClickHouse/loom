@@ -14,11 +14,13 @@ which drops a caller's reserved tags and keeps the head's, unless the write runs
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, is_dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final, Literal, cast, get_args
 
 from server.memory.domain.decision_schema import PROPOSED_TAG
@@ -85,6 +87,17 @@ KINDS: Final[Mapping[str, KindSpec]] = {
 }
 # The kinds whose status only `kind_state` serves; a decision's stage is served as `stage`.
 NON_DECISION_KINDS: Final = KIND_TYPES - {"decision"}
+# The status each evidence relation from an experiment gives the hypothesis it points at;
+# None for `tests`, which assesses nothing.
+EVIDENCE: Final[Mapping[str, str | None]] = {
+    "supports": "supported",
+    "validates": "supported",
+    "refutes": "refuted",
+    "tests": None,
+}
+EVIDENCE_RELATIONS: Final = frozenset(EVIDENCE)
+# not a setting: the longest key a record op derives from a name, after its prefix
+SLUG_CHARS: Final = 64
 
 
 def _field(name: str, description: str, **contract: Any) -> dict[str, Any]:
@@ -190,6 +203,23 @@ class KindHead:
         return (self.agent, self.user_id, self.session_id, self.memory_key)
 
 
+@dataclass(frozen=True, slots=True)
+class Assessment:
+    """One assessment of a hypothesis: an experiment's evidence edge into it, or its
+    writer's stated status."""
+
+    source: Literal["experiment", "writer"]
+    key: str  # the experiment's key; '' for the writer
+    relation: str  # the evidence relation; '' for the writer
+    outcome: str  # supported, refuted or open; '' assesses nothing (`tests`)
+    at: datetime  # aware UTC: when it was declared or stated
+    by: str = ""  # the edge's author, or the writer's actor
+
+
+# The order of outcomes stated at one instant: refuted first.
+_RANK: Final[Mapping[str, int]] = {"refuted": 3, "supported": 2, "open": 1}
+
+
 def tag_value(tags: Iterable[str], prefix: str) -> str:
     """The rest of the first tag that starts with `prefix` (exact case), else ''."""
     return next((t[len(prefix) :] for t in tags if t.startswith(prefix)), "")
@@ -248,6 +278,66 @@ def carry_state(new_tags: Iterable[str], head_tags: Iterable[str]) -> list[str]:
 def _family(tag: str) -> str:
     """The reserved prefix `tag` starts with."""
     return next(p for p in RESERVED if tag.startswith(p))
+
+
+def with_status(tags: Iterable[str], win: Assessment | None) -> list[str]:
+    """`tags` with the status family replaced by `win`'s outcome, what set it (the
+    experiment's key, or `writer`) and its UTC day; with no winner, none (it reads open)."""
+    kept = [t for t in tags if not t.startswith(STATUS_FAMILY)]
+    if win is None:
+        return kept
+    return [
+        *kept,
+        f"{STATUS}{win.outcome}",
+        f"{STATUS_BY}{win.key or WRITER}",
+        f"{STATUS_ON}{win.at.astimezone(UTC).date().isoformat()}",
+    ]
+
+
+def status_from(assessments: Iterable[Assessment]) -> Assessment | None:
+    """The assessment that sets a hypothesis's status: the latest that assesses anything;
+    at one instant refuted, then supported, then open, then an experiment over its
+    writer, then the experiment whose key sorts first. None when none assesses."""
+    told = [a for a in assessments if a.outcome]
+    if not told:
+        return None
+    return max(
+        told,
+        key=lambda a: (
+            a.at,
+            _RANK.get(a.outcome, 0),
+            a.source == "experiment",
+            tuple(-ord(c) for c in a.key),
+        ),
+    )
+
+
+def reaches(evidence: tuple[str, str], target: tuple[str, str]) -> bool:
+    """Whether every reader of a row of `target`'s (user_id, session_id) can read a row of
+    `evidence`'s: any row for a team row, since only namespace-wide readers see one; for a
+    user's row, a row of that user, and of that session when the row is a session's."""
+    user, session = target
+    return user == "-" or (evidence[0] == user and (session == "-" or evidence[1] == session))
+
+
+def slug(name: str) -> str:
+    """`name` as a key: its ASCII letters and digits in lower case, each run joined by `-`,
+    cut at a `-` to at most SLUG_CHARS characters; '' when it holds none."""
+    text = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    joined = "-".join(re.findall(r"[a-z0-9]+", text))
+    if len(joined) <= SLUG_CHARS:
+        return joined
+    cut = joined.rfind("-", 0, SLUG_CHARS + 1)
+    return joined[: cut if cut > 0 else SLUG_CHARS]
+
+
+def record_key(spec: KindSpec, memory_key: str, name: str) -> str:
+    """The key a record op writes: the caller's, else the kind's prefix and the name's
+    slug; '' when neither gives one."""
+    if key := memory_key.strip():
+        return key
+    words = slug(name)
+    return f"{spec.key_prefix}{words}" if words else ""
 
 
 def state_of(memory_type: str, tags: Iterable[str]) -> State | None:

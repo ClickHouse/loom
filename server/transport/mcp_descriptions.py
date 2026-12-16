@@ -1054,6 +1054,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "successor_key instead. A key in depends_on_unknown was never written: "
         "check it for a typo."
     ),
+    "hypothesis.record": (
+        "Record a hypothesis: a claim the team expects to test, with what would show it "
+        "wrong. Re-recording the key revises it; pass status only to change its status. Its "
+        "status is the latest assessment: its writer's stated status, or an experiment row's "
+        "supports, validates or refutes link into it."
+    ),
+    "requirement.record": (
+        "Record a standing requirement with its reasons, source and exception. Not a run's "
+        "requirement (run.begin): this one stays until it is revised or deleted."
+    ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
         "semantic search over past decisions (optionally within a category), "

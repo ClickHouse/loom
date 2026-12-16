@@ -6888,11 +6888,11 @@ full stop covers it.
 
 353. **Edges record when they were first declared** (`operator_edges.declared_at`, rule
      346's column; no migration): N writes the column on every edge write of
-     `memory.link`, `decision.record` and `memory.move`: the write time for an edge with
+     `memory.link`, the record ops and `memory.move`: the write time for an edge with
      no live stored row and for an edge no note watches (a relation other than
      `depends_on` and `derived_from`, or a run reflection's edge), and the stored value
      for a re-affirm, a re-point, a re-link or a removal of a live watched edge, a
-     `decision.record` that writes its `depends_on` edge again and a move's copies and
+     record op that writes a watched edge again and a move's copies and
      removals, so an edge stored without one keeps none. N reads the column with every
      watched edge, and no note reads it, so both builds raise and settle the same notes.
      N-1 writes no value, so an edge an N-1 replica writes, re-affirms or moves holds NULL
@@ -7116,6 +7116,27 @@ full stop covers it.
      `decision.outcome` and `memory.backlinks`; N-1's answers lack them, which a reader
      takes as none. **Rollback** is safe: the rows and records N retired are ordinary
      superseded rows and records. The mixed-version gate does not check this rule.
+369. **Recorded requirements and hypotheses** (`hypothesis.record`, `requirement.record`;
+     no migration): both ops wait for `fleet_at(ch, KINDS_MIGRATION)`, as every writer of
+     a kind's status does (rule 346): while a live replica predates the migration they
+     answer 503 `OVERLOADED` with `retry_after_s` 30 and write nothing. N restates a kind's
+     record from each call, and reads and supersedes a requirement's, hypothesis's or
+     experiment's record per writer identity (agent, user and session), where a
+     decision's stays one per key. A hypothesis's status is the latest of its writer's
+     stated status and the assessments of the experiment rows linked to it, each at the
+     edge's `declared_at` where it holds one and at the second it was written otherwise.
+     Their `depends_on` and `derived_from` edges declare the column as `decision.record`'s
+     do (rule 353).
+     N-1 answers both ops as unknown. An N-1 replica that takes a `memory.record.write`
+     under one of those schemas folds the call onto the key's active record and closes
+     every writer's record there; only that op reaches it, and each writer's next record
+     op on N restates its own record. **Rollback**: the rows stay typed and N-1 serves
+     them without `kind_state`; status tags stay and an older build serves them as plain
+     tags (rule 346); the records of several writers at one key stay active until an N-1
+     `memory.record.write` under that schema supersedes them all. Nothing is added that
+     erasure does not cover: the rows, versions and records are erased by the memory and
+     records steps, and the edges hold no text. The mixed-version gate does not check
+     this rule.
 
 369. **Exclusion rules wait for the whole fleet** (migration 260,
      `knowledge_source_rules`): N-1 reads no exclusion rule, so a sync turn it runs

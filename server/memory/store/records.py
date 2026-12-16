@@ -77,6 +77,16 @@ WHERE {_ACTIVE}"""
 _CLOSE_ACTIVE_RECORD = f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key = {{key:String}}"""
 
+# One writer's records at a key, inside the sort-key prefix
+# (org, namespace, schema_name, memory_key): a requirement, hypothesis or experiment record
+# is its writer's alone.
+_OF_WRITER = """
+  AND identity_agent = {agent:String}
+  AND user_id = {user_id:String}
+  AND session_id = {session_id:String}"""
+
+_CLOSE_ACTIVE_RECORD_OF = _CLOSE_ACTIVE_RECORD + _OF_WRITER
+
 
 def _close_kind_records(writers: str) -> str:
     """Closes each key's record unless its writer is among `writers` under the key."""
@@ -123,14 +133,32 @@ _LIVE_WRITER_RECORD_AMONG = _live_writer_record(
     "{live:Array(Tuple(String, String, String, String))}"
 )
 
-# The key's newest active record.
-_ACTIVE_RECORD_ROW = f"""
+
+# The key's newest active record; of one writer's records with `_OF_WRITER`.
+def _active_record_row(writer: str = "") -> str:
+    return f"""
 SELECT toString(record_id) AS rid, toString(memory_id) AS mid, record_json
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
-  AND memory_key = {{key:String}}
+  AND memory_key = {{key:String}}{writer}
 ORDER BY version DESC
 LIMIT 1"""
+
+
+_ACTIVE_RECORD_ROW = _active_record_row()
+_ACTIVE_RECORD_ROW_OF = _active_record_row(_OF_WRITER)
+
+# Each identity's active record of one schema at a key list.
+# `AS rid`, never `AS record_id`: the alias would shadow the column.
+_ACTIVE_KIND_RECORDS = f"""
+SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
+  record_json, created_at
+FROM loom.memory_records FINAL
+WHERE {_ACTIVE}
+  AND memory_key IN {{keys:Array(String)}}
+LIMIT {{lim:UInt32}}"""
+# not a setting: the most writers' active records one key's read returns
+KIND_RECORDS_PER_KEY = 50
 
 # The active decision records of several keys, each with its version's id and whether
 # its writer's live row records it as proposed: the stage is on the row, not the record.
@@ -291,6 +319,16 @@ class DecisionRecord(NamedTuple):
         return self.valid_at or self.created_at
 
 
+class KindRecord(NamedTuple):
+    """One writer's active record of a kind at a key."""
+
+    memory_key: str
+    identity: tuple[str, str, str]  # the writer's (agent, user_id, session_id)
+    record_id: str
+    record_json: str
+    created_at: datetime
+
+
 class WriterRecord(NamedTuple):
     """An active decision record with the identity that wrote it."""
 
@@ -322,6 +360,14 @@ class ScopedRow(NamedTuple):
     live: bool  # alive now, as the upstream rule reads a row (`upstream.alive`)
 
 
+def _writer(identity: tuple[str, str, str] | None) -> dict[str, str]:
+    """The `_OF_WRITER` parameters of `identity`; none for a key-wide statement."""
+    if identity is None:
+        return {}
+    agent, user_id, session_id = identity
+    return {"agent": agent, "user_id": user_id, "session_id": session_id}
+
+
 async def supersede_active_record(
     org: str,
     namespace: str,
@@ -331,12 +377,14 @@ async def supersede_active_record(
     close_at: datetime,
     version: int,
     now: datetime,
+    identity: tuple[str, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
-    """Close the key's active record ahead of a new one written at `version`."""
+    """Close the key's active records ahead of a new one written at `version`: only those
+    of the writer `identity` (agent, user_id, session_id) when it is given."""
     ch = ch or _default_client()
     await ch.execute(
-        _CLOSE_ACTIVE_RECORD,
+        _CLOSE_ACTIVE_RECORD if identity is None else _CLOSE_ACTIVE_RECORD_OF,
         params={
             "org": org,
             "ns": namespace,
@@ -347,6 +395,7 @@ async def supersede_active_record(
             "ver": version,
             "now": now,
             "tombstoned_at": None,
+            **_writer(identity),
         },
     )
 
@@ -420,17 +469,57 @@ async def active_record(
     schema_name: str,
     memory_key: str,
     *,
+    identity: tuple[str, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> ActiveRecord | None:
-    """The key's newest active record, or None."""
+    """The key's newest active record, or None; only the writer `identity`'s (agent,
+    user_id, session_id) when it is given."""
     ch = ch or _default_client()
     row = await ch.query_one(
-        _ACTIVE_RECORD_ROW,
-        params={"org": org, "ns": namespace, "schema": schema_name, "key": memory_key},
+        _ACTIVE_RECORD_ROW if identity is None else _ACTIVE_RECORD_ROW_OF,
+        params={
+            "org": org,
+            "ns": namespace,
+            "schema": schema_name,
+            "key": memory_key,
+            **_writer(identity),
+        },
     )
     if row is None:
         return None
     return ActiveRecord(row["rid"], row["mid"], row["record_json"])
+
+
+async def active_kind_records(
+    org: str,
+    namespace: str,
+    schema: str,
+    keys: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[KindRecord]:
+    """Each writer's active record of `schema` at `keys`, the keys bound a slice at a
+    time. Read from ClickHouse under either authority, as every record is."""
+    if not keys:
+        return []
+    params = {
+        "org": org,
+        "ns": namespace,
+        "schema": schema,
+        "keys": list(keys),
+        "lim": KIND_RECORDS_PER_KEY * len(keys),
+    }
+    rows = await query_all_sliced(ch or _default_client(), _ACTIVE_KIND_RECORDS, params, "keys")
+    return [
+        KindRecord(
+            str(r["memory_key"]),
+            (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
+            str(r["rid"]),
+            str(r["record_json"]),
+            r["created_at"],
+        )
+        for r in rows
+    ]
 
 
 async def active_decision_records(

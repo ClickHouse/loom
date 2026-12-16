@@ -4,6 +4,7 @@ a stable key, parity with the stored record, and no repair of missing identity."
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 from unittest.mock import patch
 
@@ -214,3 +215,92 @@ def test_an_identity_value_of_punctuation_alone_is_a_missing_identity() -> None:
     other, _ = _write({"invoice_number": {"value": "счёт"}, "vendor_name": {"value": "Вектор"}})
     assert out.key_source == "identity" and out.memory_key.startswith("invoice:")
     assert other.memory_key != out.memory_key
+
+
+# --- a kind's record is its writer's own, restated whole ----------------------------------
+
+
+class _KindCH(_CH):
+    """Holds each writer's active record at the key, by (agent, user_id, session_id)."""
+
+    def __init__(self, records: dict[tuple[str, str, str], dict[str, Any]]) -> None:
+        super().__init__()
+        self.records = records
+        self.reads: list[dict[str, Any]] = []
+
+    async def query_one(self, sql, params=None):
+        p = params or {}
+        self.reads.append(p)
+        if "agent" not in p:  # key-wide: the newest record of any writer
+            found = next(iter(self.records.values()), None)
+        else:
+            found = self.records.get((p["agent"], p["user_id"], p["session_id"]))
+        if found is None:
+            return None
+        return {"rid": "rec-0", "mid": None, "record_json": json.dumps(found)}
+
+
+def _kind_write(
+    schema: str, agent: str, fields: dict[str, Any], ch: _KindCH, fields_of: list[str]
+) -> Any:
+    from server.memory.api.models_records import MemoryRecordWriteInput
+    from server.memory.app import records as h
+
+    async def schema_by_name(org, ns, name):
+        return {"schema_id": "11111111-1111-1111-1111-111111111111", "status": "active"}
+
+    async def schema_fields(org, ns, sid):
+        return [
+            {"field_name": n, "field_type": "string", "required": False, "enum_values": []}
+            for n in fields_of
+        ]
+
+    inp = MemoryRecordWriteInput(
+        org="o",
+        namespace="n",
+        schema_name=schema,
+        memory_key="hyp:x",
+        agent=agent,
+        fields={k: {"value": v} if v else {"state": "absent"} for k, v in fields.items()},
+    )
+    with (
+        patch.object(h, "_schema_by_name", new=schema_by_name),
+        patch.object(h, "_schema_fields", new=schema_fields),
+        patch.object(h, "get_client", return_value=ch),
+    ):
+        return asyncio.run(h.handle_memory_record_write(inp))
+
+
+HYP_FIELDS = ["name", "claim", "rationale", "stated_status"]
+
+
+def test_a_kind_record_never_carries_another_identitys_fields() -> None:
+    a = {"name": "x", "claim": "A's claim", "rationale": "A's reason", "stated_status": "refuted"}
+    ch = _KindCH({("agent-a", "-", "-"): a})
+    out = _kind_write("hypothesis", "agent-b", {"name": "x", "claim": "B's claim"}, ch, HYP_FIELDS)
+    # B's write read and closed only B's records, of which there were none.
+    assert ch.reads[0]["agent"] == "agent-b" and out.superseded_record_id == ""
+    assert ch.executes[0]["agent"] == "agent-b"
+    stored = ch.inserts[0][1][0]
+    assert (stored["identity_agent"], stored["record_json"]) == (
+        "agent-b",
+        '{"claim": "B\'s claim", "name": "x"}',
+    )
+
+
+def test_a_re_record_clears_an_emptied_field() -> None:
+    mine = {"name": "x", "claim": "c", "rationale": "old reason", "stated_status": "open"}
+    ch = _KindCH({("agent-a", "-", "-"): mine})
+    out = _kind_write(
+        "hypothesis", "agent-a", {"name": "x", "claim": "c", "rationale": ""}, ch, HYP_FIELDS
+    )
+    assert out.superseded_record_id == "rec-0" and out.fold["filled_from_prior"] == []
+    assert '"rationale": null' in ch.inserts[0][1][0]["record_json"]
+    assert "old reason" not in ch.inserts[0][1][0]["record_json"]
+
+
+def test_a_decision_record_still_supersedes_key_wide() -> None:
+    ch = _KindCH({("agent-a", "-", "-"): {"outcome": "rollback"}})
+    out = _kind_write("decision", "agent-b", {"outcome": "hotfix"}, ch, ["outcome"])
+    assert "agent" not in ch.reads[0] and "agent" not in ch.executes[0]
+    assert out.superseded_record_id == "rec-0"

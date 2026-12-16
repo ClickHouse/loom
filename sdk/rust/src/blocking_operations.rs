@@ -4185,6 +4185,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::DecisionPrBlockOutput>, crate::CallFailure> {
         self.call("decision.pr_block", &request, options)
     }
+    /// Call `hypothesis.record`.
+    pub fn hypothesis_record(
+        &self,
+        request: crate::HypothesisRecordInput,
+    ) -> Result<crate::HypothesisRecordOutput, crate::Error> {
+        self.hypothesis_record_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `hypothesis.record` with per-request options and metadata.
+    pub fn hypothesis_record_with_options(
+        &self,
+        request: crate::HypothesisRecordInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::HypothesisRecordOutput>, crate::CallFailure> {
+        self.call("hypothesis.record", &request, options)
+    }
+    /// Call `requirement.record`.
+    pub fn requirement_record(
+        &self,
+        request: crate::RequirementRecordInput,
+    ) -> Result<crate::RequirementRecordOutput, crate::Error> {
+        self.requirement_record_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `requirement.record` with per-request options and metadata.
+    pub fn requirement_record_with_options(
+        &self,
+        request: crate::RequirementRecordInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RequirementRecordOutput>, crate::CallFailure> {
+        self.call("requirement.record", &request, options)
+    }
     /// Call `memory.demonstrate`.
     pub fn memory_demonstrate(
         &self,

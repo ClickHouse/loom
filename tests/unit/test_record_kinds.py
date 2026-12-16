@@ -4,6 +4,7 @@ read from its own tags, and the SQL twins of that read are built from the same c
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -222,3 +223,104 @@ def test_every_kind_has_schema_fields_that_row_text_reads() -> None:
     for kind in rk.NON_DECISION_KINDS:
         names = {f["name"] for f in rk.SCHEMA_FIELDS[kind]}
         assert {"name"} | {n for n, _ in rk._ROW_LINES[kind]} <= names
+
+
+HYP = rk.KINDS["hypothesis"]
+T0 = datetime(2026, 12, 14, 9, 30, tzinfo=UTC)
+
+
+def _exp(key: str, outcome: str, at: datetime = T0, relation: str = "") -> rk.Assessment:
+    return rk.Assessment("experiment", key, relation or outcome, outcome, at, "agent:a")
+
+
+def _writer(outcome: str, at: datetime = T0) -> rk.Assessment:
+    return rk.Assessment("writer", "", "", outcome, at, "user:maya")
+
+
+def test_record_key_uses_the_callers_key() -> None:
+    assert rk.record_key(HYP, "  hyp:mine ", "Some name") == "hyp:mine"
+
+
+def test_record_key_slugs_the_name_under_the_prefix() -> None:
+    assert rk.record_key(HYP, "", "Ledger latency: p99 < 50 ms?") == "hyp:ledger-latency-p99-50-ms"
+    assert rk.record_key(rk.KINDS["requirement"], "", "Résumé für Café") == "req:resume-fur-cafe"
+    # No letter or digit to key on, and no key: none.
+    assert rk.record_key(HYP, " ", "?! — 日本") == ""
+
+
+def test_slug_cuts_at_a_dash_under_64() -> None:
+    words = " ".join(["latency"] * 12)
+    cut = rk.slug(words)
+    assert len(cut) <= rk.SLUG_CHARS and cut == "-".join(["latency"] * 8)
+    assert rk.slug("x" * 80) == "x" * rk.SLUG_CHARS
+
+
+def test_status_from_takes_the_latest() -> None:
+    later = T0 + timedelta(hours=1)
+    win = rk.status_from([_exp("exp:a", "refuted"), _exp("exp:b", "supported", later)])
+    assert win is not None and (win.key, win.outcome) == ("exp:b", "supported")
+
+
+def test_status_from_breaks_a_tie_refuted_first() -> None:
+    win = rk.status_from([_exp("exp:a", "supported"), _exp("exp:b", "refuted"), _writer("open")])
+    assert win is not None and (win.key, win.outcome) == ("exp:b", "refuted")
+    # At one instant and one outcome, an experiment over the writer, then the first key.
+    win = rk.status_from([_writer("refuted"), _exp("exp:b", "refuted"), _exp("exp:a", "refuted")])
+    assert win is not None and win.key == "exp:a"
+
+
+def test_tests_assesses_nothing() -> None:
+    assert rk.EVIDENCE["tests"] is None and rk.EVIDENCE_RELATIONS == set(rk.EVIDENCE)
+    assert rk.status_from([_exp("exp:a", "", relation="tests")]) is None
+    win = rk.status_from([_exp("exp:a", "supported"), _exp("exp:b", "", T0 + timedelta(1))])
+    assert win is not None and win.key == "exp:a"
+
+
+def test_a_writers_later_status_overrides_an_experiment() -> None:
+    win = rk.status_from([_exp("exp:a", "refuted"), _writer("supported", T0 + timedelta(1))])
+    assert win is not None and (win.source, win.outcome) == ("writer", "supported")
+
+
+def test_no_assessment_reads_open() -> None:
+    assert rk.status_from([]) is None
+    tags = rk.with_status(["fast", "kind-status:refuted", "kind-status-by:exp:a"], None)
+    assert tags == ["fast"]
+    state = rk.state_of("hypothesis", tags)
+    assert state is not None and (state.status, state.status_by) == ("open", "")
+
+
+def test_with_status_replaces_only_the_status_family() -> None:
+    head = ["fast", "kind-status:open", "kind-status-on:2026-01-01", "set-aside:scope"]
+    late = T0.astimezone(timezone(timedelta(hours=-10))).replace(day=13, hour=20)
+    assert rk.with_status(head, _exp("exp:Latency-Run", "refuted", late)) == [
+        "fast",
+        "set-aside:scope",
+        "kind-status:refuted",
+        "kind-status-by:exp:Latency-Run",
+        # The UTC day of the assessment.
+        "kind-status-on:2026-12-14",
+    ]
+    assert rk.with_status(head, _writer("supported"))[-2:] == [
+        "kind-status-by:writer",
+        "kind-status-on:2026-12-14",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("evidence", "target", "reached"),
+    [
+        (("-", "-"), ("-", "-"), True),
+        (("u1", "s1"), ("-", "-"), True),
+        (("u1", "-"), ("u1", "-"), True),
+        (("u1", "s1"), ("u1", "-"), True),
+        (("-", "-"), ("u1", "-"), False),
+        (("u2", "-"), ("u1", "-"), False),
+        (("u1", "s1"), ("u1", "s1"), True),
+        (("u1", "-"), ("u1", "s1"), False),
+        (("u1", "s2"), ("u1", "s1"), False),
+    ],
+)
+def test_reaches_follows_who_reads_the_hypothesis(
+    evidence: tuple[str, str], target: tuple[str, str], reached: bool
+) -> None:
+    assert rk.reaches(evidence, target) is reached

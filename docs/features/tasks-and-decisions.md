@@ -842,6 +842,46 @@ notes too. In the dashboard, the Review queue's
 check, grouped by the assumption that changed
 ([when what a fact rests on changes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 
+### Recorded requirements and hypotheses
+
+`requirement.record` keeps a requirement the team holds: what is required, why, where it
+comes from and when it does not apply. `hypothesis.record` keeps a claim the team expects to
+test and what would show it wrong. Each writes a searchable row, typed `requirement` or
+`hypothesis`, and a record of its fields; the key is the one sent, or `req:` or `hyp:` and
+the name's words (`warm cache` is `hyp:warm-cache`). Recording the same key again revises
+the writer's own row and record. Each writer of a key keeps its own row and record, and its
+fields never mix with another writer's. Both ops are experimental.
+
+```python
+await agent.call(
+    "requirement.record",
+    name="export payload cap",
+    statement="An export payload stays under 200 KB",
+    source="the queue vendor's contract",
+    depends_on=["vendor/limits/queue"],
+)
+await agent.call(
+    "hypothesis.record",
+    name="warm cache",
+    claim="Warming the cache before a deploy halves the first-minute latency",
+    refutation_criterion="the first-minute p50 stays within 5% of a cold deploy",
+)
+```
+
+A recorded requirement is not a run's requirement. A run's `requirements`
+([runs](runs.md#change-summary-and-requirements)) are what one run must achieve, each
+covered once a check naming it passes, and they leave with the run. A recorded requirement
+outlives every run. Its `depends_on` keys are watched as a decision's are, so a change to one
+lists it in `upstream_changes` on the requirement. Its `derived_from` keys name where it came
+from and are watched the same way, and rows that rest on the requirement are told when it
+changes.
+
+A hypothesis reads `open` until something assesses it. Its writer can state `supported`
+or `refuted` with `status`, and an experiment row linked to it with `memory.link` (relation
+`supports`, `validates` or `refutes`) assesses it too. The status a read serves in
+`kind_state` is the latest assessment's: `status_by` is `writer` for a stated status, or the
+experiment's key. Recording again without `status` keeps the status the row has.
+
 ### Extract decisions from a document
 
 `loom decisions extract` reads one [knowledge](knowledge.md) document and records the decisions it states. It runs
