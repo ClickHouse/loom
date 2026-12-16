@@ -1,7 +1,7 @@
 use super::*;
 
 // Store notes by the request's body scope, as working_memory does. Search
-// returns session notes and filters memories only for an explicit run id.
+// includes run and session notes for an explicit run id.
 fn note_server() -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -49,13 +49,19 @@ fn note_server() -> Server {
                     .push_str(request.body["addition"].as_str().unwrap());
                 note_receipt()
             } else if request.line.contains("/memory.search ") {
+                let run_notes = notes.get(&scope).cloned().unwrap_or_default();
                 let content = if request.body["run_id"] == "current" {
                     "current-run fact"
                 } else {
                     "prior-run fact"
                 };
+                let scratchpad = if run_notes.is_empty() {
+                    "session note".to_owned()
+                } else {
+                    format!("{run_notes}\nsession note")
+                };
                 json!({"results":[{"memory_key":"fact","memory_type":"semantic","distance":0.0,"content_excerpt":content,"similarity":1.0}],
-                    "embedding_model":"test","scratchpad":"session note","scratchpad_blocks":1})
+                    "embedding_model":"test","scratchpad":scratchpad,"scratchpad_blocks":1 + usize::from(!run_notes.is_empty())})
             } else if request.line.contains("/memory.ask ") {
                 let content = notes.get(&scope).cloned().unwrap_or_default();
                 json!({"answer":content,"abstain":content.is_empty(),"memory_keys":[]})
@@ -86,14 +92,16 @@ pub(super) fn render_receipt(content: &str) -> Value {
 async fn assert_requests(server: &Server, explicit_run: bool) {
     let note = server.request().await;
     let search = server.request().await;
-    let render = server.request().await;
     assert!(search.line.contains("/memory.search "));
     if explicit_run {
         assert_eq!(search.body["run_id"], "current");
+        assert!(server.requests.lock().await.try_recv().is_err());
+        return;
     } else {
         assert!(search.body.get("run_id").is_none());
         assert_eq!(search.headers["x-loom-run-id"], "current");
     }
+    let render = server.request().await;
     assert!(render.line.contains("/working_memory.render "));
     assert_eq!(render.body["format"], "markdown");
     for key in [
@@ -109,11 +117,17 @@ async fn assert_requests(server: &Server, explicit_run: bool) {
     assert_eq!(render.body["run_id"], "current");
 }
 
-fn assert_recall(text: &str, content: &str) {
+fn assert_recall(text: &str, content: &str, explicit_run: bool) {
     let out: Value = serde_json::from_str(text).unwrap();
-    assert_eq!(out["run_scratchpad"], "本轮计划");
-    assert_eq!(out["run_scratchpad_blocks"], 1);
-    assert_eq!(out["scratchpad"], "session note");
+    if explicit_run {
+        assert_eq!(out["scratchpad"], "本轮计划\nsession note");
+        assert_eq!(out["scratchpad_blocks"], 2);
+        assert!(out.get("run_scratchpad").is_none());
+    } else {
+        assert_eq!(out["run_scratchpad"], "本轮计划");
+        assert_eq!(out["run_scratchpad_blocks"], 1);
+        assert_eq!(out["scratchpad"], "session note");
+    }
     assert_eq!(out["memories"][0]["content"], content);
 }
 
@@ -139,6 +153,7 @@ async fn explicit_run_recall_filters_memories_and_reads_written_notes() {
             .await
             .unwrap(),
         "current-run fact",
+        true,
     );
     assert_requests(&server, true).await;
 }
@@ -159,6 +174,7 @@ async fn run_handle_recall_reads_written_notes() {
             .await
             .unwrap(),
         "prior-run fact",
+        false,
     );
     assert_requests(&server, false).await;
     run.complete("done").await.unwrap();
@@ -227,6 +243,7 @@ fn blocking_recall_reads_written_run_notes() {
     assert_recall(
         &tools.execute("loom_recall", &json!({"query":"q"})).unwrap(),
         "current-run fact",
+        true,
     );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -343,10 +360,12 @@ async fn unnamed_runs_do_not_filter_readers() {
 #[tokio::test]
 async fn run_notes_obey_the_result_budget_and_preserve_empty_receipts() {
     for content in ["".to_owned(), "计划".repeat(1000)] {
-        let server = Server::new(vec![
-            response(200, json!({"results":[],"embedding_model":"test"}), ""),
-            response(200, render_receipt(&content), ""),
-        ]);
+        let server = Server::new(vec![response(
+            200,
+            json!({"results":[],"embedding_model":"test",
+                "scratchpad":content,"scratchpad_blocks":usize::from(!content.is_empty())}),
+            "",
+        )]);
         let tools = Client::builder("org", "ns", "bot")
             .base_url(&server.url)
             .api_key("")
@@ -363,14 +382,14 @@ async fn run_notes_obey_the_result_budget_and_preserve_empty_receipts() {
         assert!(text.chars().count() <= 300);
         let out: Value = serde_json::from_str(&text).unwrap();
         if content.is_empty() {
-            assert_eq!(out["run_scratchpad"], "");
-            assert_eq!(out["run_scratchpad_blocks"], 0);
+            assert_eq!(out["scratchpad"], "");
+            assert_eq!(out["scratchpad_blocks"], 0);
         } else {
             assert_eq!(out["insufficient"], true);
             assert_eq!(out["metadata_omitted"], true);
         }
         server.request().await;
-        server.request().await;
+        assert!(server.requests.lock().await.try_recv().is_err());
     }
 }
 
@@ -381,16 +400,17 @@ async fn run_note_read_failures_are_not_silently_omitted() {
         (403, json!({"detail":"denied"})),
     ] {
         let server = Server::new(vec![
+            response(
+                200,
+                json!({"run_id":"current","started_at":"2026-01-01T00:00:00Z"}),
+                "",
+            ),
             response(200, json!({"results":[],"embedding_model":"test"}), ""),
             response(status, data, ""),
         ]);
-        let tools = Client::builder("org", "ns", "bot")
-            .base_url(&server.url)
-            .api_key("")
-            .run_id("current")
-            .build()
-            .unwrap()
-            .tools();
+        let run = server.client().start_run("task").await.unwrap();
+        server.request().await;
+        let tools = run.client().tools();
         let error = tools
             .execute("loom_recall", &json!({"query":"q"}))
             .await
@@ -402,6 +422,45 @@ async fn run_note_read_failures_are_not_silently_omitted() {
         }
         server.request().await;
         server.request().await;
+        assert!(server.requests.lock().await.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn explicit_run_recall_returns_each_note_once_within_budget() {
+    let note = "x".repeat(500);
+    let rendered = format!("## plan\n\n{note}\n");
+    for session_note in ["", "\n## session\n\nDistinct session note\n"] {
+        let server = Server::new(vec![
+            response(
+                200,
+                json!({"results":[],"embedding_model":"test",
+                "scratchpad":format!("{rendered}{session_note}"),
+                "scratchpad_blocks":1 + usize::from(!session_note.is_empty())}),
+                "",
+            ),
+            response(200, render_receipt(&rendered), ""),
+        ]);
+        let tools = Client::builder("org", "ns", "bot")
+            .base_url(&server.url)
+            .api_key("")
+            .run_id("current")
+            .build()
+            .unwrap()
+            .tools()
+            .max_result_chars(800)
+            .unwrap();
+        let text = tools
+            .execute("loom_recall", &json!({"query":"q"}))
+            .await
+            .unwrap();
+        let out: Value = serde_json::from_str(&text).unwrap();
+        assert_ne!(out["insufficient"], true, "{text}");
+        assert!(text.chars().count() <= 800);
+        assert_eq!(out["scratchpad"], format!("{rendered}{session_note}"));
+        assert_eq!(text.matches(&note).count(), 1);
+        assert!(out.get("run_scratchpad").is_none());
+        assert_eq!(server.request().await.body["run_id"], "current");
         assert!(server.requests.lock().await.try_recv().is_err());
     }
 }

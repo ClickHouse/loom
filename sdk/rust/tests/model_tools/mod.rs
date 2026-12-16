@@ -307,7 +307,6 @@ async fn six_verbs_execute_with_application_identity() {
     let replies = [
         json!({"memory_id":"m1", "version":VERSION, "memory_key":"fact", "conflict_verdict":"accepted"}),
         json!({"results":[{"memory_key":"fact", "memory_type":"semantic", "distance":0.01,"content_excerpt":"A fact", "similarity":0.98765}], "embedding_model":"test","abstain":false}),
-        run_notes::render_receipt(""),
         json!({"answer":"A fact", "abstain":false, "memory_keys":["fact"]}),
         offload_receipt("parked log"),
         json!({"found":true,"blob_key":"log","content":"line 2", "next_offset":6, "matched_lines":2}),
@@ -369,7 +368,6 @@ async fn six_verbs_execute_with_application_identity() {
             assert_eq!(sent.body["bodies"], "full");
             assert_eq!(sent.body["explain"], false);
             assert_eq!(sent.body["top_k"], 5);
-            assert_eq!(server.request().await.body["run_id"], "run");
         }
         if name == "loom_remember" {
             assert_eq!(sent.body["agent"], "bot");
