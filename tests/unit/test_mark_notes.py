@@ -507,6 +507,7 @@ _CATALOGUE = frozenset(
         "overflow.marks_one",
         "overflow.marks_many",
         *(f"fix.{m}" for m in _FIXES),
+        "fix.redraft",
         *(f"get.{m}" for m in _GETS),
         "get.unnumbered",
         "hit.changed",
@@ -580,6 +581,88 @@ _CATALOGUE = frozenset(
         "warning.symbol_not_found",
         "warnings_note",
         "written_when",
+        "hit.decision_unread",
+        "synth_stale_decision_lead",
+        "cannot_check.decision_unread",
+        *(
+            f"decision.lead.{form}"
+            for form in (
+                "superseded",
+                "superseded_unread",
+                "superseded_none",
+                "revised",
+                "outcome_worked",
+                "outcome_failed",
+                "outcome_unknown",
+                "changed",
+                "retired",
+                "expired",
+            )
+        ),
+        *(
+            f"decision.tail.{form}"
+            for form in ("superseded", "revised", "outcome_worked", "outcome_failed", "removed")
+        ),
+        "decision.tail.several",
+        "decision.more",
+        *(
+            f"decision.fix.{form}"
+            for form in (
+                "loom",
+                "loom_delete",
+                "repository",
+                "source",
+                "confirm",
+                "redraft_confirm",
+                "ask",
+            )
+        ),
+        "decision.edit.swap",
+        "decision.edit.delete",
+        "decision.hint",
+        "decision.hint_any",
+        "history.decision_gone",
+        "history.decision_returned",
+        "history.decision_returned_unread",
+        "rests_on.current",
+        "rests_on.changed",
+        *(
+            f"rests_on.changed.{form}"
+            for form in (
+                "superseded",
+                "revised",
+                "outcome_worked",
+                "outcome_failed",
+                "outcome_unknown",
+                "retired",
+                "expired",
+            )
+        ),
+        *(f"rests_on.kept.{d}" for d in ("superseded", "retired", "expired")),
+        *(f"rests_on.not_live.{d}" for d in ("superseded", "retired", "expired")),
+        "rests_on.not_linked_yet",
+        "rests_on.unread",
+        "rests_on.unreadable",
+        "rests_on.unknown",
+        "rests_on.unverified",
+        "rests_on.own_namespace_only",
+        "rests_on.not_a_key",
+        "rests_on.limit_exceeded",
+        "decision_warning.unknown",
+        *(f"decision_warning.not_live.{d}" for d in ("superseded", "retired", "expired")),
+        *(
+            f"decision_warning.still_names.{d}"
+            for d in ("superseded", "retired", "expired", "unreadable")
+        ),
+        "decision_warning.name_instead",
+        "decision_warning.not_a_key",
+        "decision_warning.not_linked_yet",
+        "decision_warning.own_namespace_only",
+        "decision_warning.argument_adds",
+        "decision_warning.decision_key_in_supersedes",
+        "decision_warning.limit_exceeded",
+        *(f"decision_merge.{c}" for c in ("not_a_key", "property", "multiline", "unreadable")),
+        "decisions_need_text",
         # REFUSALS
         "approved_sha256",
         "author_drafts_max",
@@ -812,3 +895,27 @@ def test_a_decision_mark_is_never_worded_as_code() -> None:
     assert mark_notes.synth_stale_line(m) == (
         "[Loom: this document may be stale: a decision it rests on changed]"
     )
+
+
+REDRAFT = "loom docs from-code src/pkg/storage --repo code-shop"
+DRAFTED = TextOwner(kind="loom", redraft=REDRAFT)
+
+
+@pytest.mark.parametrize("mode", ["publish", "draft"])
+def test_fix_clause_names_the_redraft(mode: Any) -> None:
+    assert (
+        mark_notes.fix_clause(DRAFTED, mode, draft_clears=False) == f"redraft it with `{REDRAFT}`"
+    )
+
+
+def test_protected_and_draft_clears_keep_their_clause() -> None:
+    """The code drafter's write is refused on a protected document, and a waiting draft
+    that changes the section is already the fix."""
+    assert mark_notes.fix_clause(DRAFTED, "protected", draft_clears=False) == (
+        "protected: tell the user what should change"
+    )
+    assert mark_notes.fix_clause(DRAFTED, "publish", draft_clears=True) == mark_notes.LEAVE_DRAFT
+
+
+def test_a_code_note_on_a_drafted_document_ends_with_the_redraft() -> None:
+    assert _note(mark(), owner=DRAFTED).endswith(f"; redraft it with `{REDRAFT}`)")

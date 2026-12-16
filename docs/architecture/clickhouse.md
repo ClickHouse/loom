@@ -1754,7 +1754,10 @@ The `code_chunks` 3-gram index answers substring grep: it narrows granules and t
 Skip indexes prune the rest: `bloom_filter` on `tags`, `entities`, `files`, `concepts`,
 `memory_id`, `content_sha256`; `ngrambf_v1` on `memory_key` and code symbol names; `minmax`
 on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on `status` and
-`memory_type`.
+`memory_type`. A read of `loom.memory` by a large set of keys, such as the page statement
+of `decision.review_queue`, sets `ignore_data_skipping_indices = 'memory_key_ngram'`: the
+sort key already narrows it, and checking each key against each granule's ngram filter
+took seconds for 75,000 keys.
 
 ### Rank, then read rows
 
@@ -2536,6 +2539,11 @@ versions.
   version could restore it after a concurrent erasure; this mutation changes no payload or
   version and cannot create a row. The request returns when the mutation is accepted, and
   a retry asked again while its mutation is unfinished in `system.mutations` submits none.
+- **A table moved to Postgres** is emptied once, by the first boot under the Postgres
+  authority (`server/core/mode_steps.py`): once the step's copy of the rows still owed
+  has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
+  `mutations_sync = 0` and does not wait for it, since no path of that authority reads
+  the table again (`loom.knowledge_uploads`, step `queue_carried:knowledge_uploads`).
 - **Provider lock recovery** takes over one `loom._migration_lock` Keeper key with a
   conditional `UPDATE` under strict mode, once the key expired and the previous
   owner's participant counts as stopped (retired, or no heartbeat for its

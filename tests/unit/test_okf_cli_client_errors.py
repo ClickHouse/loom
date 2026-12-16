@@ -16,6 +16,7 @@ from server.cli import _client as cli_client
 from server.cli import okf
 from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, in_calls
 from tests.unit.login_session import empty_home, refreshes, sign_in
+from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 
 def _client(handler: Any) -> okf._Client:
@@ -237,6 +238,27 @@ async def test_a_second_401_is_the_refusal(tmp_path: Path, monkeypatch: pytest.M
         await c.close()
     assert ei.value.code == "AUTH_INVALID" and "HTTP 401" in str(ei.value)
     assert seen == ["Bearer T1", "Bearer T2"] and len(asked) == 1
+
+
+async def test_a_refreshed_token_a_header_cannot_carry_is_not_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a refreshed token that holds a character outside printable ASCII goes
+    on a request of this client, when the 401 does not stand, when the SDK's reason is
+    not printed once, or when the error or a line holds a part of the token."""
+    c, seen = _signed_in_client(tmp_path, monkeypatch, {"T2"})
+    refreshed = "sk-made\nup-key"
+    asked = refreshes(monkeypatch, refreshed)
+    try:
+        with pytest.raises(okf._OpRefused) as ei:
+            await c.post("memory.set", {})
+    finally:
+        await c.close()
+    assert ei.value.code == "AUTH_INVALID" and "HTTP 401" in str(ei.value)
+    assert seen == ["Bearer T1"] and len(asked) == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from login:default {NOT_HEADER_TEXT}\n" and out.out == ""
+    assert no_part(out.err + str(ei.value))
 
 
 def test_no_token_says_to_sign_in(

@@ -171,7 +171,10 @@
           "since",
           "limit",
           "cursor",
-          "fields"
+          "fields",
+          "document",
+          "document_source",
+          "document_day"
         ]
       }
     },
@@ -393,6 +396,14 @@
               "body",
               "options"
             ],
+            "draft_doc": [
+              "body",
+              "options"
+            ],
+            "draft_targets": [
+              "body",
+              "options"
+            ],
             "edit_context": [
               "body",
               "options"
@@ -514,6 +525,10 @@
               "options"
             ],
             "repo_set_documents": [
+              "body",
+              "options"
+            ],
+            "repo_set_pr_decisions": [
               "body",
               "options"
             ],
@@ -817,6 +832,10 @@
             "review": [
               "body",
               "options"
+            ],
+            "review_queue": [
+              "body",
+              "options"
             ]
           }
         },
@@ -845,6 +864,10 @@
               "options"
             ],
             "request": [
+              "body",
+              "options"
+            ],
+            "speaker_preview": [
               "body",
               "options"
             ],
@@ -1770,6 +1793,10 @@
               "body",
               "options"
             ],
+            "suggestions": [
+              "body",
+              "options"
+            ],
             "sweep_expired": [
               "body",
               "options"
@@ -2296,6 +2323,10 @@
         "session": {
           "class": "SessionOps",
           "methods": {
+            "brief_close": [
+              "body",
+              "options"
+            ],
             "brief_delete": [
               "body",
               "options"
@@ -3118,6 +3149,20 @@
           "alternatives",
           "reason",
           "note"
+        ],
+        "review_queue": [
+          "origin",
+          "source",
+          "has_check_flags",
+          "needs_evidence",
+          "participant_mine",
+          "window_days",
+          "source_uri",
+          "memory_key",
+          "marked_wrong",
+          "include_quotes",
+          "limit",
+          "cursor"
         ]
       }
     },
@@ -3350,6 +3395,15 @@
           "user_id",
           "requester",
           "urgency"
+        ],
+        "speaker_preview": [
+          "namespaces",
+          "emails",
+          "slack_user_ids",
+          "speaker_names",
+          "selection",
+          "earlier",
+          "earlier_revisions"
         ],
         "status": [
           "erasure_id"
@@ -4256,6 +4310,7 @@
           "reminder_inbox",
           "proposal_policy",
           "user_corrections",
+          "link_suggestions",
           "coverage_sweep",
           "document_review"
         ],

@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DecisionOrigin } from "../api";
+import type { DecisionConfirmation, DecisionOrigin } from "../api";
 import type { ReviewResult } from "../api/decisionReview";
 import { ApiError } from "../lib/errors";
 import { axeViolations } from "../test/axe";
@@ -37,6 +37,14 @@ const SHA = "c".repeat(64);
 const NOT_ON_LIST =
   "You aren't on this meeting's attendee list as ana@acme.com. Ask someone with write access to this namespace to confirm it.";
 const WRITER = "Confirming needs write access to this namespace.";
+const UNCONFIRMED: DecisionConfirmation = {
+  state: "unconfirmed",
+  by: [],
+  process_checked: false,
+  stale_review: false,
+  needs_evidence: false,
+  marked_wrong: null,
+};
 
 const result = (participant: boolean, actor = "human:ana@acme.com"): ReviewResult => ({
   changed: true,
@@ -301,16 +309,42 @@ describe("DecisionReviewActions", () => {
       review_refusals: { correct: "writer_required", reject: "writer_required" },
       review_refusal_text: { correct: participant, reject: participant },
     };
-    show(fields, "meeting");
-    expect(screen.getByRole("button", { name: COPY_LINK })).toBeInTheDocument();
+    show({ ...fields, confirmation: UNCONFIRMED }, "meeting");
     await userEvent.hover(screen.getByRole("button", { name: "Mark as wrong…" }));
     expect(await screen.findByRole("tooltip")).toHaveTextContent(participant);
-    const link = new URL(decisionLink("team", "decision:redis"));
-    expect(link.searchParams.get("memory")).toBe("decision:redis");
-    expect(link.searchParams.get("namespace")).toBe("team");
+    // The decision waits: the Review queue pinned to it, where someone who can edit reviews it.
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: COPY_LINK }));
+    const link = new URL(await navigator.clipboard.readText());
+    expect(link.pathname).toBe("/admin/review_queue");
+    expect(Object.fromEntries(link.searchParams)).toEqual({
+      namespace: "team",
+      tab: "meetings_chat",
+      key: "decision:redis",
+    });
     cleanup();
     show({ ...fields, review_refusal_text: { correct: WRITER, reject: WRITER } }, "recorded");
     expect(screen.queryByRole("button", { name: COPY_LINK })).toBeNull();
+  });
+
+  // The queue lists only a decision that waits: a confirmed one, or one whose meeting is gone,
+  // would open an empty list there.
+  it.each([
+    ["a confirmed", { confirmation: { ...UNCONFIRMED, state: "confirmed" } }],
+    ["a source-gone", { confirmation: UNCONFIRMED, source_gone: true }],
+  ] as const)("links %s decision to the Memories page with it open", async (_which, facts) => {
+    show({
+      review_actions: [],
+      review_refusals: { correct: "writer_required", reject: "writer_required" },
+      review_refusal_text: { correct: WRITER, reject: WRITER },
+      ...facts,
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: COPY_LINK }));
+    const link = new URL(await navigator.clipboard.readText());
+    expect(link.pathname).toBe("/memories");
+    expect(Object.fromEntries(link.searchParams)).toEqual({ namespace: "team", memory: "decision:redis" });
+    expect(decisionLink("team", "decision:redis", false)).toBe(link.toString());
   });
 
   it.each([

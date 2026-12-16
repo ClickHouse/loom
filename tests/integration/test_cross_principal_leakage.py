@@ -3054,6 +3054,83 @@ async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learn
     assert not [v for v in args.values() if "@" in str(v)], args
 
 
+async def test_the_review_queue_serves_another_namespaces_meeting_only_to_its_readers(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """decision.review_queue of a decision in Y mined from a meeting in X. A viewer of Y
+    alone gets the row with Y's own copy of the quote (words, speaker, time said) and
+    nothing of X: no title, topic, link, turn around the quote or attendee email; a
+    viewer of X and Y gets X's title, link and turns. A viewer of another namespace is
+    refused Y's queue, waiting or marked wrong, with AUTH_INSUFFICIENT."""
+    from dataclasses import replace
+
+    from server.core.ch import get_client
+    from server.knowledge.domain.discussion import Participant
+    from server.knowledge.store import documents
+    from tests.integration import _lineage as lineage
+
+    await get_client().connect()
+    org = unique_org("leak-queue")
+    ns_x, ns_y, ns_z = (f"{p}-{uuid.uuid4().hex[:6]}" for p in ("x", "y", "z"))
+    ana, dan = "ana@acme.com", "dan@acme.com"
+    topic = "Export launch, board only"
+    attendees = [Participant("Ana Ruiz", ana, "zoom-1"), Participant("Dan", dan, "zoom-2")]
+    uri = await lineage.add_meeting(org, ns_x, attendees, topic=topic)
+    (doc,) = await documents.get_many_by_uris(org, ns_x, [uri])
+    at = doc.content.index(lineage.MEETING_OUTCOME)
+    quote = replace(
+        lineage.MEETING_QUOTE, char_start=at, char_end=at + len(lineage.MEETING_OUTCOME)
+    )
+    section = "12:34–12:43: We ship the export on Friday."
+    key = await lineage.record_as_extractor(
+        org, ns_y, f"knowledge:{ns_x}/{uri}#{section}", "export ship date", lineage.MEETING_OUTCOME
+    )
+    transcript = {"ingested_format": "transcript"}
+    await lineage.record_mined(org, ns_y, key, ns_x, uri, section, quote, transcript)
+    of_x = (lineage.MEETING_TITLE, topic, lineage.RECORDING_LINK, "customer demo", dan)
+
+    def person(namespaces: list[str], who: str = ana) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=["viewer"], subject=who, is_service_account=False
+        )
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+
+        async def queue(token: str, **body: Any) -> httpx.Response:
+            return await c.post(
+                "/v1/decision.review_queue",
+                json={"org": org, "namespace": ns_y, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        alone = await queue(person([ns_y]))
+        assert alone.status_code == 200, alone.text
+        leaked = [fact for fact in of_x if fact in alone.text]
+        assert not leaked and ana not in alone.text, (leaked, alone.text[:500])
+        (row,) = alone.json()["rows"]
+        assert (row["origin"], row["memory_key"]) == ("meeting", key), row
+        assert (row["item"]["title"], row["item"]["topic"], row["item"]["link"]) == ("", "", "")
+        served = row["quote"]
+        assert (served["text"], served["speaker"]) == (lineage.MEETING_OUTCOME, "Ben"), served
+        assert served["said_at"] and served["link"] == ""
+        assert (served["turn_before"], served["turn_after"]) == ("", ""), served
+        assert served["low_confidence_spans"] == []
+        assert row["caller_participant"] is True and row["review_actions"] == ["confirm"], row
+
+        both = await queue(person([ns_x, ns_y]))
+        assert both.status_code == 200, both.text
+        (row,) = both.json()["rows"]
+        assert row["item"]["title"] == lineage.MEETING_TITLE, row["item"]
+        assert row["item"]["link"] == lineage.RECORDING_LINK, row["item"]
+        assert row["quote"]["turn_after"] == "Ana Ruiz: The customer demo is on Monday."
+
+        for body in ({}, {"marked_wrong": True}):
+            refused = await queue(person([ns_z], "cy@acme.com"), **body)
+            assert refused.status_code == 403, (body, refused.text)
+            assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT", refused.text
+            assert key not in refused.text and lineage.MEETING_OUTCOME not in refused.text
+
+
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     control_plane_url, seed, tokens
 ) -> None:
@@ -3883,6 +3960,118 @@ def test_a_proposals_cursor_reads_back_only_in_its_own_scope(
     [row] = second.json()["proposals"]
     assert row["memory_id"] in ids[:3] and row["memory_id"] != first["proposals"][0]["memory_id"]
     assert second.json()["total"] == 2
+
+
+def _suggested_across_users(
+    base: str, mint_test_token: Any
+) -> tuple[str, str, dict[str, str], dict[str, Any], list[dict[str, Any]]]:
+    """A namespace where person A wrote a row for user u-1 and person B one for user u-2,
+    with two suggestions put through the store as the suggestion pass writes them: a link
+    from B's row to A's, and a kind for B's row. Returns the org, the namespace, a token of
+    each person and one that reads the whole namespace, the rows by key and the
+    suggestions."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.memory.store import link_suggestions as suggestion_store
+    from tests.integration._suggestions import pending, read_back
+
+    org = unique_org("leak-suggest")
+    ns = f"sugg-{uuid.uuid4().hex[:6]}"
+
+    def person(user: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            is_service_account=False,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+
+    tokens = {
+        "u-1": person("u-1"),
+        "u-2": person("u-2"),
+        "whole": mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="lead"),
+    }
+    keys = {"u-1": f"payroll_{uuid.uuid4().hex[:6]}", "u-2": f"rota_{uuid.uuid4().hex[:6]}"}
+    for user, key in keys.items():
+        wrote = _post(
+            base,
+            tokens[user],
+            "memory.set",
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "a",
+                "user_id": user,
+                "memory_key": key,
+                "value": f"{_canary()} what {user} keeps under {key}",
+            },
+        )
+        assert wrote.status_code == 200, wrote.text[:300]
+    # Under the Postgres authority a row is read back once its write is published.
+    rows: dict[str, Any] = {}
+
+    def both_read() -> bool:
+        rows.update(_in_process.run(lambda: read_back(org, ns, list(keys.values()))))
+        return len(rows) == 2
+
+    wait_until(both_read, max_wait=15, description="both users' rows to be read back")
+    theirs, own = rows[keys["u-1"]], rows[keys["u-2"]]
+    now = naive_utc_now_ms()
+    stored = [
+        pending(own, theirs, at=now - timedelta(minutes=1)),
+        pending(own, at=now - timedelta(minutes=2), kind="hypothesis", status="open"),
+    ]
+    _in_process.run(lambda: suggestion_store.put_suggestions(stored))
+    return org, ns, tokens, rows, stored
+
+
+def test_suggestions_hide_another_users_row(control_plane_url, mint_test_token) -> None:
+    """`memory.suggestions` as B, whose token reads user u-2's rows alone, lists B's kind
+    suggestion and counts the link to A's row of user u-1 in `hidden`: neither A's key, its
+    text nor the link's id or fingerprint is in the answer. Positive control: a token that
+    reads the whole namespace lists both."""
+    org, ns, tokens, rows, stored = _suggested_across_users(control_plane_url, mint_test_token)
+    (theirs,) = [r for r in rows.values() if r.user_id == "u-1"]
+
+    def listed(token: str, **body: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": ns, **body}
+        return _post(control_plane_url, token, "memory.suggestions", payload)
+
+    narrowed = listed(tokens["u-2"])
+    assert narrowed.status_code == 200, narrowed.text[:300]
+    answer = narrowed.json()
+    assert [s["id"] for s in answer["suggestions"]] == [stored[1]["id"]]
+    assert (answer["total"], answer["hidden"]) == (2, 1)
+    for leaked in (theirs.memory_key, theirs.value, stored[0]["id"], stored[0]["fingerprint"]):
+        assert leaked not in narrowed.text
+
+    whole = listed(tokens["whole"])
+    assert whole.status_code == 200, whole.text[:300]
+    assert [s["id"] for s in whole.json()["suggestions"]] == [s["id"] for s in stored]
+    assert whole.json()["hidden"] == 0
+
+
+def test_key_filter_on_an_unreadable_key_counts_nothing(control_plane_url, mint_test_token) -> None:
+    """`memory.suggestions` filtered to A's key of user u-1, as B whose token reads user u-2
+    alone, answers as for a key that holds no row: `total` 0 and `hidden` 0, with and
+    without `count_only`, so the count does not tell B the key is suggested on. Positive
+    control: the token that reads the whole namespace counts the link."""
+    org, ns, tokens, rows, _ = _suggested_across_users(control_plane_url, mint_test_token)
+    (theirs,) = [r for r in rows.values() if r.user_id == "u-1"]
+
+    def listed(token: str, key: str, count_only: bool) -> dict[str, Any]:
+        payload = {"org": org, "namespace": ns, "memory_keys": [key], "count_only": count_only}
+        r = _post(control_plane_url, token, "memory.suggestions", payload)
+        assert r.status_code == 200, r.text[:300]
+        return r.json()
+
+    empty = {"suggestions": [], "total": 0, "next_cursor": "", "hidden": 0}
+    for count_only in (False, True):
+        assert listed(tokens["u-2"], theirs.memory_key, count_only) == empty
+        assert listed(tokens["u-2"], "never-written", count_only) == empty
+        assert listed(tokens["whole"], theirs.memory_key, count_only)["total"] == 1
 
 
 def test_positive_control_tenant_a_reads_its_cited_document(
@@ -6517,6 +6706,40 @@ def test_pr_block_answers_an_unreadable_repository_as_unindexed(
     assert [n.status_code for n in nothing] == [404, 404, 404]
     assert len({json.dumps(n.json()["detail"], sort_keys=True) for n in nothing}) == 1
     assert r.name not in nothing[2].text
+
+
+def test_set_pr_decisions_needs_admin_on_the_trunk(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """`code.repo.set_pr_decisions` takes admin on the repository's trunk: an admin of
+    another namespace of the org, a writer of the trunk and an admin of another org are
+    refused with the gate's 403, and the switch stays as it was. An admin of the trunk is
+    answered (the positive control), with the value the switch holds, so the repository's
+    other tests still get their blocks."""
+    from server.code.app import pr_decisions_state
+
+    r, base = anchored_repo, control_plane_url
+    body = {"org": r.org, "namespace": r.code_ns, "offers": False}
+    refused = {
+        "admin elsewhere": mint_test_token(
+            org=r.org, namespaces=[f"coding-{uuid.uuid4().hex[:6]}"], roles=["admin"]
+        ),
+        "trunk writer": mint_test_token(org=r.org, namespaces=[r.code_ns], roles=["writer"]),
+        "other org": mint_test_token(
+            org=unique_org("leak-other"), namespaces=[r.code_ns], roles=["admin"]
+        ),
+    }
+    for who, token in refused.items():
+        answer = _post(base, token, "code.repo.set_pr_decisions", body)
+        assert answer.status_code == 403, f"{who}: {answer.text[:200]}"
+        assert answer.json()["detail"]["code"] == "AUTH_INSUFFICIENT", f"{who}: {answer.text}"
+    switch = _in_process.run(lambda: pr_decisions_state.read_state(r.org, r.code_ns))
+    assert switch.offers is True
+
+    admin = mint_test_token(org=r.org, namespaces=[r.code_ns], roles=["admin"])
+    kept = _post(base, admin, "code.repo.set_pr_decisions", {**body, "offers": True})
+    assert kept.status_code == 200, kept.text[:200]
+    assert (kept.json()["offers"], kept.json()["previous_offers"]) == (True, True)
 
 
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
@@ -12855,3 +13078,110 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
         "waiting_on_holds": [in_n, {**in_n, "namespace": r}],
         "holds_partial": False,
     }, both
+
+
+def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A person's words sit in a transcript of namespace A, a decision of namespace B
+    quotes that transcript, and restricted namespace R holds an interview titled with
+    their name. A viewer of A and an admin of B are refused a preview of A, with no
+    identifier or address in the refusal. An admin of A reads A's transcript and counts
+    B's decision without its id, key or outcome. An org admin with no grant on R is
+    refused R, named alone or beside A, with nothing of R's documents in the refusal, and
+    a preview of every namespace leaves R out; R's admin reads the interview (the
+    positive control)."""
+    from server.knowledge.domain.discussion import Participant
+    from tests.integration import _speakers
+
+    org = unique_org("leak-speaker")
+    tag = uuid.uuid4().hex[:6]
+    a, b, r = f"a-{tag}", f"b-{tag}", f"vault-{tag}"
+    vault_admin = f"vera-{tag}@example.com"
+    email = f"ana-{tag}@example.com"
+    ana = Participant("Ana Ruiz", email, "zoom-ana")
+    ben = Participant("Ben Ortiz", f"ben-{tag}@example.com", "zoom-ben")
+    words = f"We ship the export on Friday {tag}."
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(ch_client, org, r, vault_admin)
+
+    async def seed() -> tuple[str, str, str, str]:
+        weekly = _speakers.source(org, a, "Weekly planning", "recording")
+        planning = await _speakers.meeting(
+            weekly,
+            f"Weekly planning {tag}",
+            [("Ana Ruiz", words), ("Ben Ortiz", "Agreed.")],
+            [ana, ben],
+        )
+        key, memory_id = await _speakers.mined(
+            org,
+            b,
+            a,
+            planning,
+            scenario=f"ship date {tag}",
+            speaker="Ana Ruiz",
+            words=words,
+            turn_id=1,
+        )
+        vault = _speakers.source(org, r, "Interviews", "recording")
+        interview = await _speakers.meeting(
+            vault, f"Interview: Ana Ruiz {tag}", [("Ana Ruiz", "I start in March.")], [ana]
+        )
+        return planning, key, memory_id, interview
+
+    planning, key, memory_id, interview = _in_process.run(seed)
+
+    def preview(tok: str, namespaces: list[str]) -> httpx.Response:
+        return httpx.post(
+            f"{control_plane_url}/v1/erasure.speaker_preview",
+            json={"org": org, "namespaces": namespaces, "identifiers": {"emails": [email]}},
+            headers={"Authorization": f"Bearer {tok}"},
+            timeout=90.0,
+        )
+
+    def token(subject: str, namespaces: list[str], roles: list[str]) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=roles, subject=subject, is_service_account=False
+        )
+
+    for tok in (
+        token(f"vic-{tag}@example.com", [a], ["viewer"]),
+        token(f"bea-{tag}@example.com", [b], ["admin"]),
+    ):
+        got = preview(tok, [a])
+        assert got.status_code == 403, got.text[:500]
+        assert got.json()["detail"]["code"] == "AUTH_INSUFFICIENT", got.text[:500]
+        assert email not in got.text and planning not in got.text, got.text[:500]
+
+    got = preview(token(f"ada-{tag}@example.com", [a], ["admin"]), [a])
+    assert got.status_code == 200, got.text[:500]
+    [block] = got.json()["namespaces"]
+    assert [d["source_uri"] for d in block["documents"]] == [planning]
+    assert (block["decisions_quoting"], block["decisions_outside_scope"]) == ([], 1)
+    for secret in (memory_id, key, words, b):
+        assert secret not in json.dumps(block["decisions_naming"]) + json.dumps(
+            block["decisions_quoting"]
+        )
+    assert memory_id not in got.text and key not in got.text, got.text[:500]
+
+    boss = token(f"boss-{tag}@example.com", ["*"], ["org_admin", "admin", "writer"])
+    for named in ([r], [a, r]):
+        got = preview(boss, named)
+        assert got.status_code == 403, (named, got.text[:500])
+        detail = got.json()["detail"]
+        assert detail["code"] == "AUTH_INSUFFICIENT", got.text[:500]
+        assert detail["message"] == f"Previewing an erasure needs admin on {r}.", detail
+        for secret in ("Interview", interview, planning, '"documents"'):
+            assert secret not in got.text, (named, got.text[:500])
+    got = preview(boss, ["*"])
+    assert got.status_code == 200, got.text[:500]
+    everywhere = got.json()
+    assert [n["namespace"] for n in everywhere["namespaces"]] == [a]
+    assert r not in everywhere["unchecked_namespaces"] and r not in got.text, got.text[:500]
+    assert interview not in got.text, got.text[:500]
+
+    got = preview(token(vault_admin, [r], ["admin"]), [r])
+    assert got.status_code == 200, got.text[:500]
+    [vault_block] = got.json()["namespaces"]
+    assert [d["source_uri"] for d in vault_block["documents"]] == [interview]
+    assert [t["source_uri"] for t in vault_block["titles_naming"]] == [interview]

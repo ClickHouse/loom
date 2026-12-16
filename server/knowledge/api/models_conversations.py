@@ -711,7 +711,7 @@ class ConversationListSavedMessagesInput(BaseModel):
     cursor: str | None = None
     # The output fields the caller reads (a whitelist resolved against the row model;
     # an unknown name is a 422); unset, every field.
-    fields: list[str] | None = None
+    fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
 class ConversationSavedStatusInput(BaseModel):
@@ -755,7 +755,7 @@ class ConversationThreadsInput(BaseModel):
     # The output fields the caller reads (a whitelist
     # resolved against the row model; an unknown name is a 422); unset, every
     # field. Every list operation is projectable.
-    fields: list[str] | None = None
+    fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
 class ConversationThreadSummary(ProjectedRow):

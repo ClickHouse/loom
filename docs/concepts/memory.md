@@ -233,6 +233,26 @@ stored and found (`server/memory/domain/memory_types.py`):
   `context.pack` and `namespace.worklist`: its kind, its status (a hypothesis `open`,
   `supported` or `refuted`, an experiment `planned` or `done`) and, while it is set aside,
   the reason. A decision's stage stays in `stage`.
+- **Refuted and set-aside rows** stay findable, and every printed line that serves one
+  carries its label:
+  `(refuted by exp:latency-run, 14 Dec)`,
+  `(refuted by its writer, 14 Dec)`,
+  `(set aside: priorities changed, 14 Dec)` or
+  `(set aside: a constraint, "infra budget cut", 15 Dec)`.
+  Only an out-of-date or contradicted label takes its place, and a row both refuted and
+  set aside prints the refuted one. Its `use_guidance` is `inspect_only`, with reason
+  `evidence_refuted` or `not_pursued`. A search serves it below current rows of equal
+  relevance, moved as a memory whose code changed is
+  (`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
+  Session start, with a query or without, both sections of `memory.stack` (pinned rows
+  included), profiles, the lessons a code read shows and the rows a review brief lists
+  leave it out; `memory.for_file` prints a refuted or set-aside decision or constraint on
+  one capped line, never whole, and never marks it `binding`. A drafted document
+  (`code.draft_doc`) does not filter it: it lists a set-aside decided decision as one
+  that governs its files and counts a set-aside proposed one as undecided. The refuted
+  label's legend part points at `memory.chain`, an op a later release adds: until then
+  the server answers it as an unknown operation, and `memory.get` on the row's key and on
+  the experiment its label names is the read.
 - **A `procedural` write** whose value is not a procedure body (a non-empty `situation`
   and at least two `steps`) is stored as `semantic`, tagged `retyped_from:procedural`,
   and the response says so in `retyped_from`.
@@ -377,6 +397,11 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   case they were written in: `memory.list` and `knowledge.list` match them in any case,
   and every other tag filter, `memory.search` and `memory.apply` included, matches them
   exactly.
+- Tags under `kind-status:`, `kind-status-by:`, `kind-status-on:`, `set-aside:`,
+  `set-aside-on:` and `set-aside-note:` hold a development-knowledge row's state (see
+  [memory types](#memory-types)) and only the server writes them: every write keeps the
+  stored row's tags under those prefixes, and a caller's tag under one, in any case, is
+  dropped. `memory.move` carries the row's own to its new key.
 - A `kind:<name>` tag names the row's kind. `memory.search` can serve the named kinds
   first (`kinds_first`) and a `kind:summary` row by its head (`short_summaries`); see
   [kinds](../features/memory/search-and-ask.md#kinds).
@@ -404,7 +429,8 @@ can be exceeded. The answer also names the rows the block prints, each with its 
 (`printed`): a reader that keeps what a session was already given, as the coding plugins
 do, takes a line the session holds out and adds no block that holds nothing new. A team
 row, a decision and a constraint are marked `binding`, and the reader leaves those in
-under every file. The MCP result leaves `printed` out, since `rendered` holds the lines.
+under every file; a refuted or set-aside one is held to the budget as the other rows are,
+and is not `binding`. The MCP result leaves `printed` out, since `rendered` holds the lines.
 
 With `include_taken_up: true` the lookup also reads the memory namespaces the caller
 [took up](../features/namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces),
@@ -1122,8 +1148,10 @@ with what it holds now:
 
 One hop counts: a change two links away raises nothing. An edge belongs to a key pair, so
 every writer's row at the resting key rests on it. A read that cannot check in time serves
-the memory without a note and names `upstream_unavailable` in `degraded`; past-time reads
-carry no note.
+the memory without a note and names `upstream_unavailable` in `degraded`. Under the Postgres
+memory authority, a read that finds an upstream write ClickHouse does not hold yet first
+waits for it, up to `LOOM_PG_PROJECTION_WAIT_MS`, and reads again. Past-time reads carry no
+note.
 
 Readers see the note as `upstream_changes` on `memory.get` (the changed upstream row, the
 change, when and by whom, the row that replaced it as `successor`, and `keep_call`, the call
@@ -1138,11 +1166,13 @@ A note is settled per edge or per row:
 
 - **Per edge.** Re-affirming the edge (`memory.link` with `reaffirm: true`, the entry's
   `keep_call`) says the resting memory still holds after the change. It reaches every row
-  at the resting key, other writers' rows included, and keeps the edge's declaring author.
+  at the resting key, other writers' rows included, and keeps the edge's declaring author
+  and the time it was first declared (`declared_at`).
   When the upstream was replaced at another key, adding `successor_key` moves the edge to
   the row that replaced it, so its next change is watched; while another writer's row at
   the old key is live, the old edge stays too (`kept_old_edge`). Re-linking the edge, or
-  removing it (`tombstone: true`), settles it as well.
+  removing it (`tombstone: true`), settles it as well; a re-link of a live edge keeps its
+  `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.
 - **Per row.** Revising the resting row or verifying it (`memory.verify`) settles every
   note on that row and moves no edge, so an edge whose upstream was replaced at another key
   is re-pointed first. A change in whitespace only settles nothing.
@@ -1154,7 +1184,7 @@ A read in the next few seconds may still show the note while replicas catch up:
 where one did), and `upstream_unknown` (`memory.link`) or `depends_on_unknown`
 (`decision.record`) when no memory was ever written at the key, which is likely a typo. A
 `memory.move` without a new value carries the edges out of the old key to the new one with
-their write times, so it neither raises nor settles a note.
+their write and declaration times, so it neither raises nor settles a note.
 
 An agent that reads a note reads the upstream first and asks the user before keeping or
 changing the resting memory; it settles the edge with the entry's `keep_call` only when the

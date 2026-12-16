@@ -422,6 +422,11 @@ settings:
   # File and module summary cards. [restart]
   # code_summary_model: ""
 
+  # code.draft_doc's Purpose paragraph, when no docstring or README states it. "" = the
+  # deployment's llm_model; with the fake provider or a provider without its key, no
+  # model writes a purpose and the document says it is not stated in the code. [restart]
+  # code_draft_doc_model: ""
+
   # --- tracker ---
 
   # tracker.duplicate_check's rerank call. [restart]
@@ -980,11 +985,15 @@ settings:
 
   # Seconds between each process's reads of the per-org grant watermark
   # (loom.acl_versions): a revoke on one replica is enforced on every other within about
-  # this long. [restart]
+  # this long. Under Postgres a change is heard at once on each web process's listen
+  # session, which sends a ping after this long without a notice, and a process with no
+  # verified session reads loom.cache_generations this often instead. [restart]
   # acl_watermark_poll_seconds: 1.0
 
-  # Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing)
-  # cached grants are not served and every request reads its own. [restart]
+  # Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing;
+  # under Postgres, nothing heard on the listen session or read by its poll) cached
+  # grants are not served and every request reads its own. Also the longest pause before
+  # a lost listen session is opened again. [restart]
   # acl_watermark_max_stale_seconds: 10.0
 
   # Sign-ins, sign-ups and workload-token exchanges one process counts at once (each
@@ -1951,7 +1960,8 @@ settings:
 
   # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and
   # scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each
-  # process's data memory. [restart]
+  # process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config
+  # sets. [restart]
   # code_scip_jvm_heap_mb: 4096
 
   # Root of the JVM tier's directories: one per entry beneath it
@@ -1963,12 +1973,17 @@ settings:
 
   # --- PR history ---
 
-  # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
-  # cursor-resumable). [restart]
+  # Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an entry
+  # with `forge: git` the mirror's first-parent history; cursor-resumable). [restart]
   # code_pr_history_enabled: false
 
   # Seconds between PR-history sync passes. [restart]
   # code_pr_history_interval_seconds: 900
+
+  # Characters of a merged PR's title and description, stripped of the Loom block, HTML
+  # comments, checkbox lines and CI blocks, below which read-back calls no model.
+  # [restart]
+  # code_pr_decisions_min_chars: 280
 
   # --- the set-wide backport report ---
 
@@ -3191,6 +3206,15 @@ settings:
 
   # Most transition events written per distilled session. [live]
   # observe_extract_max_events_per_session: 12
+
+  # Seconds a failed or empty ready session waits before a pass retakes it, doubled per
+  # further failure up to the cap; the default outlasts a pass and its interval. Above
+  # 0. [live]
+  # observe_extract_backoff_base_seconds: 1800
+
+  # Longest wait, in seconds, of a ready session whose distillation keeps failing. Above
+  # 0. [live]
+  # observe_extract_backoff_cap_seconds: 21600
 
   # Tool names (case-insensitive globs, comma-separated) whose observations are stored
   # content-less and already distilled: loom's own MCP tools (observing one copies a
@@ -4719,7 +4743,8 @@ settings:
   # --- decision extraction (loom decisions extract) ---
 
   # Decisions already recorded from a document that a re-run lists and judges against
-  # the text; one past this many is never flagged or retired. 0 = none. [live]
+  # the text (one past this many is never flagged or retired), and the decisions a
+  # person deleted that it lists. 0 = none. [live]
   # memory_decision_extract_known_max: 30
 
   # Characters one extraction read takes: a shorter document is read whole, a longer one
@@ -5243,7 +5268,8 @@ settings:
   # Places a memory or knowledge search hit moves down within the served results when
   # its linked code (or a knowledge hit's section's described code) changed, was not
   # found again or is gone, and a memory hit when a memory it rests on changed after it
-  # was written or last confirmed (0 moves nothing). [live]
+  # was written or last confirmed, or when it is a refuted hypothesis or a row set aside
+  # (0 moves nothing). [live]
   # memory_search_code_changed_places: 3
 
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and
@@ -6646,33 +6672,44 @@ settings:
   # /v1/health?include=postgres`. [restart]
   # pg_backlog_health_cache_seconds: 10.0
 
-  # Seconds the writing request holds its revisions' delivery; past it, a publication
-  # lane or a waiting admission in the namespace publishes them instead. [restart]
+  # Seconds a request that sends rows to ClickHouse itself holds their delivery, past
+  # which it sends nothing more; a memory write also waits this long for the publication
+  # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before
+  # it answers PUBLICATION_PENDING. [restart]
   # pg_request_lease_seconds: 5
 
-  # Average ms between a process's publication flushes (one insert per table each),
-  # capped at half `LOOM_PG_PROJECTION_WAIT_MS`; bursts up to a second's worth; 0: none.
-  # Also the ms between the starts of a publication lane's passes, at least 50. [live]
-  # pg_publish_interval_ms: 250
+  # Ms between the starts of a publication lane's passes, at least 50: how long a commit
+  # can wait for its first send. [live]
+  # pg_publish_interval_ms: 100
 
-  # Publication lanes a cell runs, which publish the revisions a request did not; a
+  # Publication lanes a cell runs, which publish every committed memory revision; a
   # process holds at most this many divided by the live processes, rounded up. [restart]
   # pg_publish_lanes: 2
 
   # On a replicated ClickHouse, ms a publication lane waits for every replica to show
   # its send before it clears the deliveries with unconfirmed markers, which a read in
   # their namespace waits on (self-managed replicas) or reads sequentially past
-  # (shared). [live]
+  # (shared). A memory write's answer waits for the confirm too. [live]
   # pg_publish_confirm_budget_ms: 1000
 
-  # Seconds the delivery workers hold a memory revision's or a knowledge document's
-  # delivery before another may take it; also how long the conflict resolver sets aside
-  # a row whose flagged peer is not yet in ClickHouse. [restart]
+  # Seconds a publication lane holds the memory revisions' deliveries it claimed, for
+  # each send, before another may take them. [restart]
+  # pg_publish_lease_seconds: 5
+
+  # Seconds the knowledge delivery worker holds a knowledge document's delivery before
+  # another may take it; also the lease of each publish job the delivery worker's
+  # publish loop claims, and half of it bounds that loop's pass; also how long the
+  # conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse.
+  # [restart]
   # pg_delivery_lease_seconds: 30
 
-  # Background delivery of committed memory revisions and knowledge documents a request
-  # did not publish (the publication lanes, the pg_delivery and knowledge_pg_delivery
-  # workers). The retention sweep workers run whatever it says. [restart]
+  # Publication of committed memory revisions (the publication lanes, which every
+  # serving process runs) and knowledge documents a request did not publish (the
+  # pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication
+  # stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their
+  # commit, a copy of a head (a pin, a restore) answers done, and the rows reach
+  # ClickHouse only when an admission or a search waiting on their namespace sends them.
+  # The retention sweep workers run whatever it says. [restart]
   # pg_delivery_enabled: true
 
   # Seconds between delivery and retention sweep passes while there is work. [restart]

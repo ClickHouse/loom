@@ -48,7 +48,7 @@ from server.memory.app.code_link_reads import (
     readable_namespaces,
 )
 from server.memory.app.provenance import others_writer, writer_actor
-from server.memory.domain import memory_stage
+from server.memory.domain import memory_stage, record_kinds
 from server.memory.domain.event_refs import (
     CUE_CLASSES,
     EventFlag,
@@ -484,9 +484,9 @@ async def out_of_date_slot(org: str, ns: str, *, repo_tag: str) -> OutOfDateSlot
 async def _own_marked(org: str, ns: str, trunk: str, repo_tag: str) -> list[Marked]:
     """The caller's own out-of-date memories of the repository indexed in `trunk`, newest
     event first: tagged `repo_tag`, the caller's by writer or in a namespace that is the
-    caller's own, not sensitive, and decided (the primer never prints an undecided one).
-    With sign-in a memory that records no writer is nobody's; without it every memory is
-    the one user's, and a direct write records no writer."""
+    caller's own, not sensitive, decided, and neither refuted nor set aside (the primer
+    prints none of these). With sign-in a memory that records no writer is nobody's;
+    without it every memory is the one user's, and a direct write records no writer."""
     from server.identity.app.namespace import namespace_is_own
 
     single_user = not settings.auth_actually_required()
@@ -502,6 +502,7 @@ async def _own_marked(org: str, ns: str, trunk: str, repo_tag: str) -> list[Mark
             and head["sensitivity"] != "high"
             # the head names its hash `sha`; row_stage reads `content_sha256`
             and memory_stage.row_stage({**head, "content_sha256": head["sha"]}) != "undecided"
+            and not record_kinds.state_value(str(head["memory_type"] or ""), head["tags"] or ())
         )
 
     mine, _ = await marked_memories(org, ns, cns=trunk, limit=_SLOT_MARKED, where=own)

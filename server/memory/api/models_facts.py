@@ -61,7 +61,9 @@ class FactsListInput(BaseModel):
     # Provenance tiers to keep: any of "extracted", "inferred",
     # "facet". None = every tier. Older rows carry ''
     # and are read as inferred.
-    provenance: list[Literal["extracted", "inferred", "facet"]] | None = None
+    provenance: list[Literal["extracted", "inferred", "facet"]] | None = Field(
+        default=None, fail_fast=True
+    )
 
 
 class FactRow(BaseModel):

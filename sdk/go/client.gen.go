@@ -500,6 +500,18 @@ type CodeDiagramInput = wire.CodeDiagramInput
 // CodeDiagramOutput is the response from code.diagram.
 type CodeDiagramOutput = wire.CodeDiagramOutput
 
+// CodeDraftDocInput is the request to code.draft_doc.
+type CodeDraftDocInput = wire.CodeDraftDocInput
+
+// CodeDraftDocOutput is the response from code.draft_doc.
+type CodeDraftDocOutput = wire.CodeDraftDocOutput
+
+// CodeDraftTargetsInput is the request to code.draft_targets.
+type CodeDraftTargetsInput = wire.CodeDraftTargetsInput
+
+// CodeDraftTargetsOutput is the response from code.draft_targets.
+type CodeDraftTargetsOutput = wire.CodeDraftTargetsOutput
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire = wire.CodeEdgeWire
 
@@ -695,6 +707,12 @@ type CodeRepoGroupSetInput = wire.CodeRepoGroupSetInput
 // CodeRepoGroupSetOutput is the response from code.repo_group.set.
 type CodeRepoGroupSetOutput = wire.CodeRepoGroupSetOutput
 
+// CodeRepoPrDecisions is a model used by Loom operations.
+type CodeRepoPrDecisions = wire.CodeRepoPrDecisions
+
+// CodeRepoPrDecisionsEffects is a model used by Loom operations.
+type CodeRepoPrDecisionsEffects = wire.CodeRepoPrDecisionsEffects
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput = wire.CodeRepoRemoteBranchesInput
 
@@ -727,6 +745,12 @@ type CodeRepoSetDocumentsInput = wire.CodeRepoSetDocumentsInput
 
 // CodeRepoSetDocumentsOutput is the response from code.repo.set_documents.
 type CodeRepoSetDocumentsOutput = wire.CodeRepoSetDocumentsOutput
+
+// CodeRepoSetPrDecisionsInput is the request to code.repo.set_pr_decisions.
+type CodeRepoSetPrDecisionsInput = wire.CodeRepoSetPrDecisionsInput
+
+// CodeRepoSetPrDecisionsOutput is the response from code.repo.set_pr_decisions.
+type CodeRepoSetPrDecisionsOutput = wire.CodeRepoSetPrDecisionsOutput
 
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput = wire.CodeRepoSetSourceInput
@@ -1379,11 +1403,17 @@ type DecisionChainInput = wire.DecisionChainInput
 // DecisionChainOutput is the response from decision.chain.
 type DecisionChainOutput = wire.DecisionChainOutput
 
+// DecisionChangeOut is a model used by Loom operations.
+type DecisionChangeOut = wire.DecisionChangeOut
+
 // DecisionOutcomeInput is the request to decision.outcome.
 type DecisionOutcomeInput = wire.DecisionOutcomeInput
 
 // DecisionOutcomeOutput is the response from decision.outcome.
 type DecisionOutcomeOutput = wire.DecisionOutcomeOutput
+
+// DecisionPartOut is a model used by Loom operations.
+type DecisionPartOut = wire.DecisionPartOut
 
 // DecisionPrBlockInput is the request to decision.pr_block.
 type DecisionPrBlockInput = wire.DecisionPrBlockInput
@@ -1409,6 +1439,12 @@ type DecisionReviewInput = wire.DecisionReviewInput
 // DecisionReviewOutput is the response from decision.review.
 type DecisionReviewOutput = wire.DecisionReviewOutput
 
+// DecisionReviewQueueInput is the request to decision.review_queue.
+type DecisionReviewQueueInput = wire.DecisionReviewQueueInput
+
+// DecisionReviewQueueOutput is the response from decision.review_queue.
+type DecisionReviewQueueOutput = wire.DecisionReviewQueueOutput
+
 // DecisionRow is a model used by Loom operations.
 type DecisionRow = wire.DecisionRow
 
@@ -1420,6 +1456,9 @@ type DecisionTotals = wire.DecisionTotals
 
 // DecisionView is a model used by Loom operations.
 type DecisionView = wire.DecisionView
+
+// DecisionWarningOut is a model used by Loom operations.
+type DecisionWarningOut = wire.DecisionWarningOut
 
 // DecisionsNotRestored is a model used by Loom operations.
 type DecisionsNotRestored = wire.DecisionsNotRestored
@@ -1514,11 +1553,20 @@ type DocumentRulesOut = wire.DocumentRulesOut
 // DocumentTotals is a model used by Loom operations.
 type DocumentTotals = wire.DocumentTotals
 
+// DraftDocRejection is a model used by Loom operations.
+type DraftDocRejection = wire.DraftDocRejection
+
+// DraftDocRow is a model used by Loom operations.
+type DraftDocRow = wire.DraftDocRow
+
 // DraftOut is a model used by Loom operations.
 type DraftOut = wire.DraftOut
 
 // DraftReviewOut is a model used by Loom operations.
 type DraftReviewOut = wire.DraftReviewOut
+
+// DraftTarget is a model used by Loom operations.
+type DraftTarget = wire.DraftTarget
 
 // EffectiveRetention is a model used by Loom operations.
 type EffectiveRetention = wire.EffectiveRetention
@@ -1561,6 +1609,12 @@ type ErasureRequestInput = wire.ErasureRequestInput
 
 // ErasureRequestOutput is the response from erasure.request.
 type ErasureRequestOutput = wire.ErasureRequestOutput
+
+// ErasureSpeakerPreviewInput is the request to erasure.speaker_preview.
+type ErasureSpeakerPreviewInput = wire.ErasureSpeakerPreviewInput
+
+// ErasureSpeakerPreviewOutput is the response from erasure.speaker_preview.
+type ErasureSpeakerPreviewOutput = wire.ErasureSpeakerPreviewOutput
 
 // ErasureStatusInput is the request to erasure.status.
 type ErasureStatusInput = wire.ErasureStatusInput
@@ -3428,6 +3482,12 @@ type MemoryStatusesInput = wire.MemoryStatusesInput
 // MemoryStatusesOutput is the response from memory.statuses.
 type MemoryStatusesOutput = wire.MemoryStatusesOutput
 
+// MemorySuggestionsInput is the request to memory.suggestions.
+type MemorySuggestionsInput = wire.MemorySuggestionsInput
+
+// MemorySuggestionsOutput is the response from memory.suggestions.
+type MemorySuggestionsOutput = wire.MemorySuggestionsOutput
+
 // MemorySweepExpiredInput is the request to memory.sweep_expired.
 type MemorySweepExpiredInput = wire.MemorySweepExpiredInput
 
@@ -4373,6 +4433,15 @@ type QuestionRef = wire.QuestionRef
 // QuestionSummary is a model used by Loom operations.
 type QuestionSummary = wire.QuestionSummary
 
+// QueueItem is a model used by Loom operations.
+type QueueItem = wire.QueueItem
+
+// QueueQuote is a model used by Loom operations.
+type QueueQuote = wire.QueueQuote
+
+// QueueRow is a model used by Loom operations.
+type QueueRow = wire.QueueRow
+
 // QuoteOut is a model used by Loom operations.
 type QuoteOut = wire.QuoteOut
 
@@ -4459,6 +4528,9 @@ type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
+
+// RestsOnOut is a model used by Loom operations.
+type RestsOnOut = wire.RestsOnOut
 
 // RetentionByType is a model used by Loom operations.
 type RetentionByType = wire.RetentionByType
@@ -4910,6 +4982,39 @@ type SourceRetentionInput = wire.SourceRetentionInput
 // SourceWithoutReader is a model used by Loom operations.
 type SourceWithoutReader = wire.SourceWithoutReader
 
+// SpeakerHeld is a model used by Loom operations.
+type SpeakerHeld = wire.SpeakerHeld
+
+// SpeakerIdentifiersInput is a model used by Loom operations.
+type SpeakerIdentifiersInput = wire.SpeakerIdentifiersInput
+
+// SpeakerNameSuggestion is a model used by Loom operations.
+type SpeakerNameSuggestion = wire.SpeakerNameSuggestion
+
+// SpeakerNamingDecision is a model used by Loom operations.
+type SpeakerNamingDecision = wire.SpeakerNamingDecision
+
+// SpeakerPreviewDocument is a model used by Loom operations.
+type SpeakerPreviewDocument = wire.SpeakerPreviewDocument
+
+// SpeakerPreviewNamespace is a model used by Loom operations.
+type SpeakerPreviewNamespace = wire.SpeakerPreviewNamespace
+
+// SpeakerQuotingDecision is a model used by Loom operations.
+type SpeakerQuotingDecision = wire.SpeakerQuotingDecision
+
+// SpeakerResolved is a model used by Loom operations.
+type SpeakerResolved = wire.SpeakerResolved
+
+// SpeakerSuggestionSource is a model used by Loom operations.
+type SpeakerSuggestionSource = wire.SpeakerSuggestionSource
+
+// SpeakerTitle is a model used by Loom operations.
+type SpeakerTitle = wire.SpeakerTitle
+
+// SpeakerUnchecked is a model used by Loom operations.
+type SpeakerUnchecked = wire.SpeakerUnchecked
+
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
 
@@ -4960,6 +5065,9 @@ type StoredFindingDay = wire.StoredFindingDay
 
 // SuccessorRef is a model used by Loom operations.
 type SuccessorRef = wire.SuccessorRef
+
+// Suggestion is a model used by Loom operations.
+type Suggestion = wire.Suggestion
 
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
@@ -6318,6 +6426,27 @@ func (s CodeService) Diagram(ctx context.Context, kind string, opts ...Option[Co
 	return callOperation[CodeDiagramOutput](s.client, ctx, "code.diagram", in)
 }
 
+// DraftDoc calls code.draft_doc.
+// Use WithInput to supply additional request fields.
+func (s CodeService) DraftDoc(ctx context.Context, opts ...Option[CodeDraftDocInput]) (*CodeDraftDocOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeDraftDocOutput](s.client, ctx, "code.draft_doc", in)
+}
+
+// DraftTargets calls code.draft_targets.
+func (s CodeService) DraftTargets(ctx context.Context, in CodeDraftTargetsInput) (*CodeDraftTargetsOutput, error) {
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeDraftTargetsOutput](s.client, ctx, "code.draft_targets", in)
+}
+
 // EditContext calls code.edit_context.
 // Use WithInput to supply additional request fields.
 func (s CodeService) EditContext(ctx context.Context, opts ...Option[CodeEditContextInput]) (*CodeEditContextOutput, error) {
@@ -6733,6 +6862,19 @@ func (s CodeService) RepoSetDocuments(ctx context.Context, enabled bool, opts ..
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoSetDocumentsOutput](s.client, ctx, "code.repo.set_documents", in)
+}
+
+// RepoSetPrDecisions calls code.repo.set_pr_decisions.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoSetPrDecisions(ctx context.Context, opts ...Option[CodeRepoSetPrDecisionsInput]) (*CodeRepoSetPrDecisionsOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoSetPrDecisionsOutput](s.client, ctx, "code.repo.set_pr_decisions", in)
 }
 
 // RepoSetSource calls code.repo.set_source.
@@ -7701,6 +7843,19 @@ func (s DecisionService) Review(ctx context.Context, in DecisionReviewInput) (*D
 	return callOperation[DecisionReviewOutput](s.client, ctx, "decision.review", in)
 }
 
+// ReviewQueue calls decision.review_queue.
+// Use WithInput to supply additional request fields.
+func (s DecisionService) ReviewQueue(ctx context.Context, opts ...Option[DecisionReviewQueueInput]) (*DecisionReviewQueueOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DecisionReviewQueueOutput](s.client, ctx, "decision.review_queue", in)
+}
+
 // Decide calls entity.decide.
 // Use WithInput to supply additional request fields.
 func (s EntityService) Decide(ctx context.Context, decision string, opts ...Option[EntityDecideInput]) (*EntityDecideOutput, error) {
@@ -7752,6 +7907,14 @@ func (s ErasureService) Request(ctx context.Context, in ErasureRequestInput) (*E
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ErasureRequestOutput](s.client, ctx, "erasure.request", in)
+}
+
+// SpeakerPreview calls erasure.speaker_preview.
+func (s ErasureService) SpeakerPreview(ctx context.Context, in ErasureSpeakerPreviewInput) (*ErasureSpeakerPreviewOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ErasureSpeakerPreviewOutput](s.client, ctx, "erasure.speaker_preview", in)
 }
 
 // Status calls erasure.status.
@@ -10611,6 +10774,19 @@ func (s MemoryService) Statuses(ctx context.Context, in MemoryStatusesInput) (*M
 	return callOperation[MemoryStatusesOutput](s.client, ctx, "memory.statuses", in)
 }
 
+// Suggestions calls memory.suggestions.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) Suggestions(ctx context.Context, opts ...Option[MemorySuggestionsInput]) (*MemorySuggestionsOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemorySuggestionsOutput](s.client, ctx, "memory.suggestions", in)
+}
+
 // SweepExpired calls memory.sweep_expired.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) SweepExpired(ctx context.Context, opts ...Option[MemorySweepExpiredInput]) (*MemorySweepExpiredOutput, error) {
@@ -13100,6 +13276,8 @@ var operationPolicies = map[string]operationPolicy{
 	"code.coverage.watch":                    {idempotent: true, readOnly: false},
 	"code.coverage_claim":                    {idempotent: true, readOnly: true},
 	"code.diagram":                           {idempotent: true, readOnly: true},
+	"code.draft_doc":                         {idempotent: false, readOnly: false},
+	"code.draft_targets":                     {idempotent: true, readOnly: true},
 	"code.edit_context":                      {idempotent: true, readOnly: true},
 	"code.enclosing":                         {idempotent: true, readOnly: true},
 	"code.examples":                          {idempotent: true, readOnly: true},
@@ -13128,6 +13306,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.remove_all":                   {idempotent: true, readOnly: false},
 	"code.repo.set_access":                   {idempotent: true, readOnly: false},
 	"code.repo.set_documents":                {idempotent: true, readOnly: false},
+	"code.repo.set_pr_decisions":             {idempotent: true, readOnly: false},
 	"code.repo.set_source":                   {idempotent: true, readOnly: false},
 	"code.repo_group.delete":                 {idempotent: true, readOnly: false},
 	"code.repo_group.list":                   {idempotent: true, readOnly: true},
@@ -13195,11 +13374,13 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.precedents":                    {idempotent: true, readOnly: true},
 	"decision.record":                        {idempotent: true, readOnly: false},
 	"decision.review":                        {idempotent: true, readOnly: false},
+	"decision.review_queue":                  {idempotent: true, readOnly: true},
 	"entity.decide":                          {idempotent: true, readOnly: false},
 	"entity.history":                         {idempotent: true, readOnly: true},
 	"erasure.export":                         {idempotent: true, readOnly: false},
 	"erasure.list":                           {idempotent: true, readOnly: true},
 	"erasure.request":                        {idempotent: true, readOnly: false},
+	"erasure.speaker_preview":                {idempotent: true, readOnly: false},
 	"erasure.status":                         {idempotent: true, readOnly: true},
 	"extraction_policy.clear":                {idempotent: true, readOnly: false},
 	"extraction_policy.get":                  {idempotent: true, readOnly: true},
@@ -13418,6 +13599,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.set_from_messages":               {idempotent: false, readOnly: false},
 	"memory.stack":                           {idempotent: true, readOnly: true},
 	"memory.statuses":                        {idempotent: true, readOnly: true},
+	"memory.suggestions":                     {idempotent: true, readOnly: true},
 	"memory.sweep_expired":                   {idempotent: true, readOnly: false},
 	"memory.timeline":                        {idempotent: true, readOnly: true},
 	"memory.touch":                           {idempotent: false, readOnly: false},

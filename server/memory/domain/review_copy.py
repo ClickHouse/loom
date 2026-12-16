@@ -91,6 +91,11 @@ PARTICIPANT_COPY: Final[dict[tuple[str, str], str]] = {
     ("correct", WRITER_REQUIRED): _SEND_THE_LINK,
     ("reject", WRITER_REQUIRED): _SEND_THE_LINK,
 }
+# decision.review_queue's sentence for each action in HASHED_ACTIONS on a decision whose
+# sensitivity is high (reason SENSITIVE): the list leaves out its text and content hash.
+OPEN_TO_REVIEW: Final = (
+    "This decision is sensitive, so the list leaves out its text. Open the decision to review it."
+)
 # The not_participant sentence for a caller with no verified email to look for.
 NO_VERIFIED_EMAIL: Final = (
     "You have no verified email in Loom, so Loom can't find you {on_list}. " + _ASK_A_WRITER
@@ -169,6 +174,7 @@ __all__ = [
     "CHANGED",
     "ERROR_COPY",
     "NO_VERIFIED_EMAIL",
+    "OPEN_TO_REVIEW",
     "ORIGIN_WORDS",
     "PARTICIPANT_COPY",
     "REFUSAL_COPY",

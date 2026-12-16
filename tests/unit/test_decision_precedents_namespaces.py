@@ -16,6 +16,7 @@ from server.auth import authz
 from server.core.errors import AuthInsufficientError
 from server.memory.api.models_decision import DecisionPrecedentsInput
 from server.memory.app import decision as h
+from server.memory.app import kind_records
 from server.observability import budget_shape
 from tests.unit.ch_fake import RecordingCH
 
@@ -76,7 +77,7 @@ def searched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         }
 
     monkeypatch.setattr(msearch, "handle_memory_search", search)
-    monkeypatch.setattr(h, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", heads)
     RecordingCH().on("FROM loom.memory_records FINAL", records).install(
         monkeypatch, "server.memory.app.decision"
     )

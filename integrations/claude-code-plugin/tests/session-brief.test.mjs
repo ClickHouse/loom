@@ -30,6 +30,7 @@ import {
   outputPointers,
   primerLine,
   resolveBriefKey,
+  spokenAge,
   transcriptEvents,
   worthSaving,
 } from "../lib/session-brief.mjs";
@@ -1107,4 +1108,27 @@ test("a brief carries no secret from a prompt, a command or an error", () => {
   const body = JSON.stringify(briefBody({ org: "o", namespace: "n", agent: "a" }, { sessionId: "s", events }));
   assert.ok(events.length >= 3, JSON.stringify(events));
   assert.ok(!body.includes(secret.slice(4)), body);
+});
+
+test("spokenAge says an age in the unit it reads best in, singular at 1", () => {
+  const MIN = 60_000;
+  const HOUR = 60 * MIN;
+  const DAY = 24 * HOUR;
+  for (const [ms, words] of [
+    [Number.NaN, "1 minute"],
+    [-5000, "1 minute"],
+    [89_999, "1 minute"],
+    [90_000, "2 minutes"],
+    [25 * MIN, "25 minutes"],
+    [HOUR, "1 hour"],
+    [35 * HOUR, "35 hours"],
+    [36 * HOUR, "2 days"],
+    [13 * DAY, "13 days"],
+    [14 * DAY, "2 weeks"],
+    [59 * DAY, "8 weeks"],
+    [60 * DAY, "2 months"],
+    [365 * DAY, "12 months"],
+  ]) {
+    assert.equal(spokenAge(ms), words, String(ms));
+  }
 });

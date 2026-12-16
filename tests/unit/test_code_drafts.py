@@ -1,24 +1,31 @@
 """The code drafter's knowledge-plane seam: `write_code_draft` sends every document through
 the route that holds it as a draft, stamped as Loom's at the caller's request, and refuses
 to report a publish; `code_draft_states` tells what waits, what is live and what a person
-rejected at each address, from two reads."""
+rejected at each address, from two reads; `purpose_lines` gives an index page each
+module's purpose line, seeing the call's own drafts; `refuse_protected` refuses an agent
+on a protected address as the write does, before any text is made."""
 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.ch import sequential_reads_active
+from server.core.errors import DocumentLockedError
 from server.knowledge.api.models_knowledge import KnowledgeUpsertOutput
-from server.knowledge.app import code_drafts
+from server.knowledge.app import code_drafts, document_rules
 from server.knowledge.app import drafts as drafts_app
 from server.knowledge.domain import drafts
 from server.knowledge.domain.code_doc_meta import CodeDocMeta, meta_json
+from server.knowledge.domain.document_review import ProtectedPrefix, ReviewRules
 from server.knowledge.domain.drafts import DraftRow, Live
 from server.knowledge.store import document_drafts as store
+from server.knowledge.store.documents import DocumentRow
 
 AT = datetime(2026, 3, 4, 5, 6, 7)
 URI = "code-doc:src"
@@ -213,3 +220,68 @@ async def test_live_text_is_the_drafted_text_only_with_an_equal_sha(
     states = await code_drafts.code_draft_states("o", "ns", [URI, "code-doc:other"], requester="x")
     assert states[URI].live_is_drafted is drafted
     assert states["code-doc:other"].live_revision == 0
+
+
+async def test_purpose_lines_read_the_calls_own_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An index page is written in the call that drafted its last modules, so both reads
+    see the caller's own writes. Each address: its newest open code draft's purpose, else
+    the live document's, else None (not drafted yet)."""
+    seen: list[bool] = []
+    drafted = replace(_meta("a" * 64), purpose="Takes uploads.")
+    live = replace(_meta("b" * 64), purpose="Reads books.")
+
+    async def of_documents(*_a: Any, **_k: Any) -> list[DraftRow]:
+        seen.append(sequential_reads_active())
+        return [_draft(1, "human:alice", metadata=json.dumps(meta_json(drafted)))]
+
+    async def head_labels(*_a: Any, **_k: Any) -> dict[str, dict[str, Any]]:
+        seen.append(sequential_reads_active())
+        return {"code-doc:lib": {"revision": 1, "metadata": json.dumps(meta_json(live))}}
+
+    monkeypatch.setattr(store, "of_documents", of_documents)
+    monkeypatch.setattr(code_drafts.documents_repo, "head_labels", head_labels)
+    lines = await code_drafts.purpose_lines("o", "ns", [URI, "code-doc:lib", "code-doc:new"])
+    assert lines == {URI: "Takes uploads.", "code-doc:lib": "Reads books.", "code-doc:new": None}
+    assert seen == [True, True]
+
+
+async def test_refuse_protected_judges_an_agent_as_the_write_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before any text is made: an agent under a protected prefix, or on a protected
+    document, is refused with the write's 423; elsewhere it passes; a person passes with
+    no read."""
+    lib = DocumentRow(
+        org="o",
+        namespace="ns",
+        source_uri="code-doc:lib",
+        doc_id="d",
+        content="# lib",
+        version=1,
+        ingested_at=AT,
+        protected_by="human:bob",
+        protected_at=AT,
+    )
+    read: list[str] = []
+
+    async def get_one(_org: str, _ns: str, uri: str, **_k: Any) -> Any:
+        read.append(uri)
+        return lib if uri == lib.source_uri else None
+
+    async def rules_for_many(_org: str, namespaces: Any, **_k: Any) -> dict[str, ReviewRules]:
+        prefix = ProtectedPrefix("code-doc:svc/", "human:bob", AT)
+        return dict.fromkeys(namespaces, ReviewRules(protected_prefixes=(prefix,)))
+
+    monkeypatch.setattr(code_drafts.documents_repo, "get_one", get_one)
+    monkeypatch.setattr(document_rules, "rules_for_many", rules_for_many)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "human:dana")
+    await code_drafts.refuse_protected("o", "ns", "code-doc:svc/a")
+    assert read == []
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "agent:claude")
+    for uri, prefix in (("code-doc:svc/a", "code-doc:svc/"), ("code-doc:lib", None)):
+        with pytest.raises(DocumentLockedError) as refused:
+            await code_drafts.refuse_protected("o", "ns", uri)
+        assert refused.value.extra["protected_by"] == "human:bob"
+        assert refused.value.extra["prefix"] == prefix
+    await code_drafts.refuse_protected("o", "ns", "code-doc:other")
+    assert read == ["code-doc:svc/a", "code-doc:lib", "code-doc:other"]

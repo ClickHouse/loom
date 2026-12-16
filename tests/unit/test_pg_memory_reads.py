@@ -347,7 +347,8 @@ async def test_active_heads_by_ids_pick_among_the_active_copies(fake: _PG) -> No
     assert [(h["memory_id"], h["created_at"]) for h in heads] == [(a, datetime(2026, 1, 1))]
     sql, args = fake.only()
     assert args == ([uuid.UUID(a)], "o", ["n"])
-    assert sql.startswith(f"SELECT DISTINCT ON (namespace, memory_id) {pg_memory._HEAD} FROM")
+    head = pg_memory.HEAD_COLUMNS
+    assert sql.startswith(f"SELECT DISTINCT ON (namespace, memory_id) {head} FROM")
     assert "IS NULL AND coalesce(row->>'status', 'active') = 'active' ORDER BY" in sql
     assert "JOIN" not in sql  # no usage counters: a canonical serves none
 
@@ -433,19 +434,20 @@ async def test_live_versions_by_ids_sends_nothing_it_cannot_store(fake: _PG) -> 
 
 
 @pytest.mark.asyncio
-async def test_erased_ids_and_decision_writers_skip_what_cannot_be_stored(fake: _PG) -> None:
+async def test_erased_ids_and_kind_writers_skip_what_cannot_be_stored(fake: _PG) -> None:
     mid = uuid.uuid4()
     assert await pg_memory.erased_ids("o", NUL, [str(mid)]) == set()
     assert await pg_memory.erased_ids("o", "n", []) == set()
-    assert await pg_memory.live_decision_writers("o", "n", [NUL]) == []
+    assert await pg_memory.live_kind_writers("o", "n", [NUL], memory_type="decision") == []
     assert fake.calls == []
     fake.rows = [{"memory_id": mid}]
     assert await pg_memory.erased_ids("o", "n", [str(mid)]) == {str(mid)}
     fake.calls.clear()
     fake.rows = [{"memory_key": "k", "agent": "a", "user_id": "u", "session_id": "s"}]
-    assert await pg_memory.live_decision_writers("o", "n", ["k", NUL]) == [("k", "a", "u", "s")]
+    writers = await pg_memory.live_kind_writers("o", "n", ["k", NUL], memory_type="hypothesis")
+    assert writers == [("k", "a", "u", "s")]
     _, args = fake.only()
-    assert args == ("o", "n", ["k"])
+    assert args == ("o", "n", ["k"], "hypothesis")
 
 
 @pytest.mark.asyncio

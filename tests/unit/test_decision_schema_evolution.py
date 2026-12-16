@@ -1,4 +1,4 @@
-"""The built-in `decision` schema grows with the record: `ensure_schema` adds to a
+"""The built-in `decision` schema grows with the record: `ensure_kind_schema` adds to a
 namespace's active schema the optional fields a build that predates them did not
 register, never a second schema of the name, and every record write, the outcome's
 included, runs it first and validates with sequential reads."""
@@ -15,7 +15,10 @@ from server.memory.api.models_decision import DecisionOutcomeInput
 from server.memory.api.models_records import SchemaFieldInput
 from server.memory.app import decision as h
 from server.memory.app import records as hrec
+from server.memory.app.kind_records import ensure_kind_schema
 from server.memory.domain.decision_schema import SCHEMA_FIELDS
+from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.record_kinds import SCHEMA_FIELDS as KIND_FIELDS
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.decision_inputs import record_input
 from tests.unit.test_decision_ops import env as env  # the fixture
@@ -52,7 +55,7 @@ async def test_an_old_active_schema_gains_the_missing_fields_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _store(monkeypatch, OLD)
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     added = ch.inserted("loom.memory_schema_fields")
     assert [r["field_name"] for r in added] == NEW
     assert {r["schema_id"] for r in added} == {SID}
@@ -62,7 +65,7 @@ async def test_an_old_active_schema_gains_the_missing_fields_once(
     assert ch.inserted("loom.memory_schemas") == [], "never a second schema of the name"
     # The schema is remembered complete: the next write reads no field list.
     reads = len(ch.statements("FROM loom.memory_schema_fields"))
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     assert len(ch.statements("FROM loom.memory_schema_fields")) == reads
     assert len(ch.inserted("loom.memory_schema_fields")) == len(NEW)
 
@@ -70,7 +73,7 @@ async def test_an_old_active_schema_gains_the_missing_fields_once(
 @pytest.mark.asyncio
 async def test_a_complete_schema_gains_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _store(monkeypatch, NAMES)
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     assert ch.inserted("loom.memory_schema_fields") == []
 
 
@@ -81,7 +84,7 @@ async def test_a_hand_registered_schema_gains_only_optional_fields(
     """A schema registered under the name without a required field keeps failing the
     record write as it did; the evolution adds only what an older build may leave out."""
     ch = _store(monkeypatch, [n for n in OLD if n not in ("category", "confidence")])
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     added = [r["field_name"] for r in ch.inserted("loom.memory_schema_fields")]
     assert added == ["confidence", *NEW]
 
@@ -89,12 +92,30 @@ async def test_a_hand_registered_schema_gains_only_optional_fields(
 @pytest.mark.asyncio
 async def test_a_fresh_namespace_registers_every_field(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _store(monkeypatch, None)
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     (schema,) = ch.inserted("loom.memory_schemas")
     assert schema["name"] == "decision" and schema["status"] == "active"
     rows = ch.inserted("loom.memory_schema_fields")
     assert sorted(r["field_name"] for r in rows) == sorted(NAMES) and len(rows) == 13
     assert {r["schema_id"] for r in rows} == {schema["schema_id"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["requirement", "hypothesis", "experiment"])
+async def test_each_kind_registers_its_own_schema(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    ch = (
+        RecordingCH()
+        .on("FROM loom.memory_schemas FINAL", [])
+        .on("FROM loom.memory_schema_fields FINAL", [])
+        .install(monkeypatch, "server.memory.app.records")
+    )
+    await ensure_kind_schema("o", "n", KINDS[kind])
+    (schema,) = ch.inserted("loom.memory_schemas")
+    assert (schema["name"], schema["created_by"]) == (kind, f"loom:{kind}")
+    rows = ch.inserted("loom.memory_schema_fields")
+    assert sorted(r["field_name"] for r in rows) == sorted(f["name"] for f in KIND_FIELDS[kind])
 
 
 @pytest.mark.asyncio

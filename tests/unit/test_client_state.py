@@ -403,6 +403,49 @@ SWITCH_CASES = [
     ("loom: on second thought\nmore", ("refused", "more")),
     ("loom: offline", None),
     ("loom: off-recorder", ("refused", "")),
+    ("loom: save", ("save", "")),
+    ("loom: Save.", ("save", "")),
+    ("/clickhouse-loom:loom-switch save", ("save", "")),
+    ("$loom-switch save", ("save", "")),
+    ("loom: save\nfix the bug", ("save", "fix the bug")),
+    ("loom: save the file", ("refused", "")),
+    ("loom: save button broken on Safari", ("refused", "")),
+    ("loom: save, then fix\nmore", ("refused", "more")),
+    ("loom: saved the file", None),
+    ("loom: save-as dialog broken", None),
+    ("loom: saving throws", None),
+    ("loom: svae", ("refused", "")),
+    ("loom: sve", ("refused", "")),
+    ("loom: savee", ("refused", "")),
+    ("loom: svae the file", None),  # a near miss of save holds only alone on its line
+    ('loom: save "Use FINAL only in the admin path"', ("save", "")),
+    ('loom: save "Use FINAL only in the admin path"\nfix it', ("save", "fix it")),
+    ("loom: Save \u201ckeep ledger row ids stable\u201d", ("save", "")),
+    ('loom: save "a" and "b"', ("save", "")),  # first quote to last
+    ('loom: save ""', ("refused", "")),
+    ('loom: save "   "\nmore', ("refused", "more")),
+    ('loom: save, "x"', ("refused", "")),
+    ('loom: save "x".', ("refused", "")),
+    ('loom: save "' + "x" * 2000 + '"', ("save", "")),
+    ('loom: save "' + "x" * 2001 + '"', ("refused", "")),
+    ('loom: save "' + "\U0001f600" * 2000 + '"', ("save", "")),  # code points, not UTF-16 units
+    ("loom: work ledger-move", ("work", "")),
+    ("loom: work Ledger-Move.", ("work", "")),
+    ("loom: work new eng-123", ("work", "")),
+    ("loom: work close", ("work", "")),
+    ("$loom-switch work close", ("work", "")),
+    ("loom: work", ("work", "")),
+    ("loom: work ledger-move\nfix the bug", ("work", "fix the bug")),
+    ("loom: work in progress", ("refused", "")),
+    ("loom: work on the login page", ("refused", "")),
+    ("loom: work new", ("refused", "")),
+    ("loom: work ledger move", ("refused", "")),
+    ("loom: work new close", ("refused", "")),
+    ("loom: work new _scratch", ("refused", "")),
+    ("loom: worked around it", None),
+    ("loom: work-in-progress notes", None),
+    ("loom: wrok", ("refused", "")),
+    ("loom: wok", ("refused", "")),
     ("", None),
 ]
 
@@ -429,18 +472,27 @@ def test_switch_word_agrees_with_the_plugin(tmp_path: Path) -> None:
 
 
 def test_near_miss_forms_match_the_plugin() -> None:
-    """Fails when the plugin's `NEAR_FORMS`, `HELD_FORMS` or `ON_FORMS` literal and the Python
-    tuple differ."""
+    """Fails when the plugin's `NEAR_FORMS`, `HELD_FORMS`, `ON_FORMS` or `SHORT_FORMS` literal
+    and the Python tuple differ."""
     src = (PLUGIN / "lib" / "session-switches.mjs").read_text()
     pairs = (
         ("NEAR_FORMS", cs._NEAR_FORMS),
         ("HELD_FORMS", cs._HELD_FORMS),
         ("ON_FORMS", cs._ON_FORMS),
+        ("SHORT_FORMS", cs._SHORT_FORMS),
     )
     for name, forms in pairs:
         body = re.search(rf"const {name} = \[(.*?)\];", src)
         assert body is not None, name
         assert tuple(re.findall(r'"([^"]+)"', body.group(1))) == forms, name
+
+
+def test_work_name_rule_matches_the_plugin() -> None:
+    """Fails when the plugin's `WORK_NAME_RE` literal and the Python pattern differ."""
+    src = (PLUGIN / "lib" / "session-lineage.mjs").read_text()
+    body = re.search(r"export const WORK_NAME_RE = /\^(.*)\$/;", src)
+    assert body is not None
+    assert body.group(1) == cs.WORK_NAME_RE.pattern
 
 
 def test_switch_forms_match_the_plugin() -> None:

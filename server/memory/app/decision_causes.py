@@ -15,8 +15,9 @@ Rules 1 and 2 are the privacy causes that purge; a `deferred` record is never on
 
 from __future__ import annotations
 
+import itertools
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Final
 
@@ -33,7 +34,7 @@ from server.knowledge.domain.removals import (
     restorable_removal,
 )
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
-from server.memory.domain.lineage import LineageEdge
+from server.memory.domain.lineage import LineageEdge, is_pr_address
 from server.settings import settings
 
 DocRef = tuple[str, str]  # (doc_namespace, source_uri)
@@ -47,6 +48,37 @@ def is_gone(facts: Mapping[DocRef, HeadFacts], ref: DocRef) -> bool:
     """The document has no row, or a deleted head."""
     head = facts.get(ref)
     return head is None or head.deleted
+
+
+def is_pr_description(
+    facts: Mapping[DocRef, HeadFacts], records: Mapping[DocRef, Sequence[Removal]], ref: DocRef
+) -> bool:
+    """Whether `ref` is a merged PR's description, which no document backs and which
+    never reads gone: an address of its shape (`lineage.is_pr_address`) with no document
+    row (`facts`) and no privacy removal recorded there (`records`). A document stored at
+    such an address reads as any document does, and once purged, by its record."""
+    return (
+        is_pr_address(ref[1])
+        and ref not in facts
+        and privacy_removal(records.get(ref, ()), None) is None
+    )
+
+
+async def removal_records(org: str, refs: Iterable[DocRef]) -> dict[DocRef, list[Removal]]:
+    """The removed or purged records of each address, newest first."""
+    # document_removals imports legal_holds, which imports decision_lineage, which imports
+    # this module.
+    from server.knowledge.app import document_removals
+
+    by_ns: dict[str, list[str]] = defaultdict(list)
+    for dns, uri in sorted(set(refs)):
+        by_ns[dns].append(uri)
+    out: dict[DocRef, list[Removal]] = {}
+    for dns, uris in by_ns.items():
+        for part in itertools.batched(uris, document_removals.MAX_ADDRESSES):
+            got = await document_removals.removed_records_of(org, dns, list(part))
+            out.update(((dns, uri), rs) for uri, rs in got.items())
+    return out
 
 
 async def causes(
@@ -135,4 +167,11 @@ async def _expiring(org: str, namespaces: set[str]) -> dict[str, bool]:
     }
 
 
-__all__ = ["CauseKey", "DocRef", "causes", "is_gone"]
+__all__ = [
+    "CauseKey",
+    "DocRef",
+    "causes",
+    "is_gone",
+    "is_pr_description",
+    "removal_records",
+]

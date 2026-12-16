@@ -31,14 +31,17 @@ SHOWN_ROWS = 50
 # would load it at every start of `loom`.
 DOCUMENTS_ANSWERED = 200
 
-# The objects of an inspect answer printed as a block, in the order they print: the
-# last two count the decisions mined from the source's documents.
+# The objects of an inspect answer printed as a block, in the order they print:
+# `time_precision_counts` counts the source's transcripts and chats by how precisely their
+# turns are placed (a line a precision, none for 0), the last two the decisions mined from
+# its documents.
 INSPECT_BLOCKS = (
     "access_rule",
     "sync",
     "effective_retention",
     "assignment",
     "worker",
+    "time_precision_counts",
     "cascade",
     "decisions",
 )
@@ -49,7 +52,7 @@ INSPECT_SECTIONS = (
     ("items", "", ()),
     ("channels", "", ("id", "name", "status", "read_from")),
     ("resources", "worker", ()),
-    ("documents", "", ("source_uri", "title", "ingested_at")),
+    ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),
     ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
 )
@@ -76,8 +79,9 @@ COUNTED_AT_ZERO = "copies_withheld"
 
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
-    "assignment, its items and documents, its exclusion list and its mined decisions "
-    "(knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints "
+    "assignment, its items and documents, its exclusion list, its transcripts' turn "
+    "times and its mined decisions (knowledge.source.inspect). A value that is empty or "
+    "0 prints no line. A list prints "
     f"its first {SHOWN_ROWS} rows and how many more the answer holds; --json prints the "
     f"answer whole. The answer holds at most the {DOCUMENTS_ANSWERED} documents ingested "
     "last, and none for a worker source: an assigned source's uri_prefix starts the "

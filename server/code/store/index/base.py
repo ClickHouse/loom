@@ -390,6 +390,30 @@ class CodeRepoBase:
             )
         return out
 
+    async def state_entries(
+        self, pairs: list[tuple[str, str]], key: str
+    ) -> dict[tuple[str, str], StateEntry]:
+        """The `key` row of each (org, namespace) in `pairs` that has one, in one statement."""
+        if not pairs:
+            return {}
+        rows = await self._ch.query_all(
+            """
+            SELECT org, namespace, state_value, detail, updated_at
+            FROM loom.code_index_state FINAL
+            WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
+              AND state_key = {key:String}
+            """,
+            {"pairs": pairs, "key": key},
+        )
+        return {
+            (str(r["org"]), str(r["namespace"])): StateEntry(
+                value=str(r["state_value"] or ""),
+                detail=str(r["detail"] or ""),
+                updated_at=r["updated_at"],
+            )
+            for r in rows
+        }
+
     async def set_state(
         self,
         org: str,

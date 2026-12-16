@@ -120,21 +120,17 @@ class _Tree:
     ) -> subprocess.CompletedProcess[str]:
         """The CLI command over the commit's paths (and `kept`, when given), as the
         harness runs it; `roots` writes `roots.bin`, which the other commands read."""
-        paths = _nul(self.tmp / "tracked_all.txt", self.paths)
-        common = ["--paths", str(paths)]
+        common: list[str] = []
+        if command != "touched":
+            common += ["--paths", str(_nul(self.tmp / "tracked_all.txt", self.paths))]
         if kept is not None:
             common += ["--kept", str(_nul(self.tmp / "kept.txt", sorted(kept, key=str.encode)))]
+        if command in ("roots", "langs"):
+            common += ["--repo", str(self.work), "--commit", self.head]
         if command == "roots":
-            common += [
-                "--repo",
-                str(self.work),
-                "--commit",
-                self.head,
-                "--out",
-                str(self.tmp / "roots.bin"),
-            ]
-        else:
-            common += ["--roots", str(self.tmp / "roots.bin")] if command != "sources" else []
+            common += ["--out", str(self.tmp / "roots.bin")]
+        elif command in ("expand", "modules", "touched"):
+            common += ["--roots", str(self.tmp / "roots.bin")]
         return subprocess.run(
             [sys.executable, str(_SCRIPT), command, *common, *args], capture_output=True, text=True
         )
@@ -162,15 +158,46 @@ class _Tree:
         assert done.returncode == 0, done.stderr
         return _names(files[0]), _names(files[1])
 
+    def touched(self, names: list[str], kept: list[str] | None = None) -> list[str]:
+        """What `touched` writes for the list `names`, after `roots`."""
+        self.lines(kept)
+        out = self.tmp / "built.bin"
+        done = self.cli(
+            "touched", "--list", str(_nul(self.tmp / "list.txt", names)), "--out", str(out)
+        )
+        assert done.returncode == 0, done.stderr
+        return _names(out)
+
+    def langs(self, root: str) -> str:
+        """What `langs` prints for the maven root at `root`."""
+        done = self.cli("langs", "--root", root)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
 
 def _pom(name: str) -> str:
     return f"<project><artifactId>{name}</artifactId></project>\n"
 
 
+def _reactor(name: str, *modules: str, profile: tuple[str, ...] = ()) -> str:
+    """A pom whose default reactor lists `modules`, and whose one profile adds `profile`."""
+    listed = "".join(f"<module>{m}</module>" for m in modules)
+    added = "".join(f"<module>{m}</module>" for m in profile)
+    return (
+        f"<project><artifactId>{name}</artifactId><modules>{listed}</modules>"
+        f"<profiles><profile><id>p</id><modules>{added}</modules></profile></profiles>"
+        "</project>\n"
+    )
+
+
 def test_top_most_root(tmp_path: Path) -> None:
     tree = _Tree(
         tmp_path,
-        {"pom.xml": _pom("r"), "a/pom.xml": _pom("a"), "a/src/main/java/A.java": "class A {}\n"},
+        {
+            "pom.xml": _reactor("r", "a"),
+            "a/pom.xml": _pom("a"),
+            "a/src/main/java/A.java": "class A {}\n",
+        },
     )
     assert tree.roots == [jvm_roots.Root("maven", ".", "")]
     assert tree.listed("modules") == [".", "a"]
@@ -212,6 +239,241 @@ def test_tool_precedence(
     tree = _Tree(tmp_path, files)
     assert tree.roots == [root]
     assert tree.lines() == lines
+
+
+def test_reactor_dirs(tmp_path: Path) -> None:
+    """A root's default reactor: a module listed as a directory or as a pom file, a module
+    of a module, and a Maven 4 subproject, in the POM namespace or none. A module only a
+    profile adds, one outside the root, one with no tracked pom.xml and the modules of a
+    pom that does not parse are left out."""
+    r = (
+        '<project xmlns="http://maven.apache.org/POM/4.0.0"><artifactId>r</artifactId>'
+        "<modules><module> j </module><module>k/pom.xml</module><module>../out</module>"
+        "<module>nopom</module><module>bad</module></modules>"
+        "<profiles><profile><modules><module>p</module></modules></profile></profiles>"
+        "</project>\n"
+    )
+    k = (
+        '<project xmlns="http://maven.apache.org/POM/4.1.0"><artifactId>k</artifactId>'
+        "<subprojects><subproject>m4</subproject></subprojects></project>\n"
+    )
+    tree = _Tree(
+        tmp_path,
+        {
+            "r/pom.xml": r,
+            "r/j/pom.xml": _reactor("j", "deep"),
+            "r/j/deep/pom.xml": _pom("deep"),
+            "r/k/pom.xml": k,
+            "r/k/m4/pom.xml": _pom("m4"),
+            "r/p/pom.xml": _pom("p"),
+            "r/nopom/README.md": "no pom\n",
+            "r/bad/pom.xml": "<project><modules><module>c</module></modules>",
+            "r/bad/c/pom.xml": _pom("c"),
+            "out/pom.xml": _pom("out"),
+        },
+    )
+    with jvm_roots.CommitReader(str(tree.work), tree.head) as reader:
+        reactor = jvm_roots.reactor_dirs(jvm_roots.Root("maven", "r", ""), tree.paths, reader.read)
+    assert reactor == {"r", "r/j", "r/j/deep", "r/k", "r/k/m4", "r/bad"}
+
+
+def test_langs_default_reactor(tmp_path: Path) -> None:
+    """`langs` names the languages of the sources outside resources whose deepest pom is
+    in the root's default reactor, which picks scip-java (Java) or a plain Maven build
+    (Scala alone): a module listed in `<modules>`, as a directory or a pom file, or in
+    Maven 4's `<subprojects>` counts, and one only a profile adds or outside the root
+    does not. A root pom that does not parse counts its own directory alone."""
+    java, scala = "class J {}\n", "object S\n"
+    m4 = (
+        '<project xmlns="http://maven.apache.org/POM/4.1.0"><artifactId>{}</artifactId>'
+        "<subprojects><subproject>next</subproject></subprojects></project>\n"
+    )
+    files: dict[str, str | bytes] = {
+        # Java in `core`, Scala only in a profile's module
+        "a/pom.xml": _reactor("a", "core", profile=("extra",)),
+        "a/core/pom.xml": _pom("core"),
+        "a/core/src/main/java/J.java": java,
+        "a/extra/pom.xml": _pom("extra"),
+        "a/extra/src/main/scala/S.scala": scala,
+        # Java in a Maven 4 subproject
+        "b/pom.xml": m4.format("b"),
+        "b/next/pom.xml": _pom("next"),
+        "b/next/src/main/java/J.java": java,
+        # Java only in a profile's module and outside the root
+        "c/pom.xml": _reactor("c", "../outside", profile=("extra",)),
+        "c/extra/pom.xml": _pom("extra"),
+        "c/extra/src/main/java/J.java": java,
+        "outside/pom.xml": _pom("outside"),
+        "outside/src/main/java/O.java": java,
+        # Scala alone in `core`, listed by its pom file
+        "d/pom.xml": _reactor("d", "core/pom.xml"),
+        "d/core/pom.xml": _pom("core"),
+        "d/core/src/main/scala/S.scala": scala,
+        # both, Scala's suffix in capitals
+        "e/pom.xml": _reactor("e", "core"),
+        "e/core/pom.xml": _pom("core"),
+        "e/core/src/main/java/J.java": java,
+        "e/core/src/main/scala/S.SCALA": scala,
+        # Scala in `core`, Java only as a test resource
+        "f/pom.xml": _reactor("f", "core"),
+        "f/core/pom.xml": _pom("core"),
+        "f/core/src/main/scala/S.scala": scala,
+        "f/core/src/test/resources/Fixture.java": java,
+        # Scala in `core`, Java in a directory of `core` no source set holds
+        "g/pom.xml": _reactor("g", "core"),
+        "g/core/pom.xml": _pom("core"),
+        "g/core/src/main/scala/S.scala": scala,
+        "g/core/docs/Example.java": java,
+        # a root pom that does not parse: its own directory's Java counts, `core`'s not
+        "h/pom.xml": "<project><modules><module>core</module></modules>",
+        "h/A.java": java,
+        "h/core/pom.xml": _pom("core"),
+        "h/core/src/main/scala/S.scala": scala,
+    }
+    tree = _Tree(tmp_path, files)
+    assert {d: tree.langs(d) for d in "abcdefgh"} == {
+        "a": "java\n",
+        "b": "java\n",
+        "c": "",
+        "d": "scala\n",
+        "e": "java scala\n",
+        "f": "scala\n",
+        "g": "java scala\n",
+        "h": "java\n",
+    }
+
+
+def test_maven_root_with_neither_language_skipped(tmp_path: Path) -> None:
+    """A Maven root whose default reactor holds no Java or Scala source outside resources
+    while it owns one is skipped, since no build of it would write a document: Java only
+    in a profile's module, or Kotlin and Java only as a resource. Its sources move to the
+    deletions, and the note line names it. A root with Scala alone builds."""
+    skip = "no Java or Scala source in its default reactor"
+    tree = _Tree(
+        tmp_path,
+        {
+            "e/pom.xml": _reactor("e", profile=("extra",)),
+            "e/extra/pom.xml": _pom("extra"),
+            "e/extra/src/main/java/E.java": "class E {}\n",
+            "k/pom.xml": _pom("k"),
+            "k/src/main/kotlin/K.kt": "class K\n",
+            "k/src/main/resources/Gen.java": "class Gen {}\n",
+            "s/pom.xml": _pom("s"),
+            "s/src/main/scala/S.scala": "object S\n",
+        },
+    )
+    assert tree.roots == [
+        jvm_roots.Root("maven", "e", skip),
+        jvm_roots.Root("maven", "k", skip),
+        jvm_roots.Root("maven", "s", ""),
+    ]
+    assert tree.lines() == [
+        f">> jvm root skipped: e (maven: {skip})",
+        f">> jvm root skipped: k (maven: {skip})",
+        f">> jvm: sources left out of the build: e (maven: {skip}); k (maven: {skip})",
+    ]
+    assert _names(tmp_path / "roots.bin") == [
+        *("maven", "e", f"skip:{skip}"),
+        *("maven", "k", f"skip:{skip}"),
+        *("maven", "s", "build"),
+    ]
+    assert tree.langs("e") == ""
+    assert tree.window({"e/extra/src/main/java/E.java": "class E { int n; }\n"}) == (
+        [],
+        ["e/extra/src/main/java/E.java"],
+    )
+
+
+def test_a_file_named_like_a_language_is_no_source_of_the_reactor(tmp_path: Path) -> None:
+    """Files named `java` and `scala` at the top, with no suffix, are no sources, as
+    `is_source` has it: a root whose only Java is a resource is skipped beside them."""
+    tree = _Tree(
+        tmp_path,
+        {
+            "pom.xml": _pom("r"),
+            "java": "not a source\n",
+            "SCALA": "not a source\n",
+            "src/main/resources/Gen.java": "class Gen {}\n",
+        },
+    )
+    assert tree.roots == [
+        jvm_roots.Root("maven", ".", "no Java or Scala source in its default reactor")
+    ]
+    assert tree.langs(".") == ""
+
+
+@pytest.mark.parametrize(
+    ("path", "resource"),
+    [
+        ("a/src/test/resources/F.java", True),
+        ("src/main/resources/x/G.kt", True),
+        ("src/main/java/A.java", False),
+        ("resources/A.java", False),
+        ("a/src/resources/A.java", False),
+        ("a/src/main/resources", False),
+    ],
+)
+def test_is_resource(path: str, resource: bool) -> None:
+    assert jvm_roots.is_resource(path) is resource
+
+
+def test_touched(tmp_path: Path) -> None:
+    """`touched` names each root that builds and owns a listed path, once and in byte
+    order: never a skipped root, and nothing for a path under no root (`tools/Gen.java`)."""
+    java = "class X {}\n"
+    tree = _Tree(
+        tmp_path,
+        {
+            "svc/pom.xml": _pom("svc"),
+            "svc/src/main/java/S.java": java,
+            "svc/src/main/java/T.java": java,
+            "lib/pom.xml": _pom("lib"),
+            "lib/src/main/java/L.java": java,
+            "g/build.gradle": "plugins {}\n",
+            "g/G.java": java,
+            "doc/pom.xml": _pom("doc"),
+            "doc/D.java": java,
+        },
+    )
+    listed = [
+        "svc/src/main/java/T.java",
+        "g/G.java",
+        "tools/Gen.java",
+        "svc/src/main/java/S.java",
+        "lib/src/main/java/L.java",
+    ]
+    assert tree.touched(listed) == ["maven", "lib", "maven", "svc"]
+    assert jvm_roots.touched(tree.by_dir, listed) == [
+        jvm_roots.Root("maven", "lib", ""),
+        jvm_roots.Root("maven", "svc", ""),
+    ]
+    assert tree.touched([]) == []
+
+
+def test_modules_only(tmp_path: Path) -> None:
+    """`modules --only` lists the modules of the roots a pass built alone; a list that is
+    not `touched`'s is a usage error."""
+    java = "class X {}\n"
+    tree = _Tree(
+        tmp_path,
+        {
+            "a/pom.xml": _reactor("a", "sub"),
+            "a/sub/pom.xml": _pom("sub"),
+            "a/sub/src/main/java/S.java": java,
+            "b/pom.xml": _pom("b"),
+            "b/src/main/java/B.java": java,
+        },
+    )
+    tree.lines()
+    out = tmp_path / "modules.txt"
+    built = _nul(tmp_path / "built.bin", ["maven", "a"])
+    done = tree.cli("modules", "--out", str(out), "--only", str(built))
+    assert done.returncode == 0, done.stderr
+    assert _names(out) == ["a", "a/sub"]
+    bad = _nul(tmp_path / "bad.bin", ["a"])
+    done = tree.cli("modules", "--out", str(out), "--only", str(bad))
+    assert done.returncode == 2
+    assert "not a list of built roots" in done.stderr
 
 
 def test_gradle_root_not_built_yet(tmp_path: Path) -> None:
@@ -464,7 +726,10 @@ def test_a_name_never_breaks_its_line(tmp_path: Path) -> None:
         f">> jvm: sources left out of the build: {root}; 1 source in no build root (no "
         f"pom.xml, Gradle or sbt build file above it; first: !/x\\n{forged}.java)",
     ]
-    assert scip_jvm_delta._note(done.stdout) is None
+    assert scip_jvm_delta._note(done.stdout) == (
+        "jvm_partly_built",
+        done.stdout.splitlines()[-1].removeprefix(jvm_roots.LEFT_OUT),
+    )
 
 
 def test_shown_prints_a_directory_as_the_roots_lines_do(tmp_path: Path) -> None:
@@ -626,9 +891,9 @@ _KEPT_TREE: dict[str, str | bytes] = {
 
 
 def test_kept_sources_only(tmp_path: Path) -> None:
-    """A source the entry refuses is no source: `tools` owns none, so no line names it,
-    and the source under no root is in no note; a window that changes the refused
-    source re-reads nothing. Roots come from every tracked path, the refused ones too."""
+    """A source the entry refuses is no source: `tools` owns none, so no line names it
+    and no pass builds it, and the source under no root is in no note; a window that
+    changes the refused source re-reads nothing. Roots come from every tracked path, the refused ones too."""
     tree = _Tree(tmp_path, _KEPT_TREE)
     kept = [p for p in tree.paths if p not in ("tools/src/main/java/T.java", "vendor/lib/V.java")]
     roots = ["maven", "app", "build", "maven", "tools", "build"]  # tools/sub is no root
@@ -636,6 +901,7 @@ def test_kept_sources_only(tmp_path: Path) -> None:
     assert _names(tmp_path / "roots.bin") == roots
     assert tree.listed("sources", kept) == ["app/src/main/java/A.java"]
     assert tree.expanded(["tools/src/main/java/T.java"], [], kept) == ([], [])
+    assert tree.touched(tree.listed("sources", kept), kept) == ["maven", "app"]
     tree.lines([p for p in kept if p != "tools/pom.xml"])  # a refused pom is still a root
     assert _names(tmp_path / "roots.bin") == roots
     assert tree.lines() == [
@@ -683,3 +949,586 @@ def test_lists_are_in_byte_order(tmp_path: Path) -> None:
         ["comm", "-z", "-12", str(out), str(kept)], capture_output=True, check=True, env=c_locale
     ).stdout
     assert common == sorted_by_c
+
+
+# --- a failed root's fixed line (`failure`) -------------------------------------------
+
+_TREE_DIR = "/work/tree"
+_TRAILER = (
+    "[ERROR]\n"
+    "[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n"
+    "[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n"
+    "[ERROR]\n"
+    "[ERROR] For more information about the errors and possible solutions, please read the "
+    "following articles:\n"
+    "[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException\n"
+    "[ERROR]\n"
+    "[ERROR] After correcting the problems, you can resume the build with the command\n"
+    "[ERROR]   mvn <args> -rf :app\n"
+)
+_COMPILER_PLUGIN = (
+    "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:"
+    "compile (default-compile) on project app: Compilation failure\n"
+)
+MAVEN_COMPILE = (
+    "[INFO] BUILD FAILURE\n"
+    "[INFO] ------------------------------------------------------------------------\n"
+    + _COMPILER_PLUGIN
+    + "[ERROR] /work/tree/app/src/main/java/com/acme/App.java:[12,9] cannot find symbol\n"
+    "[ERROR]   symbol:   class Foo\n"
+    "[ERROR]   location: class com.acme.App\n"
+    "[ERROR] -> [Help 1]\n" + _TRAILER
+)
+MAVEN_COMPILE_LINE = (
+    ">> jvm build failed: ./: [ERROR] app/src/main/java/com/acme/App.java:[12,9] cannot find symbol"
+)
+_DEPENDENCY_ERROR = (
+    "[ERROR] Failed to execute goal on project app: Could not resolve dependencies for project "
+    "com.acme:app:jar:1.0: Could not transfer artifact org.example:lib:jar:2.0 from/to central "
+    "(https://repo.maven.apache.org/maven2): Connection refused"
+)
+MAVEN_DEPENDENCY = f"{_DEPENDENCY_ERROR} -> [Help 1]\n{_TRAILER}"
+_GRADLE_TRY = (
+    "\n* Try:\n> Run with --stacktrace option to get the stack trace.\n"
+    "> Run with --info or --debug option to get more log output.\n"
+    "> Get more help at https://help.gradle.org.\n\nBUILD FAILED in 21s\n"
+)
+GRADLE_KOTLIN = (
+    "> Task :app:compileKotlin FAILED\n"
+    "e: file:///work/tree/app/src/main/kotlin/com/acme/Item.kt:7:16 Unresolved reference "
+    "'pricee'.\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\n"
+    "Execution failed for task ':app:compileKotlin'.\n"
+    "> A failure occurred while executing org.jetbrains.kotlin.compilerRunner."
+    "GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction\n" + _GRADLE_TRY
+)
+GRADLE_JAVA = (
+    "> Task :app:compileJava FAILED\n"
+    "/work/tree/app/src/main/java/com/acme/Legacy.java:3: error: cannot find symbol\n"
+    "    Foo f;\n    ^\n1 error\n\nFAILURE: Build failed with an exception.\n\n"
+    "* What went wrong:\nExecution failed for task ':app:compileJava'.\n"
+    "> Compilation failed; see the compiler error output for details.\n" + _GRADLE_TRY
+)
+GRADLE_RESOLUTION = (
+    "FAILURE: Build failed with an exception.\n\n* What went wrong:\n"
+    "Execution failed for task ':app:compileJava'.\n"
+    "> Could not resolve all files for configuration ':app:compileClasspath'.\n"
+    "   > Could not find org.example:lib:2.0.\n" + _GRADLE_TRY
+)
+SBT_COMPILE = (
+    "[info] compiling 3 Scala sources to /work/tree/target/scala-2.13/classes ...\n"
+    "[error] /work/tree/src/main/scala/example/User.scala:3:30: not found: value nme\n"
+    "[error]   def name = nme\n[error]              ^\n[error] one error found\n"
+    "[error] (Compile / compileIncremental) Compilation failed\n"
+    "[error] Total time: 6 s, completed 1 Jan 2026, 10:00:00\n"
+)
+_KILLED_WRAPPER = (
+    _COMPILER_PLUGIN + "[ERROR] Failure executing javac, but could not parse the error:\n[ERROR] \n"
+    "[ERROR] -> [Help 1]\n" + _TRAILER
+)
+_WRAPPED_RELEASE = (
+    _COMPILER_PLUGIN + "[ERROR] Failure executing javac, but could not parse the error:\n"
+    "[ERROR] error: release version 25 not supported\n"
+    "[ERROR] Usage: javac <options> <source files>\n"
+    "[ERROR] use --help for a list of possible options\n[ERROR] -> [Help 1]\n" + _TRAILER
+)
+_COMPILER_CRASH = (
+    "[ERROR] An exception has occurred in the compiler (21.0.13). Please file a bug against "
+    "the Java compiler via the Java bug reporting page (https://bugreport.java.com) after "
+    "checking the Bug Database (https://bugs.java.com) for duplicates."
+)
+_WRAPPED_CRASH = (
+    _COMPILER_PLUGIN
+    + "[ERROR] Failure executing javac, but could not parse the error:\n"
+    + _COMPILER_CRASH
+    + "\n[ERROR] -> [Help 1]\n"
+    + _TRAILER
+)
+# Each log above, with the fixed line `failure` prints for it (`--dir .`), for the
+# records the worker writes (test_code_tier_health.py).
+FAILED_LOGS: dict[str, tuple[str, str]] = {
+    "maven_compile": (MAVEN_COMPILE, MAVEN_COMPILE_LINE),
+    "maven_dependency": (
+        MAVEN_DEPENDENCY,
+        f">> jvm dependencies unavailable: ./: {_DEPENDENCY_ERROR}",
+    ),
+    "gradle_kotlin": (
+        GRADLE_KOTLIN,
+        ">> jvm build failed: ./: e: app/src/main/kotlin/com/acme/Item.kt:7:16 Unresolved "
+        "reference 'pricee'.",
+    ),
+    "gradle_java": (
+        GRADLE_JAVA,
+        ">> jvm build failed: ./: app/src/main/java/com/acme/Legacy.java:3: error: cannot find "
+        "symbol",
+    ),
+    "gradle_resolution": (
+        GRADLE_RESOLUTION,
+        ">> jvm dependencies unavailable: ./: Could not resolve all files for configuration "
+        "':app:compileClasspath'.",
+    ),
+    "sbt_compile": (
+        SBT_COMPILE,
+        ">> jvm build failed: ./: [error] src/main/scala/example/User.scala:3:30: not found: "
+        "value nme",
+    ),
+    "killed_wrapper": (
+        _KILLED_WRAPPER,
+        ">> jvm build failed: ./ (a JVM the build started was killed): [ERROR] Failure "
+        "executing javac, but could not parse the error:",
+    ),
+    "wrapped_release": (
+        _WRAPPED_RELEASE,
+        ">> jvm build failed: ./ (the build asks for a JDK the tier does not have): [ERROR] "
+        "error: release version 25 not supported",
+    ),
+    "wrapped_crash": (_WRAPPED_CRASH, f">> jvm build failed: ./: {_COMPILER_CRASH}"),
+}
+
+
+def _failure(
+    tmp_path: Path,
+    log: str | bytes,
+    *,
+    d: str = ".",
+    files: dict[str, str | bytes] | None = None,
+    tree: str = _TREE_DIR,
+    rc: int | None = None,
+    why: str | None = None,
+) -> str:
+    """The line `failure` prints for a root at `d` whose build logged `log`, at a commit
+    of `files` (one top pom by default)."""
+    work = tmp_path / "repo"
+    if work.exists():  # a second log for the same commit
+        head = _git(work, "rev-parse", "HEAD").decode().strip()
+    else:
+        head = _commit(work, files or {"pom.xml": _pom("r")})
+    path = tmp_path / "build.log"
+    if isinstance(log, bytes):
+        path.write_bytes(log)
+    else:
+        path.write_text(log)
+    args = ["--repo", str(work), "--commit", head, "--log", str(path), "--dir", d]
+    args += ["--paths", str(_nul(tmp_path / "tracked_all.txt", _paths(work, head)))]
+    args += ["--tree", tree]
+    args += ["--rc", str(rc)] if rc is not None else []
+    args += ["--why", why] if why is not None else []
+    done = subprocess.run(
+        [sys.executable, str(_SCRIPT), "failure", *args], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert len(lines) == 1, done.stdout
+    return lines[0]
+
+
+@pytest.mark.parametrize(
+    "case", ["gradle_kotlin", "gradle_java", "gradle_resolution", "sbt_compile"]
+)
+def test_failure_gradle_and_sbt(tmp_path: Path, case: str) -> None:
+    """Gradle's first compiler error, else the line under its "What went wrong" (the
+    configuration a resolution failure names); sbt's first [error] line of its last run."""
+    log, line = FAILED_LOGS[case]
+    assert _failure(tmp_path, log) == line
+
+
+def test_failure_maven_compile(tmp_path: Path) -> None:
+    assert _failure(tmp_path, MAVEN_COMPILE) == MAVEN_COMPILE_LINE
+
+
+_STACK_TRACE = (
+    "org.apache.maven.lifecycle.LifecycleExecutionException: Failed to execute goal "
+    "org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile (default-compile) on "
+    "project app: Compilation failure\n"
+    "\tat org.apache.maven.lifecycle.internal.MojoExecutor.doExecute2 (MojoExecutor.java:333)\n"
+    "Caused by: org.apache.maven.plugin.compiler.CompilationFailureException: Compilation "
+    "failure\n"
+    "\tat org.apache.maven.plugin.compiler.AbstractCompilerMojo.execute "
+    "(AbstractCompilerMojo.java:1219)\n"
+)
+# Maven's -e, which a repository's .mvn/maven.config can add: the stack trace parts the
+# summary from a trailer that holds no line of its own
+MAVEN_COMPILE_E = MAVEN_COMPILE.replace(
+    "[ERROR] -> [Help 1]\n", f"[ERROR] -> [Help 1]\n{_STACK_TRACE}"
+).replace(
+    "[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n", ""
+)
+
+
+@pytest.mark.parametrize(
+    ("log", "line"),
+    [
+        (MAVEN_COMPILE_E, MAVEN_COMPILE_LINE),
+        (
+            # a line that is no [error] line between the errors and the trailer
+            SBT_COMPILE.replace("[error] (Compile", "\n[error] (Compile"),
+            FAILED_LOGS["sbt_compile"][1],
+        ),
+    ],
+    ids=["maven_e", "sbt_parted_trailer"],
+)
+def test_a_run_of_trailer_lines_alone_keeps_the_run_before_it(
+    tmp_path: Path, log: str, line: str
+) -> None:
+    """A run of [ERROR] or [error] lines that holds only its tool's trailer names no
+    cause: the last run that holds a line past its trailer still gives it."""
+    assert _failure(tmp_path, log) == line
+
+
+def test_failure_maven_dependency(tmp_path: Path) -> None:
+    line = _failure(tmp_path, MAVEN_DEPENDENCY)
+    assert line == f">> jvm dependencies unavailable: ./: {_DEPENDENCY_ERROR}"
+    assert "[Help" not in line
+
+
+_SIBLING_FILES: dict[str, str | bytes] = {
+    "pom.xml": (
+        "<project><groupId>com.acme</groupId><artifactId>parent</artifactId>"
+        "<modules><module>core</module></modules></project>\n"
+    ),
+    "core/pom.xml": (
+        "<project><parent><groupId>com.acme</groupId><artifactId>parent</artifactId></parent>"
+        "<artifactId>core</artifactId></project>\n"
+    ),
+    "svc/pom.xml": (
+        '<project xmlns="http://maven.apache.org/POM/4.0.0"><groupId>com.acme</groupId>'
+        "<artifactId>svc</artifactId></project>\n"
+    ),
+}
+_SIBLING_WHY = "(com.acme:core is built in this repository, not by this root's default build)"
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "[ERROR] Failed to execute goal on project svc: Could not resolve dependencies for project "
+        "com.acme:svc:jar:1.0: Could not find artifact com.acme:core:jar:1.0-SNAPSHOT in central "
+        "(https://repo.maven.apache.org/maven2) -> [Help 1]",
+        "[ERROR] Failed to execute goal on project svc: Could not resolve dependencies for project "
+        "com.acme:svc:jar:1.0: Failure to find com.acme:core:jar:1.0-SNAPSHOT in "
+        "https://repo.maven.apache.org/maven2 was cached in the local repository -> [Help 1]",
+        "[ERROR] Failed to execute goal on project svc: Could not resolve dependencies for project "
+        "com.acme:svc:jar:1.0: The following artifacts could not be resolved: org.x:y:jar:1, "
+        "com.acme:core:jar:1.0-SNAPSHOT: Could not find artifact org.x:y:jar:1 in central -> "
+        "[Help 1]",
+    ],
+)
+def test_failure_sibling(tmp_path: Path, missing: str) -> None:
+    """An artifact Maven could not find that a tracked pom declares (its groupId, or its
+    parent's) is the repository's own: the build's, not a download's."""
+    line = _failure(tmp_path, f"{missing}\n{_TRAILER}", d="svc", files=_SIBLING_FILES)
+    assert line.startswith(f">> jvm build failed: svc {_SIBLING_WHY}: [ERROR] Failed to execute")
+    assert "[Help" not in line
+
+
+def test_failure_sibling_through_a_parent_pom(tmp_path: Path) -> None:
+    """The coordinate a parent POM failure names after its own wording, not the child's
+    own coordinate right after "for"."""
+    log = (
+        "[ERROR] Non-resolvable parent POM for com.acme:svc:1.0: Could not find artifact "
+        "com.acme:core:pom:1.0-SNAPSHOT and 'parent.relativePath' points at no local POM\n"
+    )
+    line = _failure(tmp_path, log, d="svc", files=_SIBLING_FILES)
+    assert line.startswith(f">> jvm build failed: svc {_SIBLING_WHY}: ")
+
+
+def test_failure_registry_artifact_of_the_own_group(tmp_path: Path) -> None:
+    """An artifact of the repository's own group that no tracked pom declares, such as a
+    BOM released on its own, is a download that failed."""
+    log = (
+        "[ERROR] Failed to execute goal on project svc: Could not resolve dependencies for project "
+        "com.acme:svc:jar:1.0: Could not find artifact com.acme:bom:pom:3 in central "
+        "(https://repo.maven.apache.org/maven2) -> [Help 1]\n" + _TRAILER
+    )
+    line = _failure(tmp_path, log, d="svc", files=_SIBLING_FILES)
+    assert line.startswith(">> jvm dependencies unavailable: svc: [ERROR] Failed to execute goal")
+
+
+def test_failure_gradle_project_path(tmp_path: Path) -> None:
+    """A Gradle project of the build itself that could not resolve is the build's."""
+    log = (
+        "* What went wrong:\nCould not determine the dependencies of task ':app:compileJava'.\n"
+        "> Could not resolve all task dependencies for configuration ':app:compileClasspath'.\n"
+        "   > Could not resolve project :core.\n" + _GRADLE_TRY
+    )
+    assert _failure(tmp_path, log) == (
+        ">> jvm build failed: ./: Could not determine the dependencies of task ':app:compileJava'."
+    )
+
+
+def test_failure_sbt_resolution(tmp_path: Path) -> None:
+    log = (
+        "[error] sbt.librarymanagement.ResolveException: Error downloading "
+        "org.example:lib_2.13:2.0\n[error]   Not found\n"
+        "[error] Total time: 3 s, completed 1 Jan 2026, 10:00:00\n"
+    )
+    assert _failure(tmp_path, log) == (
+        ">> jvm dependencies unavailable: ./: [error] sbt.librarymanagement.ResolveException: "
+        "Error downloading org.example:lib_2.13:2.0"
+    )
+
+
+_SEMANTICDB = "(semanticdb-scalac has no release for this Scala version)"
+
+
+def test_failure_semanticdb_scalac(tmp_path: Path) -> None:
+    """A semanticdb-scalac no registry publishes is the build's to change; the same
+    artifact whose transfer failed is a download."""
+    sbt = (
+        "[error] (update) sbt.librarymanagement.ResolveException: Error downloading "
+        "org.scalameta:semanticdb-scalac_2.13.99:4.15.2\n"
+        "[error]   not found: https://repo1.maven.org/maven2/org/scalameta/"
+        "semanticdb-scalac_2.13.99/4.15.2/semanticdb-scalac_2.13.99-4.15.2.pom\n"
+    )
+    assert _failure(tmp_path, sbt) == (
+        f">> jvm build failed: ./ {_SEMANTICDB}: [error] not found: https://repo1.maven.org/"
+        "maven2/org/scalameta/semanticdb-scalac_2.13.99/4.15.2/semanticdb-scalac_2.13.99-4.15.2.pom"
+    )
+    maven = (
+        "[ERROR] Failed to execute goal net.alchim31.maven:scala-maven-plugin:4.9.2:compile on "
+        "project app: Execution failed: Could not find artifact "
+        "org.scalameta:semanticdb-scalac_2.12.99:jar:4.9.9 in central -> [Help 1]\n" + _TRAILER
+    )
+    assert _failure(tmp_path, maven).startswith(f">> jvm build failed: ./ {_SEMANTICDB}: ")
+    transfer = (
+        "[ERROR] Failed to execute goal on project app: Could not transfer artifact "
+        "org.scalameta:semanticdb-scalac_2.12.99:jar:4.9.9 from/to central: Connection refused\n"
+    )
+    assert _failure(tmp_path, transfer).startswith(">> jvm dependencies unavailable: ./: ")
+
+
+def test_failure_threads_before_heap(tmp_path: Path) -> None:
+    oom = (
+        "java.lang.OutOfMemoryError: unable to create native thread: possibly out of memory or "
+        "process/resource limits reached"
+    )
+    log = f"[INFO] Compiling 3 source files\n{oom}\n\tat java.base/java.lang.Thread.start0\n"
+    assert _failure(tmp_path, log) == f">> jvm build failed: ./ (a thread could not start): {oom}"
+
+
+def test_failure_heap(tmp_path: Path) -> None:
+    log = (
+        "[INFO] Compiling 812 source files with javac\n"
+        "[ERROR] Failed to execute goal on project app: Execution failed: "
+        "java.lang.OutOfMemoryError: Java heap space\n" + _TRAILER
+    )
+    line = _failure(tmp_path, log)
+    assert line.startswith(">> jvm build failed: ./ (a JVM ran out of heap): [ERROR] ")
+    assert line.endswith("OutOfMemoryError: Java heap space")
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "There is insufficient memory for the Java Runtime Environment to continue.\n"
+        "# Native memory allocation (mmap) failed to map 4294967296 bytes\n",
+        "Error occurred during initialization of VM\n"
+        "Could not reserve enough space for 4194304KB object heap\n",
+    ],
+)
+def test_failure_reserve(tmp_path: Path, log: str) -> None:
+    line = _failure(tmp_path, log)
+    assert line.startswith(">> jvm build failed: ./ (a JVM could not reserve its memory): ")
+    assert line.endswith(("to continue.", "object heap"))
+
+
+@pytest.mark.parametrize(
+    ("log", "cause"),
+    [
+        (
+            "* What went wrong:\nGradle build daemon disappeared unexpectedly (it may have been "
+            "killed or may have crashed)\n" + _GRADLE_TRY,
+            "Gradle build daemon disappeared unexpectedly (it may have been killed or may have "
+            "crashed)",
+        ),
+        (_KILLED_WRAPPER, "[ERROR] Failure executing javac, but could not parse the error:"),
+        (
+            # the COMPILATION ERROR block: javac's own output, if any, unprefixed under it
+            "[INFO] -------------------------------------------------------------\n"
+            "[ERROR] COMPILATION ERROR :\n"
+            "[INFO] -------------------------------------------------------------\n"
+            "[ERROR] Failure executing javac, but could not parse the error:\n\n"
+            "[INFO] 1 error\n[INFO] BUILD FAILURE\n",
+            "[ERROR] Failure executing javac, but could not parse the error:",
+        ),
+        (
+            "> Task :app:compileJava FAILED\n* What went wrong:\nExecution failed for task "
+            "':app:compileJava'.\n> Process 'command '/usr/bin/java'' finished with non-zero "
+            "exit value 137\n" + _GRADLE_TRY,
+            "> Process 'command '/usr/bin/java'' finished with non-zero exit value 137",
+        ),
+    ],
+)
+def test_failure_killed_jvm(tmp_path: Path, log: str, cause: str) -> None:
+    assert _failure(tmp_path, log) == (
+        f">> jvm build failed: ./ (a JVM the build started was killed): {cause}"
+    )
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "No matching toolchains found for requirements: {version=17, vendor=temurin}",
+        "Cannot find a Java installation on your machine matching this tasks requirements: "
+        "{languageVersion=17, vendor=any vendor, implementation=vendor-specific}",
+        "error: release version 25 not supported",
+        "Source option 7 is no longer supported. Use 8 or later.",
+    ],
+)
+def test_failure_toolchain(tmp_path: Path, words: str) -> None:
+    log = f"[INFO] Compiling 3 source files\n[ERROR] {words}\n" + _TRAILER
+    assert _failure(tmp_path, log) == (
+        f">> jvm build failed: ./ (the build asks for a JDK the tier does not have): [ERROR] {words}"
+    )
+
+
+def test_failure_javac_wrapper_with_a_release_message(tmp_path: Path) -> None:
+    """Maven's javac wrapper comes around javac's own words: a release message under it
+    is the JDK's why, not a killed JVM's."""
+    assert _failure(tmp_path, _WRAPPED_RELEASE) == FAILED_LOGS["wrapped_release"][1]
+
+
+def test_failure_javac_wrapper_with_a_compiler_crash(tmp_path: Path) -> None:
+    """A javac crash under the wrapper names no class: the build's, with javac's line."""
+    assert _failure(tmp_path, _WRAPPED_CRASH) == f">> jvm build failed: ./: {_COMPILER_CRASH}"
+
+
+def test_failure_otherwise_last_line(tmp_path: Path) -> None:
+    assert _failure(tmp_path, "building\nstill building\n\nKilled\n\n") == (
+        ">> jvm build failed: ./: Killed"
+    )
+
+
+def test_failure_exit_and_recorded_why(tmp_path: Path) -> None:
+    """A sandbox limit's exit, or a why the harness recorded, names the why alone."""
+    assert _failure(tmp_path, MAVEN_COMPILE, d="a", rc=152) == (
+        ">> jvm build failed: a (exit 152: a process used its CPU time limit, "
+        "LOOM_CODE_SANDBOX_CPU_SECONDS)"
+    )
+    assert _failure(tmp_path, MAVEN_COMPILE, d="a", rc=137) == (
+        ">> jvm build failed: a (exit 137: killed, often out of memory; "
+        "LOOM_CODE_SCIP_JVM_HEAP_MB, LOOM_CODE_SANDBOX_MEMORY_MB)"
+    )
+    assert _failure(tmp_path, "", d="a", rc=0, why="scip-java wrote no index") == (
+        ">> jvm build failed: a (scip-java wrote no index)"
+    )
+
+
+def test_failure_cleaning(tmp_path: Path) -> None:
+    """The tree's path goes, as given and as its links resolve; Maven's `-> [Help n]`
+    goes; each run of whitespace is one space."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "tree"
+    link.symlink_to(real)
+    log = (
+        f"[ERROR] file://{link}/a/B.java  and\t\t{real}/a/C.java   and {link}/a/D.java "
+        "-> [Help 1]\n"
+    )
+    line = _failure(tmp_path, log, tree=f"{link}/")
+    assert line == ">> jvm build failed: ./: [ERROR] a/B.java and a/C.java and a/D.java"
+    assert str(tmp_path) not in line
+
+
+def test_failure_escapes_what_is_not_printable(tmp_path: Path) -> None:
+    """A log line that is not UTF-8 or holds a control character prints escaped: no
+    log forges a line of its own."""
+    log = b"[ERROR] bad \xff byte \x1b[31m red\r\n"
+    line = _failure(tmp_path, log)
+    assert "\x1b" not in line and "\r" not in line
+    assert line.startswith(">> jvm build failed: ./: [ERROR] bad ")
+
+
+def test_failure_cut(tmp_path: Path) -> None:
+    """A long directory keeps its last 60 characters and a long cause its end: the line
+    is at most 450 characters, the reason a tool puts last kept."""
+    d = "/".join(["segment" + str(n).zfill(2) for n in range(25)])[:200]
+    cause = "x" * 1990 + " the reason"
+    line = _failure(tmp_path, cause + "\n", d=d)
+    assert len(line) == jvm_roots.LINE_CHARS
+    assert line.startswith(f">> jvm build failed: …{d[-60:]}: …")
+    assert line.endswith("the reason")
+
+
+def test_failure_reads_the_whole_log(tmp_path: Path) -> None:
+    """The cause comes from the whole log, however long, and a line longer than the
+    piece read at once is several, never all of the log in memory."""
+    tail = "".join(f"[INFO] line {n}\n" for n in range(5000))
+    assert _failure(tmp_path, MAVEN_COMPILE + tail) == MAVEN_COMPILE_LINE
+    long_line = "y" * (3 * jvm_roots.LOG_LINE_BYTES) + "\n"
+    assert _failure(tmp_path, long_line + MAVEN_COMPILE) == MAVEN_COMPILE_LINE
+
+
+def test_failure_unreadable_log(tmp_path: Path) -> None:
+    work = tmp_path / "repo"
+    head = _commit(work, {"pom.xml": _pom("r")})
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "failure",
+            "--paths",
+            str(_nul(tmp_path / "tracked_all.txt", _paths(work, head))),
+            "--repo",
+            str(work),
+            "--commit",
+            head,
+            "--log",
+            str(tmp_path / "missing.log"),
+            "--dir",
+            ".",
+            "--tree",
+            _TREE_DIR,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 2
+    assert "cannot read" in done.stderr
+
+
+def test_fixed_line_markers_are_the_ones_the_record_reads() -> None:
+    from server.code.domain.index import tier_health
+
+    for marker in (jvm_roots.BUILD_FAILED, jvm_roots.UNAVAILABLE):
+        assert tier_health._jvm_line(f"{marker}a (why): cause") == "a (why): cause"
+
+
+def test_note_line_fits_the_record(tmp_path: Path) -> None:
+    """The note lines' entries stay within 550 characters: the first root whole, its
+    directory's end kept; the sources under no root with their count and their first
+    path's end; the roots not named counted, so the entries survive the 600 characters
+    a record keeps."""
+    from datetime import UTC, datetime
+
+    from server.code.domain.index import tier_health
+
+    dirs = [f"g{n}/" + "d" * 117 for n in range(1, 8)]
+    files: dict[str, str | bytes] = {f"{d}/build.gradle": "x\n" for d in dirs}
+    files |= {f"{d}/src/main/java/A.java": "class A {}\n" for d in dirs}
+    loose = ["a" + "p" * 140 + "/Main.java", "zz/One.java", "zz/Two.java"]
+    files |= {path: "class M {}\n" for path in loose}
+    for case, extra in (("nothing", {}), ("left_out", {"svc/pom.xml": _pom("s")})):
+        if extra:
+            extra |= {"svc/src/main/java/S.java": "class S {}\n"}
+        (tmp_path / case).mkdir()
+        tree = _Tree(tmp_path / case, files | extra)
+        line = tree.lines()[-1]
+        prefix = jvm_roots.NOTHING_BUILT if case == "nothing" else jvm_roots.LEFT_OUT
+        assert line.startswith(prefix)
+        entries = line.removeprefix(prefix)
+        assert len(entries) <= jvm_roots.NOTE_CHARS
+        no_root = (
+            "3 sources in no build root (no pom.xml, Gradle or sbt build file above them; "
+            f"first: …{loose[0][-60:]})"
+        )
+        assert entries.endswith(f"; {no_root}")
+        parts = entries.removesuffix(f"; {no_root}").split("; ")
+        assert parts[0] == f"…{dirs[0][-60:]} (gradle: {_NOT_BUILT})"
+        named = [p for p in parts if p.endswith(f"(gradle: {_NOT_BUILT})")]
+        more = [p for p in parts if p.startswith("and ")]
+        assert len(more) == 1 and more[0].endswith(" more roots")
+        assert len(named) + int(more[0].split()[1]) == 7
+        assert all(p.endswith(")") or p.startswith("and ") for p in parts)
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        kind = "jvm_not_built" if case == "nothing" else "jvm_partly_built"
+        assert tier_health.unavailable(None, "jvm", entries, now, kind=kind).error == entries

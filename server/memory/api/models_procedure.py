@@ -66,7 +66,7 @@ class ProcedureMatchInput(BaseModel):
     # At most this many candidates are searched (1–50); filters may return fewer.
     top_k: int = Field(default=5, ge=1, le=50)
     # Only procedures carrying at least one of these tags; empty = no tag filter.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # `all_mine` also searches the caller's own namespaces (up to the fan-out cap); `this`
     # only `namespace`.
     namespace_scope: Literal["this", "all_mine"] = "all_mine"
@@ -173,7 +173,7 @@ class ProcedureListInput(BaseModel):
     # Only procedures whose key starts with `procedure_` + this; "" lists all.
     prefix: str = ""
     # Only procedures carrying at least one of these tags; empty = no tag filter.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # At most this many procedure rows are read (the server caps it at 500).
     limit: int = Field(default=50, ge=1, le=500)
 

@@ -4478,15 +4478,16 @@ async def test_keyless_request_is_a_validation_error_after_the_gate(wired: dict[
 # ---- ingest: the brief rides the pack's trigger ---------------------------
 
 
-@pytest.mark.asyncio
-async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def _ingest_one_commit(
+    monkeypatch: pytest.MonkeyPatch, build_brief: Any, result: Any, **kw: Any
+) -> tuple[int | None, list[str]]:
+    """One commit of one changed file whose subject names a PR, through `_ingest_commit`:
+    what it returned and the tables its repository was asked to insert into."""
     from types import SimpleNamespace as NS_
 
     import server.code.app.index.ingest_pass as ci
-    from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
+    from server.code.store.index import build_row
 
     monkeypatch.setattr(ci.settings, "code_ingest_dependents_enabled", False)
     monkeypatch.setattr(ci.settings, "code_closure_repair_enabled", False)
@@ -4530,6 +4531,37 @@ async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal
         async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
             self.tables.append(table)
 
+    repo = _Repo2()
+    landed = await ingest_commit._ingest_commit(
+        repo,
+        ORG,
+        NS,
+        "/mirror.git",
+        PARENT,
+        SHA,
+        embedder=NS_(model_name="m"),
+        llm=None,
+        describe=False,
+        prefixes=("src/",),
+        result=result,
+        build_pack=build_pack,
+        estimate_tokens=lambda t: 1,
+        build_row=build_row,
+        gitrepo=_Git(),
+        ingest_file=ingest_file,
+        tombstone_file=None,
+        build_brief=build_brief,
+        **kw,
+    )
+    return landed, repo.tables
+
+
+@pytest.mark.asyncio
+async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import pass_budget as ingest_budget
+
     built: list[dict[str, Any]] = []
 
     async def build_brief(repo: Any, org: str, ns: str, **kw: Any) -> None:
@@ -4537,38 +4569,80 @@ async def test_ingest_builds_the_brief_after_the_pack_and_a_failure_is_not_fatal
         if kw["pr_number"] == 117354 and len(built) == 2:
             raise RuntimeError("brief down")
 
-    from server.code.store.index import build_row
-
     result = ingest_budget.CodeIngestResult()
     for _ in range(2):
-        repo = _Repo2()
-        await ingest_commit._ingest_commit(
-            repo,
-            ORG,
-            NS,
-            "/mirror.git",
-            PARENT,
-            SHA,
-            embedder=NS_(model_name="m"),
-            llm=None,
-            describe=False,
-            prefixes=("src/",),
-            result=result,
-            build_pack=build_pack,
-            estimate_tokens=lambda t: 1,
-            build_row=build_row,
-            gitrepo=_Git(),
-            ingest_file=ingest_file,
-            tombstone_file=None,
-            build_brief=build_brief,
-        )
-        assert repo.tables == ["code_context_packs"]  # the brief's insert is the builder's
+        _, tables = await _ingest_one_commit(monkeypatch, build_brief, result)
+        assert tables == ["code_context_packs"]  # the brief's insert is the builder's
     assert result.packs_built == 2 and result.briefs_built == 1 and result.briefs_failed == 1
     assert built[0]["pr_number"] == 117354 and built[0]["merge_sha"] == SHA
     assert built[0]["parent_sha"] == PARENT and built[0]["changed_paths"] == ["src/a.cpp"]
     assert built[0]["title"] == "Fix a thing (#117354)" and built[0]["git_dir"] == "/mirror.git"
     # the rows of the PR's files are at the merge this step wrote, not yet at `git_head`
     assert built[0]["rows_at"] == SHA
+
+
+class _DeadlineClock:
+    """A pass clock with `left` seconds to its deadline; every round may start."""
+
+    def __init__(self, left: float) -> None:
+        self.left = left
+
+    def can_start(self, files: int) -> bool:
+        return True
+
+    def observe(self, files: int, seconds: float) -> None:
+        pass
+
+    def seconds_left(self) -> float:
+        return self.left
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cap", "clock"),
+    [(60.0, _DeadlineClock(0.05)), (0.05, None), (0.05, _DeadlineClock(3600.0))],
+)
+async def test_a_brief_that_never_returns_is_cut_and_the_commit_lands(
+    monkeypatch: pytest.MonkeyPatch, cap: float, clock: Any
+) -> None:
+    """A brief past the pass deadline, or past the bound of one brief, is cut: the commit
+    lands with its pack, the brief counts as failed and is built on its first read."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+
+    monkeypatch.setattr(ingest_commit, "_BRIEF_SECONDS", cap)
+
+    async def build_brief(repo: Any, org: str, ns: str, **kw: Any) -> None:
+        await asyncio.Event().wait()
+
+    result = ingest_budget.CodeIngestResult()
+    landed, tables = await asyncio.wait_for(
+        _ingest_one_commit(monkeypatch, build_brief, result, clock=clock), 5
+    )
+    assert landed is None and tables == ["code_context_packs"]
+    assert (result.packs_built, result.briefs_built, result.briefs_failed) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_brief_at_the_pass_deadline_is_not_started_and_its_reads_stop_when_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no time left the brief is a miss, built on its first read; one that runs sends
+    its reads with `readonly = 2`, so ClickHouse stops what a cut leaves running."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.core import ch
+
+    readonly: list[Any] = []
+
+    async def build_brief(repo: Any, org: str, ns: str, **kw: Any) -> None:
+        readonly.append(ch.statement_settings("SELECT 1").get("readonly"))
+
+    late = ingest_budget.CodeIngestResult()
+    _, tables = await _ingest_one_commit(monkeypatch, build_brief, late, clock=_DeadlineClock(0.0))
+    assert readonly == [] and tables == ["code_context_packs"]
+    assert (late.packs_built, late.briefs_built, late.briefs_failed) == (1, 0, 1)
+    await _ingest_one_commit(monkeypatch, build_brief, ingest_budget.CodeIngestResult())
+    assert readonly == [2]
 
 
 @pytest.mark.asyncio

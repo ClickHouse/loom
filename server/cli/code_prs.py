@@ -1,5 +1,5 @@
-"""`loom code backfill-prs` (GitHub or Forgejo) and the GitHub history backfills:
-reviews, items and assignees."""
+"""`loom code backfill-prs` (GitHub, Forgejo, or the mirror's git history) and the GitHub
+history backfills: reviews, items and assignees."""
 
 from __future__ import annotations
 
@@ -22,6 +22,13 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
     cfg = _repo_cfg(args)
     if cfg.pr_source == "forgejo":
         return await _backfill_prs_forgejo(args, cfg)
+    if cfg.pr_source == "git":
+        return await _backfill_prs_git(args, cfg)
+    if not cfg.pr_source:
+        from server.code.workers.pr_history import no_source_note
+
+        print(f"backfill-prs: {no_source_note(cfg)}", file=sys.stderr)
+        return 2
     if not cfg.github_token:
         # Same policy as the code_pr_history worker: public repos read fine
         # anonymously, but at 60 req/h a day of ClickHouse merges (~100 PRs,
@@ -50,6 +57,30 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
         return 1
     print(f"backfill-prs: {step.prs} PRs; next resume day {step.resume_day}")
     _note(prs=step.prs, resume_day=step.resume_day)
+    return 0
+
+
+async def _backfill_prs_git(args: argparse.Namespace, cfg: Any) -> int:
+    """The worker's git-history read over the whole window back `--months`, up to the
+    indexed head; the worker's cursor stays where it is."""
+    from server.code.app.index import erasing
+    from server.code.store.index import CodeRepo
+    from server.code.workers.pr_history import CodePrHistoryResult, sync_git
+    from server.core.ch import get_client
+    from server.settings import settings
+
+    await connect_code_plane(get_client(), args)
+    if await erasing.being_erased(cfg.org, cfg.namespace):
+        print(f"backfill-prs: {cfg.label}: an erasure is purging the namespace", file=sys.stderr)
+        return 1
+    result = CodePrHistoryResult()
+    months = args.months or settings.code_pr_backfill_months
+    read = await sync_git(cfg, CodeRepo(), result, backfill_months=months)
+    _note(prs=result.prs_upserted)
+    if not read:
+        print(f"backfill-prs: {result.note}", file=sys.stderr)
+        return 1
+    print(f"backfill-prs: {result.prs_upserted} PRs from the git history")
     return 0
 
 

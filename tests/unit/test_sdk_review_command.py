@@ -13,6 +13,7 @@ withdraw it."""
 from __future__ import annotations
 
 import json
+import shlex
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,11 +25,18 @@ from loom import cli, cli_review
 from loom.decision import DecisionClient
 
 from server.memory.api.models_crud import MemoryGetByIdOutput
-from server.memory.api.models_decision import DecisionReviewOutput
+from server.memory.api.models_decision import (
+    DecisionReviewOutput,
+    DecisionReviewQueueOutput,
+    QueueItem,
+    QueueQuote,
+    QueueRow,
+)
 from server.memory.api.models_trust import (
     CheckFlagOut,
     Confirmation,
     ConfirmedBy,
+    MarkedWrong,
     QuoteOut,
     ReviewEntry,
 )
@@ -124,6 +132,8 @@ class _Server:
         self.reviews: list[dict[str, Any]] = []
         self.chains: list[dict[str, Any]] = []
         self.requests: list[str] = []
+        self.queue: list[dict[str, Any]] = []  # decision.review_queue's answers, in turn
+        self.queued: list[dict[str, Any]] = []  # its bodies
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
@@ -132,6 +142,7 @@ class _Server:
             ops = [
                 {"name": "memory.get_by_id", "required_role": "VIEWER"},
                 {"name": "decision.review", "required_role": "VIEWER"},
+                {"name": "decision.review_queue", "required_role": "VIEWER"},
             ]
             return httpx.Response(
                 200, json={"build_commit": "abc1234", "schema_version": "1", "ops": ops}
@@ -140,6 +151,9 @@ class _Server:
             self.chains.append(json.loads(request.content))
             seed = {"memory_key": "decision:redis", "outcome": "Drop the Redis session cache"}
             return httpx.Response(200, json={"seed_decision": seed, "nodes": []})
+        if op == "decision.review_queue":
+            self.queued.append(json.loads(request.content))
+            return httpx.Response(200, json=self.queue.pop(0))
         if op == "decision.review":
             self.reviews.append(json.loads(request.content))
             if self.refusal is not None:
@@ -627,3 +641,268 @@ def test_off_a_terminal_correct_and_reject_need_a_hash(
     monkeypatch.setattr("sys.stdin", _Stdin("y\n", tty=False))
     assert _act(*argv, "--apply") == 2
     assert server.requests == []
+
+
+# ---- loom review list ----
+
+LATER_MID = "7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22"
+
+
+def _queue_row(**over: Any) -> QueueRow:
+    row = QueueRow(
+        memory_id=MID,
+        namespace="eng",
+        memory_key="decision:redis",
+        content_sha256=SHA,
+        version=7,
+        outcome="Drop the Redis session cache",
+        category="architecture",
+        scenario="session cache",
+        origin="meeting",
+        confirmation=Confirmation(),
+        check_flags=[FLAG],
+        item=QueueItem(
+            title="Weekly planning",
+            item_time=datetime(2026, 11, 3, 14, 0, tzinfo=UTC),
+            source_uri="zoom://weekly",
+        ),
+        quote=QueueQuote(**QUOTE.model_dump()),
+    )
+    for name, value in over.items():
+        setattr(row, name, value)
+    return row
+
+
+def _page(*rows: QueueRow, **over: Any) -> dict[str, Any]:
+    out = DecisionReviewQueueOutput(rows=list(rows), total=len(rows), participant_items=0, **over)
+    return json.loads(out.model_dump_json())
+
+
+def _list_cmd(*argv: str) -> int:
+    return cli.main(["review", "list", "--namespace", "eng", "--org", "acme", *argv])
+
+
+def test_list_prints_a_two_line_block_per_row_and_the_next_page(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    later = QUOTE.model_copy(
+        update={"offset_start_ms": 5_000, "recording_file": 2, "recording_files": 2}
+    )
+    later = later.model_copy(update={"offset_text": "0:05 into recording 2 of 2"})
+    chat = _queue_row(
+        memory_id=LATER_MID,
+        origin="chat",
+        check_flags=[],
+        outcome="Ship the new\n  onboarding on Friday",
+        item=QueueItem(
+            title="#design  weekly\nsync",
+            item_time=datetime(2026, 11, 4, 9, 0, tzinfo=UTC),
+            source_uri="slack://c/1",
+        ),
+        quote=QueueQuote(text="ship it", speaker=""),
+    )
+    flagged = _queue_row(quote=QueueQuote(**later.model_dump()))
+    flagged.check_flags = [
+        FLAG,
+        FLAG.model_copy(update={"category": "name", "text": "Russia", "suggestion": "Rusk"}),
+    ]
+    server.queue.append(_page(flagged, chat, next_cursor="eyJ0Ijo"))
+    assert _list_cmd("--origin", "meeting", "--mine") == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines == [
+        f"{MID}  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 0:05 into recording 2 of"
+        " 2  check flags: 18(number) Russia(name, may be Rusk)",
+        "    Drop the Redis session cache",
+        f"{LATER_MID}  unconfirmed  chat  #design weekly sync 2026-11-04  -  check flags: none",
+        "    Ship the new onboarding on Friday",
+        "Next page: loom review list --namespace eng --origin meeting --mine --cursor eyJ0Ijo"
+        " --org acme",
+    ]
+    for first in lines[0:4:2]:
+        assert len(first.split("  ")) == 6, first
+    assert SHA not in out  # the hash is in show and --json only
+    (body,) = server.queued
+    assert body["origin"] == "meeting" and body["participant_mine"] is True
+    assert body["window_days"] == 30 and "cursor" not in body
+
+
+def test_list_sends_a_sensitive_decisions_reader_to_show(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    high = _queue_row(sensitivity="high", outcome="", scenario="", content_sha256="")
+    server.queue.append(_page(high))
+    assert _list_cmd() == 0
+    lines = capsys.readouterr().out.splitlines()
+    # Its check flags, which the list leaves out, print as an empty field.
+    assert lines[0].endswith("  Ben 12:34 into the recording  -"), lines[0]
+    assert (
+        lines[1] == f"    (sensitive: loom review show {MID} --namespace eng --org acme reads it)"
+    )
+
+
+def test_list_sends_its_filters(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
+    server.queue.append(_page())
+    assert (
+        _list_cmd(
+            "--all-dates",
+            "--key",
+            "decision:redis",
+            "--source-uri",
+            "zoom://weekly",
+            "--with-check-flags",
+            "--needs-evidence",
+            "--quotes",
+            "--limit",
+            "5",
+            "--cursor",
+            "c1",
+        )
+        == 0
+    )
+    (body,) = server.queued
+    identity = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
+    assert {k: v for k, v in body.items() if k not in identity} == {
+        "window_days": 0,
+        "memory_key": "decision:redis",
+        "source_uri": "zoom://weekly",
+        "has_check_flags": True,
+        "needs_evidence": True,
+        "include_quotes": True,
+        "limit": 5,
+        "cursor": "c1",
+    }
+    with pytest.raises(SystemExit):
+        _list_cmd("--older")
+    server.queue.append(_page())
+    assert _list_cmd("--marked-wrong") == 0
+    assert server.queued[-1]["marked_wrong"] is True
+
+
+def test_list_marked_wrong_names_the_marker_and_the_item(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    at = datetime(2026, 11, 5, 10, 0, tzinfo=UTC)
+    marked = Confirmation(marked_wrong=MarkedWrong(actor="human:cy@acme.com", at=at))
+    recorded = _queue_row(
+        memory_id=LATER_MID,
+        origin="recorded",
+        confirmation=marked,
+        item=QueueItem(title="", source_uri=""),
+        quote=None,
+        check_flags=[],
+        outcome="Keep the nightly build",
+    )
+    server.queue.append(_page(_queue_row(confirmation=marked), recorded))
+    assert _list_cmd("--marked-wrong") == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"{MID}  marked wrong by cy@acme.com 2026-11-05  meeting  Weekly planning",
+        "    Drop the Redis session cache",
+        f"{LATER_MID}  marked wrong by cy@acme.com 2026-11-05  recorded  -",
+        "    Keep the nightly build",
+    ]
+
+
+@pytest.mark.parametrize(
+    "window", [("--window-days", "7"), ("--all-dates",), ()], ids=["days", "all", "none"]
+)
+def test_list_marked_wrong_next_page_replays_the_first_pages_filters(
+    server: _Server, capsys: pytest.CaptureFixture[str], window: tuple[str, ...]
+) -> None:
+    # The view lists at every date: a window sent with the first page and left out of the
+    # printed next page would be refused as CURSOR_FILTERS_CHANGED.
+    server.queue.append(_page(_queue_row(), next_cursor="eyJ0Ijo"))
+    assert _list_cmd("--marked-wrong", *window) == 0
+    line = capsys.readouterr().out.splitlines()[-1]
+    assert line.startswith("Next page: ")
+    server.queue.append(_page())
+    assert cli.main(shlex.split(line.removeprefix("Next page: "))[1:]) == 0
+    first, after = server.queued
+    assert "window_days" not in first
+    assert after == {**first, "cursor": "eyJ0Ijo"}
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        ((), "No meeting or Slack decisions wait for review."),
+        (("--origin", "meeting"), "No meeting decisions wait for review."),
+        (("--origin", "chat"), "No Slack decisions wait for review."),
+        (("--marked-wrong",), "No decision is marked wrong."),
+    ],
+)
+def test_list_says_why_a_page_is_empty(
+    server: _Server, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...], said: str
+) -> None:
+    server.queue.append(_page())
+    assert _list_cmd(*argv) == 0
+    assert capsys.readouterr().out == said + "\n"
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        ((), "Nothing from conversations you were in."),
+        (("--origin", "meeting"), "Nothing from meetings you attended."),
+        (("--origin", "chat"), "Nothing from Slack conversations you were in."),
+    ],
+)
+def test_list_mine_counts_the_others_that_wait(
+    server: _Server, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...], said: str
+) -> None:
+    server.queue.append(_page())
+    whole = _page(_queue_row())
+    whole.update(total=14, participant_items=2)
+    server.queue.append(whole)
+    assert _list_cmd("--mine", *argv) == 0
+    rest = " ".join(("loom review list --namespace eng", *argv, "--org acme"))
+    assert capsys.readouterr().out == f"{said} 12 others wait: {rest}\n"
+    mine, every = server.queued
+    assert mine["participant_mine"] is True and "participant_mine" not in every
+    assert every["limit"] == 1
+
+
+def test_list_points_to_the_older_decisions(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(_page(older_total=214))
+    assert _list_cmd() == 0
+    assert capsys.readouterr().out == (
+        "None from the last 30 days. 214 older decisions wait:"
+        " loom review list --namespace eng --all-dates --org acme\n"
+    )
+
+
+def test_list_says_when_the_actions_went_unread(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(_page(_queue_row(), degraded=["decision_trust: roles_unread"]))
+    assert _list_cmd() == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == cli_review.ACTIONS_UNREAD
+    assert "degraded: decision_trust: roles_unread" in captured.err
+
+
+def test_list_json_prints_the_answer_with_the_hash(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(_page(_queue_row()))
+    assert _list_cmd("--json") == 0
+    assert json.loads(capsys.readouterr().out)["rows"][0]["content_sha256"] == SHA
+
+
+async def test_the_sdk_sends_the_queue_filters(server: _Server) -> None:
+    from loom import Agent
+
+    server.queue.append(_page())
+    async with Agent(org="acme", namespace="eng", agent="a") as agent:
+        await agent.decision.review_queue(origin="chat", has_check_flags=False, window_days=0)
+    (body,) = server.queued
+    assert body == {
+        "org": "acme",
+        "namespace": "eng",
+        "window_days": 0,
+        "limit": 20,
+        "has_check_flags": False,
+        "origin": "chat",
+    }

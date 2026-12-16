@@ -4,7 +4,8 @@ sources, the worse of it and a sync state when the document has both.
 A defect these fail on: a page whose source was revised read as unchanged (an agent uses
 it as current); a synced copy's `not_syncing` hiding a deleted source, or a fresh build
 hiding a sync that stopped; a document built from nothing given a built-from state; a
-document another one replaces used as current."""
+document another one replaces used as current; a document resting on a changed decision
+used as current, or one whose decision recorded a working outcome told to recheck it."""
 
 from __future__ import annotations
 
@@ -68,3 +69,21 @@ def test_a_replaced_document_stays_replaced_at_another_code_state_and_dispute() 
         assert again.next_step == "recheck_source" and "document_replaced" in again.reasons
     disputed = with_dispute(g, "unresolved", None)
     assert disputed.next_step == "clarify_dispute" and "document_replaced" in disputed.reasons
+
+
+def test_a_changed_decision_asks_to_recheck_it() -> None:
+    g = document_guidance("asserted", code_state="fresh", decision="changed")
+    assert g.next_step == "recheck_source" and "decision_recheck_needed" in g.reasons
+    assert g.model_dump()["freshness"]["decision"] == "changed"
+    again = at_code_state(g, "changed")
+    assert again.freshness.decision == "changed" and "decision_recheck_needed" in again.reasons
+    both = document_guidance("asserted", code_state="fresh", replaced=True, decision="changed")
+    assert {"document_replaced", "decision_recheck_needed"} <= set(both.reasons)
+
+
+def test_a_working_outcome_asks_for_nothing_and_no_decision_is_left_off() -> None:
+    worked = document_guidance("asserted", code_state="fresh", decision="outcome_recorded")
+    plain = document_guidance("asserted", code_state="fresh")
+    assert (worked.next_step, worked.reasons) == (plain.next_step, plain.reasons)
+    assert worked.model_dump()["freshness"]["decision"] == "outcome_recorded"
+    assert "decision" not in plain.model_dump()["freshness"]

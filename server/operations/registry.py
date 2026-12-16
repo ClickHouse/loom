@@ -15,6 +15,7 @@ from server.code.api import ops as code
 from server.code.api import ops_agent_use as code_agent_use
 from server.code.api import ops_coverage_watch as code_watch
 from server.code.api import ops_diagram as code_diagram
+from server.code.api import ops_draft_doc as code_draft_doc
 from server.code.api import ops_rename as code_rename
 from server.code.api import ops_repo_groups as code_repo_groups
 from server.erasure.api import ops as erasure
@@ -161,6 +162,7 @@ _OPERATION_MODULES = (
     code_diagram,
     code_agent_use,
     code_rename,
+    code_draft_doc,
     policy,
     tracker,
     task,

@@ -30,6 +30,7 @@ import {
   missingScopeLine,
   pageIds,
   participantsUnavailableLine,
+  turnTimesLine,
   RECORDING_LINKS_HELP,
   probeCount,
   projectIds,
@@ -50,6 +51,16 @@ import {
   type KnowledgeSourceSync,
   type SourceCaller,
   type SourceForm,
+  effectiveRetentionLine,
+  keptWithoutRetention,
+  noRetentionLabel,
+  previewDeletes,
+  previewSentences,
+  retentionClause,
+  retentionDaysProblem,
+  retentionSentence,
+  retentionSummary,
+  retireRetentionLines,
 } from "./knowledgeSources";
 
 function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
@@ -1443,5 +1454,172 @@ describe("an assignment typed in Add a source", () => {
       maxDocuments: "2000",
       paused: false,
     });
+  });
+});
+
+describe("a source's retention in words", () => {
+  const W = {
+    documents: 214,
+    by_type: { meeting_transcript: 200, other_document: 14 },
+    decisions_deleted: 1,
+    restorable: false as const,
+    decisions_kept: 1,
+    decisions_exact: true,
+    documents_on_hold: 1,
+    unknown_time: 1,
+    as_of: "",
+    expires_at: "",
+    preview_sha256: "x",
+  };
+
+  // Fails when a kind's days field is worded as another kind's.
+  it("words the days field by kind and scope", () => {
+    expect(retentionSentence("recording", "")).toEqual({
+      lead: "Delete meeting transcripts",
+      tail: "days after the meeting",
+    });
+    expect(retentionSentence("slack", "")).toEqual({ lead: "Delete threads", tail: "days after their last message" });
+    expect(retentionSentence("gdrive", "discussions").lead).toBe("Delete meeting transcripts");
+    expect(retentionSentence("gdrive", "all").lead).toBe("Delete documents");
+    expect(retentionSentence("notion", "all")).toEqual({
+      lead: "Delete documents",
+      tail: "days after the document's last change",
+    });
+  });
+
+  // Fails when several item types are not counted apart, a count of 1 reads as plural, or
+  // a lower bound reads as exact.
+  it("counts what a preview deletes and keeps", () => {
+    expect(previewSentences(W, "gdrive", "all", 1)).toEqual([
+      "214 documents (200 meeting transcripts, 14 documents) are older than 1 day. They and 1 decision mined only from them will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.",
+      "1 decision a person kept (pinned, confirmed, edited or with an outcome) stays, with its quotes from these documents, and is marked 'Source gone'.",
+      "1 document is on legal hold and will be deleted when the hold is released.",
+      "1 document has no date and is kept.",
+    ]);
+    const one = { ...W, documents: 1, by_type: { meeting_transcript: 1 }, decisions_deleted: 0, decisions_kept: 0 };
+    expect(previewSentences({ ...one, documents_on_hold: 0, unknown_time: 0 }, "recording", "", 30)).toEqual([
+      "1 meeting transcript is older than 30 days. It will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    ]);
+    expect(previewDeletes({ ...W, documents: 0, documents_on_hold: 2 })).toBe(true);
+    expect(previewDeletes({ ...W, documents: 0, documents_on_hold: 0 })).toBe(false);
+  });
+
+  // Fails when a source with no retention says nothing of what keeps its documents, or the
+  // clause differs from the SDK's `retention_clause`.
+  it("says what keeps a source's documents", () => {
+    expect(noRetentionLabel("recording")).toBe("No retention: kept until someone deletes them in Loom");
+    expect(noRetentionLabel("gdrive")).toBe("No retention: kept while Drive has them");
+    expect(keptWithoutRetention("slack")).toBe("Threads are kept while Slack has them.");
+    expect(retentionClause(30, "discussions", "gdrive")).toBe(
+      "30 days after each document's last change, for meeting transcripts",
+    );
+    expect(retentionClause(1, "all", "recording")).toBe("1 day after the meeting");
+    expect(retentionClause(0, "all", "recording")).toBe("");
+    const served = { kind: "gdrive", credential_mode: "shared", access: "namespace", retention_scope: "all" };
+    expect(retentionSummary({ ...served, retention_days: 0 })).toBe("No retention: kept while Drive has them");
+    expect(retentionSummary({ ...served, retention_days: 7 })).toBe(
+      "Retention: 7 days after each document's last change",
+    );
+    expect(retentionSummary({ ...served, retention_days: 0, retention_unreadable: true })).toBe("");
+    expect(retentionSummary({ ...served, retention_days: 0, access: "mirrored" })).toBe("");
+    expect(retentionSummary({ ...served, retention_days: undefined })).toBe("");
+    // Beside a pending deletion "No retention" would say two things at once.
+    const pending = { id: "pc_31", cause: "retention", deletes_at: "", documents: 3, by_type: {} };
+    expect(retentionSummary({ ...served, retention_days: 0, pending_changes: [pending] })).toBe("");
+    expect(retentionSummary({ ...served, retention_days: 7, pending_changes: [pending] })).toBe(
+      "Retention: 7 days after each document's last change",
+    );
+  });
+
+  it("names the retention that deletes first when it is not the source's", () => {
+    expect(effectiveRetentionLine({ days: 90, owner: "namespace", clock: "ingest_time" })).toBe(
+      "Namespace retention deletes documents 90 days after they were added.",
+    );
+    expect(effectiveRetentionLine({ days: 90, owner: "org", clock: "ingest_time" })).toBe(
+      "Your organization's retention deletes documents 90 days after they were added.",
+    );
+    expect(effectiveRetentionLine({ days: 30, owner: "source", clock: "item_time" })).toBe("");
+    expect(effectiveRetentionLine(null)).toBe("");
+  });
+
+  it("says what retiring a source keeps of its retention", () => {
+    const change = { id: "pc_1", cause: "retention", deletes_at: "", documents: 3, by_type: { meeting_transcript: 3 } };
+    expect(retireRetentionLines(0, [])).toEqual([]);
+    expect(retireRetentionLines(30, [change, { ...change, id: "pc_2" }])).toEqual([
+      "Its retention ends with it: the documents you keep stay until someone deletes them.",
+      "The pending deletion of 6 meeting transcripts is cancelled; they stay with the documents you keep.",
+    ]);
+  });
+
+  it("takes a whole number of days from 1 to the server's bound", () => {
+    expect(retentionDaysProblem("30")).toBe("");
+    expect(retentionDaysProblem("36500")).toBe("");
+    for (const bad of ["", "0", "1.5", "-3", "36501", "abc"])
+      expect(retentionDaysProblem(bad)).toBe("Retention: a whole number of days from 1 to 36,500.");
+  });
+
+  // Fails when the add form sends a retention switched off, sends one through a connected
+  // account, leaves out Notion's `all`, or drops a Drive source's scope.
+  it("sends an add's retention only when switched on for a shared credential", () => {
+    const form = { ...emptySourceForm(), name: "docs", folders: "1AbCdEfGhIjKlMnOp", credential: "{}" };
+    expect(sourceAddBody("o", "n", form, true)).not.toHaveProperty("retention");
+    const on = { ...form, retentionOn: true, retentionDays: "30" };
+    expect(sourceAddBody("o", "n", on, true)).toMatchObject({
+      retention: { retention_days: 30, retention_scope: "discussions" },
+    });
+    expect(sourceAddBody("o", "n", { ...on, kind: "notion" }, true)).toMatchObject({
+      retention: { retention_days: 30, retention_scope: "all" },
+    });
+    expect(sourceAddBody("o", "n", { ...on, kind: "recording" }, true)).toMatchObject({
+      retention: { retention_days: 30 },
+    });
+    expect(
+      (sourceAddBody("o", "n", { ...on, kind: "recording" }, true) as { retention?: object }).retention,
+    ).not.toHaveProperty("retention_scope");
+    expect(sourceAddBody("o", "n", { ...on, credentialMode: "connected" }, true)).not.toHaveProperty("retention");
+    expect(sourceAddBody("o", "n", { ...on, kind: "slack", credential: "xoxb-1" }, true)).not.toHaveProperty(
+      "retention",
+    );
+    expect(sourceFormProblems({ ...on, retentionDays: "0" })).toContain(
+      "Retention: a whole number of days from 1 to 36,500.",
+    );
+  });
+});
+
+describe("turnTimesLine", () => {
+  it("words a Zoom source's transcripts by how precisely their turns are placed", () => {
+    expect(turnTimesLine("recording", { turn: 1012, marker: 0, section: 6, pending: 12 })).toBe(
+      "1,012 of 1,030 transcripts have per-turn times. 12 are being read again; 6 have only their 5-minute section: Zoom no longer has them or they could not be read.",
+    );
+    expect(turnTimesLine("recording", { turn: 3, marker: 0, section: 0, pending: 1 })).toBe(
+      "3 of 4 transcripts have per-turn times. 1 is being read again.",
+    );
+    expect(turnTimesLine("recording", { turn: 0, marker: 0, section: 1, pending: 0 })).toBe(
+      "0 of 1 transcript has per-turn times. 1 has only its 5-minute section: Zoom no longer has it or it could not be read.",
+    );
+    expect(turnTimesLine("recording", { turn: 5, marker: 0, section: 0, pending: 0 })).toBe(
+      "5 of 5 transcripts have per-turn times.",
+    );
+  });
+
+  it("words a Drive source's Meet transcripts by their time markers", () => {
+    expect(turnTimesLine("gdrive", { turn: 0, marker: 412, section: 0, pending: 0 })).toBe(
+      "412 Meet transcripts have their time markers.",
+    );
+    expect(turnTimesLine("gdrive", { turn: 0, marker: 1, section: 2, pending: 3 })).toBe(
+      "1 Meet transcript has its time markers. 3 are still being read. 2 have none Loom can read.",
+    );
+  });
+
+  it("words a Slack source's conversations", () => {
+    expect(turnTimesLine("slack", { turn: 40, marker: 0, section: 0, pending: 2 })).toBe(
+      "40 of 42 conversations have per-message times.",
+    );
+  });
+
+  it("is empty for a source with none, a mirrored source and an older server", () => {
+    expect(turnTimesLine("recording", {})).toBe("");
+    expect(turnTimesLine("gdrive", { turn: 0, marker: 0, section: 0, pending: 0 })).toBe("");
+    expect(turnTimesLine("recording", undefined)).toBe("");
   });
 });

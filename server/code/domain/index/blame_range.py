@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from server.code.domain.index.git_history import merged_change
 from server.code.domain.index.remote import pr_web_url
 from server.settings import settings
 
@@ -322,20 +323,26 @@ def merge_graphs(wide: WindowGraph, newer: WindowGraph, to_sha: str) -> WindowGr
 
 
 def pr_number_of(subject: str) -> int:
-    """`Merge pull request #N from …` → N; a squash `… (#N)` → N; else the
-    first `#N` in the subject; 0 when none."""
+    """`Merge pull request #N from …` → N; a squash `… (#N)` → N; the other forms a
+    server writes (`git_history.merged_change`); else the first `#N` in the subject; 0
+    when none."""
+    if change := merged_change(subject, ""):
+        return change.number
     for rx in (_MERGE_PR_RE, _SQUASH_PR_RE, _ANY_PR_RE):
-        m = rx.search(subject or "")
+        m = rx.search(subject)
         if m:
             return int(m.group(1))
     return 0
 
 
 def landed_pr_of(subject: str) -> int:
-    """The PR a target-branch commit landed: `Merge pull request #N …` or a squash's
-    trailing `(#N)`; 0 otherwise (a bare `#N` names a PR, it does not land one)."""
+    """The PR a target-branch commit landed: `Merge pull request #N …`, a squash's
+    trailing `(#N)` or another form a server writes (`git_history.merged_change`); 0
+    otherwise (a bare `#N` names a PR, it does not land one)."""
+    if change := merged_change(subject, ""):
+        return change.number
     for rx in (_MERGE_PR_RE, _SQUASH_PR_RE):
-        m = rx.search(subject or "")
+        m = rx.search(subject)
         if m:
             return int(m.group(1))
     return 0
@@ -580,7 +587,7 @@ def merge_legs(
     branch_points: list[tuple[str, int, str]],
     repo: str = "",
     git_remote: str = "",
-    forge: str = "",
+    pr_source: str = "",
     limit: int = 10,
 ) -> list[Candidate]:
     """One candidate per PR: blame-attributed PRs first by lines touched,
@@ -617,7 +624,7 @@ def merge_legs(
                 merge_commit_sha=sha,
                 merge_sha_source=("stored" if stored else "mirror") if sha else "",
                 kind=kind_of(title),
-                url=pr_web_url(repo, n, git_remote=git_remote, forge=forge),
+                url=pr_web_url(repo, n, git_remote=git_remote, pr_source=pr_source),
             )
         )
     out.sort(key=lambda c: (-c.lines_blamed, -unix_of(c.merged_at), -c.pr_number))

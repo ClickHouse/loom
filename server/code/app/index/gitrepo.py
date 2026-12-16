@@ -260,10 +260,16 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, group: bool = False
 
 
 async def _kill(proc: asyncio.subprocess.Process) -> None:
-    """Kill a child that is still running and wait for it, so it leaves no zombie."""
+    """Kill a child that is still running and wait for it, so it leaves no zombie. What
+    its pipes hold is read out first: a read cut mid-output leaves the reader paused, and
+    `wait` waits for the pipe to close, which a paused reader never sees."""
     if proc.returncode is None:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
+        for stream in (proc.stdout, proc.stderr):
+            with contextlib.suppress(OSError):
+                while stream is not None and await stream.read(65536):
+                    pass
         await proc.wait()
 
 

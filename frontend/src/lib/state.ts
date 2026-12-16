@@ -151,11 +151,13 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // to (`for_report`), the item the Stewardship tab marks, the name the Definitions tab's
   // differing names are filtered to (`term`) and the states the Schema checks tab is
   // filtered to (`check_state`) and the upstream the Upstream changes tab shows alone
-  // (`upstream`). That item's agent is `target_agent`: Runs owns `agent`, and a navigation
-  // keeps the keys its destination owns.
+  // (`upstream`), and the item the Meetings and chat tab is filtered to (`source_uri`); with
+  // that tab, `key` names one decision. That item's agent is `target_agent`: Runs owns
+  // `agent`, and a navigation keeps the keys its destination owns.
   "admin:review_queue": [
     "tab",
     "key",
+    "source_uri",
     "report",
     "correction",
     "for_report",
@@ -395,6 +397,8 @@ export const SWITCH_CLEARS = [
   "correction",
   // The report a list of corrections is filtered to.
   "for_report",
+  // The meeting or Slack conversation the Meetings and chat tab is filtered to.
+  "source_uri",
   "run",
   // The namespace of the open run, when it is not the page's.
   "run_namespace",

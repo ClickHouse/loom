@@ -139,8 +139,14 @@ describe("ErasuresPanel", () => {
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
     const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-    // A namespace admin is not an org admin: the namespace is the only scope.
-    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+    // A namespace admin is not an org admin: the namespace is the one scope to erase, and
+    // the preview of a person's words the other choice.
+    expect(
+      within(dialog)
+        .getAllByRole("radio")
+        .map((r) => r.getAttribute("aria-label")),
+    ).toEqual(["This namespace", "Preview a person's words in meetings and chats"]);
+    expect(within(dialog).getByRole("radio", { name: "This namespace" })).toBeChecked();
     expect(within(dialog).queryByRole("checkbox")).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
     await waitFor(() =>
@@ -212,6 +218,36 @@ describe("ErasuresPanel", () => {
     );
   });
 
+  it("opens the page that previews a person's words in place of the table, and back", async () => {
+    signIn(["writer"], "admin");
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(
+      within(dialog).getByRole("radio", { name: "Preview a person's words in meetings and chats" }),
+    );
+    expect(
+      within(dialog).getByText(
+        "Lists where this person's words are and what an erasure would change. Nothing is changed.",
+      ),
+    ).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    expect(screen.queryByRole("dialog", { name: "Erase data" })).toBeNull();
+    const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
+    expect(crumbs).toHaveTextContent("Erasures › Erase a person's words");
+    expect(screen.getByRole("heading", { name: "Erase a person's words" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Erase data" })).toBeNull();
+    expect(api.requestErasure).not.toHaveBeenCalled();
+    await userEvent.click(within(crumbs).getByRole("button", { name: "Erasures" }));
+    expect(await screen.findByRole("button", { name: "Erase data" })).toBeInTheDocument();
+  });
+
+  it("offers no preview of a person's words to a caller who may not erase", async () => {
+    signIn(["writer"], "writer");
+    render(<ErasuresPanel />);
+    expect(await screen.findByRole("button", { name: "Erase data" })).toHaveAttribute("aria-disabled", "true");
+  });
+
   it("lets an org admin erase one user, and refuses a user id that names no one", async () => {
     signIn(["org_admin"]);
     render(<ErasuresPanel />);
@@ -256,9 +292,12 @@ describe("ErasuresPanel", () => {
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
     const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-    // One user is the only scope: no choice, but the scope is said.
-    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
-    expect(within(dialog).getByText("One user, across the org")).toBeInTheDocument();
+    // One user is the only scope to erase, chosen first; and the words it leaves are said.
+    expect(within(dialog).getByRole("radio", { name: "One user, across the org" })).toBeChecked();
+    expect(within(dialog).queryByRole("radio", { name: "This namespace" })).toBeNull();
+    expect(
+      within(dialog).getByText(/Does not remove what this person said in meetings or Slack threads\./),
+    ).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
     expect(confirmAction).toHaveBeenCalledWith(
@@ -285,8 +324,8 @@ describe("ErasuresPanel", () => {
     // A Back to the address with no namespace picked.
     act(() => useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } }));
     const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-    await waitFor(() => expect(within(dialog).queryByRole("radiogroup")).toBeNull());
-    expect(within(dialog).getByText("One user, across the org")).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).queryByRole("radio", { name: "This namespace" })).toBeNull());
+    expect(within(dialog).getByRole("radio", { name: "One user, across the org" })).toBeChecked();
     expect(within(dialog).getByLabelText("User id")).toBeInTheDocument();
     expect(within(dialog).queryByText("Namespace")).toBeNull();
   });

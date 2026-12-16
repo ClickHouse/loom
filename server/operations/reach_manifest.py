@@ -96,6 +96,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.draft_doc": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.draft_targets": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.edit_context": ("sdk_method",),
     "code.enclosing": (
         "sdk_method",
@@ -184,6 +192,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "code.repo.set_documents": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo.set_pr_decisions": (
         "sdk_method",
         "dashboard",
     ),
@@ -403,7 +415,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
-    "decision.pr_block": ("sdk_method",),
+    "decision.pr_block": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "decision.precedents": (
         "sdk_method",
         "dashboard",
@@ -414,6 +429,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "decision.review": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "decision.review_queue": (
         "sdk_method",
         "dashboard",
     ),
@@ -434,6 +453,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "erasure.request": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "erasure.speaker_preview": (
         "sdk_method",
         "dashboard",
     ),
@@ -1223,6 +1246,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.suggestions": ("sdk_method",),
     "memory.sweep_expired": (
         "sdk_method",
         "dashboard",
@@ -1585,6 +1609,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "session.brief_close": (
         "sdk_method",
         "sdk_example",
+        "plugin_hook",
     ),
     "session.brief_delete": (
         "sdk_method",

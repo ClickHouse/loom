@@ -25,11 +25,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind writes the decision without its depends_on edges.
     "decision.record": {"depends_on": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
-    # answers them in `document_rules`.
+    # answers them in `document_rules`. A server that does not keep the `link_suggestions`
+    # switch names it in `ignored_args`; nothing else in the answer tells.
     "namespace.register": {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
+        "link_suggestions": "",
         "protected_prefixes": "document_rules",
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
@@ -49,10 +51,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
-    # `replaces_linked`. `change_note` and `expected_draft_sha256` change no answer field
-    # of every answer: `ignored_args` alone tells.
+    # `replaces_linked`. `change_note`, `decisions` and `expected_draft_sha256` change no
+    # answer field of every answer: `ignored_args` alone tells.
     "knowledge.add": {
         "change_note": "",
+        "decisions": "",
         "derived_from": "",
         "expected_draft_sha256": "",
         "expected_revision": "outcome",
@@ -119,10 +122,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
         "protected": "protected",
     },
-    # `change_note` and `expected_draft_sha256` change no answer field of every answer:
-    # `ignored_args` alone tells.
+    # `change_note`, `decisions` and `expected_draft_sha256` change no answer field of
+    # every answer: `ignored_args` alone tells.
     "knowledge.upsert": {
         "change_note": "",
+        "decisions": "",
         "derived_from": "",
         "expected_draft_sha256": "",
         "expected_revision": "outcome",
@@ -146,6 +150,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "run.active": {"my_repos": "", "pr_number": ""},
     # A window, as for memory.search; `include_turns` as for knowledge.search.
     "search.query": {"include_turns": "", "since": "", "until": ""},
+    # A server a release behind lists the namespace's briefs unfiltered, closed workstreams
+    # among them, and names the filters in `ignored_args`; an empty list proves nothing.
+    "session.brief_list": {
+        "branch": "",
+        "key_prefixes": "",
+        "repo": "",
+        "saved_within_days": "",
+        "state": "",
+    },
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},

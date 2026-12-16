@@ -31,12 +31,12 @@ from server.knowledge.api.models_anchors import (
     MarkOut,
 )
 from server.knowledge.api.models_knowledge import KnowledgeOutlineOutput, _OutlineEntry
-from server.knowledge.app.anchoring import decode_warnings, rules_now
+from server.knowledge.app import decision_gate
+from server.knowledge.app.anchoring import decode_warnings, record_current, rules_now
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.domain import anchor_grammar as grammar
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.anchor_grammar import (
-    PARSE_VERSION,
     AnchorWarning,
     RepoScope,
     ScopeVia,
@@ -44,7 +44,11 @@ from server.knowledge.domain.anchor_grammar import (
 from server.knowledge.domain.anchor_plan import derived
 from server.knowledge.domain.anchor_rows import AnchorRow
 from server.knowledge.domain.chunking import Chunk
-from server.knowledge.domain.document_links import LinkWarning
+from server.knowledge.domain.document_links import (
+    LinkWarning,
+    ReplacesKey,
+    ReplacesWarningCode,
+)
 from server.knowledge.domain.sections import (
     DOCUMENT_KEY,
     DocSection,
@@ -159,10 +163,11 @@ def warning_out(w: AnchorWarning) -> AnchorWarningOut:
 
 
 def link_warning_out(w: LinkWarning) -> LinkWarningOut:
-    """`w` on the wire, with its sentence."""
+    """A frontmatter replaces warning `w` on the wire, with its sentence; a `decisions`
+    warning is no such warning and fails validation."""
     return LinkWarningOut(
-        code=w.code,
-        key=w.key,
+        code=cast(ReplacesWarningCode, w.code),
+        key=cast(ReplacesKey, w.key),
         declared=w.declared,
         detail=w.detail,
         message=mark_notes.link_warning_text(w),
@@ -368,7 +373,8 @@ async def outline(
             ),
             "scope_via": rec["scope_via"],
             "repositories": [r.name for r in repos if r.code_namespace in readable],
-            "anchors_current": current and rec["parse_version"] >= PARSE_VERSION,
+            "anchors_current": current
+            and record_current(rec, links_open=await decision_gate.links_open()),
             "automatic": automatic,
         }
     )

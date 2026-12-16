@@ -356,7 +356,7 @@ describe("Library sources", () => {
     expect(screen.queryByRole("button", { name: "Actions for team-notes" })).toBeNull();
   });
 
-  it("offers only Check and Retire on a source of a place that takes no new one", async () => {
+  it("offers only Check, Privacy and retention… and Retire on a source of a place that takes no new one", async () => {
     sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, accepts_sources: false });
     show("admin");
     await openSources();
@@ -367,7 +367,7 @@ describe("Library sources", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.textContent),
-    ).toEqual(["Check", "Retire"]);
+    ).toEqual(["Check", "Privacy and retention…", "Retire"]);
   });
 
   it("offers no Add and no Rotate where the deployment turned self-service off", async () => {
@@ -384,7 +384,7 @@ describe("Library sources", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.textContent),
-    ).toEqual(["Check", "Edit items", "Sync now", "Push notifications", "Retire"]);
+    ).toEqual(["Check", "Edit items", "Sync now", "Push notifications", "Privacy and retention…", "Retire"]);
   });
 
   it("keeps the list closed, counted on its button, until it is pressed, and closes again", async () => {

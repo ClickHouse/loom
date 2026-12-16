@@ -139,7 +139,7 @@ async def _direct_grant(org: str, namespace: str, subject: str) -> Role:
     return Role.WRITER
 
 
-def _alice(namespace: str = NS) -> AuthInfo:
+def _alice(namespace: str = NS, **claims: str) -> AuthInfo:
     """A viewer token naming `namespace`, for the primer, which takes it directly."""
     return AuthInfo(
         subject="alice",
@@ -147,6 +147,7 @@ def _alice(namespace: str = NS) -> AuthInfo:
         namespaces=(namespace,),
         roles=(Role.VIEWER,),
         is_service_account=False,
+        **claims,
     )
 
 
@@ -530,6 +531,48 @@ async def test_the_mcp_primer_profile_read_writes_the_audit_row(
         "mcp.primer",
         "mcp",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("claims", "users_named"),
+    [({"read_scope": "own_user"}, []), ({"read_user_id": "user-a"}, ["user-a"])],
+    ids=["own_user with no pin", "pinned to one user"],
+)
+async def test_the_mcp_primer_writes_the_audit_row_before_a_narrowed_tokens_render(
+    monkeypatch: pytest.MonkeyPatch,
+    audit_rows: list[Any],
+    claims: dict[str, str],
+    users_named: list[str],
+) -> None:
+    """The row is written as the token, then the real render runs under its read scope: a
+    token whose scope names no user sends no statement, and a token pinned to one user
+    names that user in its statement."""
+    from server.auth.context import current_auth
+    from server.transport import mcp_primer
+    from tests.unit.ch_fake import RecordingCH
+
+    rows_written_before: list[int] = []
+
+    def no_section(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows_written_before.append(len(audit_rows))
+        return []
+
+    ch = RecordingCH().on("FROM loom.memory", no_section).install(monkeypatch)
+    token = _alice(**claims)
+    assert await mcp_primer._profile_section(token, {"org": ORG, "namespace": NS}) == ""
+    ((event, kw),) = audit_rows
+    assert kw["bound"] is token
+    assert (event, kw["namespace"], kw["subject"]["op"], kw["subject"]["transport"]) == (
+        "namespace.restricted_access",
+        NS,
+        "mcp.primer",
+        "mcp",
+    )
+    assert [sent.params.get("uid") for sent in ch.calls] == users_named
+    # the row was written when the statement was sent
+    assert rows_written_before == [1 for _ in users_named]
+    assert current_auth() is None
 
 
 @pytest.mark.asyncio

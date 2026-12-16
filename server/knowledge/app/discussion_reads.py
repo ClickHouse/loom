@@ -1,5 +1,6 @@
-"""What another plane reads of a meeting or chat document beside its text: its turn maps,
-the facts a decision mined from it shows, and where its words were said.
+"""What another plane reads of a meeting or chat document: its turn maps and the text of
+the revision they index, the facts a decision mined from it shows, and where its words
+were said.
 
 The one app-layer wrapper of the turn-map store (`server.memory.app` and
 `server.erasure.app` never import a knowledge store). No role is checked here: a caller
@@ -14,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from server.knowledge.app import discussion_hits, document_state
+from server.knowledge.app import copy_freshness, discussion_hits, document_state
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.discussion import TurnMap, link_source_of
 from server.knowledge.domain.sources import json_object
@@ -76,10 +77,10 @@ def _facts(uri: str, head: dict[str, Any], turn: dict[str, Any] | None) -> ItemF
 
 async def item_facts(org: str, namespace: str, uris: Sequence[str]) -> dict[str, ItemFacts]:
     """The facts of each live document among `uris` (at most 1,000 a call); a uri with no
-    live head is absent. Two statements side by side: the newest turn maps' headers and
-    the heads' labels; then, when a recording source's map holds a link, the reads of
-    `discussion_hits.links_allowed`."""
-    wanted = sorted(set(uris))
+    live head, or a copy the namespace's reads withhold, is absent. Two statements side by
+    side: the newest turn maps' headers and the heads' labels; then, when a recording
+    source's map holds a link, the reads of `discussion_hits.links_allowed`."""
+    wanted = await copy_freshness.served(org, namespace, sorted(set(uris)))
     if not wanted:
         return {}
     turns, heads = await asyncio.gather(
@@ -100,6 +101,22 @@ async def item_facts(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
     return facts
 
 
+async def turn_texts(
+    org: str, namespace: str, pairs: Sequence[tuple[str, int]]
+) -> dict[tuple[str, int], str]:
+    """The text of each live document whose head is at the given revision, keyed
+    `(source_uri, revision)`: one `documents.get_many_by_uris` read. A document revised
+    since, or gone, is absent: the char ranges of a turn map belong to the text of its own
+    revision."""
+    wanted = set(pairs)
+    if not wanted:
+        return {}
+    heads = await documents_repo.get_many_by_uris(org, namespace, sorted({u for u, _ in wanted}))
+    return {
+        (h.source_uri, h.revision): h.content for h in heads if (h.source_uri, h.revision) in wanted
+    }
+
+
 async def document_origins(
     org: str, namespace: str, uris: Sequence[str]
 ) -> dict[str, tuple[str, str, datetime | None]]:
@@ -113,4 +130,4 @@ async def document_origins(
     }
 
 
-__all__ = ["ItemFacts", "document_origins", "item_facts", "turn_maps"]
+__all__ = ["ItemFacts", "document_origins", "item_facts", "turn_maps", "turn_texts"]

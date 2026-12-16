@@ -22,6 +22,7 @@ DECISION_ROW_MODELS: dict[str, str] = {
     "server.memory.api.models_for_file._MemoryForFileHit": "memory.for_file",
     "server.memory.api.models_context.ContextUseGuidance": "context.pack",
     "server.memory.api.models_decision.DecisionRow": "decision.precedents",
+    "server.memory.api.models_decision.QueueRow": "decision.review_queue",
     "server.identity.api.models_worklist.WorklistItem": "namespace.worklist",
     "server.memory.api.models_lifecycle._StackEntry": "memory.stack",
     "server.memory.api.models_graph._MemoryRelatedHit": "memory.related",

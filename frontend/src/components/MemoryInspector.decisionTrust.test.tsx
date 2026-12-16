@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
+import type { DecisionConfirmation, MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { MemoryInspector } from "./MemoryInspector";
@@ -101,6 +101,14 @@ const person: WhoAmI = {
   namespaces: ["team"],
 };
 const identity = { org: "dev", namespace: "team", agent: "loom-ui" };
+const UNCONFIRMED: DecisionConfirmation = {
+  state: "unconfirmed",
+  by: [],
+  process_checked: false,
+  stale_review: false,
+  needs_evidence: false,
+  marked_wrong: null,
+};
 
 function open() {
   render(<MemoryInspector identity={identity} memoryKey="beta-date" onClose={() => {}} onChanged={() => {}} />);
@@ -123,6 +131,7 @@ describe("MemoryInspector decision trust", () => {
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null, inspectedMemoryKey: null });
+    window.history.replaceState(null, "", "/");
   });
 
   it("shows where a decision came from and who said it", async () => {
@@ -160,6 +169,33 @@ describe("MemoryInspector decision trust", () => {
       omit_high_value: true,
     });
     expect(await screen.findByText(/ana@acme.com \(participant\) ·/)).toBeInTheDocument();
+  });
+
+  // Fails if the drawer's link opens the page's queue for a decision of another namespace,
+  // where its key matches nothing.
+  it("links an unconfirmed decision to the Review queue of the drawer's namespace", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...DECISION, confirmation: UNCONFIRMED });
+    const ops = { ...identity, namespace: "ops" };
+    render(<MemoryInspector identity={ops} memoryKey="beta-date" onClose={() => {}} onChanged={() => {}} />);
+    const link = await screen.findByRole("link", { name: "Unconfirmed: review it in the Review queue" });
+    const href = new URL(link.getAttribute("href") ?? "", "http://x");
+    expect(href.pathname).toBe("/admin/review_queue");
+    expect(Object.fromEntries(href.searchParams)).toEqual({ namespace: "ops", tab: "meetings_chat", key: "beta-date" });
+    await userEvent.click(link);
+    expect(useStore.getState().identity).toEqual(ops);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect(window.location.pathname + window.location.search).toBe(
+      "/admin/review_queue?namespace=ops&tab=meetings_chat&key=beta-date",
+    );
+  });
+
+  // The queue lists a decision only with its meeting still there: a link would open an
+  // empty list.
+  it("labels a source-gone unconfirmed decision with no link to the Review queue", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...DECISION, source_gone: true, confirmation: UNCONFIRMED });
+    await open();
+    expect(screen.getByText("Unconfirmed · from a meeting")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Unconfirmed: review it in the Review queue" })).toBeNull();
   });
 
   it("shows none of them from a server a release behind", async () => {

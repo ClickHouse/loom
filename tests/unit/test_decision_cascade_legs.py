@@ -4,7 +4,8 @@ write and the purge: a retire tombstones exactly with no content refusal and wri
 edges only; a contended edge write leaves the key, and a retire or drop that an erasure
 scrub overtook leaves the stamp for the purge; a keep under a privacy cause empties
 the quotes and marks the earlier edges; a judge records the version judged; a drop names
-own edges only; a privacy delete's first phase stamps and tombstones with no audit row,
+own edges only and leaves a PR's edge after another hand's delete; a PR's address reads
+live; a privacy delete's first phase stamps and tombstones with no audit row,
 its second purges by the record's deadline and leaves an unconfirmed key; the public
 counts (the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
 
@@ -19,6 +20,8 @@ from typing import Any
 import pytest
 
 from server.core.vectors.index.domain import PURGE_DUE_BY
+from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.domain.removals import Removal
 from server.memory.api.models_crud import MemoryRestoreOutput
 from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_cascade_acts as acts
@@ -272,6 +275,37 @@ async def test_a_drop_names_own_edges_only(fake: _Store) -> None:
     edges = [_edge("a.md"), _edge("old.md", M1)]
     assert await acts.act(_batch(head, edges, gone=set()), KEY, Verdict("drop", ""))
     assert fake.named("drop_edges") == [["a.md"]]
+
+
+def test_a_pr_address_reads_live_with_no_document() -> None:
+    """A document with no head, or a deleted one, is gone. A PR's address with no
+    document row and no privacy record is live; a document stored at one reads as the
+    document, and so does one a privacy removal purged."""
+    pr, stored, purged = (("code", f"pr:github.com/acme/shop#{n}") for n in (7, 8, 9))
+    deleted = HeadFacts(2, True, T0, "-", "d1", 1, {}, ())
+    facts = {("docs", "b.md"): deleted, stored: deleted}
+    record = Removal("r1", "privacy", "retention", "purged", "", "", None, (), "")
+    records = {pr: [replace(record, kind="restorable")], purged: [record]}
+    assert dc._doc_live(facts, records, pr)
+    assert not dc._doc_live(facts, records, ("docs", "a.md"))
+    assert not dc._doc_live(facts, records, ("docs", "b.md"))
+    assert not dc._doc_live(facts, records, stored)
+    assert not dc._doc_live(facts, records, purged)
+    assert dc._doc_live({stored: deleted._replace(deleted=False, superseded_at=None)}, {}, stored)
+
+
+@pytest.mark.asyncio
+async def test_a_drop_after_another_hands_delete_leaves_a_pr_edge(fake: _Store) -> None:
+    """R4 keeps a PR's edge, by which read-back tells a person's delete; R2, with no row
+    left, drops it with the rest. A gone document at a PR's address is dropped under R4
+    too, or its live edge would select the key again every pass."""
+    pr = "pr:github.com/acme/shop#7"
+    edges = [_edge("a.md"), _edge(pr)]
+    head = _head(tombstoned_at=T0, source_trace="")
+    assert await acts.act(_batch(head, edges, gone={"a.md"}), KEY, Verdict("drop", ""))
+    assert await acts.act(_batch(None, edges, gone={"a.md"}), KEY, Verdict("drop", ""))
+    assert await acts.act(_batch(head, edges, gone={"a.md", pr}), KEY, Verdict("drop", ""))
+    assert fake.named("drop_edges") == [["a.md"], ["a.md", pr], ["a.md", pr]]
 
 
 @pytest.mark.asyncio

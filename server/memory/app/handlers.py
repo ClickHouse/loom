@@ -52,9 +52,8 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
-from server.memory.api.models_upstream import UpstreamChange
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
-from server.memory.app.decision_trust import apply_trust, row_trust, wanted_trust_fields
+from server.memory.app.decision_trust import apply_row_trust, row_trust
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
@@ -65,7 +64,7 @@ from server.memory.app.get_output import (
     verdict_from_status,
 )
 from server.memory.app.provenance import writer_actor
-from server.memory.app.upstream import upstream_changes
+from server.memory.app.upstream import RowUpstream, upstream_changes
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import fact_scope
 from server.memory.domain import lock as _lock
@@ -74,6 +73,7 @@ from server.memory.domain.delete_marks import delete_version_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.past_time import Verdict
+from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
@@ -98,7 +98,11 @@ log = logging.getLogger(__name__)
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
-from server.memory.domain.memory_types import is_embedded, is_searchable_type  # noqa: E402
+from server.memory.domain.memory_types import (  # noqa: E402
+    KIND_TYPES,
+    is_embedded,
+    is_searchable_type,
+)
 from server.memory.domain.sensitivity import reads_high, value_reads_high  # noqa: E402
 
 
@@ -702,7 +706,12 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     wants_code = not input.fields or "code" in input.fields
     wants_events = not input.fields or "events" in input.fields
     wants_refs = not input.fields or "instruction_refs" in input.fields
-    wants_upstream = not input.fields or "upstream_changes" in input.fields
+    # A decision's use guidance reads the row's upstream state.
+    wants_upstream = (
+        not input.fields
+        or "upstream_changes" in input.fields
+        or (row.memory_type == "decision" and "use_guidance" in input.fields)
+    )
     head = head_of(row)
 
     async def code() -> list[CodeLink]:
@@ -718,19 +727,23 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get"
         )
 
-    async def upstream() -> tuple[list[UpstreamChange], int]:
+    async def upstream() -> RowUpstream:
         if not wants_upstream:
-            return [], 0
+            return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    successors, links, served_events, refs, (changed, more), trust = await asyncio.gather(
+    successors, links, served_events, refs, upstream_read, trust = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
         code(),
         events(),
         instruction_refs(),
         upstream(),
         row_trust(
-            input.org, row, wanted_trust_fields(input.fields), with_reviews=input.include_reviews
+            input.org,
+            row,
+            input.fields,
+            with_reviews=input.include_reviews,
+            guidance_op="memory.get",
         ),
     )
     out = row_output(
@@ -747,11 +760,11 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         conflict_verdict=verdict_from_status(row.status, duplicate_of),
         recall_by_agent=recall_by_agent,
         instruction_refs=refs,
-        upstream_changes=changed,
-        upstream_changes_more=more,
+        upstream_changes=upstream_read.changes,
+        upstream_changes_more=upstream_read.more,
         **served,
     )
-    apply_trust(out, trust)
+    apply_row_trust(out, trust, upstream_state=upstream_read.state)
     return out
 
 
@@ -1190,7 +1203,7 @@ async def _history_in_clickhouse(
 ) -> None:
     """Under Postgres, wait until ClickHouse holds every memory row of the key of `row`
     committed so far, so a check reads the key's whole history (`_after_checked`): a write
-    answers at its commit, before its flush. Other keys' rows, and the key's rows at
+    answers at its commit, before its publication. Other keys' rows, and the key's rows at
     `except_version`, are not waited for. A wait that runs out (LOOM_PG_PROJECTION_WAIT_MS,
     or at `deadline`, monotonic) raises, and the check stays owed."""
     if pg.enabled():
@@ -1594,18 +1607,24 @@ async def _retire_derived(
                 existing.memory_key,
                 error_summary(e),
             )
-    # A decision's record is retired once its writer's row is gone, or decision.chain and
+    # A kind's record is retired once its writer's row is gone, or decision.chain and
     # decision.precedents keep serving the text the writer deleted; under Postgres the
-    # tombstone's publication retires it (`pg_publish.retire_decision_records`).
-    if existing.memory_type == "decision" and not pg.enabled():
+    # tombstone's publication retires it (`pg_publish.retire_kind_records`).
+    if existing.memory_type in KIND_TYPES and not pg.enabled():
         try:
-            await memory_repo.tombstone_decision_records(
-                existing.org, existing.namespace, [existing.memory_key], version=version, ch=ch
+            await memory_repo.tombstone_kind_records(
+                existing.org,
+                existing.namespace,
+                [existing.memory_key],
+                schema=KINDS[existing.memory_type].schema,
+                version=version,
+                ch=ch,
             )
         except Exception as e:  # noqa: BLE001 — the tombstone stands
             log.warning(
-                "%s: decision record not retired for %s: %s",
+                "%s: %s record not retired for %s: %s",
                 op,
+                existing.memory_type,
                 existing.memory_key,
                 error_summary(e),
             )
@@ -2076,20 +2095,22 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         )
     from server.memory.app.instructions import instruction_refs_of
 
-    refs, (changed, more), trust = await asyncio.gather(
+    refs, upstream_read, trust = await asyncio.gather(
         instruction_refs_of(
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
         ),
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
-        row_trust(input.org, row, with_reviews=input.include_reviews),
+        row_trust(
+            input.org, row, with_reviews=input.include_reviews, guidance_op="memory.get_by_id"
+        ),
     )
     out = _by_id_output(
         row,
         sha=sha,
         omit_value=omit_value,
         instruction_refs=refs,
-        upstream_changes=changed,
-        upstream_changes_more=more,
+        upstream_changes=upstream_read.changes,
+        upstream_changes_more=upstream_read.more,
     )
-    apply_trust(out, trust)
+    apply_row_trust(out, trust, upstream_state=upstream_read.state)
     return out

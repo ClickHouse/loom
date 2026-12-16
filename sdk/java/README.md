@@ -60,10 +60,10 @@ rolling upgrade.
 
 `call(op, input)` reaches any op by name, for the ops this client has no typed method
 for: `input` is a `Map` of the op's input fields and the answer is its JSON object. An op
-name that cannot be part of a request address, such as one with a space, is refused with an
-`IllegalArgumentException` that names the op, and nothing is sent; an op name that is longer
-than 64 characters or holds a character outside printable ASCII is not repeated in the
-message.
+name is two or more parts joined by a dot, each an ASCII letter followed by ASCII letters,
+digits and underscores. Any other name is refused with an `IllegalArgumentException` and
+nothing is sent; the message repeats the name only when it is 1 to 64 characters of
+printable ASCII.
 
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference
@@ -258,9 +258,9 @@ try {
 
 ## Tests
 
-The tests run against a local fake HTTP server; they need no running Loom. The vector
-test reads `sdk/testdata/` of this repository, so the tests run from a checkout that
-holds it.
+The tests run against a local fake HTTP server; they need no running Loom. The two vector
+tests, of session protection and of op names, read `sdk/testdata/` of this repository, so
+the tests run from a checkout that holds it.
 
 ```bash
 mvn -f sdk/java verify

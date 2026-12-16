@@ -193,7 +193,7 @@ def lane(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def heads(claims: list[Any], deadline: float) -> list[Any]:
         return [c for c in claims if c.seq not in seen["moved"]]
 
-    async def documents(claims: list[Any], *, stub: bool = False) -> list[dict[str, Any]]:
+    def documents(claims: list[Any], *, stub: bool = False) -> list[dict[str, Any]]:
         return [dict(c.row) for c in claims]
 
     async def admit(
@@ -214,7 +214,7 @@ def lane(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("server.memory.app.after_write.index_late_rows", lambda *a, **k: None)
     monkeypatch.setattr(pg_publish, "publish_rows", publish_rows)
     monkeypatch.setattr(pg_publish, "held_document_keys", held)
-    monkeypatch.setattr(pg_publish, "retire_decision_records", nothing)
+    monkeypatch.setattr(pg_publish, "retire_kind_records", nothing)
     monkeypatch.setattr(pg_delivery, "_still_heads", heads)
     monkeypatch.setattr(pg_delivery, "_search_documents", documents)
     monkeypatch.setattr(pg_delivery, "_retire_old_vectors", nothing)
@@ -237,6 +237,8 @@ def _claim(row: dict[str, Any], seq: int = 1, owed: int = 0) -> pg_memory.Claime
         row=row,
         audit={},
         deadline=time.monotonic() + 30,
+        # Old enough that a claim with no vectors staged is sent as a stub, not held back.
+        age_s=pg_memory.STAGE_MISS_AFTER_S,
     )
 
 

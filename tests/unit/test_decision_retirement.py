@@ -15,6 +15,8 @@ from typing import Any
 import pytest
 
 from server.memory.app import decisions as svc
+from server.memory.app.kind_records import ensure_kind_schema
+from server.memory.domain.record_kinds import KINDS
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 from tests.unit.decision_inputs import record_input
 
@@ -131,11 +133,12 @@ async def _write_decision_rows(
     ch: KeptCH,
     *agents: str,
     memory_type: str = "decision",
+    schema: str = "decision",
     updated_at: datetime | None = None,
     run_id: str = "",
 ) -> int:
-    """One active record under _KEY, written by the first agent (under `run_id`, if given),
-    and one live memory row under _KEY per agent. Returns the rows' version."""
+    """One active record of `schema` under _KEY, written by the first agent (under `run_id`,
+    if given), and one live memory row under _KEY per agent. Returns the rows' version."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     version = time.time_ns() - 10_000_000_000
     await ch.insert(
@@ -146,7 +149,7 @@ async def _write_decision_rows(
                 "org": "o",
                 "namespace": "n",
                 "schema_id": _SCHEMA_ID,
-                "schema_name": "decision",
+                "schema_name": schema,
                 "memory_key": _KEY,
                 "identity_agent": agents[0],
                 "record_json": json.dumps({**_SEEDED, "run_id": run_id} if run_id else _SEEDED),
@@ -266,6 +269,21 @@ async def test_deleting_a_row_of_another_type_leaves_the_record(local: KeptCH) -
 
 
 @pytest.mark.asyncio
+async def test_deleting_a_hypothesis_retires_its_hypothesis_record(local: KeptCH) -> None:
+    await _write_decision_rows(local, "claude", memory_type="hypothesis", schema="hypothesis")
+    await _delete("claude")
+    assert await _history() == ["tombstoned", "active"]
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_hypothesis_leaves_a_record_of_another_kind(local: KeptCH) -> None:
+    # The retirement binds the deleted row's kind: a decision record at the key stays.
+    await _write_decision_rows(local, "claude", memory_type="hypothesis", schema="decision")
+    await _delete("claude")
+    assert await _history() == ["active"]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_record_tombstone_leaves_the_delete_standing(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -275,7 +293,7 @@ async def test_a_failed_record_tombstone_leaves_the_delete_standing(
     async def _fails(*_a: Any, **_k: Any) -> None:
         raise RuntimeError("timeout")
 
-    monkeypatch.setattr(memory_repo, "tombstone_decision_records", _fails)
+    monkeypatch.setattr(memory_repo, "tombstone_kind_records", _fails)
     await _write_decision_rows(local, "claude")
     await _delete("claude")
     identity = memory_repo.Identity(org="o", namespace="n", agent="claude")
@@ -381,7 +399,9 @@ async def test_a_decision_row_written_above_the_tombstone_keeps_the_record(
     tombstone = _memory_row("claude", "decision", version + 1)
     tombstone["tombstoned_at"] = tombstone["updated_at"]
     await local.insert("loom.memory", [tombstone, _memory_row("claude", "decision", version + 2)])
-    await memory_repo.tombstone_decision_records("o", "n", [_KEY], version=version + 1)
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY], schema="decision", version=version + 1
+    )
     assert await _history() == ["active"]
 
 
@@ -525,7 +545,7 @@ async def test_an_outcome_revises_the_record_writers_row_while_it_is_live(
     from server.memory.api.models_decision import DecisionOutcomeInput
     from server.memory.app import decision as h
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     await _write_decision_rows(local, "maintainer")
     await local.insert("loom.memory", [_memory_row("claude", "decision", time.time_ns())])
     seen = _set_into(local, monkeypatch)
@@ -604,7 +624,7 @@ async def test_an_outcome_goes_on_the_writers_exact_identity(
     from server.memory.api.models_decision import DecisionOutcomeInput
     from server.memory.app import decision as h
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     version = await _write_decision_rows(local, "claude")
     other_session = _memory_row("claude", "decision", version + 1)
     other_session["session_id"] = "s2"
@@ -634,7 +654,9 @@ async def test_a_second_closing_write_keeps_the_record_tombstoned(local: KeptCH)
 
     version = await _write_decision_rows(local, "claude")
     await _delete("claude")
-    await memory_repo.tombstone_decision_records("o", "n", [_KEY], version=version + 1)
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY], schema="decision", version=version + 1
+    )
     rows = await local.query_all(
         "SELECT status FROM loom.memory_records FINAL WHERE record_id = {rid:UUID}",
         {"rid": _RECORD_ID},
@@ -750,7 +772,7 @@ async def test_an_outcome_after_a_re_record_answers_a_conflict(
     from server.memory.api.models_decision import DecisionOutcomeInput
     from server.memory.app import decision as h
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     await _write_decision_rows(local, "claude")
 
     async def _re_record_first(call: int) -> None:
@@ -933,7 +955,7 @@ async def test_an_outcome_whose_row_changed_answers_a_conflict(
     from server.memory.api.models_decision import DecisionOutcomeInput
     from server.memory.app import decision as h
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     version = await _write_decision_rows(local, "claude")
 
     async def _rewrite(_call: int) -> None:
@@ -981,7 +1003,7 @@ async def test_an_outcome_keeps_nothing_of_another_active_record(
     from server.memory.api.models_decision import DecisionOutcomeInput
     from server.memory.app import decision as h
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     await _write_decision_rows(local, "claude")
     other = {"reasoning": "the other writer's reason", "alternatives": "wait", "run_id": "r9"}
 
@@ -1013,10 +1035,9 @@ async def test_an_outcome_keeps_nothing_of_another_active_record(
 async def test_a_decision_record_write_keeps_nothing_of_the_prior(local: KeptCH) -> None:
     # memory.record.write on the decision schema states the record whole, as decision.record does.
     from server.memory.api.models_records import MemoryRecordWriteInput
-    from server.memory.app import decision as h
     from server.memory.app.records import handle_memory_record_write
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
 
     def _write(**fields: Any) -> MemoryRecordWriteInput:
         values = {"category": "deploy", "scenario": "Roll back?", "outcome": "rollback", **fields}
@@ -1056,7 +1077,7 @@ async def test_a_busy_key_lease_refuses_the_outcome_as_it_is(
     from server.memory.api.models_decision import DecisionOutcomeInput
     from server.memory.app import decision as h
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     await _write_decision_rows(local, "claude")
 
     async def _lease_busy(_call: int) -> None:
@@ -1140,7 +1161,7 @@ async def test_an_outcome_on_a_pinned_decision_keeps_the_pin(
     from server.memory.api.models_decision import DecisionOutcomeInput
     from server.memory.app import decision as h
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     await _pin_claudes_row(local, await _write_decision_rows(local, "claude"))
     _set_with_pin_guard(local, monkeypatch)
     out = await h.handle_decision_outcome(
@@ -1162,7 +1183,7 @@ async def test_a_pinned_decision_refuses_its_writer_and_names_memory_unpin(
 
     from server.memory.app import decision as h
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     await _pin_claudes_row(local, await _write_decision_rows(local, "claude"))
     _set_with_pin_guard(local, monkeypatch)
     again = record_input(
@@ -1192,7 +1213,7 @@ async def test_another_identitys_decision_supersedes_a_pinned_one(
     from server.memory import store as memory_repo
     from server.memory.app import decision as h
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     await _pin_claudes_row(local, await _write_decision_rows(local, "claude"))
     _set_with_pin_guard(local, monkeypatch)
     await h.handle_decision_record(
@@ -1224,7 +1245,7 @@ async def test_an_outcome_meeting_a_pin_after_its_read_asks_for_another_call(
     from server.memory.app import decision as h
     from server.memory.app.write import _guard_existing_row
 
-    await h.ensure_schema("o", "n")
+    await ensure_kind_schema("o", "n", KINDS["decision"])
     version = await _write_decision_rows(local, "claude")
     identity = memory_repo.Identity(org="o", namespace="n", agent="claude")
 
@@ -1269,13 +1290,55 @@ async def test_one_tombstone_statement_retires_each_key_by_its_own_writer(local:
     tombstone["tombstoned_at"] = tombstone["updated_at"]
     await local.insert("loom.memory", [live_row, tombstone])
 
-    await memory_repo.tombstone_decision_records("o", "n", [_KEY, other_key], version=version + 1)
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY, other_key], schema="decision", version=version + 1
+    )
     rows = await local.query_all(
         "SELECT memory_key, status FROM loom.memory_records FINAL ORDER BY memory_key"
     )
     assert {r["memory_key"]: r["status"] for r in rows} == {
         _KEY: "tombstoned",
         other_key: "active",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_tombstone_retires_each_kind_under_its_schema(local: KeptCH) -> None:
+    # One tombstone by ids of a decision row and an experiment row retires each row's record
+    # under its own schema.
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory import store as memory_repo
+
+    version = await _write_decision_rows(local, "claude")
+    other_key = "exp:cache-warm"
+    record = (await local.query_all("SELECT * FROM loom.memory_records FINAL"))[0]
+    await local.insert(
+        "loom.memory_records",
+        [
+            {
+                **{k: v for k, v in record.items() if v is not None},
+                "record_id": "00000000-0000-0000-0000-0000000000d2",
+                "schema_name": "experiment",
+                "memory_key": other_key,
+            }
+        ],
+    )
+    experiment = _memory_row("claude", "experiment", version)
+    experiment["memory_key"] = other_key
+    await local.insert("loom.memory", [experiment])
+    identity = memory_repo.Identity(org="o", namespace="n", agent="claude")
+    ids = [
+        (await memory_repo.get_by_key(identity, key, strong=True, scope=WHOLE_NAMESPACE)).memory_id
+        for key in (_KEY, other_key)
+    ]
+
+    await memory_repo.tombstone_cascade_by_ids("o", ids, namespace="n", when=datetime.now(UTC))
+    rows = await local.query_all(
+        "SELECT schema_name, status FROM loom.memory_records FINAL ORDER BY schema_name"
+    )
+    assert {r["schema_name"]: r["status"] for r in rows} == {
+        "decision": "tombstoned",
+        "experiment": "tombstoned",
     }
 
 

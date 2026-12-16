@@ -51,7 +51,7 @@ CFG = SimpleNamespace(
     git_branch="main",
     git_remote=REMOTE,
     repo="acme/api",
-    forge="",
+    pr_source="github",
 )
 
 

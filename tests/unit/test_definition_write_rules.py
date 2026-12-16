@@ -65,6 +65,7 @@ def test_consolidation_reads_no_row_judged_alone() -> None:
     typed = {**{key: memory_type for memory_type, key in KEYS.items()}, "arr_note": "semantic"}
     setup = [
         ddl("memory"),
+        ddl("memory_records"),
         "SET enable_quantized_codec = 1",  # the embeddings table's codec
         ddl("memory_embeddings"),
         *(row(key, memory_type) for key, memory_type in typed.items()),

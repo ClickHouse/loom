@@ -43,6 +43,9 @@ PG_SITES: dict[tuple[str, str], str] = {
         "liveness-neutral: a user's erasure rewrites the names in a head's people columns"
         " and keeps its deleted flag"
     ),
+    ("knowledge/store/pg_documents.py", "_purge_by_uris"): (
+        "liveness-neutral: a removed document's purge deletes only deleted heads"
+    ),
     ("cli/cell_control.py", "clear_state"): "the cell's own tables, no head table",
     ("memory/app/reembed.py", "delete_off_model"): "ClickHouse tables, not Postgres heads",
     ("memory/app/reembed.py", "in_database_sql"): "ClickHouse tables, not Postgres heads",
@@ -94,6 +97,7 @@ def test_every_postgres_head_write_applies_its_usage_change() -> None:
     assert unapplied == set(PG_SITES)
     assert {site for site, applied in found.items() if applied} == {
         ("memory/store/pg_memory.py", "_write"),
+        ("memory/store/pg_memory.py", "delete_pg_memory_keys"),
         ("knowledge/store/pg_documents.py", "commit"),
         ("knowledge/store/pg_documents.py", "drop_unbacked"),
         ("knowledge/store/pg_documents.py", "drop_version"),

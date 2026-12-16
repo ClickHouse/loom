@@ -148,6 +148,8 @@ class DecisionPrBlockOutput(BaseModel):
     edited: bool = False
     # Where the repository's PRs live: github, forgejo, or "" when not known.
     forge: Forge = ""
+    # Why there is no block: offers_off when the repository's maintainers turned offers off.
+    inactive_because: list[Literal["offers_off"]] = Field(default_factory=list)
     # Parts the call could not read or do, which a client never offers or applies.
     degraded: list[str] = Field(default_factory=list)
     # Request fields not applied: `run_id` when it names a run the server keeps for itself.

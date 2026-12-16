@@ -261,8 +261,12 @@ its state and reason alone.
   `change_readable: false` and a `cannot_check_note` naming who can check it. The list
   is empty when the document has no open mark, and null when Loom could not read its
   marks (the answer's `degraded` names `marks_unread`).
+- `rests_on`, the decisions the document rests on, in the order its `decisions:`
+  frontmatter names them, each in its state ([the Rests on list](#the-rests-on-list)).
+  Empty when it names none, null when its marks or its links were not read (the answer's
+  `degraded` names `marks_unread` or `links_unread`) or Loom has not parsed its text yet.
 
-The three fields are null on a read with `known_as_of` or `revision`: they describe the
+These fields are null on a read with `known_as_of` or `revision`: they describe the
 document now.
 
 ## What a write answers about marks
@@ -370,7 +374,10 @@ page's sources under `built from`), and `--refresh` asks Loom to check the repos
 (its hint shows only for a writer or admin of it; a refused refresh still lists). The
 listing printed as text is saved, readable by you only, for `confirm --row`; `--json`
 removes the saved one, since its rows are not numbered. It exits 0 when it listed,
-empty or not, and 2 for a repository the server does not know or you cannot read.
+empty or not, and 2 for a repository the server does not know or you cannot read; with
+neither `--repo` nor `--namespace`, a checkout whose repository the server does not
+index, or indexes with no document address (its remote names no host, owner and name),
+lists the session's namespace.
 
 `confirm` takes one of four forms, each with a `--note`:
 
@@ -582,18 +589,154 @@ follows marks it.
 
 A document rests on a decision of Loom's memory (a `decision:<hex>` key) through a
 `rests_on` link. A change to such a decision marks the document: a document-level mark
-with `cause: "decision"`, one part per changed decision, which ranks the document
-`possibly_stale`. The mark does not name what changed: every caller gets
-`change_readable: false` and a `cannot_check_note`, and the mark's `note` and the
-`stale_note` of a search hit on the document say only that a decision changed:
+with `cause: "decision"`, one part per changed decision, which the stale list counts as
+`possibly_stale`. A stale list with `cause: "decision"` keeps the documents with such a
+mark, and `rests_on` lists the documents that rest on one decision
+([the stale list](#the-stale-list)).
+
+### Naming the decisions
+
+A document names the decisions it rests on in the `decisions:` list of its frontmatter:
+
+```markdown
+---
+title: Upload retries
+decisions:
+  - decision:3f9a0c2e7b1d4a55 # retry policy
+  - code-shop/decision:77c2d1e09a4b6f18
+  - memory:code-shop/decision:0a1b2c3d4e5f6071
+---
+```
+
+A bare `decision:<hex>` names a decision in the document's own namespace;
+`<namespace>/decision:<hex>` and `memory:<namespace>/decision:<hex>` name one in any
+namespace. A `#` after a space starts a comment, which is kept in the text and names
+nothing. One key as a single value (`decisions: decision:3f9a0c2e7b1d4a55`) names that
+decision; any other single value, such as `decisions: We chose Postgres`, is a property.
+Two forms of one key name one decision, and only the first 20 keys are read.
+
+`knowledge.add` and `knowledge.upsert` also take `decisions`, up to 20 keys in the same
+forms, each optionally followed by its comment, sent with `content`. Each key the text
+does not name yet is added after the last entry of its `decisions:` list, in the list's
+indentation and line endings, and a frontmatter is added to text that has none; every
+other byte of the text, comments included, is kept. The stored text then names the keys,
+so the argument only adds: to remove a key, edit the list. `decisions` with empty
+`content` answers 422 `decisions_need_text`.
+
+A write links a decision its writer can read. A key Loom cannot find and a key in a
+namespace the writer cannot read get the same warning. A repository's document and a
+copy of a synced source link only decisions in their own namespace, since their text is
+changed outside Loom. Decisions link only from text written with `knowledge.add` or
+`knowledge.upsert` (the Library's Paste text, or Replace… with text), or from the
+`decisions` argument with `content`: an uploaded file's frontmatter is stored as text
+and links nothing. Links start once every server can read them (every replica holds the
+links migration); until then each key is stored `not_linked_yet`, and the reconcile pass
+after the upgrade links the documents written meanwhile.
+
+The answer's `decision_warnings` holds one entry per key that was stored and not linked,
+or that stays linked to a decision that changed, each with `key` (as written), `code`
+and `message`; the document is stored either way. `knowledge.list` counts them on each
+row in `decision_warnings`, and `knowledge.get` shows them in
+[the Rests on list](#the-rests-on-list).
+
+| `code`                       | When                                                                                                                                                                                            |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unknown`                    | the key is not in its namespace, or the writer cannot read that namespace; for a bare key another namespace the writer reads holds, the message ends ` Write <namespace>/decision:<hex>.`       |
+| `not_live`                   | the decision was superseded, withdrawn or expired before it was named; ` Name <successor> instead.` when the writer reads its successor                                                         |
+| `not_a_key`                  | the entry, or a `decisions` argument key, is no decision key                                                                                                                                    |
+| `own_namespace_only`         | a repository's or synced document names a decision of another namespace                                                                                                                         |
+| `not_linked_yet`             | the server upgrade has not finished                                                                                                                                                             |
+| `still_names_changed`        | a revision still names a decision that was superseded, withdrawn or expired while linked: the link and the mark stay until the list names its successor, drops it, or the document is confirmed |
+| `decision_key_in_supersedes` | `replaces:` or `supersedes:` names a decision key, which names documents there                                                                                                                  |
+| `limit_exceeded`             | more than 20 keys                                                                                                                                                                               |
+| `not_merged`                 | a `decisions` argument key was not added: `decisions:` is neither a list nor one key, it or an entry spans lines, or the frontmatter could not be read                                          |
+
+When the reconcile pass parses a document's text again, as it does for the documents
+written before the upgrade finished, it links a key of another namespace only when the
+write that stored the text could read it. Otherwise the key's Rests on entry reads
+`Not linked: Loom could not check access to <namespace> for this revision.`, and saving
+the text again links it when whoever saves can read that namespace.
+
+### What the note says
+
+The decision's text and the kind of its change are read when the mark is served, in the
+reader's scope: the mark and its link hold keys, kinds and versions, never a scenario. A
+key prints as the document names it, bare in the document's own namespace. For a reader
+of both decisions, a decision superseded by another reads:
+
+```text
+Decision superseded: this document rests on "Retry delay for failed upload parts" (code-shop/decision:3f9a0c2e7b1d4a55), superseded on 2026-12-14 by "Exponential backoff for part retries" (code-shop/decision:77c2d1e09a4b6f18), which decided: "Cap part-retry backoff at 20 s and stop after 8 attempts."; check that this document matches it before relying on it; fix it with knowledge.upsert: in the decisions: list of its frontmatter text, replace code-shop/decision:3f9a0c2e7b1d4a55 with code-shop/decision:77c2d1e09a4b6f18
+```
+
+| Kind (`change_kind`)  | The note                                                                                                                                            |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `superseded`          | as above; the fix swaps the key for its successor's                                                                                                 |
+| `revised`             | `Decision revised: "<scenario>" (<key>) was revised on <date>; it now decides: "<outcome>"`, then to compare it and confirm it is still accurate    |
+| `outcome_recorded`    | recorded as working: update a document that says the result is not known yet, else confirm it; as not working: check whether it still recommends it |
+| `retired` (withdrawn) | `Decision withdrawn: ... was withdrawn on <date>`; the fix deletes the key from `decisions:`                                                        |
+| `expired`             | `Decision expired: ... was valid until <date>`; the fix deletes the key                                                                             |
+
+The fix follows where the text is changed ([where the text is fixed](#where-the-text-is-fixed)):
+`fix docs/upload.md in acme/shop: in decisions:, replace ... and commit` for a
+repository's document, `fix it in <source>: in decisions:, replace ...` for a synced one.
+An outcome is quoted up to 100 characters, and a decision Loom holds no text for is named
+by its key alone. With several changed decisions the note leads with two, counts the rest
+(`+2 more decisions changed`) and ends with one fix listing every swap and deletion.
+
+A successor the reader cannot read is `a decision you cannot read`, with no key, and the
+fix asks someone who can read it or deletes the key. A reader who can read none of the
+mark's decisions gets the generic line, `change_readable: false` and a
+`cannot_check_note`:
 
 ```text
  (may be stale: a decision this document rests on changed; treat it as unverified, or ask someone who can read its decisions)
 ```
 
-A reader of the decision confirms it with the version they read (below). A stale list
-with `cause: "decision"` keeps the documents with such a mark, and `rests_on` lists the
-documents that rest on one decision ([the stale list](#the-stale-list)).
+Each part carries `decision`, the decision as the reader may know of it: `namespace`,
+`key`, `change_kind`, `changed_at`, `scenario`, `outcome`, `worked`, `successor`,
+`successor_scenario`, `version_seen`, `version_now` (the version a confirm sends) and
+`changed_by`, who made the change (the successor's writer for `superseded`, the
+decision's own for `revised` and `outcome_recorded`). A part whose decision the reader
+cannot read has `readable: false`, every other field empty, `change_kind` included, and
+an opaque `key` (`hidden:<16 hex>`, stable across reads while the deployment's root secret
+is unchanged, and different in each mark), so no answer names the decision or how it
+changed; the part's `state` (`deleted` when the decision left, `revised` when it changed
+in place) reaches every reader of the document. When Loom could not read the decisions
+just now, each part has `unread: true` and the note says to search again rather than to
+ask a steward; the answer's `degraded` names `decisions_unread`.
+
+### On a search hit
+
+A hit lists its document's changed decisions in `decision_changes` (`key`, `kind`,
+`successor`, `readable`; only `readable: false` for one the reader cannot read), and its
+`use_guidance.freshness.decision` is `changed`, with reason `decision_recheck_needed` and
+`next_step: recheck_source`. A mark whose every open part records an outcome that worked
+does not rank the hit lower, and to a reader of each of those decisions reads
+`outcome_recorded` and asks for no recheck; any other change ranks it below its fresh
+peers ([how a stale section ranks](#how-a-stale-section-ranks)).
+
+### The Rests on list
+
+`knowledge.get` answers `rests_on`, one entry per decision the frontmatter names, then one
+per entry that names no decision. Each has `state`, `readable`, `namespace`, `key`,
+`declared` (as written when a warning names it, else the address as a note prints it),
+`message`, and when readable `scenario` and `stage` (`proposed` for a decision not yet
+chosen):
+
+| `state`          | `message`                                                                                                                                                                                                                                                |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `current`        | `Current`                                                                                                                                                                                                                                                |
+| `changed`        | `Changed: superseded by <scenario> on <date>` (likewise `revised`, `outcome recorded: it worked`, `withdrawn`, `expired`); with `changed_kind`, `changed_at`, `successor`                                                                                |
+| `kept`           | `Superseded by <scenario>; kept by <who> on <date>; its changes do not mark this document` (a confirm kept it after the decision left)                                                                                                                   |
+| `not_linked`     | `Not linked:` and the `reason`: `unknown` (`not found in team-arch, or not readable.`, with the namespaces a bare key may be named in), `not_live` (`superseded by <scenario> before it was named`), `own_namespace_only`, `not_a_key`, `limit_exceeded` |
+| `not_linked_yet` | `Not linked yet: links start when the server upgrade finishes`                                                                                                                                                                                           |
+| `unreadable`     | `A decision you can't read`, with no key                                                                                                                                                                                                                 |
+| `unread`         | `Couldn't read this decision just now; try again.`                                                                                                                                                                                                       |
+
+An entry says a decision left before it was named only to a reader of that decision;
+anyone else reads it as one Loom cannot find.
+
+### Confirming and closing
 
 When the document still holds, confirm each decision at the version you read:
 `knowledge.update_metadata` with `confirm` entries that name `seen_decision`:
@@ -623,12 +766,25 @@ rests on. A `mark_id` entry closes every part of the mark whose decision you can
 
 A part also closes `decision_dropped` when the document no longer names its decision
 (a revision that removes the whole `decisions` frontmatter key ends the document's
-`rests_on` links; one whose frontmatter Loom cannot read keeps the links and the
-marks), `decision_returned` when the decision is back as the document last
-saw it, and `decision_gone` when the decision holds no row: erased or removed for
-privacy. From a terminal, `loom docs stale --cause decision` lists these marks and
-`loom docs confirm --document --seen-decision` confirms them
-([from a terminal](#from-a-terminal-loom-docs-stale-and-confirm)).
+`rests_on` links; one whose frontmatter Loom cannot read keeps the links, the marks
+and the warnings of its keys), `decision_returned` when the decision is back as the
+document last saw it, and `decision_gone` when the decision holds no row: erased or
+removed for privacy. The stale history words the last two in the part's `note`:
+`Decision removed: it was erased or removed for privacy; the part closed.` and
+`Decision back: "<scenario>" is again as this document last saw it; the part closed.`
+
+From a terminal, `loom docs stale --cause decision` lists these marks, with who changed
+each decision the reader can read, and `loom docs confirm --document --seen-decision`
+confirms them ([from a terminal](#from-a-terminal-loom-docs-stale-and-confirm)):
+
+```text
+$ loom docs stale --namespace team-arch --cause decision
+1 possibly stale sections
+1. [specs/upload.md] (whole document)
+   Decision superseded: this document rests on "Retry delay for failed upload parts" (code-shop/decision:3f9a0c2e7b1d4a55), superseded on 2026-12-14 by …; fix it with knowledge.upsert: in the decisions: list of its frontmatter text, replace code-shop/decision:3f9a0c2e7b1d4a55 with code-shop/decision:77c2d1e09a4b6f18
+   superseded by alice (person) on 2026-12-14
+   loom docs confirm knowledge:team-arch/specs/upload.md --document --seen-decision code-shop/decision:3f9a0c2e7b1d4a55@4 --note "<why it still holds>"
+```
 
 ## Replaces and renames
 
@@ -1556,6 +1712,40 @@ the rule; on a prefix or a policy they refuse a namespace or collection that is 
 registered. The commands exit 0 when done, also when `drafts` lists none, 1 when the
 person answered no, and 2 without a terminal, on a refusal, or against a server that does
 not apply a field they send.
+
+### Documents drafted from code
+
+`code.draft_doc` and `loom docs from-code` draft a module's document from the code index
+([draft a document from code](code-index/operations.md#draft-a-document-from-code)). Each
+write is a draft by Loom's code drafter at the caller's request, whatever the namespace's
+review policy, the first version included, and counts against the caller's drafts caps.
+Its metadata carries `loom_code_doc`: the digest of the inputs it was drafted from, the
+commit, the hash of the drafted text and the scope it covers.
+
+A redraft compares the new digest before it asks a model or writes anything:
+
+- equal to an open draft's or the live document's: `unchanged`, nothing written, and the
+  row names the draft that still waits;
+- equal to the digest of a draft a person rejected: `skipped`, with who rejected it, when
+  and the note, until a call sends `again`;
+- different, while people edited the live text since its last draft (its hash is not the
+  drafted one), or the live document was not drafted by Loom: `edited_since_draft`,
+  nothing written, until a call sends `replace_edits`; that draft's change note ends
+  `It replaces text edited after the last draft.`;
+- otherwise a new draft, over the caller's own open one, which publishing turns into the
+  next revision.
+
+`again` and `replace_edits` act on every document of a call, so the row's `command`
+names the one path; an index page's runs its whole tree again.
+Nothing redrafts a document on its own: a change to the code it cites marks it, as any
+anchored document is marked. While its live text is the drafted text, a mark's note ends
+with the command that drafts it again, such as
+``redraft it with `loom docs from-code src/pkg/storage --repo code-shop` ``, with
+`--namespace` when the document is outside the repository's trunk and `--tree` on an
+index page; a decision mark adds `publish it, then confirm it is still accurate` when a
+decision it names was revised or its outcome recorded. On a protected document, and once
+people edit the text, the note names the usual fix. On the Repositories page, Explore
+offers the same draft for a file no section covers ([the dashboard](dashboard.md#the-pages)).
 
 ### The change note
 

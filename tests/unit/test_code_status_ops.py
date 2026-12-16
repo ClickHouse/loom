@@ -409,8 +409,8 @@ async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
     assert card.primary and card.watermark_key == "scip_commit_jvm"
     assert card.workers == ["code_scip_jvm_delta", "code_scip_apply"]
     assert card.note == (
-        "Per-merge delta in the tier's working tree, a Maven build per module; a first run "
-        "indexes the tree. Uploads through code.scip_ingest move it too."
+        "Per-merge delta in the tier's working tree, one build per Maven root the window "
+        "touches; a first run indexes the tree. Uploads through code.scip_ingest move it too."
     )
     assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [warning]
 
@@ -609,6 +609,45 @@ async def test_a_stored_clone_reason_is_shown_only_in_a_shape_this_build_writes(
     index_status.reset_repo_status_cache()
     status = await index_status.handle_code_index_status(CodeIndexStatusInput())
     assert json.loads(status.state["bootstrap_stage"]["detail"]) == {"reason": shown}
+
+
+@pytest.mark.asyncio
+async def test_a_failing_tier_carries_its_error_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`code.index_status` and `code.repos` give a failing record the line of its error
+    that says why; an ok record and a note give none."""
+    from datetime import UTC, datetime
+
+    import server.auth.context as actx
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.domain.index import tier_health
+
+    at = datetime(2026, 9, 8, 10, tzinfo=UTC)
+    out = (
+        "harness exit 1: [ERROR] BUILD FAILURE\n"
+        ">> jvm build failed: app: [ERROR] app/src/main/java/App.java:[3,1] cannot find symbol\n"
+        "jvm harness: a build failed — nothing written, the window retries\n"
+    )
+    records = {
+        "jvm": tier_health.failed(None, "jvm", out, at),
+        "go": tier_health.unavailable(None, "go", "m: go mod download failed", at),
+        "fetch": tier_health.recovered("fetch", at),
+    }
+    for tier, record in records.items():
+        monkeypatch.setitem(
+            _STATE, f"tier_health:{tier}", {"value": record.to_json(), "updated_at": "x"}
+        )
+    monkeypatch.setattr(actx, "current_auth", lambda: None)
+    expected = {
+        "jvm": "app: [ERROR] app/src/main/java/App.java:[3,1] cannot find symbol",
+        "go": "",
+        "fetch": "",
+    }
+    assert tier_health.error_line("jvm_build", records["jvm"].error) == expected["jvm"]
+    status = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert {t.tier: t.error_line for t in status.tier_health} == expected
+    listed = await repos.handle_code_repos(CodeReposInput(org="clickhouse"))
+    assert {t.tier: t.error_line for t in listed.repos[0].tier_health} == expected
 
 
 @pytest.mark.asyncio

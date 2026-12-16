@@ -113,7 +113,9 @@ async def _tombstone(monkeypatch: pytest.MonkeyPatch, ch: RefusingCH) -> None:
 
     monkeypatch.setattr(rmt_carry, "measured_send_deadline", deadline)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    await records.tombstone_decision_records("o", "n", ["k"], version=7, live=[], ch=ch)
+    await records.tombstone_kind_records(
+        "o", "n", ["k"], schema="decision", version=7, live=[], ch=ch
+    )
 
 
 async def test_a_late_tombstone_becomes_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:

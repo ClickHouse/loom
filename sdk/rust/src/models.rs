@@ -192,6 +192,16 @@ pub struct SearchHit {
     #[serde(default)]
     pub score_components: std::collections::HashMap<String, f64>,
     pub resolved_from: Option<String>,
+    /// Where a decision came from: meeting, chat, document or recorded; empty on any
+    /// other row.
+    #[serde(default)]
+    pub origin: String,
+    /// Whether a person stands behind a decision at its current content; a meeting or chat
+    /// decision whose state is unconfirmed is a lead to check. None on any other row.
+    pub confirmation: Option<crate::wire_models::Confirmation>,
+    /// A meeting decision's words to check against the recording.
+    #[serde(default)]
+    pub check_flags: Vec<crate::wire_models::CheckFlagOut>,
 }
 
 #[derive(Debug, Deserialize)]
