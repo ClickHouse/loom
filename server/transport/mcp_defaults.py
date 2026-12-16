@@ -95,10 +95,12 @@ def coerce_read_arguments(arguments: dict[str, Any]) -> None:
     line count (default `READ_TOOL_LINES`). Agents carry that spelling over, and the op
     would refuse the call. A range past the file's end reads to the end, marked
     `partial` as any such range is. A call that names a range of its own (`start_line`,
-    `end_line`, `ranges` or `prefix`), or an `offset` or `limit` that is not a whole
-    number, is left for the op to read or refuse."""
-    if not arguments.get("path") or any(
-        k in arguments for k in ("start_line", "end_line", "ranges", "prefix")
+    `end_line`, `ranges` or `prefix`), or an `offset` or `limit` that is not a
+    non-negative whole number, is left for the op to read or refuse."""
+    if (
+        not arguments.get("path")
+        or arguments.get("ranges")
+        or any(arguments.get(k) is not None for k in ("start_line", "end_line", "prefix"))
     ):
         return
     offset = _whole_number(arguments.get("offset", 1))
@@ -108,14 +110,21 @@ def coerce_read_arguments(arguments: dict[str, Any]) -> None:
     start = max(offset, 1)
     arguments.pop("offset", None)
     arguments.pop("limit", None)
-    arguments["start_line"], arguments["end_line"] = start, start + limit - 1
+    arguments["start_line"] = start
+    arguments["end_line"] = min(start + limit - 1, _LAST_LINE)
+
+
+# The op's highest line number.
+_LAST_LINE = 2**32 - 1
 
 
 def _whole_number(value: Any) -> int | None:
-    """`value` as an int when it is one or its decimal digits, else None."""
-    if isinstance(value, int) and not isinstance(value, bool):
+    """`value` as an int when it is a non-negative one or up to ten decimal digits,
+    else None. Ten digits hold every line number, and `int()` refuses a string past
+    4,300."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
-    if isinstance(value, str) and value.isascii() and value.isdecimal():
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 10:
         return int(value)
     return None
 

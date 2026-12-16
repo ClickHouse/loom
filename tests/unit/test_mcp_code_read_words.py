@@ -25,7 +25,7 @@ def _ranges(arguments: dict[str, Any]) -> list[tuple[str, int, int]]:
 @pytest.mark.parametrize(
     ("arguments", "expected"),
     [
-        # The calls the op refused before: a first line and a line count.
+        # A first line and a line count.
         ({"path": "server/llm/client.py", "offset": 198, "limit": 12}, (198, 209)),
         ({"path": "server/code/app/index/ingest.py", "offset": 542, "limit": 46}, (542, 587)),
         # A path alone reads from the top, as many lines as the Read tool would.
@@ -35,6 +35,9 @@ def _ranges(arguments: dict[str, Any]) -> list[tuple[str, int, int]]:
         # A zero offset is the first line; digits sent as text are numbers.
         ({"path": "a.py", "offset": 0, "limit": 3}, (1, 3)),
         ({"path": "a.py", "offset": "7", "limit": "2"}, (7, 8)),
+        # A client that sends every field unset; a count past the op's last line stops there.
+        ({"path": "a.py", "start_line": None, "ranges": [], "offset": 9, "limit": 2}, (9, 10)),
+        ({"path": "a.py", "limit": 5_000_000_000}, (1, 2**32 - 1)),
     ],
 )
 def test_a_read_tool_call_reads_the_range_it_names(
@@ -54,9 +57,12 @@ def test_a_read_tool_call_reads_the_range_it_names(
         {"path": "a.py", "offset": -1.5},
         {"path": "a.py", "limit": 0},
         {"path": "a.py", "offset": True},
+        {"path": "a.py", "offset": -1},
+        {"path": "a.py", "offset": "1" * 4301},
+        {"path": "a.py", "start_line": None, "offset": "1" * 11},
     ],
 )
-def test_a_call_that_names_its_own_range_or_no_path_is_left_alone(
+def test_a_call_with_its_own_range_no_path_or_a_bad_number_is_left_alone(
     arguments: dict[str, Any],
 ) -> None:
     before = dict(arguments)
@@ -70,7 +76,7 @@ def test_another_op_keeps_its_offset_and_limit() -> None:
     assert arguments == {"path": "a.py", "offset": 3, "limit": 2}
 
 
-def test_a_path_alone_was_refused_by_the_op_itself() -> None:
-    """Over HTTP the op keeps its own words: a path with no start line is refused."""
+def test_the_op_refuses_a_path_without_a_start_line() -> None:
+    """The op keeps its own words; only the MCP transport rewrites the Read tool's."""
     with pytest.raises(ValidationError, match="Provide ranges or path and start_line"):
         _request_ranges(CodeReadInput.model_validate({"path": "a.py"}))
