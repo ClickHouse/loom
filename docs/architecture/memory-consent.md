@@ -9,7 +9,11 @@ Nor does the decision cascade
 ([decision lineage](decision-lineage.md#the-cascade)): a mined decision it retires
 because its document left every read is a writer tombstone with no content refusal, so a
 document restored or uploaded again is mined again, and a decision it purges after a
-privacy removal of its document records none either.
+privacy removal of its document records none either. A person's mark of a decision as
+wrong (`decision.review` `reject`) records no content refusal: it rejects the row and
+refuses the quote's edges, so the extractor does not mine that decision again from that
+quote, while the same text written by anyone, or mined from another quote, is admitted.
+Withdrawing the mark reopens the row and its edges.
 
 A point deletion applies to the same user in its namespace, across agents and sessions.
 A user erasure applies across the organization, including namespaces created later.

@@ -86,6 +86,11 @@ class WaitingErasure(BaseModel):
     turns: int = 0
 
 
+class HoldConflicts(BaseModel):
+    # Documents the hold keeps that their source's retention would delete now.
+    past_retention: int = 0
+
+
 class Hold(BaseModel):
     # "H-7"; "" on a place dry run. Hold numbers restart in each namespace: a hold is
     # named by its namespace and its id.
@@ -113,6 +118,8 @@ class Hold(BaseModel):
     # hold is released. Empty on a released hold; null on a place dry run, and when the
     # count could not be read.
     waiting_erasures: list[WaitingErasure] | None = None
+    # What the hold keeps that governance would delete; null when Loom could not count it.
+    conflicts: HoldConflicts | None = None
 
 
 class StillHeld(BaseModel):

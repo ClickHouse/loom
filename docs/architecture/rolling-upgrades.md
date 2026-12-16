@@ -6280,11 +6280,14 @@ full stop covers it.
      as a `loom.jobs` row of kind `delete_version_check` that the tombstone's commit
      inserts, and its delete and worker neither write nor read `loom.delete_version_checks`,
      where erasure still deletes rows an earlier build left; N-1 records and reads every
-     check there. Neither build would run the other's checks. N is the first release after
-     1.4, whose upgrade is a full stop, so no N-1 process serves beside N and the full stop
-     covers the move. Under the ClickHouse authority nothing changes. A rollback is the full
-     stop's restore: the checks N left owed are in Postgres jobs alone, which N-1 does not
-     read. The mixed-version gate does not check this rule.
+     check there. Before the first process of N serves under the Postgres authority, its
+     boot carries once the checks the table still owes as jobs (the one-time step
+     `queue_carried:delete_version_checks`), and no later boot reads the table, so no check
+     N-1 left is lost. N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process serves beside N and the full stop covers the move. Under the ClickHouse
+     authority nothing changes. A rollback is the full stop's restore: the checks N left
+     owed are in Postgres jobs alone, which N-1 does not read. The mixed-version gate does
+     not check this rule.
 
 324. **An MCP `decision.record` carries the caller's claimed run** (no migration): N
      stamps a `decision.record` that names no run with the run the `X-Loom-Run-Id`
@@ -6392,8 +6395,109 @@ full stop covers it.
      `code_scip_jvm_cache` on disk; the operator removes it. The mixed-version gate does
      not check this rule.
 
-330. **A session erasure's audit rows around its ledger rows** (migration
-     `254_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+330. **A validation refusal's error list is bounded by N only** (no migration, no stored
+     form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
+     of the MCP tool error of the same call in `structuredContent.errors` and of a
+     route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
+     `ctx`, within the lengths of the
+     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none
+     has `input`; `errors_more` counts the errors left out. N-1 lists every error, over
+     HTTP each with its `input`, and sends no count. A client reads `type`, `loc` and
+     `msg` of the errors listed, which both builds serve, and reads an absent
+     `errors_more` as no error left out. The ledger row's and the code trace row's
+     error text are built from the list each build answers, so the same refused call
+     can read differently on the two builds; the code, the class and the
+     200-character bound are the same. N's MCP `ORG_MISMATCH` refusal names the org the
+     call sent only when the name can be listed; N-1 names it always. No fleet gate,
+     and a rollback leaves nothing behind.
+     `tests/unit/test_validation_refusal_bounds.py` and
+     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version
+     gate does not check this rule.
+
+331. **Clients read upstream change kinds they do not know** (no migration, no wire
+     change): the Rust SDK reads a `change` it does not know on `UpstreamChange`,
+     `UpstreamFlag` and `SettledNote` as `Unknown`, where an older build fails to parse
+     the whole answer. The dashboard and `loom worklist` print any change kind as words
+     (`set_aside` reads "set aside") with its Still holds settle, which the worklist
+     prints as the `settle:` line, and the dashboard offers Compare only for a revision,
+     a supersession or a retirement. No server sends `refuted` or `set_aside` until a
+     published release carries these readers. Nothing is stored, so a rollback changes
+     nothing. The mixed-version gate does not check this rule.
+
+332. **Decision review corrections, marks and reopen** (`decision.review` `correct` and
+     `reject`; no migration): N accepts `correct` and `reject` and a `withdraw` that
+     reopens a rejected decision; N-1 refuses `correct` and `reject` at request
+     validation. N-1's extractor holds the review guards (rule 318), so a quote marked
+     wrong through N is not mined back by either build. Four differences are accepted
+     while both serve: (1) N-1's `memory.reject` still rejects an extractor decision and
+     writes no record, where N refuses it with `use_decision_review`; (2) N-1's
+     `memory.reject` does not stamp `updated_at`, so N's review worker can reopen a
+     decision an N-1 replica rejected after a newer withdraw, and rejecting it again
+     restores it; (3) N-1's review worker converges the projection only, and N reads a
+     cursor whose `converges` lacks `status` or `edges` as no cursor; (4) an N-1 replica
+     answers a reopen (the rejecter's or a namespace admin's `withdraw` on a rejected
+     decision) with `marked_wrong` and writes nothing, because N-1 offers no action on a
+     rejected decision; the caller retries once the rollout is done. **Rollback** to a
+     build with rule 318 or 325 holds (1) to (4) while it serves; N-1's review worker
+     stores a cursor N reads as none, so N's first run after the roll forward re-reads
+     every record and applies the status and edges N-1 left. A rollback to a build before
+     rule 318 has no guards: its extractor can revive a decision marked wrong through a
+     reworded re-mine, or delete it in the retire step, and serves a revived one while it
+     serves alone. Once N serves, the review worker's reject sweep (every
+     `BACKFILL_EVERY_S`, six hours) rejects a revived decision again, because a standing
+     reject beats a later extractor write, and a deleted one stays deleted with its quote
+     refused. Nothing is done by hand, and the mixed-version gate does not check this
+     rule.
+
+333. **`refutes` and `tests` are canonical relations, and `refutes` opens no conflict**
+     (no migration): N stores a `memory.link` with `refutes` or `refute` as `refutes` and
+     with `tests` or `test` as `tests`, from `from_key` to `to_key`, and `refuted_by` and
+     `tested_by` as the same relations from `to_key` to `from_key`. It opens a conflict
+     only for `contradicts`. An N-1 replica stores `refutes` as `contradicts`, which
+     opens a conflict between two live memories that waits for a person as any other
+     does, and stores `refute`, `test`, `refuted_by` and `tested_by` each as itself. N-1
+     reads an edge N wrote as it reads any other relation. A tombstone reaches only the
+     relation the build serving it stores: one an N-1 replica serves for `refutes` leaves
+     N's `refutes` edge live. An edge stored as `contradicts` for `refutes`, before N or
+     by an N-1 replica, stays `contradicts` and is rescinded with a `contradicts`
+     tombstone; one N-1 stored under its other four verbs cannot be rescinded through N,
+     which folds each onto `refutes` or `tests`. A rollback leaves the `refutes` and
+     `tests` edges. The mixed-version gate does not check this rule.
+
+334. **Source controls wait for the whole fleet** (migration 254,
+     `knowledge_source_controls`, `knowledge_source_changes`,
+     `knowledge_source_kept_items`): N-1 reads none of the three tables and never rewrites
+     them, so it cannot drop a retention N set: the values are not fields of the source
+     row's `options_json`, which every writer rewrites whole. Every write of source
+     controls (`knowledge.source.set_retention` that writes, and `knowledge.source.add`
+     with `retention`) answers 503 `OVERLOADED` with `retry_after_s` 30 until every live
+     replica runs migration 254 (`machines.fleet_at`), so no N-1 sync turn fetches an item
+     past a retention it does not read; a dry run is answered. N-1 names `retention` of an
+     add in `ignored_args` and has no `set_retention` route, which the SDKs and the CLI
+     report as not supported. The governance worker's sources leg runs on an N leader only;
+     the release leg's `("*", "retention")` evaluator is N's, and an N-1 leader leaves a
+     deferral of that cause waiting. A rollback leaves the tables, which N-1 never reads:
+     documents past a retention set by N stay until N runs again
+     ([source governance](source-governance.md)). The mixed-version gate does not check this
+     rule.
+
+335. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
+     Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
+     a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
+     passed, and N's CLI refuses a command that runs an erasure saga until every one has
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names one step,
+     `queue_carried:delete_version_checks`, which carries the owed delete_version checks
+     into Postgres jobs. A step may be added only by a release whose upgrade is a full
+     stop: a process of the build before it would run sagas while the step copies. N is
+     the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N's first boot.
+     Under the ClickHouse authority N runs no step and reads no record. A rollback is the
+     full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
+     `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
+     mixed-version gate does not check this rule.
+
+336. **A session erasure's audit rows around its ledger rows** (migration
+     `255_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, and its
@@ -6416,7 +6520,7 @@ full stop covers it.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 253: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 254: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window and the shutdown drain (`receipts_from`), and

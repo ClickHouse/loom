@@ -36,6 +36,7 @@ import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import {
   canPlace,
   causeWords,
+  conflictsLine,
   holdLink,
   letGoSentence,
   nothingRuns,
@@ -385,6 +386,11 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
         )}
         <span>· Covers {plural(hold.documents, "document")}</span>
       </div>
+      {active && conflictsLine(hold) && (
+        <div className="mb-3">
+          <Alert role="status" state="warning" text={conflictsLine(hold)} />
+        </div>
+      )}
       <SectionHeading label="Matter" />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <span>{hold.reason || "—"}</span>

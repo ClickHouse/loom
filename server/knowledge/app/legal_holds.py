@@ -44,6 +44,7 @@ from server.core.errors import (
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.knowledge.api.models_legal_holds import (
     HeldDocument,
+    HoldConflicts,
     HoldTargetInput,
     HoldTargetOut,
     KnowledgeLegalHoldGetInput,
@@ -892,24 +893,59 @@ async def _answered(hold: Hold) -> HoldOut:
     with what it covers: its targets are passed to the reads, since a replica may not
     have the version yet."""
     cov = (await coverage(hold.org, hold.namespace, [hold]))[hold.hold_no]
-    return _hold_out(
+    out = _hold_out(
         hold,
         cov,
         await deferred_by_hold(hold.org, [hold]),
         await waiting_by_hold(hold.org, [hold]),
     )
+    await _fill_conflicts(hold.org, [(hold, out)])
+    return out
 
 
 async def _answered_stored(hold: Hold) -> HoldOut:
     """`hold` as read from the table on the wire with what it covers, read as a list
     page reads it: its targets read inside the statements."""
     cov = (await page_coverage(hold.org, [hold]))[(hold.namespace, hold.hold_no)]
-    return _hold_out(
+    out = _hold_out(
         hold,
         cov,
         await deferred_by_hold(hold.org, [hold]),
         await waiting_by_hold(hold.org, [hold]),
     )
+    await _fill_conflicts(hold.org, [(hold, out)])
+    return out
+
+
+async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> None:
+    """Set each answer's `conflicts`: what the hold keeps that its sources' retention
+    would delete now, counted for every hold of the answer at once (a released hold keeps
+    nothing). A failed count leaves them null and the answer goes out: on a place or an
+    update the hold is written by then."""
+    # in-body: source_governance imports this module (held_set)
+    from server.knowledge.app import source_governance
+
+    active: list[tuple[Hold, HoldOut]] = []
+    for hold, out in pairs:
+        if hold.state != "active":
+            out.conflicts = HoldConflicts()
+        else:
+            active.append((hold, out))
+    if not active:
+        return
+    targets = {_conflict_key(h): [(t.kind, t.value) for t in h.targets] for h, _ in active}
+    try:
+        found = await source_governance.hold_conflicts(org, targets)
+    except Exception as e:  # noqa: BLE001 — a hold's answer must not fail on its warning
+        log.warning("legal holds: conflicts not counted: %s", e)
+        return
+    for hold, out in active:
+        out.conflicts = found.get(_conflict_key(hold))
+
+
+def _conflict_key(hold: Hold) -> tuple[str, str]:
+    """(namespace, label); '' for a place dry run's hold, which has no number yet."""
+    return hold.namespace, hold.label if hold.hold_no else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1346,8 +1382,10 @@ async def handle_knowledge_legal_hold_list(
     deferred = await deferred_by_hold(org, kept)
     waiting = await waiting_by_hold(org, kept)
     last = kept[-1] if kept else None
+    answers = [_hold_out(h, covered[(h.namespace, h.hold_no)], deferred, waiting) for h in kept]
+    await _fill_conflicts(org, list(zip(kept, answers, strict=True)))
     return KnowledgeLegalHoldListOutput(
-        holds=[_hold_out(h, covered[(h.namespace, h.hold_no)], deferred, waiting) for h in kept],
+        holds=answers,
         next_cursor=(
             encode_bound_key(cursor_scope, f"{last.namespace}\x00{last.hold_no}")
             if more and last is not None

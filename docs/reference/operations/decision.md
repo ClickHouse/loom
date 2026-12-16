@@ -164,7 +164,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 
 ## `decision.review`
 
-Confirm a decision, or withdraw your own confirmation.
+Confirm, correct or mark wrong a decision, or withdraw your own confirmation or mark.
 
 `POST /v1/decision.review` · not served over MCP · role `viewer` · idempotent · audited
 
@@ -173,23 +173,27 @@ Confirm a decision, or withdraw your own confirmation.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the caller works in; the decision's own namespace is found from its id. |
 | `memory_id` | `str` | required | The decision row's memory_id (memory.get_by_id, decision.precedents). |
-| `action` | `Literal['confirm', 'withdraw']` | required | confirm: you confirm the decision as written (for a meeting or Slack decision: that the conversation decided it, not that you agree); withdraw: undo your own confirmation. |
-| `if_match_sha256` | `str` | `''` | The content_sha256 you read (64 hex); required for confirm, ignored for withdraw. |
+| `action` | `Literal['confirm', 'correct', 'reject', 'withdraw']` | required | confirm: you confirm the decision as written (for a meeting or Slack decision: that the conversation decided it, not that you agree); correct: edit the outcome, reasoning or alternatives and confirm; reject: mark it wrong (it leaves search… |
+| `if_match_sha256` | `str` | `''` | The content_sha256 you read (64 hex); required for confirm, correct and reject, ignored for withdraw. |
+| `fields` | `CorrectFields \| None` | `None` | correct only (refused with another action: fields): the fields you changed. |
+| `reason` | `str` | `''` | reject only (refused with another action: reason): why it is wrong (at most 500 characters), shown to writers of the namespace. |
 | `note` | `str` | `''` | A note kept with the review (at most 500 characters), shown to writers of the namespace. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `changed` | `bool` | False when no review record was written: a repeat of the same action by the same caller (a confirm at the same content, a withdraw already made), which still finishes any write an earlier attempt left undone. |
+| `changed` | `bool` | False when no review record was written: a repeat of the same action by the same caller (a confirm at the same content, the rejecter's or the withdrawer's retry), which still finishes any write an earlier attempt left undone. |
 | `memory_id` | `str` |  |
 | `namespace` | `str` | The decision's namespace (the audit row is filed under it). |
 | `version` | `int` | The row's version and content hash after the action. |
 | `content_sha256` | `str` |  |
-| `status` | `str` | The decision's status: active, or rejected. |
+| `status` | `str` | The decision's status: active, or rejected after a reject. |
 | `confirmation` | `Confirmation` | The decision's confirmation after the action. |
 | `review_id` | `str` | The review record written, or for a repeat the record that stands; '' when none. |
 | `actor` | `str` | Who that record names: `human:<subject>` for a person, `process:<subject>` for a service account, whose confirm is recorded as a process's check. |
-| `check_flags_reviewed` | `int` | How many open check flags this confirm marked as checked. |
+| `check_flags_reviewed` | `int` | How many open check flags this confirm or correction marked as checked. |
 | `sha256_before` | `str` | The content_sha256 the action was taken on (the hash you sent; for withdraw, the row's hash when it was read). |
 | `participant` | `bool` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation. |
+| `reopened` | `bool` | True when this withdraw reopened a decision marked wrong. |
+| `as_admin` | `bool` | True when a namespace admin's withdraw undid another person's mark. |
 
 <!-- prettier-ignore-end -->

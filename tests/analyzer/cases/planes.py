@@ -2280,9 +2280,10 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the review record store (`server.memory.store.decision_reviews`):
-    a decision's records, the upgrade backfill's candidates and namespaces, the reconcile
-    leg's keyset pages and its stored state, the deletes of a purge and of an upgrade
-    record an erasure reached; then the versions a correction's texts are read from."""
+    a decision's records, the upgrade backfill's candidates and namespaces, the keyset
+    pages of the reconcile leg and of its reject sweep and its stored state, the deletes
+    of a purge and of an upgrade record an erasure reached; then the versions a
+    correction's texts are read from."""
     from server.memory.store import decision_reviews as store
     from server.memory.store import history
     from server.memory.store.rows import Identity
@@ -2293,6 +2294,8 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     since = _dt.datetime(2026, 1, 2, 3, 4, 5)
     await store.reviewed_since(ORG, since, after=None, limit=500, ch=ch)
     await store.reviewed_since(ORG, since, after=(NS, _UUID), limit=500, ch=ch)
+    await store.decisions_with_rejects(ORG, after=None, limit=500, ch=ch)
+    await store.decisions_with_rejects(ORG, after=(NS, _UUID), limit=500, ch=ch)
     await store.reviewed_orgs(refused=["x"], ch=ch)
     await store.delete_by_review_ids(ORG, NS, _UUID, ["r1"], ch=ch)
     await store.delete_by_memory_ids(ORG, NS, [_UUID], ch=ch)
@@ -2369,6 +2372,47 @@ async def _report_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import corrections as store
 
     await store.newest_by_reports(ORG, NS, ["7f3c2a9e5b1d4c60", "2b8e6d1f0a4c7359"], ch=ch)
+
+
+async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of a source's retention: its controls, change and kept-item rows
+    and their versions, the namespace's change counter, the namespace delete of an
+    erasure, the governance pass's deployment-wide reads, the plan, count and page reads
+    over a source's documents, and the governance rows' reads and re-reads (of one
+    namespace, and of several for a legal hold page's conflicts)."""
+    from server.knowledge.domain.source_controls import StateDelta
+    from server.knowledge.store import source_controls as store
+    from server.knowledge.store import source_governance as gov
+
+    names = ["calls", "decks"]
+    tag = "source:calls"
+    types = ["meeting_transcript", "other_document"]
+    await store.read_controls(ORG, NS, names, ch=ch)
+    await store.read_controls_across(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
+    await store.controls_next_version(ORG, NS, "calls", ch=ch)
+    await store.controls_version(ORG, NS, "calls", ch=ch)
+    await store.read_changes(ORG, NS, names, states=["pending"], ch=ch)
+    await store.read_changes(ORG, NS, names, states=["pending", "applied"], since=_DT, ch=ch)
+    await store.change_next_version(ORG, NS, "calls", "pc_1", ch=ch)
+    await store.next_change_no(ORG, NS, ch=ch)
+    await store.delete_namespaces(ORG, [NS, "n2"], ch=ch)
+    await store.read_kept_items(ORG, NS, "decks", _UUID, ch=ch)
+    await store.read_kept_items(ORG, NS, "decks", _UUID, since=_DT, ch=ch)
+    await store.controls_in_force(ch=ch)
+    await store.due_changes(now=_DT, ch=ch)
+    await gov.plan_items(ORG, NS, tag, types=types, cutoff=_DT, ch=ch)
+    await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, ch=ch)
+    await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, held=["kb://a"], ch=ch)
+    await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, whole_source_held=True, ch=ch)
+    after = (_DT, "zoom://rec/1")
+    await gov.retention_page(
+        ORG, NS, tag, "calls", types=types, cutoff=_DT, after=after, limit=500, ch=ch
+    )
+    await gov.read_states(ORG, NS, names, ch=ch)
+    await gov.read_states_across(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
+    await gov.update_state(ORG, NS, "calls", source_id=_UUID, delta=StateDelta(), ch=ch)
+    await gov.update_states(ORG, NS, {"calls": (_UUID, StateDelta())}, ch=ch)
+    await gov.pass_order(ch=ch)
 
 
 async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3291,6 +3335,17 @@ def cases() -> list[Case]:
         Case("legal_holds", "server.knowledge.store.legal_holds", _legal_holds, {}, rows=older)
     )
     out.append(Case("copy_rule_runs", "server.memory.store.copy_rule_runs", _copy_rule_runs, {}))
+    # A version read answers one row, so each writer's next statement renders.
+    versioned = rows_by_substring({") AS v FROM": [{"v": 1}]})
+    out.append(
+        Case(
+            "source_controls",
+            "server.knowledge.store.source_controls",
+            _source_controls,
+            {},
+            rows=versioned,
+        )
+    )
     out.append(
         Case(
             "namespace_tune",

@@ -6739,9 +6739,13 @@ class StorageSettings(BaseModel):
     # Seconds between delivery and retention sweep passes that found nothing.
     pg_delivery_idle_interval_seconds: int = 10
     # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
-    # one delivery pass publishes, the rows one retention sweep batch deletes, and the
-    # revisions one payload clearing batch checks.
+    # one delivery pass publishes, the jobs of each publish kind one round of its publish
+    # loop claims, the rows one retention sweep batch deletes, and the revisions one
+    # payload clearing batch checks.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
+    # Rows of a projection that one insert of the delivery worker's publish loop sends at
+    # most; a round's rows go in as few inserts as it allows.
+    pg_publish_insert_rows: Annotated[int, LIVE] = Field(default=20_000, ge=1)
     # Seconds between a retention sweep's walks from the head of its index, which find the
     # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
     # older time, a delivery settled after its lease).
@@ -6768,6 +6772,7 @@ class StorageSettings(BaseModel):
     # holder it replaced may still insert it) is parked the same way
     # (`postgres.parked_audits`), and so is a knowledge document's row
     # (`postgres.parked_knowledge_deliveries`). An unavailable ClickHouse counts no attempt.
+    # Publish jobs have no attempts cap and are never parked.
     pg_delivery_max_attempts: int = Field(default=10, ge=1)
     # Hours an erased memory's id, or an erased knowledge document's `doc_id`, is kept as
     # deletion evidence, refusing a write built from a head read before the erasure
@@ -7799,6 +7804,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
+    # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
+    # addresses), the decision counts of at most 5,000 of them and the preview hash in a
+    # thread; a confirm adds up to 10 keyed statements under the sources lease, the
+    # candidate records and the counts. Not measured.
+    "knowledge.source.set_retention": 5000,
     # The caller's rows and states in two reads; then, for each due source until one
     # starts a turn, the retirement read, a lease attempt, the state read under the
     # lease, and a count of the source's copies when that read shows the source is due

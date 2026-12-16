@@ -219,6 +219,22 @@ def test_scala_object_wildcard_opens_its_file_once_it_resolves() -> None:
     assert resolved.candidates("Item", [own, inner]) == []
 
 
+def test_scala_wildcard_opens_a_repository_package_once_its_package_object_resolves() -> None:
+    own = ("own", "src.main.scala.com.acme.billing.Item::Item", "class")
+    present = {"src/main/scala/com/acme/billing/Item.scala"}
+    imp = _wildcard(SCALA, "com.acme.commons")
+    # its directory declares no candidate: foreign until its package object resolves
+    assert _scala_origins([imp], {"Item": [own]}, present).candidates("Item", [own]) == []
+    resolved = ("src/main/scala/com/acme/commons/package.scala",)
+    origins = _scala_origins([imp], {"Item": [own]}, present, includes=resolved)
+    assert origins.candidates("Item", [own]) == [own]
+    # the package object of the package around it is not the one it opens: a library's
+    # `com.acme.commons` beside the repository's `com.acme` stays foreign
+    parent = ("src/main/scala/com/acme/package.scala",)
+    origins = _scala_origins([imp], {"Item": [own]}, present, includes=parent)
+    assert origins.candidates("Item", [own]) == []
+
+
 def test_scala_directory_scopes_read_as_written() -> None:
     path = "app/src/main/scala-2.13/a/Use.scala"
     cand = ("b", "app.src.main.scala-2.13.a.B::B", "class")
@@ -257,6 +273,75 @@ def test_candidates_try_three_extensions_and_an_upper_case_parent() -> None:
     ladder = jvm_imports.candidates("legacy/A.java", "?com/acme/model/User", "java")
     assert ladder[:2] == ["legacy/com/acme/model/User.java", "com/acme/model/User.java"]
     assert ladder[2] == "legacy/com/acme/model/User.kt"
+
+
+def test_package_object_and_wildcard_candidates() -> None:
+    pkg = "src/main/scala/com/acme/billing"
+    # a wildcard: the file of the object it may open, then the package object of the
+    # package it may open, never the package object around it
+    assert jvm_imports.candidates(SCALA, f"{pkg}/*", "scala") == [
+        f"{pkg}.scala",
+        f"{pkg}.java",
+        f"{pkg}.kt",
+        f"{pkg}/package.scala",
+    ]
+    # a lower-case name may be a member of its package's object, tried last
+    assert jvm_imports.candidates(SCALA, f"{pkg}/toPence", "scala") == [
+        f"{pkg}/toPence.scala",
+        f"{pkg}/toPence.java",
+        f"{pkg}/toPence.kt",
+        f"{pkg}/package.scala",
+    ]
+    # an upper-case one is a class, trait or object any file of its package may declare
+    assert jvm_imports.candidates(SCALA, f"{pkg}/Folio", "scala") == [
+        f"{pkg}/Folio.scala",
+        f"{pkg}/Folio.java",
+        f"{pkg}/Folio.kt",
+    ]
+    # a `?` wildcard tries the package object under each ancestor too
+    ladder = jvm_imports.candidates("legacy/Use.scala", "?com/acme/billing/*", "scala")
+    assert ladder[-2:] == [
+        "legacy/com/acme/billing/package.scala",
+        "com/acme/billing/package.scala",
+    ]
+    # Java and Kotlin have no package objects
+    for lang in ("java", "kotlin"):
+        assert f"{pkg}/package.scala" not in jvm_imports.candidates(SCALA, f"{pkg}/toPence", lang)
+    present = {f"{pkg}/package.scala", "src/main/scala/com/acme/package.scala"}
+    assert jvm_imports.resolve_imports(SCALA, [f"{pkg}/*"], present, "scala") == [
+        f"{pkg}/package.scala"
+    ]
+
+
+def test_a_lower_case_name_that_is_a_package_resolves_to_no_package_object() -> None:
+    # `import com.acme.model`, its directory holding a file under the file's own roots or
+    # another sbt subproject's, never resolves to the package object around it; a member of
+    # that object still does
+    pkg = "src/main/scala/com/acme/billing"
+    acme = "src/main/scala/com/acme"
+    model = [f"{acme}/model", "src/main/java/com/acme/model", "src/main/kotlin/com/acme/model"]
+    for item in (
+        f"{acme}/model/Item.scala",
+        "src/main/java/com/acme/model/Item.java",
+        "lib/src/main/scala/com/acme/model/Item.scala",
+    ):
+        present = {f"{acme}/package.scala", item, f"{pkg}/package.scala"}
+        assert jvm_imports.resolve_imports(SCALA, model, present, "scala") == []
+        assert jvm_imports.resolve_imports(SCALA, [*model, f"{pkg}/toPence"], present, "scala") == [
+            f"{pkg}/package.scala"
+        ]
+    present = {f"{acme}/package.scala", f"{pkg}/package.scala"}
+    assert jvm_imports.resolve_imports(SCALA, model, present, "scala") == [f"{acme}/package.scala"]
+    # a file whose directories leave out its package's head: the rooted specifiers end in
+    # `scala/model`, the `?` one in `acme/model`, and each counts
+    flat = "src/main/scala/billing/Use.scala"
+    specs = jvm_imports.import_specs(flat, "com.acme.billing", "com.acme.model")
+    present = {"src/main/scala/package.scala"}
+    assert jvm_imports.resolve_imports(flat, specs, present, "scala") == [
+        "src/main/scala/package.scala"
+    ]
+    present.add("lib/src/main/scala/com/acme/model/Item.scala")
+    assert jvm_imports.resolve_imports(flat, specs, present, "scala") == []
 
 
 def test_platform_imports_name_nothing() -> None:

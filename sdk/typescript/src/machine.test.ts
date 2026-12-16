@@ -2,6 +2,7 @@ import { generateKeyPairSync, type KeyObject, verify } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readEnv } from "./client.js";
 import { AuthError, BackendUnavailable, type LoomError, TimeoutError } from "./errors.js";
@@ -532,6 +533,21 @@ describe("key sources", () => {
   });
 });
 
+const REQUEST_TOKEN_REFUSAL =
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN must be printable ASCII: " +
+  "it holds a line break or another character outside printable ASCII";
+/** Whether `text` holds no part of the made-up request token these cases set. */
+const noPart = (text: string) => !text.includes("sk-made") && !text.includes("up-key");
+
+/** A bot of a CI job whose runner hands out a token on request, asked with `requestToken`. */
+function runnerBot(srv: ReturnType<typeof server>, requestToken: string): MachineLogin {
+  vi.stubEnv("LOOM_CLIENT_ID", "gha");
+  vi.stubEnv("LOOM_WORKLOAD_AUDIENCE", "https://loom.example");
+  vi.stubEnv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://actions.example/token");
+  vi.stubEnv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", requestToken);
+  return machineLogin(BASE, { fetch: srv.fetch }) as MachineLogin;
+}
+
 describe("MachineLogin with a workload token", () => {
   it("exchanges LOOM_WORKLOAD_TOKEN_FILE, re-read for each token", async () => {
     const file = join(mkdtempSync(join(tmpdir(), "loom-wl-")), "token");
@@ -572,6 +588,37 @@ describe("MachineLogin with a workload token", () => {
     const bot = new MachineLogin({ baseUrl: BASE, clientId: "b", fetch: server().fetch });
     await expect(bot.token()).rejects.toThrow(/LOOM_CLIENT_KEY_FILE.*LOOM_WORKLOAD_TOKEN_FILE/);
   });
+
+  it.each([
+    ["a line feed", "\n"],
+    ["a tab", "\t"],
+    ["U+00E9", "\u00e9"],
+    ["U+20AC", "\u20ac"],
+  ])("refuses a runner's request token with %s inside before the runner is asked", async (_, inside) => {
+    const srv = server();
+    const err = (await runnerBot(srv, `sk-made${inside}up-key`)
+      .token()
+      .catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(AuthError);
+    expect([err.category, err.retryable]).toEqual(["auth", false]);
+    expect(err.message).toBe(REQUEST_TOKEN_REFUSAL);
+    expect(err.cause).toBeUndefined();
+    expect(noPart(inspect(err, { depth: 5, showHidden: true }))).toBe(true);
+    expect(srv.calls).toEqual([]);
+  });
+
+  it("sends a runner's request token with its ends trimmed", async () => {
+    const srv = server();
+    await runnerBot(srv, "runner-bearer\n").token();
+    const ask = srv.calls.find((x) => x.url.startsWith("https://actions.example/")) as (typeof srv.calls)[number];
+    expect((ask.init.headers as Record<string, string>).Authorization).toBe("Bearer runner-bearer");
+  });
+
+  it("takes a blank runner's request token as not set", async () => {
+    const srv = server();
+    await expect(runnerBot(srv, "  \t ").token()).rejects.toThrow(/LOOM_CLIENT_KEY_FILE.*LOOM_WORKLOAD_TOKEN_FILE/);
+    expect(srv.calls).toEqual([]);
+  });
 });
 
 describe("redirects", () => {
@@ -604,6 +651,31 @@ describe("Transport with a token provider", () => {
       expect(await t.post("memory.set", { org: "o" })).toEqual({ ok: true });
       expect(srv.tokenCalls()).toHaveLength(2);
     }
+  });
+
+  it("sends nothing and logs one error and no retry for a runner's request token it refuses", async () => {
+    const srv = server();
+    const lines: Array<{ level: string; args: unknown[] }> = [];
+    const keep =
+      (level: string) =>
+      (...args: unknown[]) =>
+        void lines.push({ level, args });
+    const t = new Transport({
+      baseUrl: BASE,
+      tokenProvider: runnerBot(srv, "sk-made\nup-key"),
+      fetch: srv.fetch,
+      logger: { debug: keep("debug"), info: keep("info"), warn: keep("warn"), error: keep("error") },
+      logLevel: "debug",
+      sleep: async () => {},
+    });
+    const err = (await t.post("memory.set", { org: "o" }).catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(AuthError);
+    expect(err.message).toBe(REQUEST_TOKEN_REFUSAL);
+    expect(srv.calls).toEqual([]);
+    const loud = lines.filter((l) => l.level === "warn" || l.level === "error");
+    expect(loud.map((l) => l.level)).toEqual(["error"]);
+    expect(String(loud[0].args[0])).toMatch(/^memory\.set failed after \d+ ms: AuthError \(rid=[0-9a-f-]+\)$/);
+    expect(lines.every((l) => noPart(inspect(l.args, { depth: 5 })))).toBe(true);
   });
 
   it("sends the bot's token and retries a 401 once with a fresh one", async () => {

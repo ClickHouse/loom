@@ -159,6 +159,30 @@ describe("the Upstream changes tab", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // Fails if a refuted upstream, which a later server sends, reads as an identifier,
+  // offers a Compare with no second text or loses its Still holds.
+  it("words a refuted upstream and offers Still holds, with no Compare", async () => {
+    const up = {
+      key: "hyp/ledger-latency",
+      change: "refuted",
+      changed_at: "2026-12-14 10:00:00",
+      changed_by: "human:alice",
+    };
+    vi.mocked(listUpstreamChanges).mockResolvedValue(list([entry("decisions/ledger", up)]));
+    seed("writer");
+    const { container } = render(<UpstreamChangesPanel />);
+    expect(
+      await screen.findByRole("heading", {
+        name: "hyp/ledger-latency was refuted on 14 Dec by alice; 2 memories rest on it",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Compare hyp/ledger-latency" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: U.rowNames.stillHolds("decisions/ledger", "hyp/ledger-latency") }),
+    ).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it("keeps every settle out of a viewer's reach, and sends nothing", async () => {
     vi.mocked(listUpstreamChanges).mockResolvedValue(list([entry("decisions/db")]));
     seed("viewer");

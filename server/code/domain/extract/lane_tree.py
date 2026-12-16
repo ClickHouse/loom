@@ -196,7 +196,8 @@ class RouteFacets:
     `<METHOD> <path>` with the path as `route_path` writes it, cut at `MAX_ROUTE_NAME`; one
     name on one line is one facet, and ordinals count from 1. A file keeps its first
     `MAX_ROUTE_FACETS`, and every loop that adds routes steps through `each`, so the loops of
-    a cross product stop together once the file is full."""
+    a cross product stop together once the file is full; a reader charges other work to the
+    same bound through `step`."""
 
     def __init__(self) -> None:
         self.facets: list[Facet] = []
@@ -209,12 +210,18 @@ class RouteFacets:
         taken."""
         return len(self.facets) >= MAX_ROUTE_FACETS or self._steps >= MAX_ROUTE_STEPS
 
+    def step(self) -> bool:
+        """Take one step; False, taking none, once the file is full."""
+        if self.full:
+            return False
+        self._steps += 1
+        return True
+
     def each[T](self, items: Iterable[T]) -> Iterator[T]:
         """`items` one step apiece, until the file is full."""
         for item in items:
-            if self.full:
+            if not self.step():
                 return
-            self._steps += 1
             yield item
 
     def add(self, method: str, path: str, line: int, confidence: float) -> None:

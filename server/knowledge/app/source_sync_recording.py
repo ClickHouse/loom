@@ -239,7 +239,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     for f in items:
         fetch_and_write = functools.partial(_fetch_and_write, src, session, f, run, result)
         prior = stored.get(f["id"])
-        if not await sync.sync_item(src, f, f["uri"], prior, run, result, fetch_and_write):
+        if not await sync.sync_item(
+            src, f, f["uri"], prior, run, result, fetch_and_write, meta=listing_meta(f)
+        ):
             break
     return result
 

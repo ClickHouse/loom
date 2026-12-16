@@ -49,6 +49,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A person confirms a decision or withdraws their confirmation: an agent on their
         # token is them, and a confirm says the person read it.
         "decision.review",
+        # A person decides a deletion of stored documents; an agent reads the state with
+        # knowledge.source.inspect.
+        "knowledge.source.set_retention",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

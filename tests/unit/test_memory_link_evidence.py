@@ -1,5 +1,5 @@
 """memory.link carries its justification and canonicalizes the verb;
-`contradicts` between two live memories opens a conflict."""
+`contradicts` between two live memories opens a conflict, `refutes` opens none."""
 
 from __future__ import annotations
 
@@ -27,6 +27,13 @@ from server.memory.domain.edge_relations import CANONICAL_RELATIONS, canonical_l
         ("causes", "caused", False),
         ("related", "related_to", False),
         ("supports", "supports", False),
+        ("refutes", "refutes", False),
+        ("Refute", "refutes", False),
+        ("refuted_by", "refutes", True),
+        ("tests", "tests", False),
+        ("test", "tests", False),
+        ("tested_by", "tests", True),
+        ("disputes", "disputes", False),  # an unmapped verb stays its own
         ("some odd verb!", "some_odd_verb", False),  # unknown verbs pass through normalized
         ("", "", False),
     ],
@@ -152,6 +159,26 @@ def test_contradicts_between_two_memories_opens_a_conflict() -> None:
     assert out.relation == "contradicts" and out.conflict_opened is True
     assert calls == [{"org": "o", "new_memory_id": "id-a", "peer_ids": ["id-b"], "namespace": "n"}]
     assert fake.rows[0]["relation"] == "contradicts"  # the edge is written regardless
+
+
+@pytest.mark.parametrize(
+    ("relation", "edge"),
+    [("refutes", ("a", "b", "refutes")), ("refuted_by", ("b", "a", "refutes"))],
+)
+def test_refutes_writes_one_directional_edge_and_opens_no_conflict(
+    relation: str, edge: tuple[str, str, str]
+) -> None:
+    from server.memory.app import ops
+
+    async def no_conflict(*_: Any, **__: Any) -> bool:
+        pytest.fail("a refutes edge must open no conflict")
+
+    fake = _FakeCH()
+    with patch.object(ops, "_open_conflict_for_edge", no_conflict):
+        out = _link(fake, relation=relation)
+    assert (out.from_key, out.to_key, out.relation) == edge
+    assert out.conflict_opened is False and out.watches_upstream is False
+    assert [(r["from_key"], r["to_key"], r["relation"]) for r in fake.rows] == [edge]
 
 
 def test_contradicts_with_an_entity_endpoint_or_tombstone_opens_nothing() -> None:

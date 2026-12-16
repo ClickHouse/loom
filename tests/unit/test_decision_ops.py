@@ -281,6 +281,9 @@ def env(monkeypatch):
             last.session_id,
         )
         return SimpleNamespace(
+            org=identity.org,
+            namespace=identity.namespace,
+            memory_key=memory_key,
             value=last.value,
             status="superseded" if memory_key in ch.superseded else "active",
             pinned=False,
@@ -933,6 +936,9 @@ def test_outcome_keeps_an_empty_files_list_from_the_live_row(env, monkeypatch) -
 
     async def row_without_files(identity, memory_key, **kw):
         return SimpleNamespace(
+            org=identity.org,
+            namespace=identity.namespace,
+            memory_key=memory_key,
             value="",
             status="active",
             pinned=False,

@@ -148,11 +148,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.covering_none.one": "1 changed file has no covering section",
     "cli.covering_none.many": "{m} changed files have no covering section",
     "cli.row_missing": (
-        "loom docs confirm: no row {n} in a listing from this server and org; run loom docs "
-        "stale first"
+        "loom docs confirm: no row {n} in a listing from this server and org; run `{listing}` first"
     ),
     "cli.row_changed": (
-        "row {n}: the mark changed since the listing; run loom docs stale and read the change first"
+        "row {n}: the mark changed since the listing; run `{listing}` and read the change first"
     ),
     "cli.row_changed_note": "  now: {note}",
     "cli.confirm_usage": (
@@ -171,10 +170,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.confirm_done": "confirmed {location}",
     "cli.confirm_not_open": (
         "{location}: not confirmed; it has no open mark now (cleared, or its text changed "
-        "since the listing); run loom docs stale"
+        "since the listing); run `{listing}`"
     ),
     "cli.confirm_revision_moved": (
-        "{location}: not confirmed; the document changed since it was read; run loom docs stale"
+        "{location}: not confirmed; the document changed since it was read; run `{listing}`"
     ),
     "cli.confirm_prompt": "{location} is {why}; confirm it as you? [y/N] ",
     "cli.confirm_why.protected": "protected",
@@ -205,8 +204,8 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.decided_row": "{id} {uri}: {state}{by}{note}",
     "cli.review.usage": "loom docs {cmd}: name a draft id or --row <n>",
     "cli.review.row_missing": (
-        "loom docs {cmd}: no row {n} in a drafts listing from this server and org; run loom "
-        "docs drafts first"
+        "loom docs {cmd}: no row {n} in a drafts listing from this server and org; run "
+        "`{listing}` first"
     ),
     "cli.review.no_draft": (
         "loom docs {cmd}: {id}: no such draft of {address}, or you cannot read it"
@@ -446,6 +445,10 @@ CLI_TEXT: Mapping[str, str] = {
         "may delete this one"
     ),
     "cli.deleted.restore": "  restore: {command}",
+    "cli.deleted.past_retention": "  past {source}'s {days}-day retention",
+    "cli.deleted.not_restorable": (
+        "  not restorable: a restore would be deleted for good at {source}'s next retention pass"
+    ),
     "cli.deleted.let_in": "  let back in: {command}",
     "cli.deleted.more": "more: {command}",
 }

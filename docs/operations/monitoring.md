@@ -835,14 +835,9 @@ described in [ClickStack](../features/integrations/clickstack.md).
   ([Langfuse](../features/integrations/langfuse.md)). Every HTTP response carries
   `X-Request-Id` (the client's, when it sends one of 1 to 64 letters, digits, `.`, `_` or `-`)
   and `X-Trace-Id`.
-- **Every ClickHouse query is attributed** in its `log_comment` setting:
-
-| `log_comment`                  | Issued by                                                         |
-| ------------------------------ | ----------------------------------------------------------------- |
-| `<operation> <request_id>`     | a request (HTTP or MCP)                                           |
-| `worker.<name>`                | a worker pass                                                     |
-| `cli.<command>[.<subcommand>]` | a `loom` command (not `loom serve`)                               |
-| `untagged:<module>.<function>` | anything else; a background loop should call `set_query_tag(...)` |
+- **Every ClickHouse query is attributed** in its `log_comment` setting, whose first word
+  names what issued it. The tag of each origin is in
+  [query attribution](../architecture/clickhouse.md#query-attribution).
 
 With `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST=true` a statement digest follows the tag, so
 match with a trailing `%`. Under the Postgres authority a read counted on an org's scan slot

@@ -107,6 +107,7 @@ export function RecentlyDeleted({
   const act = async (row: KnowledgeEntry) => {
     const action = deletedAction(row);
     const label = labelOf(row);
+    if (action.kind === "disabled") return;
     if (action.kind === "let-in") {
       if (!(await confirmAction(letInConfirm(action.source, label)))) return;
       if (await sendExclusion(place, action.source, { source_uri: row.source_uri, title: label }, "let-in")) reload();
@@ -153,14 +154,14 @@ export function RecentlyDeleted({
         <ul className="space-y-2" aria-label="Deleted documents">
           {shown.map((r) => {
             const action = deletedAction(r);
-            const letIn = action.kind === "let-in";
+            const letIn = action.kind === "let-in" || (action.kind === "disabled" && action.letIn);
             return (
               <li key={r.source_uri}>
                 <ListRow
                   deleted
                   trailing={
                     restores && (
-                      <Unavailable reason={writeReason}>
+                      <Unavailable reason={action.kind === "disabled" ? action.reason : writeReason}>
                         <Button
                           type="secondary"
                           htmlType="button"

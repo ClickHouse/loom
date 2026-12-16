@@ -52,11 +52,11 @@ def _edges(
 
 
 def _chains(pf: ParsedFile) -> list[tuple[str, str]]:
-    return [(s[1], s[4]) for s in heritage_sites(pf).sites]
+    return [(s.base, s.chain) for s in heritage_sites(pf).sites]
 
 
 def _owners(pf: ParsedFile) -> list[str]:
-    return [pf.symbols[s[3]].qualified_name for s in heritage_sites(pf).sites]
+    return [pf.symbols[s.owner].qualified_name for s in heritage_sites(pf).sites]
 
 
 def _inherits(src: str, dst: str, conf: float) -> tuple[str, str, str, float]:
@@ -114,7 +114,7 @@ def test_owner_index_matches_the_type_symbol() -> None:
         "class P extends Base {} class Q extends Base {}\n"
     )
     assert _owners(pf) == [f"{T}::Outer.Local", f"{T}::P", f"{T}::Q"]
-    assert [s[0] for s in heritage_sites(pf).sites] == [3, 5, 5]
+    assert [s.line for s in heritage_sites(pf).sites] == [3, 5, 5]
 
 
 def test_own_package_base_binds_at_0_6() -> None:
@@ -343,6 +343,32 @@ def test_a_qualified_base_binds_only_its_written_chain() -> None:
     kotlin = _cand("src.main.kotlin.com.acme.a.Outer::Outer::Inner")
     present = ("src/main/kotlin/com/acme/a/Outer.kt",)
     assert _edges(pf, (kotlin,), present) == {_inherits(f"{T}::C", kotlin[1], 0.6)}
+    # a class's on-demand import opens only its own member types: a type nested deeper is
+    # no base, nor is one nested in an own-package file's other type
+    deep = _cand("src.main.java.com.acme.model.Events::Events.Order.Handler", "interface")
+    pf = _pf(
+        "package com.acme.a;\nimport com.acme.model.Events.*;\nimport org.lib.handlers.*;\n"
+        "class X implements Handler {}"
+    )
+    assert _edges(pf, (deep,), ("src/main/java/com/acme/model/Events.java",)) == set()
+    nested = _cand("src.main.kotlin.com.acme.a.Foo::Bar::Foo")
+    pf = _pf("package com.acme.a;\nclass C extends Foo {}")
+    assert _edges(pf, (nested,), ("src/main/kotlin/com/acme/a/Foo.kt",)) == set()
+    # a top-level type of a file named after another is not the member an import names
+    types_path = "src/main/java/com/acme/util/Types.java"
+    top = _cand("src.main.java.com.acme.util.Types::Inner")
+    pf = _pf(
+        "package com.acme.a;\nimport com.acme.util.Types.Inner;\nclass T extends Inner {}",
+        includes=(types_path,),
+    )
+    assert _edges(pf, (top,), (types_path,)) == set()
+    # the member type an import names, under the outer class it names
+    mid_inner = _cand("src.main.java.com.acme.util.Types::Types.Mid.Inner")
+    pf = _pf(
+        "package com.acme.a;\nimport com.acme.util.Types.Mid;\nclass T extends Mid.Inner {}",
+        includes=(types_path,),
+    )
+    assert _edges(pf, (mid_inner,), (types_path,)) == {_inherits(f"{T}::T", mid_inner[1], 0.6)}
 
 
 def test_a_heritage_failure_keeps_the_call_edges(
@@ -364,6 +390,36 @@ def test_a_heritage_failure_keeps_the_call_edges(
     assert stats.error == ""
     warned = [r for r in caplog.records if "Java heritage failed" in r.getMessage()]
     assert len(warned) == 1
+
+
+class _PathsRepo(NameRepo):
+    """`NameRepo` with the live path read the heritage pass makes, counted."""
+
+    def __init__(self, table: dict[str, list[tuple[str, str, str]]]) -> None:
+        super().__init__(table)
+        self.path_reads = 0
+
+    async def live_path_set(self, org: str, ns: str) -> set[str]:
+        self.path_reads += 1
+        return set()
+
+
+@pytest.mark.parametrize(
+    ("src", "asked"),
+    [
+        # `Node` binds only inside `Outer`, which may inherit a member of that name
+        ("class Outer extends Base { static class Inner extends Node {} }", ["Base"]),
+        # every site sits under a type with a base: no read at all
+        ("class Outer extends org.lib.Base { static class Inner extends Node {} }", []),
+    ],
+)
+def test_the_heritage_pass_reads_candidates_only_for_bases_that_bind_across_files(
+    src: str, asked: list[str]
+) -> None:
+    pf = _pf(f"package com.acme.a;\n{src}")
+    repo: Any = _PathsRepo({})
+    edges = asyncio.run(ingest_edges._java_heritage_edges(repo, "o", "n", pf))
+    assert edges == [] and repo.asked == asked and repo.path_reads == len(asked)
 
 
 def test_heritage_sites_follow_the_declaration_order() -> None:

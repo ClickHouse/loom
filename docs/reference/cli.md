@@ -103,7 +103,9 @@ Commands fall into three kinds:
     server when it was given no `--server-url`, and beside the address when it was given
     one. A `loom login` line of a run given no `--profile` names the profile the run read
     from `LOOM_PROFILE` beside the server. Such a
-    command never carries `--token`: it resolves its token as any run does. Every line
+    command never carries `--token`: it resolves its token as any run does. One printed
+    by a run given `--token` and no `--org` names, as `--org`, the org that token signs
+    for. Every line
     that names the server shows the address without any `user:password@`, query or
     fragment, and as `<server-url>` when it cannot be shown without one. An undo line
     names the server the import wrote to.
@@ -309,6 +311,55 @@ embedding provider refuses the credentials. `--org` and `--namespace` default
 to `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`. The full procedure, the compiler
 tier and the PR-history backfills are in
 [Code index operations](../operations/code-index-operations.md).
+
+### Decisions in a pull request
+
+```bash
+loom pr decisions             # the open PR of this checkout's branch: a dry run
+loom pr decisions 42 --raw    # PR 42, with the block's Markdown too
+loom pr decisions 42 --repo github.com/acme/shop --apply --expect 9c1e04b7aa21
+```
+
+`loom pr decisions` prints the Loom decisions block of a PR's description, which
+[`decision.pr_block`](../features/tasks-and-decisions.md#decisions-in-pull-requests)
+renders from the decisions of the runs behind the PR. The repository is `--repo`
+(`host/owner/name`), else gh's default repository of a checkout of a github.com
+repository, which a fork's checkout sets to its upstream, else the checkout's origin. On
+github.com, gh reads the PR: the one named, else the open PR of the checkout's branch
+pushed to its push remote (its origin unless git names another), since a PR from another
+fork may have a branch of the same name.
+The runs are the PR's linked runs and the one `--run` names in `--namespace` (default:
+the token's); with neither, your runs on the PR's head branch.
+
+A dry run, the default, prints the decisions with their dashboard links, the block as
+reviewers read it, what applying adds and removes, and the command that applies the
+block. That command adds `--apply` and `--expect` with the block's hash: it writes the
+description with `gh pr edit` only while the block is still the one shown, so on a public
+repository the dry run is what a person approves. A block someone edited by hand is
+shown with a diff and replaced only with `--overwrite`. Text outside the block never
+changes, and a block already current is not written again. With no open PR for the
+branch, or on a host other than github.com (Forgejo included), the command prints the
+block to paste and `--apply` exits 1. `--json` prints the server's answer.
+
+When `--apply` writes the block, finds it current or finds nothing to add, the command
+stores the block's `offer_hash` for the PR in `~/.loom/pr-decisions.json`, which the coding
+plugins read so they offer a PR's block once per change; a run with `--run` stores nothing.
+Entries older than 90 days are dropped.
+
+The exit code:
+
+- 0: the block is shown, applied or already current, or there is nothing to add: the runs
+  recorded no current decision, or every decision is kept private. A private one is named
+  with the `loom memory apply-everywhere` command that lets it in.
+- 1: nothing is written: no run is linked or found on the branch, a part of the decisions
+  could not be read, the description's block is broken or leaves no room, the block
+  changed since the dry run, it was edited by hand, or `--apply` has no PR on github.com
+  to write.
+- 2: the command could not run: no repository you can read, gh missing or not signed in,
+  a failed gh call, no branch to look a PR up by (outside a checkout or on a detached
+  HEAD), a PR that gh resolves to another repository, a description that could not be
+  handed to gh, a refusal of the server, a server out of reach, or a server that does not
+  serve `decision.pr_block`.
 
 ### Export and import
 
@@ -696,10 +747,12 @@ python scripts/codegen/docs_reference.py
 | `loom proposals reject` | reject one key by its hash, or each line of a batch file | `--namespace`, `<KEY>`, `--sha256`, `--from`, `--reason`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
 | `loom proposals reopen` | reopen one key by its hash, or each line of a batch file | `--namespace`, `<KEY>`, `--sha256`, `--from`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
 | `loom proposals review-policy` | print the namespace's review rule, or set it | `--namespace`, `<value>`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom review` | Read a meeting or chat decision with the quote it was mined from, and confirm it or withdraw your confirmation by the hash of the text you read (`loom review --help`). |  |
+| `loom review` | Read a meeting or chat decision with the quote it was mined from, and confirm, edit, mark wrong or withdraw by the hash of the text you read (`loom review --help`). |  |
 | `loom review show` | print a decision with its quote, check flags, confirmation and content_sha256 | `<MEMORY_ID>`, `--namespace`, `--save`, `--history`, `--json`, `--org`, `--server`, `--profile` |
 | `loom review confirm` | confirm a decision as written, by the hash of the text you read | `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom review withdraw` | withdraw your own confirmation of a decision; its text stays as it is | `<ID>`, `--namespace`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom review correct` | edit a decision's outcome, reasoning or alternatives and confirm it, by the hash of the text you read | `--outcome`, `--reasoning`, `--alternative`, `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom review reject` | mark a decision wrong, by the hash of the text you read; it leaves search and is not mined again from its quote | `--reason`, `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom review withdraw` | withdraw your own confirmation of a decision, or your mark, which reopens it | `<ID>`, `--namespace`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
 | `loom history` | Read what a memory key or a namespace held at another time, or what a run was served, with what the answer covers (`loom history --help`). |  |
 | `loom history get` | one key at a record time, about a world time, or at one version | `<MEMORY_KEY>`, `--skill`, `--guide`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--id`, `--version`, `--known-as-of`, `--as-of`, `--stated-only`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
 | `loom history list` | the keys a namespace held at a record time or about a world time | `--namespace`, `--agent`, `--user-id`, `--session-id`, `--prefix`, `--type`, `--tag`, `--records`, `--filter`, `--definitions`, `--limit`, `--cursor`, `--all`, `--known-as-of`, `--as-of`, `--stated-only`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
@@ -736,6 +789,9 @@ python scripts/codegen/docs_reference.py
 | `loom holds release` | release a legal hold | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--dry-run`, `--confirm`, `--preview-sha256` |
 | `loom holds show` | one hold, and its documents with --documents | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--documents`, `--waiting`, `--if-removed-source`, `--if-removed-document`, `--limit`, `--cursor` |
 | `loom holds list` | the namespace's legal holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all-namespaces`, `--include-released`, `--limit`, `--cursor` |
+| `loom sources` | Read and change one source's retention, previewed and confirmed (`loom sources --help`); adding a source or its channels is the server CLI's `loom knowledge source`. |  |
+| `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending` |
+| `loom sources show` | print one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or… |  |
 | `loom memory consolidate` | preview the merges of an agent's near-duplicates to a file, or merge the clusters named by hash | `--namespace`, `--agent`, `--user-id`, `--out`, `--apply`, `--only`, `--limit`, `--min-age-seconds`, `--similarity-threshold`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory apply-everywhere` | make a memory kept for one session, branch or person apply everywhere, or undo that | `<TARGET>`, `--undo`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--json`, `--org`, `--server`, `--profile` |
@@ -833,6 +889,8 @@ python scripts/codegen/docs_reference.py
 | `loom guardrails never-save remove` | remove a pattern | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
 | `loom guardrails never-save sweep` | delete the stored memories a pattern matches | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
 | `loom why` | Print why lines of a file exist: the merged pull requests that last changed them, the runs behind each and the decisions linked to the file (`loom why --help`). | `<PATH:L1[-L2]>`, `--repo`, `--at`, `--limit-prs`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom pr` | Preview and apply the Loom decisions block of a pull request's description through gh (`loom pr decisions --help`). |  |
+| `loom pr decisions` | preview or apply the Loom decisions block of a PR | `<number>`, `--repo`, `--apply`, `--expect`, `--overwrite`, `--raw`, `--run`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom catch-up` | Print what merged in a folder, a file or a symbol since your last catch-up there, with the runs behind each pull request (`loom catch-up --help`). | `<SCOPE>`, `--kind`, `--since`, `--until`, `--repo`, `--remember`, `--limit`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom questions` | List the agent questions for you, read one, answer it or dismiss it (`loom questions --help`). | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all` |
 | `loom questions list` | the open questions for you and for anyone (the default) | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all` |

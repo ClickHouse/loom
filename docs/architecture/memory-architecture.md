@@ -2166,7 +2166,9 @@ ClickHouse writes, so an erasure that fenced the job waits out that lease
 (`memory/store/pg_delete_checks.py`). A run that fails, or ends past the lease, runs
 again, unless its job is 30 days old, when the failure is final. `pg_retention_sweep`
 deletes a finished job, and one enqueued 30 days ago in any state, as the ClickHouse
-table's TTL drops its rows.
+table's TTL drops its rows. The first boot of a deployment under the Postgres authority
+carries the checks the table still owes as jobs, before any of its processes serves
+(`memory/app/delete_checks_boot.py`).
 
 A check whose tombstone is not in the key's history (its insert failed) runs against a
 retry's tombstone of the same version when one committed, or writes one first when nothing
@@ -2398,7 +2400,9 @@ the confirmations of a decision are append-only review records in `loom.decision
 truth. `loom.memory.verified_by`, `verified_at` and `verified_sha256` are their
 projection, written through the memory write path, so every reader that already filters on
 the attestation (`reviewed_only`, copy rules, disputes, the stale-verification worklist)
-keeps working unchanged. Reinforce is a record; the projection follows it.
+keeps working unchanged. Reinforce is a record; the projection follows it. A person's
+mark of a decision as wrong is a record too, and the decision's status and its lineage
+edges follow the records as the attestation does.
 
 A record names its decision by `memory_id` with the row's identity tuple, its `action`
 (`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
@@ -2406,7 +2410,8 @@ A record names its decision by `memory_id` with the row's identity tuple, its `a
 the names of the fields a correction changed (never text), a reason and a note. A
 `withdraw` names the record it undoes. `server/memory/domain/review_state.py` holds every
 fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_of`,
-`adopted`. `server/memory/store/decision_reviews.py` holds every statement, and
+`adopted`, `standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
+`server/memory/store/decision_reviews.py` holds every statement, and
 `server/memory/app/decision_review.py` the writes.
 
 - **Writes.** `memory.verify` and `stewardship.review` of a decision take the decision's
@@ -2416,17 +2421,47 @@ fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_
   first whole second after the newest record, so an event that made the memory stale
   reads fresh again. A revoke decides from the records, not from the column, whether
   anything stands.
-- **A person's review.** `decision.review` confirms a decision or withdraws the caller's
-  own confirmation. It takes the same lease, reads the head, the records, the decision's
-  edge, the cited meeting's facts, the caller's verified emails and their write role on
-  the namespace side by side, and decides on the head read under the lease: a confirm
-  whose content moved while it waited answers 409 before any record. Who may confirm is
-  one function, `review_state.allowed_actions`: a writer of the namespace, or a person
-  whose verified email is on the meeting's or Slack conversation's recorded participant
-  list, with read access. The participant emails are read even from a namespace the
-  caller cannot read, and only to decide this; they are never served, and no refusal or
-  error names any email but the caller's own (`review_copy`). Every action and repeat
-  ends with `sync_projection`; a projection still behind is the leg's to finish.
+- **A person's review.** `decision.review` takes the same lease, reads the head, the
+  records, the decision's edges, the cited meeting's facts, the caller's verified emails
+  and their write and admin roles on the namespace side by side, and decides on the head
+  read under the lease: an action whose content moved while it waited answers 409 before
+  any record. Who may take which action is one function, `review_state.allowed_actions`.
+  The participant emails are read even from a namespace the caller cannot read, and only
+  to decide who may confirm; they are never served, and no refusal or error names any
+  email but the caller's own (`review_copy`). The actions:
+  - `confirm` (Reinforce) records a confirm: a writer of the namespace, or a person whose
+    verified email is on the meeting's or Slack conversation's recorded participant list,
+    with read access.
+  - `correct` (Revise and Reinforce) writes the decision's record and row again with the
+    changed fields, under the same key, by the reviewer (which freezes the row against
+    the extractor), then records a `correct` that confirms the new content. Writers only.
+  - `reject` (Contract) records the mark, then rejects the decision at the content
+    marked; its `rejection_reason` names the review, never the reason given. A status
+    write that is refused for good (a lock since, the row gone or changed) records the
+    mark as withdrawn by its maker. Writers only, and a namespace admin for a decision
+    another person confirmed, edited or pinned.
+  - `withdraw` undoes the caller's own confirmation (the text stays) or own mark. A
+    withdrawn mark reopens the decision (Revise back to `active`), and so does a
+    namespace admin's withdraw of another person's mark or of a rejection no record
+    explains (`fields=['as_admin']`). The withdraw writes the reopen itself: a mark's own
+    status write can share its second, which `updated_at` cannot order.
+- **Converge.** Every action and repeat of `decision.review` ends with `converge`, which
+  writes only what still differs, in this order: the status `expected_status` asks; the
+  edges `edge_moves` names, where a standing mark moves live and kept edges to refused
+  and an active decision with no mark moves refused edges back to live; then the
+  attestation (`sync_projection`). An edge that carries a privacy cause is never
+  rewritten: that cause is the cascade's handoff to purge the decision ([decision
+  lineage](decision-lineage.md)). A write still behind is the leg's to finish.
+- **Which status the records ask.** `expected_status` decides from the newest reject, or
+  withdraw that undoes one, and compares it with the head's `updated_at`, which every
+  status write stamps. A standing mark asks `rejected` of a head written before its
+  second at the content it marked, and of an extractor row whose head the extractor
+  wrote, whatever its time or content: a person's mark beats a later re-mine. A withdraw
+  asks `active` of a head written before its second, or in that second by the status
+  write of the mark it undid. Any other write after the deciding record wins: a person's
+  Revise after a mark, and another path's Contract after a withdraw. These are the belief
+  revision rules for status: the newest deliberate act on the decision holds, and the
+  extractor's re-mine is no deliberate act over a person's mark.
 - **Reads.** `decision_trust.trust_fields` reads the records of a page in one statement
   (at most 500 per decision and 20,000 per statement; a decision past the first reads
   unconfirmed and names `review_records_over_cap` in `degraded`) and folds
@@ -2440,10 +2475,15 @@ fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_
   actor and `verified_at`, so the backfill, the next review and the reconcile leg store
   the same record. A person's erasure that began, or finished within the ledger's
   retention, stores the record as `<erased>`.
-- **Repair.** The review leg of the `decision_cascade` worker reconciles every decision
+- **Repair.** The review leg of the `decision_cascade` worker converges every decision
   with a record written since its last pass (keyset pages, its state in
-  `loom.code_index_state`), rewriting a projection that disagrees with the records, and
-  stores the upgrade record of each attested decision that has none.
+  `loom.code_index_state`) whose status, edges or attestation disagree with the records,
+  under the decision's lease, and stores the upgrade record of each attested decision
+  that has none. Every six hours its reject sweep pages every decision with a reject
+  record through the same check, so a marked-wrong decision a build without the
+  extractor's guards revived is rejected again with no new record. Each status or edge
+  write the leg makes leaves a `decision.review.reconcile` audit row naming the record
+  that asked for it.
 - **Erasure.** A namespace erasure deletes the namespace's records; a user's replaces the
   user as the actor with `<erased>` and clears their reason and note, so a decision's
   confirmation still folds. A purged decision's records go with it
@@ -2749,6 +2789,14 @@ holds, which the `knowledge_reports.delete` step deleted before it: a pending on
 deleted, a decided one keeps its decision with its text blanked, and the census counts
 one that still holds its text
 ([redaction and erasure](curator.md#redaction-and-erasure)).
+
+Under the Postgres authority the step `pg_learnings.delete` follows it and erases the
+scope's rows of the Postgres tables `loom.learning_candidates` and
+`loom.learning_supporters`. A user's page of supporter rows takes their candidates' support
+counts down and removes, in the same transaction, each assistant rule it leaves with no
+supporter, so its census counts the user's supporter rows and the org's curator drafts whose
+report is gone, not unsupported rules
+([storage layout](storage-layout.md#the-postgres-tables)).
 
 Private definition candidates retain their original proposal time in every version.
 Claim, model-completion and review writes share an org lease with the namespace queue
