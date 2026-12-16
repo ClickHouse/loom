@@ -660,6 +660,11 @@ def test_pr_takes_the_repository_of_the_checkout_or_refuses_with_2(
     code, out, _ = _loom(capsys, "--pr", "812")
     assert code == 0 and out.startswith("acme/api\n")
     assert server.sent("run.active")[-1]["repos"] == ["github.com/acme/api"]
+    # A URL is sent as its host/owner/name, whatever its user info holds.
+    url = "https://sam@corp.example:s3cret@github.com/Acme/Other.git"
+    code, _, err = _loom(capsys, "--pr", "812", "--repo", url)
+    assert (code, err) == (0, "")
+    assert server.sent("run.active")[-1]["repos"] == ["github.com/acme/other"]
     # A URL that names no repository is refused before it is sent: it may hold a token.
     code, out, err = _loom(capsys, "--pr", "812", "--repo", "https://sam:tok@github.com/acme")
     assert (code, out) == (2, "")

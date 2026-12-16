@@ -94,7 +94,7 @@ def parse_remote(value: str) -> RemoteSpec:
 
 
 # Hosts that serve one host's repositories under another name, and the hosts that take
-# any port for their own. Used by `repo_key` alone.
+# any port for their own. Used by `repo_key` and `public_provider`.
 _HOST_ALIASES = {
     "www.github.com": "github.com",
     "www.gitlab.com": "gitlab.com",
@@ -203,32 +203,38 @@ def forgejo_api_repo(remote: str) -> str:
     return f"{origin}/api/v1/repos/{owner}/{name}"
 
 
-def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "") -> str:
-    """The web page of pull request `number`: for a Forgejo entry (`forge`), Forgejo's
-    `/pulls/N` on the host and port of its `git_remote`, the API's own; otherwise from
-    `repo` as configured, GitHub's `/pull/N` for `owner/name` and `/pulls/N` for
-    `host/owner/name`. '' without a repository or number."""
+def public_provider(remote: str) -> str:
+    """`github`, `gitlab` or `bitbucket` for a remote on one of their hosts, under any of
+    its aliases (`altssh.gitlab.com`); '' for any other host and for no URL."""
+    parts = _remote_parts((remote or "").strip())
+    return _KNOWN_HOSTS.get(_host_key(parts[0]), "") if parts else ""
+
+
+def pr_web_url(repo: str, number: int, *, git_remote: str = "", pr_source: str = "") -> str:
+    """The web page of pull request `number`, by where the entry's PR history is read
+    (`RepoConfig.pr_source`): Forgejo's `/pulls/N` on the host and port of its
+    `git_remote`, the API's own; otherwise from `repo` as configured, GitHub's `/pull/N`
+    for `owner/name`. '' for history read from git or a `host/owner/name` repository,
+    whose server's link form is not known, and without a repository or number."""
     if not number:
         return ""
-    if forge == "forgejo" and git_remote:
+    if pr_source == "forgejo" and git_remote:
         try:
             origin, owner, name = _forgejo_repo_url(git_remote)
         except ValueError:
             return ""
         return f"{origin}/{owner}/{name}/pulls/{number}"
-    if not repo:
+    if pr_source == "git" or not repo or "." in repo.split("/", 1)[0]:
         return ""
-    if "." in repo.split("/", 1)[0]:
-        return f"https://{repo}/pulls/{number}"
     return f"https://github.com/{repo}/pull/{number}"
 
 
 def without_user_info(remote: str) -> str:
     """A checkout's git remote, stripped, without the user info of a URL with a scheme,
     which can be a credential; nothing else of the value changes. The plugins
-    (`withoutUserInfo` in lib/code-shunt.mjs) read a remote by the same rule; the Python
-    SDK (`origin_repo`) makes the same cut on the value git prints, which it does not
-    strip."""
+    (`withoutUserInfo` in lib/code-shunt.mjs) read a remote by the same rule, and the
+    Python SDK (`without_user_info` in loom/_checkout.py) reads a remote and a repository
+    reference a person typed by it."""
     return _USER_INFO.sub(r"\1", remote.strip())
 
 

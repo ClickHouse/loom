@@ -3,7 +3,8 @@
 // chunk.
 import type { Identity, RequestOpts } from "../api";
 import { parseChTime } from "../lib/chTime";
-import { listAuditLog, parseAuditSubject, type AutoResolveReason } from "./audit";
+import type { AutoResolveReason } from "./audit";
+import { listAuditLog, parseAuditSubject } from "./auditLog";
 
 // ===== automatic retirements: wording =====
 

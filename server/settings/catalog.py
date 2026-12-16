@@ -1702,7 +1702,7 @@ class CodeSettings(BaseModel):
     code_scip_jvm_delta_timeout_seconds: int = 7200
     # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's.
     # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's
-    # data memory.
+    # data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets.
     code_scip_jvm_heap_mb: int = Field(default=4096, ge=512)
     # Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>),
     # marked as the tier's and never shared between repositories. What a pass downloads and
@@ -1712,8 +1712,8 @@ class CodeSettings(BaseModel):
     code_scip_jvm_cache: str = "var/jvmcache"
 
     # --- PR history ---
-    # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
-    # cursor-resumable).
+    # Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an
+    # entry with `forge: git` the mirror's first-parent history; cursor-resumable).
     code_pr_history_enabled: bool = False
     # Seconds between PR-history sync passes.
     code_pr_history_interval_seconds: int = 900
@@ -7587,6 +7587,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # meetings), measured p50 287 ms and p99 330 ms; her 200 withdraws p50 297 ms and p99
     # 363 ms; 200 repeat confirms, which write nothing, p50 139 ms and p99 176 ms.
     "decision.review": 2000,
+    # The fleet-version check (cached), the caller's spellings, one key-page statement
+    # over the namespace's edges, heads and turn participants, one round of reads side by
+    # side (the edges, the heads, the decision records, the review records, the cited
+    # documents' facts, the write and admin grants), and the turn maps and texts of the
+    # quoted revisions. Against a local server, timed over HTTP after 20 warm-up calls,
+    # 200 first pages of 20 in a namespace of 150,000 extractor decisions (75,000 mined
+    # from 25,000 meetings and Slack conversations) measured p50 207 ms and p99 235 ms
+    # with the default 30-day window, and p50 316 ms and p99 403 ms with window_days 0.
+    "decision.review_queue": 2000,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
     "entity.decide": 300,
@@ -8235,13 +8244,27 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.revision_runs": 500,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,
+    # A close or reopen: a point read of the brief, the fleet's schema versions (`fleet_at`
+    # reads `instances.read_live` over every deployment, which is never cached) and one
+    # committed insert. namespace.register's `review_policy` shape prices the same fleet
+    # read and waited insert at 150. On a machine shared with other load (load average 20
+    # to 37 on 32 cores), runs of 200 calls measured p50 52-58 ms and p99 95-253 ms under
+    # the ClickHouse authority, p50 46-52 ms and p99 76-447 ms under Postgres, the three
+    # statements' own p99 32, 48 and 74 ms. The tail moved with the load, so the priced
+    # 150 stays until a run on an idle machine re-prices it.
+    "session.brief_close": 150,
     # One read and one insert + the tombstone row's wait.
     "session.brief_delete": 250,
     "session.brief_get": 200,
     "session.brief_list": 200,
-    # The deterministic builder and an agent-written overlay are one read and
-    # one insert; the `model` shape is up to `session_brief_max_windows`
-    # sequential model calls (about 47 s for four haiku windows).
+    # The deterministic builder and an agent-written overlay are a read of the brief, then,
+    # under the brief's claim (its take and release), a second read of the head, a clock
+    # read and one insert; the `model` shape is up to `session_brief_max_windows`
+    # sequential model calls (about 47 s for four haiku windows). Under the ClickHouse
+    # authority the claimed tail adds five statements, about 85 ms at their measured p99:
+    # the claim's holder read and take (19 ms each) and release (27 ms), the head read
+    # (15 ms) and the clock read (4 ms). Under the Postgres authority the claim is a row
+    # lease, and the save's measured p50 rose by about 25 ms.
     "session.brief_save": 800,
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
@@ -8499,6 +8522,14 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "publish": the draft text embedded and written through knowledge.upsert's path, with
     # its anchors and marks; skill.decide's figure. Not measured.
     "knowledge.draft_decide": {"publish": 600},
+    # "org_wide": an org admin's rollup under the Postgres authority: one aggregate over
+    # the org's candidates of the kinds it counts, an index-only scan (of
+    # `learning_candidates_org_kind` for one kind, `learning_candidates_by_kind` for
+    # every kind), then the filter of the names it grouped. 20 warm calls on an org of
+    # 1,000,000 candidates in 10,000 namespaces measured p50 6 ms, max 7 ms for the
+    # Health panel's kind; for every kind p50 327 ms, max 354 ms, and p50 356 ms, max
+    # 365 ms after 10,000 counter updates and decisions with autovacuum off.
+    "learnings.quality": {"org_wide": 400},
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
     # text: that op's 250 ms on the review's 150 ms. Not measured.
     "learnings.review": {"rewrite": 400},

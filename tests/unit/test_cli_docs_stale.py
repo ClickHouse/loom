@@ -733,6 +733,38 @@ def test_an_origin_with_a_login_lists_what_the_same_url_without_it_lists(
     assert [b["repo"] for b in runs[0][1]["code.repos"]] == [bare]
 
 
+def test_a_typed_url_with_a_login_lists_what_the_same_url_without_it_lists(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom docs stale --repo` with an `ssh://` URL that has a login and a
+    path of one part sends another request, or ends with another exit code or text, than
+    with that URL without the login."""
+    bare = "ssh://git.example/api.git"
+    runs = []
+    for typed in ("ssh://git@git.example/api.git", bare):
+        server = wired(ByOwnerName())
+        runs.append((docs(capsys, "stale", "--repo", typed), server.bodies))
+    assert runs[0] == runs[1]
+    assert [b["repo"] for b in runs[0][1]["code.repos"]] == [bare]
+
+
+def test_a_typed_repo_is_asked_for_and_named_without_the_user_info_of_its_url(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `repo` that `stale --repo <url>` sends to `code.repos` or
+    `knowledge.list`, or the note it prints for a repository the server does not know,
+    holds the user info of the URL."""
+    server = wired(NoRepository())
+    named = "https://github.com/acme/widgets.git"
+    typed = "https://ci:made-up@github.com/acme/widgets.git"
+    code, out, err = docs(capsys, "stale", "--repo", typed)
+    assert [b["repo"] for b in server.sent("code.repos")] == [named]
+    assert [b["repo"] for b in server.sent("knowledge.list")] == [named]
+    note = f"{named}: not checked: unknown to this server, or you cannot read it"
+    assert (code, out, err) == (2, note + "\n", "")
+    assert not holds_user_info(server, out, err)
+
+
 def test_server_refusal_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     refused = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no grant", "reason": "denied"}}
     wired(ScriptedServer(knowledge_list=[(403, refused)]))

@@ -3,7 +3,7 @@
 // runs left. Imported by path, so it loads with the page and not at boot.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
-import { listAuditLog, type AuditEntry } from "./audit";
+import { listAuditLog, type AuditEntry } from "./auditLog";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 

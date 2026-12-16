@@ -6,6 +6,8 @@ SessionEnd, zero model tokens on the client) or from sections an agent wrote
 itself. `session.brief_get` hands the brief to the session that carries the
 work on; `session.brief_list` shows which briefs a namespace holds;
 `session.brief_delete` removes one at its writer's request.
+`session.brief_close` closes or reopens a workstream brief (`work/<name>`), a person's
+act that no brief save undoes.
 
 A brief is working state, not retrieval memory: it is never embedded, ranked
 or returned by `memory.search`. It is namespace-scoped, so any agent that
@@ -72,8 +74,8 @@ class SessionBriefSaveInput(_Identity):
     # save repeating the previous save's session and cursor is a retry and
     # writes nothing.
     event_cursor: str = Field(default="", max_length=200, json_schema_extra=MCP_HIDDEN)
-    # Refuse (409) unless the stored revision is this one; no lock is held up to
-    # the insert, so two saves that read the same revision can both pass.
+    # Refuse (409) unless the stored revision is this one, read again under the
+    # brief's claim just before the insert.
     if_revision: int | None = Field(default=None, ge=0, json_schema_extra=MCP_HIDDEN)
     # Force the deterministic builder (False) or the model (True); None =
     # the deployment setting. Under an operator's extraction policy the builder
@@ -154,7 +156,8 @@ class SessionBriefGetOutput(BaseModel):
     snapshot_id: str = ""
     # The stored key used to address this snapshot across caller scopes.
     snapshot_key: str = ""
-    # The brief as text, with the client's compaction summary appended when `full`.
+    # The brief as text: for a workstream brief (`work/<name>`) a first line names it, its
+    # state and its branches; the client's compaction summary is appended when `full`.
     rendered: str = ""
     # The structured brief; None unless `include_sections` was set.
     sections: BriefSections | None = None
@@ -188,6 +191,14 @@ class SessionBriefGetOutput(BaseModel):
     brief_chars: int = 0
     # True when the brief was deleted by its writer; nothing else is served then.
     deleted: bool = False
+    # When a person closed this workstream brief; None while open and for any other brief.
+    closed_at: datetime | None = None
+    # Who closed it, as `actor` reads.
+    closed_by: str = ""
+    # The branches its revisions were saved from since it was created, first reached first.
+    branches: list[str] = Field(default_factory=list)
+    # The repositories its revisions were saved from since it was created, first reached first.
+    repos: list[str] = Field(default_factory=list)
 
 
 class SessionBriefListInput(_Identity):
@@ -236,3 +247,24 @@ class SessionBriefDeleteOutput(BaseModel):
     brief_key: str
     # The revision the brief was at when deleted; 0 when nothing was deleted.
     revision: int = 0
+
+
+class SessionBriefCloseInput(_Identity):
+    """Close a workstream brief (`work/<name>`) or reopen it. A person's act: MCP refuses it."""
+
+    # The workstream brief, as session.brief_list shows it.
+    brief_key: str = Field(..., min_length=1, max_length=STORED_KEY_MAX, pattern=STORED_KEY_PATTERN)
+    # `closed` records a person's close of the workstream; `open` reopens it. No brief save
+    # changes it.
+    state: Literal["closed", "open"]
+
+
+class SessionBriefCloseOutput(BaseModel):
+    # Echo of the input `brief_key`.
+    brief_key: str
+    # The state now recorded.
+    state: Literal["closed", "open"]
+    # When the state was recorded.
+    at: datetime
+    # The principal that recorded it (`human:<subject>` or `process:<subject>`).
+    by: str = ""

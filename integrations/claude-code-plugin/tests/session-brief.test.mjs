@@ -14,12 +14,14 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { durablePath, readDurable } from "../lib/durable-state.mjs";
+import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
+import { processIdentity, publishProject } from "../lib/mcp-project.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import {
   MAX_EVENTS,
   autoBriefKey,
   briefBody,
+  briefBranch,
   briefCheckout,
   briefEnabled,
   briefPrimerEnabled,
@@ -27,11 +29,13 @@ import {
   lastCheck,
   outputPointers,
   primerLine,
+  resolveBriefKey,
   transcriptEvents,
   worthSaving,
 } from "../lib/session-brief.mjs";
 import { briefCursorPath } from "../lib/session-handoff.mjs";
-import { hostEnv } from "./host-env.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
 const { formatList, isListNumber, localTranscript, parseArgs, renderTranscript, sinceLines } = await import(
@@ -557,7 +561,7 @@ test("the save bar: a first save needs an ask and some work; a later one needs l
   assert.equal(worthSaving(Array(5).fill(cmd), { firstSave: false }), true);
 });
 
-test("briefBody leaves the key to the server unless one is named", () => {
+test("briefBody sends the key it is given and reads no environment", () => {
   const scope = {
     org: "o",
     namespace: "coding",
@@ -565,18 +569,21 @@ test("briefBody leaves the key to the server unless one is named", () => {
     project: "loom",
     repo: { slug: "ClickHouse/loom" },
   };
-  const b = briefBody(scope, {
-    sessionId: "s1",
-    branch: "main",
-    head: "abc",
-    trigger: "precompact",
-    events: [],
-    cursor: 12,
-    env: {},
-  });
+  const b = withEnv({ LOOM_SESSION_BRIEF_KEY: "handoff/x" }, () =>
+    briefBody(scope, {
+      key: "work/ledger-move",
+      sessionId: "s1",
+      branch: "main",
+      head: "abc",
+      trigger: "precompact",
+      events: [],
+      cursor: 12,
+    }),
+  );
   assert.deepEqual(Object.keys(b).sort(), [
     "agent",
     "branch",
+    "brief_key",
     "event_cursor",
     "events",
     "head_sha",
@@ -587,18 +594,44 @@ test("briefBody leaves the key to the server unless one is named", () => {
     "session_id",
     "trigger",
   ]);
+  assert.equal(b.brief_key, "work/ledger-move");
   assert.equal(b.event_cursor, "12");
   assert.equal(b.repo, "ClickHouse/loom");
-  const named = briefBody(scope, {
-    sessionId: "s1",
-    events: [],
-    cursor: 1,
-    env: { LOOM_SESSION_BRIEF_KEY: "handoff/x" },
-  });
-  assert.equal(named.brief_key, "handoff/x");
   // The session's run, whose change summary takes what the save adds.
-  const run = briefBody(scope, { sessionId: "s1", runId: "cc-s1", events: [], cursor: 1, env: {} });
+  const run = briefBody(scope, { key: "k", sessionId: "s1", runId: "cc-s1", events: [], cursor: 1 });
   assert.equal(run.run_id, "cc-s1");
+});
+
+const KEY_SCOPE = { org: "o", namespace: "coding", project: "loom" };
+const bound = (org, namespace) => ({ work: { name: "ledger-move", org, namespace, at_ms: 1 } });
+
+test("the variable wins, then the workstream, then the branch", () => {
+  const view = bound("o", "coding");
+  const key = (env, v) => resolveBriefKey({ env, view: v, scope: KEY_SCOPE, branch: "Feat/Login" });
+  assert.equal(key({ LOOM_SESSION_BRIEF_KEY: " handoff/x " }, view), "handoff/x");
+  assert.equal(key({ LOOM_SESSION_BRIEF_KEY: " " }, view), "work/ledger-move");
+  // The raw branch, letter case kept, as the server derived it from the body's `branch`.
+  assert.equal(key({}, { work: null }), "auto/loom/Feat-Login");
+  assert.equal(key({}, null), "auto/loom/Feat-Login");
+});
+
+test("a binding of another namespace is ignored", () => {
+  for (const view of [bound("o", "other"), bound("other", "coding")]) {
+    assert.equal(resolveBriefKey({ env: {}, view, scope: KEY_SCOPE, branch: "main" }), "auto/loom/main");
+  }
+});
+
+test("briefBranch reads the branch with its letter case, and nothing outside a repository", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-brief-branch-"));
+  const git = (...args) => execFileSync("git", args, { cwd: tmp, stdio: "ignore" });
+  try {
+    git("init", "-q", "-b", "Feat/Login");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "a");
+    assert.equal(briefBranch(tmp), "Feat/Login");
+    assert.equal(briefBranch(path.join(tmp, "missing")), "");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("autoBriefKey matches the server's auto_brief_key", () => {
@@ -760,6 +793,76 @@ test("handoff restore uses the link's namespace and pinned snapshot on both plug
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+const HELPER = path.join(here, "..", "bin", "loom-brief.mjs");
+
+/** Run the helper with `args` in `dir` under `env`; resolves once it exits. */
+function runHelper(args, dir, env, stdin = "") {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [HELPER, ...args], { cwd: dir, env, stdio: ["pipe", "ignore", "ignore"] });
+    child.on("exit", resolve);
+    child.stdin.end(stdin);
+  });
+}
+
+/** The brief keys the helper's `get` and `save` sent from a fresh home that `setup(home)` prepares. */
+async function helperKeys(extraEnv, setup = () => {}) {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-brief-helper-")));
+  try {
+    setup(home);
+    return await withServer(200, async (url, posts) => {
+      const env = hostEnv({
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: home,
+        LOOM_BASE_URL: url,
+        LOOM_API_KEY: fakeToken(),
+        LOOM_NAMESPACE: "coding",
+        LOOM_PROJECT_NAME: "x",
+        LOOM_AUTO_SIGNUP: "off",
+        ...extraEnv,
+      });
+      await runHelper(["get"], home, env);
+      await runHelper(["save"], home, env, "{}");
+      return posts.map((p) => [p.url, p.body.brief_key]);
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test("the helper honours LOOM_SESSION_BRIEF_KEY", async () => {
+  assert.deepEqual(await helperKeys({ LOOM_SESSION_BRIEF_KEY: "handoff/x" }), [
+    ["/v1/session.brief_get", "handoff/x"],
+    ["/v1/session.brief_save", "handoff/x"],
+  ]);
+  // Without it, outside a repository: the auto key of no branch.
+  assert.deepEqual(await helperKeys({}), [
+    ["/v1/session.brief_get", "auto/x/detached"],
+    ["/v1/session.brief_save", "auto/x/detached"],
+  ]);
+});
+
+test("the helper saves to the session's workstream", async () => {
+  // The helper finds its session through the context file SessionStart
+  // publishes for the client process: here, this test's process.
+  const keys = await helperKeys({}, (home) => {
+    const work = { name: "ledger-move", org: "o", namespace: "coding", at_ms: 1 };
+    writeDurable(durablePath("sessions", "s-work", { env: { HOME: home } }), {
+      ...newRecord({ session_id: "s-work" }, 1, "claude-code"),
+      work,
+    });
+    const client = processIdentity(process.pid);
+    const published = withEnv({ HOME: home, USERPROFILE: home }, () =>
+      publishProject({ cwd: home, session_id: "s-work" }, { client, tmp: home }),
+    );
+    assert.ok(published);
+  });
+  assert.deepEqual(keys, [
+    ["/v1/session.brief_get", "work/ledger-move"],
+    ["/v1/session.brief_save", "work/ledger-move"],
+  ]);
 });
 
 test("checkout observations distinguish local changes from commits known to a remote ref", () => {

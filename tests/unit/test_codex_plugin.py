@@ -91,6 +91,15 @@ def test_codex_wiring_matches_on_codex_tool_names() -> None:
     assert not any(m in {"Read", "Grep", "Read|Grep|Bash"} for m in pre)
 
 
+def test_session_start_matcher_takes_every_source() -> None:
+    """Codex matches a SessionStart group on the start's `source`, and starts a forked
+    thread with `fork`: a matcher without it never runs the start hook for a fork, which
+    then inherits neither the off spans nor the workstream of the session it copied."""
+    (group,) = _hooks(CODEX / "hooks" / "hooks.json")["SessionStart"]
+    for source in ("startup", "resume", "clear", "compact", "fork"):
+        assert re.fullmatch(group["matcher"], source), source
+
+
 def test_codex_session_end_runs_only_fire_and_forget_scripts() -> None:
     """Codex gives SessionEnd hooks one second; the conversation hook (which
     waits for a settle and reads a file) does its work at Stop."""

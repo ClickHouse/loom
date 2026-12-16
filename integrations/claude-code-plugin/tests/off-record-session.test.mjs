@@ -51,6 +51,7 @@ const OFF_RECORD_HOOKS = {
   "loom-test-gate": "held",
   "loom-validate-gate": "held",
   "loom-namespace-health": "held",
+  "loom-pr-offer": "held",
   "loom-session-switch": "local",
   "loom-tool-hold": "local",
   "loom-test-limit": "local",

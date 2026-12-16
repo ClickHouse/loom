@@ -1219,6 +1219,15 @@ class DecisionOps:
             "_ops.DecisionReviewOutput", await self._agent.call("decision.review", body, **options)
         )
 
+    async def review_queue(
+        self, body: _ops.DecisionReviewQueueBody | None = None, /, **options: Any
+    ) -> _ops.DecisionReviewQueueOutput:
+        """`decision.review_queue`."""
+        return cast(
+            "_ops.DecisionReviewQueueOutput",
+            await self._agent.call("decision.review_queue", body, **options),
+        )
+
 
 class EntityOps:
     """The `entity.*` operations."""
@@ -4311,6 +4320,15 @@ class SessionOps:
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
+
+    async def brief_close(
+        self, body: _ops.SessionBriefCloseBody | None = None, /, **options: Any
+    ) -> _ops.SessionBriefCloseOutput:
+        """`session.brief_close`."""
+        return cast(
+            "_ops.SessionBriefCloseOutput",
+            await self._agent.call("session.brief_close", body, **options),
+        )
 
     async def brief_delete(
         self, body: _ops.SessionBriefDeleteBody | None = None, /, **options: Any

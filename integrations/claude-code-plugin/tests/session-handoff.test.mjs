@@ -7,7 +7,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { leasePath, releaseLease, takeLease } from "../lib/cursor-lease.mjs";
-import { runFlushJob } from "../lib/flush-job.mjs";
+import { reportFor, runFlushJob } from "../lib/flush-job.mjs";
+import { noticesPath, readNotices, reportExitMs } from "../lib/save-report.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 
@@ -31,6 +32,7 @@ Object.assign(process.env, {
 const { briefCursorPath, briefHandOff, handedOffAt, memoryCursorPath, memoryHandOff } = await import(
   "../lib/session-handoff.mjs"
 );
+const { autoBriefKey } = await import("../lib/session-brief.mjs");
 
 let said = 0;
 let sessions = 0;
@@ -162,6 +164,79 @@ test("a save sends a window the Stop rules hold, with the caller's tags, defer, 
   assert.ok(post.body.extra_tags.includes("save:abc"));
   assert.equal(post.body.defer, false);
   assert.deepEqual(post.headers, headers);
+});
+
+const WORK = { name: "ledger-move", org: "o", namespace: "coding", at_ms: 1 };
+
+test("a bound session's window carries work:<name>", async () => {
+  const tags = async (work) => {
+    const s = session();
+    say(s, 2);
+    const f = flusher();
+    await memoryHandOff("PreCompact", s.payload, { view: { ...offView(s.payload), work }, dispatch: f.dispatch });
+    return f.jobs[0].posts[0].body.extra_tags.filter((t) => t.startsWith("work:"));
+  };
+  assert.deepEqual(await tags(WORK), ["work:ledger-move"]);
+  // A binding made in another namespace, and none, tag nothing.
+  assert.deepEqual(await tags({ ...WORK, namespace: "other" }), []);
+  assert.deepEqual(await tags(null), []);
+});
+
+test("a dispatched hand-off writes sent, with exit_at only for a save", async () => {
+  const s = session();
+  say(s, 2);
+  const view = offView(s.payload);
+  const f = flusher();
+  const before = Date.now();
+  const r = await memoryHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch });
+  const [sent] = readNotices(s.sid);
+  assert.deepEqual(sent, { e: "sent", id: r.id, trigger: "PreCompact", n: 2, at: sent.at });
+  assert.ok(sent.at >= before && sent.at <= Date.now());
+  assert.deepEqual(f.jobs[0].notice, { path: noticesPath(s.sid), id: r.id });
+  assert.equal("report" in f.jobs[0], false, "only a save is reported on");
+  await deliver(f.jobs[0], { status: 200, body: {} });
+  say(s, 3);
+  const saved = await memoryHandOff("save", s.payload, {
+    view,
+    dispatch: f.dispatch,
+    timeoutMs: 120_000,
+    id: "abcabcabcabc",
+  });
+  const saveSent = readNotices(s.sid)[1];
+  assert.deepEqual(saveSent, {
+    e: "sent",
+    id: "abcabcabcabc",
+    trigger: "save",
+    n: saved.turns,
+    at: saveSent.at,
+    exit_at: saveSent.at + reportExitMs(120_000),
+  });
+  // A window no flusher took, and the session's last, write none.
+  say(s, 2);
+  await memoryHandOff("PreCompact", s.payload, { view, dispatch: flusher(false).dispatch });
+  const end = flusher();
+  await memoryHandOff("SessionEnd", s.payload, { view, dispatch: end.dispatch });
+  assert.equal(readNotices(s.sid).length, 2);
+  assert.equal("notice" in end.jobs[0], false);
+});
+
+test("the job's report copies the posted body's identity, user_id only when the body has one", async () => {
+  const s = session();
+  say(s, 3);
+  const f = flusher();
+  await memoryHandOff("save", s.payload, { view: offView(s.payload), dispatch: f.dispatch, id: "abcabcabcabc" });
+  const [job] = f.jobs;
+  const { body } = job.posts[0];
+  assert.deepEqual(job.report, {
+    id: "abcabcabcabc",
+    org: body.org,
+    namespace: body.namespace,
+    agent: body.agent,
+    session_id: s.sid,
+  });
+  assert.deepEqual(job.report, reportFor("abcabcabcabc", body));
+  assert.equal("user_id" in body, false, "a window sends no user_id today");
+  assert.equal(reportFor("abcabcabcabc", { ...body, user_id: "u1" }).user_id, "u1");
 });
 
 test("a hand-off waits leaseWaitMs for a held lease and answers busy past it", async () => {
@@ -370,6 +445,25 @@ test("briefHandOff maps save to stop and uses the later-save bar", async () => {
   // The brief's lease is held apart from the memory cursor's.
   assert.equal((await briefHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch })).status, "busy");
   assert.equal(fs.existsSync(memoryLease(s.sid)), false);
+});
+
+test("briefHandOff saves to the explicit key", async () => {
+  const key = async (opts) => {
+    const s = session();
+    ask(s, "Rename the parser's header field.");
+    const f = flusher();
+    await briefHandOff("save", s.payload, {
+      view: { ...offView(s.payload), work: WORK },
+      dispatch: f.dispatch,
+      ...opts,
+    });
+    return f.jobs[0].posts[0].body;
+  };
+  assert.equal((await key({ key: "work/before-the-switch" })).brief_key, "work/before-the-switch");
+  // Else the resolved key: the workstream, and with another namespace's binding the branch's.
+  assert.equal((await key({})).brief_key, "work/ledger-move");
+  const auto = await key({ view: { ...offView({}), work: { ...WORK, namespace: "other" } } });
+  assert.equal(auto.brief_key, autoBriefKey("x", auto.branch));
 });
 
 test("briefHandOff passes over a window that touches an off span and moves its cursor", async () => {

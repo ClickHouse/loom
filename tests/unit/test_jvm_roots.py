@@ -120,21 +120,17 @@ class _Tree:
     ) -> subprocess.CompletedProcess[str]:
         """The CLI command over the commit's paths (and `kept`, when given), as the
         harness runs it; `roots` writes `roots.bin`, which the other commands read."""
-        paths = _nul(self.tmp / "tracked_all.txt", self.paths)
-        common = ["--paths", str(paths)]
+        common: list[str] = []
+        if command != "touched":
+            common += ["--paths", str(_nul(self.tmp / "tracked_all.txt", self.paths))]
         if kept is not None:
             common += ["--kept", str(_nul(self.tmp / "kept.txt", sorted(kept, key=str.encode)))]
+        if command in ("roots", "langs"):
+            common += ["--repo", str(self.work), "--commit", self.head]
         if command == "roots":
-            common += [
-                "--repo",
-                str(self.work),
-                "--commit",
-                self.head,
-                "--out",
-                str(self.tmp / "roots.bin"),
-            ]
-        else:
-            common += ["--roots", str(self.tmp / "roots.bin")] if command != "sources" else []
+            common += ["--out", str(self.tmp / "roots.bin")]
+        elif command in ("expand", "modules", "touched"):
+            common += ["--roots", str(self.tmp / "roots.bin")]
         return subprocess.run(
             [sys.executable, str(_SCRIPT), command, *common, *args], capture_output=True, text=True
         )
@@ -162,15 +158,46 @@ class _Tree:
         assert done.returncode == 0, done.stderr
         return _names(files[0]), _names(files[1])
 
+    def touched(self, names: list[str], kept: list[str] | None = None) -> list[str]:
+        """What `touched` writes for the list `names`, after `roots`."""
+        self.lines(kept)
+        out = self.tmp / "built.bin"
+        done = self.cli(
+            "touched", "--list", str(_nul(self.tmp / "list.txt", names)), "--out", str(out)
+        )
+        assert done.returncode == 0, done.stderr
+        return _names(out)
+
+    def langs(self, root: str) -> str:
+        """What `langs` prints for the maven root at `root`."""
+        done = self.cli("langs", "--root", root)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
 
 def _pom(name: str) -> str:
     return f"<project><artifactId>{name}</artifactId></project>\n"
 
 
+def _reactor(name: str, *modules: str, profile: tuple[str, ...] = ()) -> str:
+    """A pom whose default reactor lists `modules`, and whose one profile adds `profile`."""
+    listed = "".join(f"<module>{m}</module>" for m in modules)
+    added = "".join(f"<module>{m}</module>" for m in profile)
+    return (
+        f"<project><artifactId>{name}</artifactId><modules>{listed}</modules>"
+        f"<profiles><profile><id>p</id><modules>{added}</modules></profile></profiles>"
+        "</project>\n"
+    )
+
+
 def test_top_most_root(tmp_path: Path) -> None:
     tree = _Tree(
         tmp_path,
-        {"pom.xml": _pom("r"), "a/pom.xml": _pom("a"), "a/src/main/java/A.java": "class A {}\n"},
+        {
+            "pom.xml": _reactor("r", "a"),
+            "a/pom.xml": _pom("a"),
+            "a/src/main/java/A.java": "class A {}\n",
+        },
     )
     assert tree.roots == [jvm_roots.Root("maven", ".", "")]
     assert tree.listed("modules") == [".", "a"]
@@ -212,6 +239,241 @@ def test_tool_precedence(
     tree = _Tree(tmp_path, files)
     assert tree.roots == [root]
     assert tree.lines() == lines
+
+
+def test_reactor_dirs(tmp_path: Path) -> None:
+    """A root's default reactor: a module listed as a directory or as a pom file, a module
+    of a module, and a Maven 4 subproject, in the POM namespace or none. A module only a
+    profile adds, one outside the root, one with no tracked pom.xml and the modules of a
+    pom that does not parse are left out."""
+    r = (
+        '<project xmlns="http://maven.apache.org/POM/4.0.0"><artifactId>r</artifactId>'
+        "<modules><module> j </module><module>k/pom.xml</module><module>../out</module>"
+        "<module>nopom</module><module>bad</module></modules>"
+        "<profiles><profile><modules><module>p</module></modules></profile></profiles>"
+        "</project>\n"
+    )
+    k = (
+        '<project xmlns="http://maven.apache.org/POM/4.1.0"><artifactId>k</artifactId>'
+        "<subprojects><subproject>m4</subproject></subprojects></project>\n"
+    )
+    tree = _Tree(
+        tmp_path,
+        {
+            "r/pom.xml": r,
+            "r/j/pom.xml": _reactor("j", "deep"),
+            "r/j/deep/pom.xml": _pom("deep"),
+            "r/k/pom.xml": k,
+            "r/k/m4/pom.xml": _pom("m4"),
+            "r/p/pom.xml": _pom("p"),
+            "r/nopom/README.md": "no pom\n",
+            "r/bad/pom.xml": "<project><modules><module>c</module></modules>",
+            "r/bad/c/pom.xml": _pom("c"),
+            "out/pom.xml": _pom("out"),
+        },
+    )
+    with jvm_roots.CommitReader(str(tree.work), tree.head) as reader:
+        reactor = jvm_roots.reactor_dirs(jvm_roots.Root("maven", "r", ""), tree.paths, reader.read)
+    assert reactor == {"r", "r/j", "r/j/deep", "r/k", "r/k/m4", "r/bad"}
+
+
+def test_langs_default_reactor(tmp_path: Path) -> None:
+    """`langs` names the languages of the sources outside resources whose deepest pom is
+    in the root's default reactor, which picks scip-java (Java) or a plain Maven build
+    (Scala alone): a module listed in `<modules>`, as a directory or a pom file, or in
+    Maven 4's `<subprojects>` counts, and one only a profile adds or outside the root
+    does not. A root pom that does not parse counts its own directory alone."""
+    java, scala = "class J {}\n", "object S\n"
+    m4 = (
+        '<project xmlns="http://maven.apache.org/POM/4.1.0"><artifactId>{}</artifactId>'
+        "<subprojects><subproject>next</subproject></subprojects></project>\n"
+    )
+    files: dict[str, str | bytes] = {
+        # Java in `core`, Scala only in a profile's module
+        "a/pom.xml": _reactor("a", "core", profile=("extra",)),
+        "a/core/pom.xml": _pom("core"),
+        "a/core/src/main/java/J.java": java,
+        "a/extra/pom.xml": _pom("extra"),
+        "a/extra/src/main/scala/S.scala": scala,
+        # Java in a Maven 4 subproject
+        "b/pom.xml": m4.format("b"),
+        "b/next/pom.xml": _pom("next"),
+        "b/next/src/main/java/J.java": java,
+        # Java only in a profile's module and outside the root
+        "c/pom.xml": _reactor("c", "../outside", profile=("extra",)),
+        "c/extra/pom.xml": _pom("extra"),
+        "c/extra/src/main/java/J.java": java,
+        "outside/pom.xml": _pom("outside"),
+        "outside/src/main/java/O.java": java,
+        # Scala alone in `core`, listed by its pom file
+        "d/pom.xml": _reactor("d", "core/pom.xml"),
+        "d/core/pom.xml": _pom("core"),
+        "d/core/src/main/scala/S.scala": scala,
+        # both, Scala's suffix in capitals
+        "e/pom.xml": _reactor("e", "core"),
+        "e/core/pom.xml": _pom("core"),
+        "e/core/src/main/java/J.java": java,
+        "e/core/src/main/scala/S.SCALA": scala,
+        # Scala in `core`, Java only as a test resource
+        "f/pom.xml": _reactor("f", "core"),
+        "f/core/pom.xml": _pom("core"),
+        "f/core/src/main/scala/S.scala": scala,
+        "f/core/src/test/resources/Fixture.java": java,
+        # Scala in `core`, Java in a directory of `core` no source set holds
+        "g/pom.xml": _reactor("g", "core"),
+        "g/core/pom.xml": _pom("core"),
+        "g/core/src/main/scala/S.scala": scala,
+        "g/core/docs/Example.java": java,
+        # a root pom that does not parse: its own directory's Java counts, `core`'s not
+        "h/pom.xml": "<project><modules><module>core</module></modules>",
+        "h/A.java": java,
+        "h/core/pom.xml": _pom("core"),
+        "h/core/src/main/scala/S.scala": scala,
+    }
+    tree = _Tree(tmp_path, files)
+    assert {d: tree.langs(d) for d in "abcdefgh"} == {
+        "a": "java\n",
+        "b": "java\n",
+        "c": "",
+        "d": "scala\n",
+        "e": "java scala\n",
+        "f": "scala\n",
+        "g": "java scala\n",
+        "h": "java\n",
+    }
+
+
+def test_maven_root_with_neither_language_skipped(tmp_path: Path) -> None:
+    """A Maven root whose default reactor holds no Java or Scala source outside resources
+    while it owns one is skipped, since no build of it would write a document: Java only
+    in a profile's module, or Kotlin and Java only as a resource. Its sources move to the
+    deletions, and the note line names it. A root with Scala alone builds."""
+    skip = "no Java or Scala source in its default reactor"
+    tree = _Tree(
+        tmp_path,
+        {
+            "e/pom.xml": _reactor("e", profile=("extra",)),
+            "e/extra/pom.xml": _pom("extra"),
+            "e/extra/src/main/java/E.java": "class E {}\n",
+            "k/pom.xml": _pom("k"),
+            "k/src/main/kotlin/K.kt": "class K\n",
+            "k/src/main/resources/Gen.java": "class Gen {}\n",
+            "s/pom.xml": _pom("s"),
+            "s/src/main/scala/S.scala": "object S\n",
+        },
+    )
+    assert tree.roots == [
+        jvm_roots.Root("maven", "e", skip),
+        jvm_roots.Root("maven", "k", skip),
+        jvm_roots.Root("maven", "s", ""),
+    ]
+    assert tree.lines() == [
+        f">> jvm root skipped: e (maven: {skip})",
+        f">> jvm root skipped: k (maven: {skip})",
+        f">> jvm: sources left out of the build: e (maven: {skip}); k (maven: {skip})",
+    ]
+    assert _names(tmp_path / "roots.bin") == [
+        *("maven", "e", f"skip:{skip}"),
+        *("maven", "k", f"skip:{skip}"),
+        *("maven", "s", "build"),
+    ]
+    assert tree.langs("e") == ""
+    assert tree.window({"e/extra/src/main/java/E.java": "class E { int n; }\n"}) == (
+        [],
+        ["e/extra/src/main/java/E.java"],
+    )
+
+
+def test_a_file_named_like_a_language_is_no_source_of_the_reactor(tmp_path: Path) -> None:
+    """Files named `java` and `scala` at the top, with no suffix, are no sources, as
+    `is_source` has it: a root whose only Java is a resource is skipped beside them."""
+    tree = _Tree(
+        tmp_path,
+        {
+            "pom.xml": _pom("r"),
+            "java": "not a source\n",
+            "SCALA": "not a source\n",
+            "src/main/resources/Gen.java": "class Gen {}\n",
+        },
+    )
+    assert tree.roots == [
+        jvm_roots.Root("maven", ".", "no Java or Scala source in its default reactor")
+    ]
+    assert tree.langs(".") == ""
+
+
+@pytest.mark.parametrize(
+    ("path", "resource"),
+    [
+        ("a/src/test/resources/F.java", True),
+        ("src/main/resources/x/G.kt", True),
+        ("src/main/java/A.java", False),
+        ("resources/A.java", False),
+        ("a/src/resources/A.java", False),
+        ("a/src/main/resources", False),
+    ],
+)
+def test_is_resource(path: str, resource: bool) -> None:
+    assert jvm_roots.is_resource(path) is resource
+
+
+def test_touched(tmp_path: Path) -> None:
+    """`touched` names each root that builds and owns a listed path, once and in byte
+    order: never a skipped root, and nothing for a path under no root (`tools/Gen.java`)."""
+    java = "class X {}\n"
+    tree = _Tree(
+        tmp_path,
+        {
+            "svc/pom.xml": _pom("svc"),
+            "svc/src/main/java/S.java": java,
+            "svc/src/main/java/T.java": java,
+            "lib/pom.xml": _pom("lib"),
+            "lib/src/main/java/L.java": java,
+            "g/build.gradle": "plugins {}\n",
+            "g/G.java": java,
+            "doc/pom.xml": _pom("doc"),
+            "doc/D.java": java,
+        },
+    )
+    listed = [
+        "svc/src/main/java/T.java",
+        "g/G.java",
+        "tools/Gen.java",
+        "svc/src/main/java/S.java",
+        "lib/src/main/java/L.java",
+    ]
+    assert tree.touched(listed) == ["maven", "lib", "maven", "svc"]
+    assert jvm_roots.touched(tree.by_dir, listed) == [
+        jvm_roots.Root("maven", "lib", ""),
+        jvm_roots.Root("maven", "svc", ""),
+    ]
+    assert tree.touched([]) == []
+
+
+def test_modules_only(tmp_path: Path) -> None:
+    """`modules --only` lists the modules of the roots a pass built alone; a list that is
+    not `touched`'s is a usage error."""
+    java = "class X {}\n"
+    tree = _Tree(
+        tmp_path,
+        {
+            "a/pom.xml": _reactor("a", "sub"),
+            "a/sub/pom.xml": _pom("sub"),
+            "a/sub/src/main/java/S.java": java,
+            "b/pom.xml": _pom("b"),
+            "b/src/main/java/B.java": java,
+        },
+    )
+    tree.lines()
+    out = tmp_path / "modules.txt"
+    built = _nul(tmp_path / "built.bin", ["maven", "a"])
+    done = tree.cli("modules", "--out", str(out), "--only", str(built))
+    assert done.returncode == 0, done.stderr
+    assert _names(out) == ["a", "a/sub"]
+    bad = _nul(tmp_path / "bad.bin", ["a"])
+    done = tree.cli("modules", "--out", str(out), "--only", str(bad))
+    assert done.returncode == 2
+    assert "not a list of built roots" in done.stderr
 
 
 def test_gradle_root_not_built_yet(tmp_path: Path) -> None:
@@ -626,9 +888,9 @@ _KEPT_TREE: dict[str, str | bytes] = {
 
 
 def test_kept_sources_only(tmp_path: Path) -> None:
-    """A source the entry refuses is no source: `tools` owns none, so no line names it,
-    and the source under no root is in no note; a window that changes the refused
-    source re-reads nothing. Roots come from every tracked path, the refused ones too."""
+    """A source the entry refuses is no source: `tools` owns none, so no line names it
+    and no pass builds it, and the source under no root is in no note; a window that
+    changes the refused source re-reads nothing. Roots come from every tracked path, the refused ones too."""
     tree = _Tree(tmp_path, _KEPT_TREE)
     kept = [p for p in tree.paths if p not in ("tools/src/main/java/T.java", "vendor/lib/V.java")]
     roots = ["maven", "app", "build", "maven", "tools", "build"]  # tools/sub is no root
@@ -636,6 +898,7 @@ def test_kept_sources_only(tmp_path: Path) -> None:
     assert _names(tmp_path / "roots.bin") == roots
     assert tree.listed("sources", kept) == ["app/src/main/java/A.java"]
     assert tree.expanded(["tools/src/main/java/T.java"], [], kept) == ([], [])
+    assert tree.touched(tree.listed("sources", kept), kept) == ["maven", "app"]
     tree.lines([p for p in kept if p != "tools/pom.xml"])  # a refused pom is still a root
     assert _names(tmp_path / "roots.bin") == roots
     assert tree.lines() == [

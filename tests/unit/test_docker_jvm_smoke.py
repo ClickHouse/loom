@@ -20,22 +20,24 @@ from server.code.workers import scip_jvm_delta as w
 from server.settings import settings
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "scip_jvm"
-REACTOR = smoke.FIXTURES["reactor"]
 _LINE = re.compile(
-    r"jvm-smoke reactor (full|window) wall_s=\d+\.\d cpu_s=(-1|\d+\.\d) "
+    r"jvm-smoke (\S+) (full|window) wall_s=\d+\.\d cpu_s=(-1|\d+\.\d) "
     r"cgroup_peak_mb=(-1|\d+) cache_mb=(\d+) documents=(\d+) roots=(\S*)"
 )
 
 
 class _Fakes:
-    """The calls the smoke made, in order, and what the fakes do. Each harness call adds
-    2.5 s to the container's CPU time when `cgroup` holds a cpu.stat."""
+    """The calls the smoke made, in order, and what the fakes do: the harness writes the
+    delta and prints the built roots a real pass over the fixture would. Each harness
+    call adds 2.5 s to the container's CPU time when `cgroup` holds a cpu.stat."""
 
     def __init__(self, cgroup: Path) -> None:
         self.cgroup = cgroup
         self.calls: list[tuple[str, ...]] = []
         self.raises: Exception | None = None
-        self.full_paths = dict(REACTOR.full)
+        self.full_paths = {name: dict(fx.full) for name, fx in smoke.FIXTURES.items()}
+        self.retired = {name: list(fx.retired) for name, fx in smoke.FIXTURES.items()}
+        self.roots = {name: fx.roots for name, fx in smoke.FIXTURES.items()}
         self.clean = True
 
     async def harness(
@@ -53,25 +55,31 @@ class _Fakes:
         self.calls.append(("harness", base, head))
         if self.raises is not None:
             raise self.raises
-        await asyncio.to_thread(self._write, checkout, base, head, dirs)
-        return ">> jvm build: java-mod (maven)\n>> jvm build: scala-mod (maven)\n"
+        name = checkout.parent.name  # the smoke's ROOT/<fixture>/src
+        await asyncio.to_thread(self._write, name, checkout, base, head, dirs)
+        built = self.roots[name][0 if base == "--full" else 1]
+        return "".join(f">> jvm build: {root} (maven)\n" for root in built.split(","))
 
-    def _write(self, checkout: Path, base: str, head: str, dirs: w.JvmDirs) -> None:
+    def _write(self, name: str, checkout: Path, base: str, head: str, dirs: w.JvmDirs) -> None:
         if (stat := self.cgroup / "cpu.stat").exists():
             used = int(stat.read_text().split()[1])
             stat.write_text(f"usage_usec {used + 2_500_000}\nuser_usec 0\n")
+        fx = smoke.FIXTURES[name]
+        retired: list[str] = []
         if base == "--full":
-            names = {p: [q] for p, q in self.full_paths.items()}
+            names = {p: [q] for p, q in self.full_paths[name].items()}
+            retired = self.retired[name]
         else:
-            names = {REACTOR.edit: [REACTOR.full[REACTOR.edit], REACTOR.extra]}
+            names = {fx.edit: [fx.full[fx.edit], fx.extra]}
         files = [
             {"path": p, "symbols": [{"qualified_name": q} for q in qs]} for p, qs in names.items()
         ]
-        delta = {"delta_version": 3, "commit": head, "files": files}
+        delta = {"delta_version": 3, "commit": head, "files": files, "deleted_files": retired}
         (dirs.work / "delta.json").write_text(json.dumps(delta))
         # what a build leaves in the checkout, which the move must clean
-        (checkout / "java-mod" / "target").mkdir(exist_ok=True)
-        (checkout / "java-mod" / "target" / "Greeter.class").write_bytes(b"\xca\xfe")
+        target = checkout / Path(fx.edit).parts[0] / "target"
+        target.mkdir(exist_ok=True)
+        (target / "Greeter.class").write_bytes(b"\xca\xfe")
 
     async def move_checkout(self, checkout: Path, target: str, *, timeout_s: float) -> None:
         self.calls.append(("move", target))
@@ -139,7 +147,7 @@ def test_a_line_per_pass_and_the_checkout_moved_between(
     for line, stage, documents in ((full, "full", "2"), (window, "window", "1")):
         found = _LINE.fullmatch(line)
         assert found, line
-        assert found.groups() == (stage, "2.5", "300", "0", documents, "java-mod,scala-mod")
+        assert found.groups() == ("reactor", stage, "2.5", "300", "0", documents, "./")
     # the worker's cleanup ran after each pass: the entry keeps its marker alone
     entry = tmp_path / "jvm-smoke" / "cache" / "smoke" / "jvm-reactor"
     assert entry.is_dir() and not (entry / "work").exists()
@@ -166,7 +174,7 @@ def test_a_failed_harness_fails_the_full_pass(
 def test_a_name_missing_from_the_full_delta_fails_it(
     fakes: _Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    del fakes.full_paths["scala-mod/src/main/scala/example/User.scala"]
+    del fakes.full_paths["reactor"]["scala-mod/src/main/scala/example/User.scala"]
     rc, lines = _run(capsys)
     assert rc == 1
     assert lines[-1] == (
@@ -174,6 +182,40 @@ def test_a_name_missing_from_the_full_delta_fails_it(
         "delta at scala-mod/src/main/scala/example/User.scala"
     )
     assert [c[0] for c in fakes.calls] == ["harness"]
+
+
+def test_the_four_roots_fixture_builds_each_root_and_the_window_one(
+    fakes: _Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, lines = _run(capsys, "--only", "two-roots")
+    assert rc == 0, lines
+    full, _, window = lines
+    for line, stage, roots in ((full, "full", "doc,lib,scl,svc"), (window, "window", "svc")):
+        found = _LINE.fullmatch(line)
+        assert found, line
+        assert (found[1], found[2], found[7]) == ("two-roots", stage, roots)
+
+
+@pytest.mark.parametrize("stage", ["full", "window"])
+def test_other_roots_built_fail_the_pass(
+    fakes: _Fakes, capsys: pytest.CaptureFixture[str], stage: str
+) -> None:
+    full, window = fakes.roots["two-roots"]
+    fakes.roots["two-roots"] = ("lib,svc", window) if stage == "full" else (full, "lib,svc")
+    rc, lines = _run(capsys, "--only", "two-roots")
+    want = "doc,lib,scl,svc" if stage == "full" else "svc"
+    assert (rc, lines[-1]) == (1, f"FAIL two-roots {stage}: the pass built lib,svc, not {want}")
+
+
+def test_a_path_missing_from_the_full_pass_s_deleted_files_fails_it(
+    fakes: _Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes.retired["two-roots"] = []
+    rc, lines = _run(capsys, "--only", "two-roots")
+    assert (rc, lines[-1]) == (
+        1,
+        "FAIL two-roots full: doc/examples/Example.java not in the delta's deleted_files",
+    )
 
 
 def test_a_checkout_left_unclean_fails_the_window(

@@ -302,6 +302,86 @@ export function decisionReviewed(
   };
 }
 
+/** A meeting decision as decision.review_queue serves it to a person who took part: "18%"
+ *  carries a check flag, and the turns before and after the quote come with it. */
+export function queueRow(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    memory_id: `m-${key}`,
+    namespace: NAMESPACE,
+    memory_key: key,
+    sensitivity: "",
+    content_sha256: "a".repeat(64),
+    version: 3,
+    outcome: "Roll out payments in Rusk at 18%",
+    category: "release",
+    scenario: "payments",
+    origin: "meeting",
+    confirmation: {
+      state: "unconfirmed",
+      by: [],
+      process_checked: false,
+      stale_review: false,
+      needs_evidence: false,
+      marked_wrong: null,
+    },
+    check_flags: [
+      {
+        category: "number",
+        text: "18%",
+        field: "quote",
+        quote_index: 0,
+        char_start: 25,
+        char_end: 28,
+        offset_ms: null,
+        said_at: null,
+        suggestion: "",
+        reviewed: false,
+      },
+    ],
+    item: {
+      title: "Weekly planning",
+      topic: "",
+      item_time: "2026-12-10T14:00:00Z",
+      source_uri: "zoom://weekly",
+      source_name: "zoom",
+      link: "https://zoom.us/rec/share/weekly",
+    },
+    quote: {
+      text: "we roll out in Russia at 18% next week",
+      turn_id: 2,
+      speaker: "Ben",
+      offset_start_ms: 5000,
+      offset_end_ms: 9000,
+      said_at: "2026-12-10T14:20:00Z",
+      permalink: "",
+      recording_file: 1,
+      recording_files: 1,
+      offset_text: "0:05 into the recording",
+      link: "https://zoom.us/rec/share/weekly",
+      link_kind: "recording",
+      time_precision: "turn",
+      section_window: "",
+      check_spans: [[25, 28]],
+      low_confidence_spans: [],
+      turn_before: "Ana Ruiz: Where do we start?",
+      turn_after: "Cy: Agreed.",
+    },
+    more_quotes_count: 0,
+    more_quotes: [],
+    review_actions: ["confirm"],
+    review_refusals: {},
+    review_refusal_text: {},
+    caller_participant: true,
+    caller_review: "",
+    ...over,
+  };
+}
+
+/** decision.review_queue's page of `rows`, each from a conversation the caller was in. */
+export function queuePage(rows: Record<string, unknown>[]): Record<string, unknown> {
+  return { rows, total: rows.length, participant_items: rows.length, older_total: 0, next_cursor: "", degraded: [] };
+}
+
 const TAXONOMY = {
   tags: [],
   entities: [
@@ -1902,6 +1982,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           restricted_in_configuration_only: false,
           statement: "No SQL user is granted this namespace.",
         });
+      // No meeting or chat decision waits for review.
+      case "/v1/decision.review_queue":
+        return json(queuePage([]));
       default:
         break;
     }

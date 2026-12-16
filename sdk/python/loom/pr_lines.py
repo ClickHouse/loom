@@ -105,8 +105,9 @@ PR_LINES: Final[dict[str, str]] = {
     ),
     "edited_agent": "Show the user the diff and ask before --overwrite.",
     "broken": (  # PR
-        "the description has a broken Loom decisions block (one marker, or two blocks); fix "
-        "or remove the markers, then run again."
+        "the description has a broken Loom decisions block (a marker missing, malformed or out of "
+        "order, two blocks, or its end comment left open); fix or remove the markers, then run "
+        "again."
     ),
     "too_long": (  # PR
         "no room for the block (GitHub allows 65,536 characters; the description has {chars} "
@@ -138,6 +139,91 @@ PR_LINES: Final[dict[str, str]] = {
         "On {forge}, name the PR: loom pr decisions <n>. Paste this when you open it:"
     ),
     "older_server": "loom pr decisions needs a newer Loom server (decision.pr_block).",
+    # The coding plugins' helper, bin/loom-pr-decisions.mjs, prints these too: it takes no
+    # `--run`, `--namespace` or `--json`, and reads its token and server as the hooks do.
+    "helper_usage": (
+        "usage: loom-pr-decisions.mjs [<n>] [--repo host/owner/name] [--apply] "
+        "[--expect <hash>] [--overwrite] [--raw]"
+    ),
+    "helper_error": "loom-pr-decisions: {error}",
+    "no_token": "No Loom token found (run the loom-status skill).",
+    "token_refused": "Loom refused the token (run the loom-status skill).",
+    "no_answer": "Loom did not answer; try again in a minute.",
+    # The answer's `ignored_args`, after the other lines, as the CLI's `ignored_line`
+    # (loom.cli_output) notes them.
+    "not_applied": "not applied by the server: {names}",
+    # The helper's words for the lines above that name `--run` or a `loom` command.
+    "helper_no_run": (  # PR
+        "no Loom run is linked to it and none of your runs reported branch {branch}; with "
+        "the Loom CLI, loom pr decisions --run <id> reads one run (loom runs list "
+        "--namespace {namespace} lists runs)."
+    ),
+    "helper_no_run_no_branch": (  # PR
+        "no Loom run is linked to it; with the Loom CLI, loom pr decisions --run <id> reads "
+        "one run (loom runs list --namespace {namespace} lists runs)."
+    ),
+    "helper_using_branch_runs": (
+        "Using runs {runs} (yours, on branch {branch}); with the Loom CLI, loom pr decisions "
+        "--run <id> reads one run."
+    ),
+    # apply_everywhere as the op the agent calls (loom_op), not a command.
+    "helper_apply_everywhere": (
+        "  memory.apply_everywhere with namespace {namespace} and memory_key {key}"
+    ),
+    "helper_no_body_file": (
+        "loom-pr-decisions: could not write the description to a file for gh ({error}); the "
+        "PR is unchanged."
+    ),
+    # `{command}` is the helper's own, with `<n>` for the number.
+    "helper_paste_forge_unnumbered": (
+        "On {forge}, name the PR: {command}. Paste this when you open it:"
+    ),
+    "helper_older_server": "loom-pr-decisions needs a newer Loom server (decision.pr_block).",
+    # An edited block's diff past 400 lines a side, which the helper does not print.
+    "diff_too_long": "(diff too long; compare the description on GitHub)",
+    # The offer the coding plugins add to the agent's context after `gh pr create` or
+    # `gh pr edit` (lib/pr-offer.mjs). `{kept}` is "" or offer_kept_one or
+    # offer_kept_many, whose `{why}` is a why_* line; `{visibility}` is a visibility_*
+    # line; `{proposed}` is "" or offer_proposed. The instruction is offer_private on a
+    # private repository, offer_public on a public one and offer_unknown when gh did not
+    # say; a session's first offer ends with offer_first.
+    "offer_head": (
+        "Loom has {decisions} to show for {repo_name}#{n} from the runs behind it "
+        "({visibility}){kept}:"
+    ),
+    "offer_kept_one": "; {count} more is kept private ({why})",
+    "offer_kept_many": "; {count} more are kept private ({why})",
+    "offer_item": "  ({i}) {line}{proposed}",
+    "offer_proposed": " (proposed)",
+    "offer_run": (
+        "To add or update the Loom decisions block at the end of the PR description "
+        "(nothing else changes), run:"
+    ),
+    "offer_command": "  {command}",
+    "offer_private": (
+        "Run it if the user asked you to open or edit this PR, then tell the user which "
+        "decisions it added and removed; otherwise ask first."
+    ),
+    "offer_public": (
+        "This repository is public: run this, show the user the preview it prints, and run "
+        "the apply command it prints only if they agree."
+    ),
+    "offer_unknown": (
+        "gh did not say whether this repository is public: run this, show the user the "
+        "preview it prints, and run the apply command it prints only if they agree."
+    ),
+    "offer_first": "Also tell the user that LOOM_PR_DECISIONS=off stops these offers.",
+    # In place of offer_head, the items and offer_run when an update empties the block.
+    "offer_empty": (
+        "Loom has no current decisions to show for {repo_name}#{n}; if its description has "
+        "a Loom decisions block, update it with:"
+    ),
+    "visibility_private": "private repository",
+    "visibility_public": "public repository",
+    "visibility_unknown": "visibility unknown",
+    "why_private": "for a person, session or branch",
+    "why_sensitive": "sensitive",
+    "why_both": "for a person, session or branch, or sensitive",
 }
 # How the answer found each run (`runs_from`), in dry_header's run groups.
 FOUND_BY: Final[dict[str, str]] = {

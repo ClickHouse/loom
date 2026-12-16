@@ -7,17 +7,18 @@
 // waits for it only before a compaction, whose primer reads what they write.
 // The scripts whose answer the host does wait for (a prompt's two lookups, a
 // bug report's test cost, command conventions and command cost lines, the
-// context and the test line after a tool call, the gates at Stop) run in the
-// hook itself,
+// context, the test line and a PR's decisions block offer after a tool call,
+// the gates at Stop) run in the hook itself,
 // side by side, and what they answer goes to the host as one answer: what has
 // come when the wait for each is over, so one that is still running then has
 // no answer and the others keep theirs. Of those it starts only the ones
 // wired for the call's tool whose plane the install's mode runs, of a
 // prompt's three scripts and the test gate at Stop only the ones the
 // install's options turn on, and after a shell command the tests line only
-// when the command may have written a file and the test report only when it
-// starts a test runner or shows a pytest refusing the report's option: where
-// none is, the hook loads no script.
+// when the command may have written a file, the test report only when it
+// starts a test runner or shows a pytest refusing the report's option, and the
+// offer only when it ran `gh pr create` or `gh pr edit`: where none is, the
+// hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -94,6 +95,7 @@ import {
 import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
+import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
 import { applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
 import { commandText, readsOnly } from "../lib/shell-command.mjs";
@@ -223,6 +225,16 @@ export const WAITED = {
       when: (payload) => !readsOnly(commandText(payload.tool_input)),
     },
     TEST_REPORT,
+    // The offer of a PR's decisions block, after a `gh pr create` or `gh pr edit` that
+    // ran: waited for a second past its own budget (OFFER_BUDGET_MS, lib/pr-offer.mjs),
+    // which this launcher does not load for every event.
+    {
+      script: "loom-pr-offer",
+      tools: "Bash|PowerShell",
+      planes: ["ledger"],
+      when: (payload) => prCallOf("PostToolUse", payload) !== null,
+      waitMs: 6000,
+    },
   ],
   // A test command that exits non-zero is a failed call: its report is read here,
   // so that no later command's result carries its digest.

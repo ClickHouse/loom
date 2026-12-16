@@ -203,6 +203,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
             "run.retract_credit",
+            # a person types loom: work close in a coding agent, whose plugin sends it
+            "session.brief_close",
             # billing reads each cell's month; a person reads one org's spend on the cost page
             "usage.month",
         ),
