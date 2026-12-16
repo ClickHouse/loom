@@ -195,13 +195,14 @@ async def link_live(
         for org, namespace in sorted(set(accounts)):
             await held.enter_async_context(account_change(org, namespace))
         if pg.enabled():
+            stored = [a for a in accounts if not pg.unstorable(a)]  # the head holds no such name
             rows = await pg_registry.select(
                 ("org", "namespace"),
                 "active AND contact_email = $1 "
                 "AND (org, namespace) IN (SELECT * FROM unnest($2::text[], $3::text[]))",
                 email.strip().lower(),
-                [org for org, _ in accounts],
-                [namespace for _, namespace in accounts],
+                [org for org, _ in stored],
+                [namespace for _, namespace in stored],
             )
         else:
             rows = await get_client().query_all(

@@ -24,11 +24,12 @@ async def namespace_days(
     the Postgres head's under the Postgres authority, which a stamp must not read behind."""
     out: dict[tuple[str, str], tuple[int, int]] = {}
     if pg.enabled():
+        stored = [k for k in keys if not pg.unstorable(k)]  # the head holds no such name
         rows = await pg_registry.select(
             ("org", "namespace", "retention_days", "warm_days"),
             "(org, namespace) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
-            [k[0] for k in keys],
-            [k[1] for k in keys],
+            [k[0] for k in stored],
+            [k[1] for k in stored],
         )
         return {
             (str(r["org"]), str(r["namespace"])): (r["retention_days"], r["warm_days"])

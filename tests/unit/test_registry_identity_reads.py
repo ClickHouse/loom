@@ -39,7 +39,7 @@ from server.identity.app import (
     namespace_membership,
     namespace_visibility,
 )
-from server.identity.store import namespaces
+from server.identity.store import namespaces, retention
 from server.memory.app import served_reads
 
 ORG = "acme"
@@ -293,3 +293,22 @@ async def test_a_read_naming_text_postgres_cannot_store_matches_nothing(
     assert not await namespaces.holds_login_email(ORG, "\ud800@x.io")
     assert await login._check_credentials("a\x00b", "pw", ORG) is None
     assert seams.pg == []
+
+
+async def test_a_read_pairing_keys_by_position_drops_a_whole_key_postgres_cannot_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org and namespace lists stay aligned: no read pairs one key's org with another
+    key's namespace."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    sent: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(args)
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    keys = [(ORG, "alice"), ("bad\x00org", "x"), (ORG, "bob")]
+    await retention.namespace_days(keys)
+    await sso_links.link_live("a@x.io", keys, "admin")
+    assert sent == [([ORG, ORG], ["alice", "bob"]), ("a@x.io", [ORG, ORG], ["alice", "bob"])]

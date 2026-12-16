@@ -181,11 +181,13 @@ def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def as_row(record: Mapping[str, Any]) -> dict[str, Any]:
-    """A head row as a ClickHouse read of the mirror returns it: times naive UTC, every
-    column present."""
+    """The columns of a head row read as a ClickHouse read of the mirror returns them:
+    times naive UTC, a NULL list empty."""
     out = dict(record)
     for column in NAMES:
-        value = out.get(column)
+        if column not in out:
+            continue
+        value = out[column]
         if isinstance(value, datetime):
             out[column] = value.astimezone(UTC).replace(tzinfo=None)
         elif _kind(column) == "list":
@@ -246,7 +248,9 @@ async def select(
     a list argument leaves such an element out, and a text argument holding it, which a
     caller matches by equality, prefix or substring, ends the read with no rows. A text
     argument compared any other way (a cursor, the configured default namespace) is a
-    stored or validated name, which holds none."""
+    stored or validated name, which holds none. The element rule suits a list read with
+    `= ANY`: a caller pairing lists by position (`unnest($1, $2)`) drops whole keys
+    first."""
     bound = _storable(args)
     if bound is None:
         return []
@@ -342,8 +346,11 @@ def _column(name: str) -> str:
 
 def _sort_key(name: str) -> str:
     """`name` sorted as ClickHouse sorts it: text by its bytes, as the "C" collation does,
-    which the key columns already have."""
-    if _kind(_column(name)) == "text" and name not in ("org", "namespace"):
+    which the key columns already have. An Enum column is refused: ClickHouse sorts it by
+    its number, the head by its text."""
+    if TYPES[_column(name)].startswith("Enum"):
+        raise ValueError(f"loom.namespaces cannot sort by the Enum column {name!r}")
+    if _kind(name) == "text" and name not in ("org", "namespace"):
         return f'{name} COLLATE "C"'
     return name
 
