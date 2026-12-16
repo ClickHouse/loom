@@ -25,7 +25,9 @@ _SCRIPT = (
 )
 
 _FAKE_GO = """#!/usr/bin/env bash
-# `go mod download` fails in the directory GO_FAILS_AT names, when one is set.
+# `go mod download` fails in the directory GO_FAILS_AT names, when one is set; GO_CALLS
+# gets each call.
+[[ -n "${GO_CALLS:-}" ]] && echo "go $*" >>"$GO_CALLS"
 if [[ -n "${GO_FAILS_AT:-}" && "$PWD" == *"$GO_FAILS_AT" ]]; then
   echo "dial tcp: connection refused"
   exit 1
@@ -356,14 +358,17 @@ def test_a_failed_go_mod_listing_fails_the_run_where_none_runs_no_module(
 
 
 @pytest.mark.parametrize("window", ["upper-case suffix", "last Go file deleted"])
-def test_a_window_reaches_a_module_left_with_no_lower_case_go_file(
+def test_a_window_reaches_a_module_left_with_no_file_go_compiles(
     tmp_path: Path, window: str
 ) -> None:
-    """A module whose only Go file is `active.GO` builds when the window edits it: the count
-    reads the suffix in either case, as the window and `owns_path` do. A module whose last
-    Go file the window deleted writes a delta that tombstones it, with no scip-go run.
-    Counted as "0 go files", either was skipped as accounted for, and the worker ended its
-    marks and its retry with no module indexed."""
+    """A module the window reaches but that holds no file the Go toolchain compiles (exactly
+    `.go`) is not built: its delta comes from an empty index, with no `go mod download` or
+    scip-go run, and tombstones the window's deletions. The window reaches a module whose
+    only Go file is `active.GO` by an edit to it (the suffix in either case, as
+    `owns_path` reads it), and one whose last Go file it deleted by the deletion. Skipped as
+    "0 go files", either module read as accounted for, and the worker ended its marks and
+    its retry with no delta of it; built, the first could fail scip-go on every pass. A
+    full run still skips such a module, with nothing to tombstone."""
     repo = _repo(tmp_path, ["svc"])
     if window == "upper-case suffix":
         _git(repo, "mv", "svc/main.go", "svc/active.GO")
@@ -373,13 +378,18 @@ def test_a_window_reaches_a_module_left_with_no_lower_case_go_file(
         base = _git(repo, "rev-parse", "HEAD")
         _git(repo, "rm", "-q", "svc/main.go")
     _commit(repo, window)
-    deleted = tmp_path / "deleted"
-    proc, indexed = _run(tmp_path, repo, {"DELETED": str(deleted)}, base=base)
+    deleted, go_calls = tmp_path / "deleted", tmp_path / "go_calls"
+    env = {"DELETED": str(deleted), "GO_CALLS": str(go_calls)}
+    proc, indexed = _run(tmp_path, repo, env, base=base)
     assert proc.returncode == 0, proc.stderr
     assert "go files)" not in proc.stdout
     assert (tmp_path / "deltas" / "svc.json").read_text() == "svc"
-    if window == "upper-case suffix":
-        assert _indexed_dirs(indexed, repo) == ["svc"]
-    else:
-        assert _indexed_dirs(indexed, repo) == []
-        assert deleted.read_bytes() == b"svc/main.go\0"
+    assert _indexed_dirs(indexed, repo) == [] and not go_calls.exists()
+    expected = b"" if window == "upper-case suffix" else b"svc/main.go\0"
+    assert deleted.read_bytes() == expected
+    (tmp_path / "deltas" / "svc.json").unlink()
+    proc, indexed = _run(tmp_path, repo, env)
+    assert proc.returncode == 0, proc.stderr
+    assert "skip svc (0 go files)" in proc.stdout
+    assert os.listdir(tmp_path / "deltas") == ["svc.skip"]
+    assert _indexed_dirs(indexed, repo) == [] and not go_calls.exists()

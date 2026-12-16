@@ -19,8 +19,9 @@
 # a merge touched — the worker writes it, because a module directory is a path and a
 # newline-joined variable cannot carry one that ends in a newline), MODULES (the same
 # list newline-separated, for a human at a terminal), MIN_GO_FILES (build no module
-# with fewer Go files, the suffix in either case: one is skipped, or in a window only
-# tombstones the Go files it deleted; default 1),
+# with fewer files the Go toolchain compiles, exactly `.go` outside vendor/: a full run
+# skips one, and a window that reaches one only tombstones the Go files it deleted;
+# default 1),
 # JOBS (parallel scip-go runs; default 2 — budget ~4 GB RAM each: the Go compiler
 # runs inside scip-go), EXCLUDE_GENERATED (default 1: drop generated documents). A module whose
 # `go mod download` fails is logged and skipped, never fatal to the run.
@@ -155,10 +156,10 @@ run_module() {
   work=$(mktemp -d)
   trap 'rm -rf "$work"' RETURN
   local n
-  # The suffix in upper or lower case, as the window below and compiler_tiers.owns_path
-  # read it. Read as no Go file, a failed listing would skip the module as empty while the
-  # worker ends its marks and its retry.
-  (cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*.[gG][oO]' ':!:*/vendor/*') >"$work/go_files.txt" || {
+  # The files the Go toolchain compiles (exactly `.go`, outside vendor/): a module with
+  # fewer than MIN_GO_FILES of them is not built. Read as none, a failed listing would
+  # skip the module while the worker ends its marks and its retry.
+  (cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*.go' ':!:*/vendor/*') >"$work/go_files.txt" || {
     echo "$(dir_token "$dir"): git ls-files of its Go files failed" >&2
     return 1
   }
@@ -172,6 +173,10 @@ run_module() {
   [[ "${EXCLUDE_GENERATED:-1}" == "1" ]] && args+=(--exclude-generated)
   local window=0 every=0
   if [[ "$BASE" == "--full" || -z "$BASE" ]]; then
+    if ((n < MIN_GO_FILES)); then
+      nothing_to_build "$dir" "$prefix" "$n go files"
+      return
+    fi
     args+=(--full)
   else
     window=1
@@ -204,14 +209,11 @@ run_module() {
     args+=(--base "$BASE" --deleted-files "$work/deleted.txt")
     ((every)) || args+=(--changed-files "$work/changed.txt")
   fi
-  # Too few Go files to build, but a window still tombstones the ones it deleted, the
-  # module's last among them: only a module with none deleted is skipped.
-  if ((n < MIN_GO_FILES)) && [[ ! -s "$work/deleted.txt" ]]; then
-    nothing_to_build "$dir" "$prefix" "$n go files"
-    return
-  fi
-  if ((n < MIN_GO_FILES)) || { ((window && !every)) && [[ ! -s "$work/changed.txt" ]]; }; then
-    : >"$work/index.scip" # only deletions to deliver: an empty Index, no scip-go run
+  # A module the window reaches with too few files the toolchain compiles to build (one
+  # holding only `.GO` files, or whose last Go file the window deleted) is not built: its
+  # delta, like that of a window of only deletions, tombstones what the window deleted.
+  if ((window && n < MIN_GO_FILES)) || { ((window && !every)) && [[ ! -s "$work/changed.txt" ]]; }; then
+    : >"$work/index.scip" # an empty Index, no `go mod download` or scip-go run
   elif ! (cd "$CHECKOUT/$dir" && go mod download >"$work/download.log" 2>&1); then
     echo "skip $(dir_token "$dir"): go mod download failed: $(tail -1 "$work/download.log")" >&2
     return 0
