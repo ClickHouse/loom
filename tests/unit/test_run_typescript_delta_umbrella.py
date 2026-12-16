@@ -1164,7 +1164,7 @@ def _run_indexing(
     index.ParseFromString(merged.read_bytes())
     # A generated config has a fresh name on every pass.
     indexed_configs = [
-        re.sub(r"\.scip-norefs\.\w{8}\.", ".scip-norefs.*.", line)
+        re.sub(r"\.scip-(norefs|root)\.\w{8}\.", r".scip-\1.*.", line)
         for line in indexed.read_text().splitlines()
     ]
     return indexed_configs, {doc.relative_path for doc in index.documents}
@@ -1214,6 +1214,35 @@ def test_delta_indexes_the_closure_of_the_selected_member_only(tmp_path: Path) -
     indexed, documents = _run_indexing(tmp_path, repo, base, head)
     assert indexed == ["packages/lib/tsconfig.json"]
     assert documents == {"packages/lib/indexed.ts"}
+
+
+def test_an_include_style_root_with_its_own_files_keeps_every_file(
+    tmp_path: Path,
+) -> None:
+    """The ordinary repo the change also alters: a root whose `include`
+    reaches an `e2e/tsconfig.json` goes from one indexer process to two. The
+    merged pass keeps every file the root pass indexed: the root member keeps
+    the files no member owns, the `e2e` member keeps its directory, and each
+    project is indexed once."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps({"include": ["src", "e2e"]}),
+        "src/main.ts": "export const m = 1;\n",
+        "e2e/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+        "e2e/test.ts": "export const t = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    indexed, documents = _run_indexing(tmp_path, repo, "--full", head)
+    assert indexed == ["e2e/tsconfig.json", ".scip-root.*.tsconfig.json"]
+    assert documents == {"./indexed.ts", "e2e/indexed.ts"}
+    assert _git(repo, "status", "--porcelain", "--ignored") == ""
 
 
 def test_a_referenced_project_that_matches_no_file_does_not_fail_the_pass(

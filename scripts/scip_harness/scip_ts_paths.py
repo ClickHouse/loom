@@ -42,6 +42,7 @@ _BUILD_DIRS = ("dist", "build", "lib", "out", "esm", "cjs")
 _SRC_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _CONDITIONS = ("types", "import", "module", "default", "require", "node")
 _CONFIG_DIR = "${configdir}"
+_HERE = Path(__file__).resolve().parent
 
 
 def _pick(target):
@@ -180,32 +181,24 @@ def paths_for(
 
 def _config_text(path: Path) -> str:
     """A tsconfig as the project wrote it: the backup of one this script
-    has patched, else the file itself."""
+    has patched, else the file itself. `utf-8-sig`: TypeScript reads a file
+    through its byte order mark, and so does this script."""
     backup = path.with_name(path.name + ".scip-bak")
-    return (backup if backup.is_file() else path).read_text(encoding="utf-8")
+    return (backup if backup.is_file() else path).read_text(encoding="utf-8-sig")
 
 
 def _parse_tsconfig(text: str) -> dict[str, Any] | None:
-    # TypeScript reads a file without its byte order mark, which json rejects
-    text = text.removeprefix("\ufeff")
-    # tsconfig allows comments and trailing commas; strip them for json
-    # (outside string literals: `"@/*"` is a path pattern, not a comment)
-    stripped = re.sub(
-        r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/',
-        lambda m: m.group(1) or "",
-        text,
-        flags=re.S,
-    )
-    stripped = re.sub(
-        r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])',
-        lambda m: m.group(1) or "",
-        stripped,
-    )
+    """A tsconfig's text as a mapping, or None when it is not one: the same
+    reader `scip_ts_projects.py` uses, so a BOM, a comment or a trailing
+    comma parses one way across the harness."""
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    from scip_ts_projects import parse_tsconfig_text
+
     try:
-        cfg = json.loads(stripped)
+        return parse_tsconfig_text(text)
     except ValueError:
         return None
-    return cfg if isinstance(cfg, dict) else None
 
 
 def _extends_target(spec: str, from_dir: Path) -> Path | None:

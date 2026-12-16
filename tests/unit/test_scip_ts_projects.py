@@ -16,7 +16,6 @@ _SPEC = importlib.util.spec_from_file_location("scip_ts_projects", _SCRIPT)
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
 discover_umbrella_projects = _MOD.discover_umbrella_projects
-is_umbrella_tsconfig = _MOD.is_umbrella_tsconfig
 load_tsconfig = _MOD.load_tsconfig
 plan_project_runs = _MOD.plan_project_runs
 write_plan = _MOD.write_plan
@@ -29,14 +28,31 @@ def _write(root: Path, rel: str, text: str) -> None:
     path.write_text(text)
 
 
-def test_solution_style_root_is_an_umbrella() -> None:
-    assert is_umbrella_tsconfig({"files": [], "references": [{"path": "packages/app"}]})
-    assert is_umbrella_tsconfig({"files": [], "include": [], "references": [{"path": "a"}]})
-    assert not is_umbrella_tsconfig(
-        {"files": [], "include": ["src"], "references": [{"path": "a"}]}
+def _commit(root: Path) -> None:
+    """A commit holding the tree: discovery reads the tracked set, as the
+    harness runs over a checkout git can read."""
+    import subprocess
+
+    run = lambda *a: subprocess.run(  # noqa: E731
+        ["git", "-C", str(root), *a], check=True, capture_output=True, text=True
     )
-    assert not is_umbrella_tsconfig({"compilerOptions": {}, "include": ["src"]})
-    assert not is_umbrella_tsconfig({"references": [{"path": "packages/app"}]})
+    run("init", "-q")
+    run("add", "-A")
+    run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+
+
+def _solution_root(references: list[str]) -> str:
+    return json.dumps({"files": [], "references": [{"path": p} for p in references]})
+
+
+def test_solution_style_root_keeps_only_its_references(tmp_path: Path) -> None:
+    """`include` means `**/*` only when the root names neither `files` nor
+    `include`: a `files: []` root still gets only its references, however far
+    its directories reach."""
+    _write(tmp_path, "tsconfig.json", _solution_root(["packages/app"]))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert discover_umbrella_projects(tmp_path) == ["packages/app"]
 
 
 def test_load_tsconfig_tolerates_comments_and_trailing_commas(tmp_path: Path) -> None:
@@ -81,6 +97,177 @@ def test_plain_root_tsconfig_is_not_expanded(tmp_path: Path) -> None:
     _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src"], "compilerOptions": {}}))
     _write(tmp_path, "src/index.ts", "export {}\n")
     assert discover_umbrella_projects(tmp_path) == []
+
+
+def test_include_style_root_is_an_umbrella_over_its_tracked_members(tmp_path: Path) -> None:
+    """The issue's shape: a root whose `include` reaches directories with
+    their own tracked `tsconfig.json` is an umbrella over them."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/**/*"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "packages/lib", "."]
+
+
+def test_a_member_dir_reached_only_through_a_nested_include_is_a_member(tmp_path: Path) -> None:
+    """`include: ["src"]` is TypeScript's own shorthand for `src/**/*`: it
+    reaches the member `src` and every tsconfig directory under it."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "src/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "src/nested/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["src", "src/nested", "."]
+
+
+def test_an_excluded_member_directory_is_not_a_member(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["packages/**/*"], "exclude": ["packages/legacy/**/*"]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/legacy/tsconfig.json", json.dumps({"include": ["src"]}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+
+
+def test_a_tsconfig_the_commit_does_not_track_is_not_a_member(tmp_path: Path) -> None:
+    """A stub or a leftover config a killed pass left in the working tree
+    adds no member: discovery reads the tracked set, as the harness does."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/**/*"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _commit(tmp_path)
+    _write(tmp_path, "packages/left/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+
+
+def test_node_modules_is_never_a_member(tmp_path: Path) -> None:
+    """TypeScript's default `exclude` is in effect whenever the root names no
+    `exclude` of its own."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["**/*"]}))
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "node_modules/dep/tsconfig.json", "{}")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["app", "."]
+
+
+def test_a_bom_prefixed_umbrella_root_is_discovered(tmp_path: Path) -> None:
+    """TypeScript reads a file through its byte order mark; `load_tsconfig`
+    reads `utf-8-sig`, so a BOM-prefixed umbrella is an umbrella."""
+    path = tmp_path / "tsconfig.json"
+    path.write_bytes("\ufeff".encode("utf-8") + _solution_root(["packages/a"]).encode("utf-8"))
+    _write(tmp_path, "packages/a/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert discover_umbrella_projects(tmp_path) == ["packages/a"]
+
+
+def test_a_root_that_is_not_valid_json_is_rejected_with_a_word(tmp_path: Path, capsys) -> None:
+    """Gap 2: a rejected root names itself and its reason on stderr, and the
+    pass still exits 0 — only a crash fails it, and nothing drops to the root
+    run without a word."""
+    _write(tmp_path, "tsconfig.json", "{ not json ]")
+    assert discover_umbrella_projects(tmp_path) == []
+    err = capsys.readouterr().err
+    assert "root tsconfig is not readable" in err
+    assert "tsconfig.json" in err
+
+
+def test_a_reference_outside_the_checkout_is_rejected_with_a_word(tmp_path: Path, capsys) -> None:
+    _write(tmp_path, "tsconfig.json", _solution_root(["../outside", "packages/app"]))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    (tmp_path.parent / "outside").mkdir(exist_ok=True)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app"]
+    assert "outside the checkout" in capsys.readouterr().err
+
+
+def test_a_nested_umbrella_expands_to_its_own_members(tmp_path: Path) -> None:
+    """A member that is itself a solution-style config contributes its
+    members, not itself."""
+    _write(tmp_path, "tsconfig.json", _solution_root(["libs"]))
+    _write(tmp_path, "libs/tsconfig.json", _solution_root(["core", "util"]))
+    _write(tmp_path, "libs/core/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "libs/util/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert discover_umbrella_projects(tmp_path) == ["libs/core", "libs/util"]
+
+
+def test_nested_members_need_no_rule_a_file_owns_its_most_specific_member(
+    tmp_path: Path,
+) -> None:
+    """`src` and nine projects below it: discovery lists both, and the merge
+    gives a file to the longest scope."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src/**/*"]}))
+    _write(tmp_path, "src/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "src/deep/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _commit(tmp_path)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["src", "src/deep", "."]
+    owns = _MOD.project_owns
+    assert owns("src", "src/deep/a.ts") and owns("src/deep", "src/deep/a.ts")
+    specificity = _MOD.scope_specificity
+    assert specificity("src/deep") > specificity("src")
+
+
+def test_a_workspace_package_outside_the_includes_is_a_member(tmp_path: Path) -> None:
+    """`--pnpm-workspaces` indexes every package `pnpm ls -r` lists today, so
+    a package outside the root's `include` would lose its rows without this."""
+    _write(tmp_path, "pnpm-workspace.yaml", 'packages:\n  - "packages/*"\n')
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/app/**/*"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    _write(tmp_path, "packages/extra/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/extra/package.json", json.dumps({"name": "@x/extra"}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "packages/extra", "."]
+
+
+def test_a_non_workspace_root_adds_no_package_members(tmp_path: Path) -> None:
+    """Without a pnpm or yarn workspace there is no `--pnpm-workspaces` pass
+    to keep the rows of: a package outside the `include` stays out."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/app/**/*"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    _write(tmp_path, "packages/extra/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/extra/package.json", json.dumps({"name": "@x/extra"}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+
+
+def test_a_root_with_files_of_its_own_becomes_a_member_scoped_to_the_root(
+    tmp_path: Path,
+) -> None:
+    """The root's own files (an `extensions/` with a package.json and no
+    tsconfig) become one more member, scoped `.`; a `files: []` root has no
+    files of its own and joins no member list."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/**/*", "extensions/**/*"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+    assert _MOD.project_scope(".") == "." and _MOD.project_owns(".", "extensions/x/index.ts")
+    _write(tmp_path, "tsconfig.json", _solution_root(["packages/app"]))
+    assert discover_umbrella_projects(tmp_path) == ["packages/app"]
+
+
+def test_the_root_member_runs_a_generated_config_that_excludes_the_members(
+    tmp_path: Path,
+) -> None:
+    """The root's own member extends the root (the root's options, no
+    references) and adds the member directories to its `exclude`, so the run
+    keeps only files no member owns."""
+    _write(
+        tmp_path, "tsconfig.json", json.dumps({"include": ["packages/**/*"], "exclude": ["dist"]})
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert configs[0].name.startswith(".scip-root.")
+    assert json.loads(configs[0].read_text()) == {
+        "extends": "./tsconfig.json",
+        "exclude": ["dist", "./packages/app"],
+    }
+    # own=0: its empty is a real empty; exclusive=0: its files are nobody
+    # else's to keep, so its failure is the pass's.
+    assert ("index", "1", str(configs[0].relative_to(tmp_path)), "0", "0") in records
+    assert ("merge", "0", "packages/app") in records and ("merge", "1", ".") in records
 
 
 def test_delta_keeps_only_projects_that_own_the_changed_files() -> None:
