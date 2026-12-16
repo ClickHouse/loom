@@ -994,7 +994,7 @@ async def test_a_pass_and_a_batch_hold_the_rows_lease_as_holders_of_their_own(
             assert await _blocked(asyncio.shield(apply))
         await asyncio.wait_for(apply, timeout=1)
         assert keeper.holder(_ROWS) not in (None, batch)
-        with pytest.raises(EntryLockHeld):
+        with pytest.raises(EntryLockHeld, match=f"^o/n: rows lease held \\({_ROWS}\\)$"):
             async with el.batch_held("go", "o", "n"):
                 pytest.fail("a batch applied under the pass's claim")
     assert keeper.keys == {}
@@ -1004,24 +1004,51 @@ async def test_a_pass_and_a_batch_hold_the_rows_lease_as_holders_of_their_own(
 
 @pytest.mark.asyncio
 @pytest.mark.rows_lease
+@pytest.mark.parametrize("step", ["claim", "check_unmoved"])
+async def test_a_pass_waits_out_a_lease_store_that_does_not_answer_for_a_moment(
+    keeper, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """A lease store that does not answer at a pass's first apply, after a build that may
+    have run for an hour, is retried as a held batch is: once it answers again the pass
+    takes the rows and goes on, its build kept. A Go pass's read before it clears its
+    watermark (`check_unmoved`) waits the same way, and holds the rows for the read only."""
+    from server.code.app.index import entry_lock as el
+
+    monkeypatch.setattr(el, "_POLL_S", 0.01)
+    keeper.down = True
+    async with el.tier_rows("scip_commit_go", "o", "n"):
+        take = el.claim_tier_rows if step == "claim" else el.check_unmoved
+        apply = asyncio.ensure_future(take(AsyncMock(), "o", "n"))
+        assert await _blocked(asyncio.shield(apply))
+        keeper.down = False
+        await asyncio.wait_for(apply, timeout=1)
+        assert (_ROWS in keeper.keys) == (step == "claim")
+    assert keeper.keys == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.rows_lease
 async def test_without_the_lease_store_a_batch_stays_pending_and_a_pass_fails(
-    no_clickhouse,
+    no_clickhouse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A rows lease nobody could confirm is not held: the batch applies nothing and waits
-    for the next pass, and the pass's first apply fails, as a pass whose entry lease
-    cannot be taken does."""
+    for the next pass, and a pass's first apply, once the store has not answered for as
+    long as a lease lives, fails, as a pass whose entry lease cannot be taken does. Both
+    name the rows lease, not the entry's."""
     from server.code.app.index import entry_lock as el
     from server.code.app.index.scip_delta import ScipDelta
     from server.code.workers import scip_apply
 
+    monkeypatch.setattr(el, "_POLL_S", 0.01)
+    monkeypatch.setattr(el, "entry_lease_ttl_s", lambda: 0.2)
     repo = AsyncMock()
     batch: Any = {"org": "o", "namespace": "n", "batch_id": "b1", "producer": "go"}
     delta = ScipDelta(commit="c" * 40)
     assert await scip_apply._apply_held(repo, batch, delta, tier="go", at=None) is None
     assert repo.mock_calls == []
     async with el.tier_rows("scip_commit_go", "o", "n"):
-        with pytest.raises(el.EntryLockUnavailable):
-            await el.claim_tier_rows(repo, "o", "n")
+        with pytest.raises(el.EntryLockUnavailable, match=f"^rows lease {_ROWS}: "):
+            await asyncio.wait_for(el.claim_tier_rows(repo, "o", "n"), timeout=5)
 
 
 @pytest.mark.asyncio

@@ -102,7 +102,7 @@ class MemoryLeases:
 
         name = entry_lock.rows_lease_name(*key)
         if name in self.held:
-            raise entry_lock.EntryLockHeld(key[1], key[2], name)
+            raise entry_lock.EntryLockHeld(key[1], key[2], name, what="rows lease")
         self.held[name] = _MemoryLease(self, name)
         return self.held[name]
 

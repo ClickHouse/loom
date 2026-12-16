@@ -62,7 +62,9 @@ import asyncio
 import contextlib
 import contextvars
 import fcntl
+import logging
 import os
+import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -75,6 +77,8 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.store.index import CodeRepo
+
+logger = logging.getLogger("loom.code_index.entry_lock")
 
 # The shortest TTL of an entry lease (`entry_lease_ttl_s`).
 _MIN_LEASE_TTL_S = 180.0  # not a setting: the lease takeover protocol between replicas
@@ -97,10 +101,12 @@ def entry_lease_ttl_s() -> float:
 
 class EntryLockHeld(Exception):
     """Another pass holds this entry's lock (non-blocking mode only), or another holder
-    the rows lease of one of its tiers (`batch_held`)."""
+    the rows lease of one of its tiers (`batch_held`); `what` names which."""
 
-    def __init__(self, org: str, namespace: str, path: Path | str) -> None:
-        super().__init__(f"{org}/{namespace}: entry lock held ({path})")
+    def __init__(
+        self, org: str, namespace: str, path: Path | str, *, what: str = "entry lock"
+    ) -> None:
+        super().__init__(f"{org}/{namespace}: {what} held ({path})")
         self.org = org
         self.namespace = namespace
         self.path = path
@@ -186,10 +192,12 @@ _current: contextvars.ContextVar[leases.Lease | None] = contextvars.ContextVar(
 )
 
 
-async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -> leases.Lease:
-    """The entry's deployment-wide lease (`name`, by default its `scip_entry:` lease).
-    `EntryLockHeld` when another process holds it, `EntryLockUnavailable` when it could
-    not be taken."""
+async def _take_lease(
+    org: str, namespace: str, *, wait: bool, name: str = "", kind: str = "entry"
+) -> leases.Lease:
+    """The entry's deployment-wide lease (`name`, by default its `scip_entry:` lease), its
+    errors naming it a `kind` lease. `EntryLockHeld` when another process holds it,
+    `EntryLockUnavailable` when it could not be taken."""
     name = name or entry_lease_name(org, namespace)
     try:
         lease = await leases.take(
@@ -200,9 +208,10 @@ async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -
             poll_max_s=30.0,
         )
     except leases.LeaseUnavailable as e:
-        raise EntryLockUnavailable(f"entry lease {name}: {e.__cause__ or e}") from e
+        raise EntryLockUnavailable(f"{kind} lease {name}: {e.__cause__ or e}") from e
     if lease is None:
-        raise EntryLockHeld(org, namespace, name)
+        held = "entry lock" if kind == "entry" else f"{kind} lease"
+        raise EntryLockHeld(org, namespace, name, what=held)
     return lease
 
 
@@ -353,14 +362,14 @@ def built_version(org: str, namespace: str) -> int | None:
 async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
     """Take the claim of the native pass the current task runs on the entry, at its first
     apply, or before its first read of the marks when it applies nothing: the tier's rows
-    lease, waited for while a batch of the tier holds it, the pass stopping at its deadline
-    (`pass_context.check_stop`), and held to the end of the run (`tier_rows`). Then read
+    lease, waited for while a batch of the tier holds it or the lease store does not answer
+    (`_wait_for_rows`), and held to the end of the run (`tier_rows`). Then read
     the watermark's row again: one past the row the pass built from (`built_from`) was
     written by a batch that published while the pass built, whose rows and marks the
     pass's older ones would replace while the batch's watermark stays, so the pass
     applies, marks and moves nothing (`BuildSuperseded`). `EntryLockUnavailable` when the
-    lease store does not answer. Nothing outside a pass (`tier_rows`), for another entry,
-    or once taken."""
+    lease store has not answered for a lease's TTL. Nothing outside a pass (`tier_rows`),
+    for another entry, or once taken."""
     claim = _claim.get()
     if claim is None or claim.lease is not None or claim.key[1:] != (org, namespace):
         return
@@ -372,13 +381,13 @@ async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
 
 async def check_unmoved(repo: CodeRepo, org: str, namespace: str) -> None:
     """Read the watermark's row again as the claim does (`claim_tier_rows`), after a batch
-    of the tier that holds the entry's rows is done, holding their lease for the read only,
-    without taking the claim: for a pass that resets its watermark before it builds (the
-    Go tier's module failure), which lets batches apply while it builds. `BuildSuperseded`
-    when a batch moved it since the pass read it. The reset lands one version past that
-    row (`built_version`), so a batch that publishes after this read keeps its row too, and
-    the claim finds it. Nothing outside a pass (`tier_rows`), for another entry, or once
-    the claim is taken."""
+    of the tier that holds the entry's rows is done, holding their lease, waited for as the
+    claim waits (`_wait_for_rows`), for the read only, without taking the claim: for a
+    pass that resets its watermark before it builds (the Go tier's module failure), which
+    lets batches apply while it builds. `BuildSuperseded` when a batch moved it since the
+    pass read it. The reset lands one version past that row (`built_version`), so a batch
+    that publishes after this read keeps its row too, and the claim finds it. Nothing
+    outside a pass (`tier_rows`), for another entry, or once the claim is taken."""
     claim = _claim.get()
     if claim is None or claim.lease is not None or claim.key[1:] != (org, namespace):
         return
@@ -387,13 +396,26 @@ async def check_unmoved(repo: CodeRepo, org: str, namespace: str) -> None:
 
 
 async def _wait_for_rows(claim: _RowsClaim) -> leases.Lease:
-    """The claim's rows lease, taken once no batch holds it (`batch_held`), the pass
-    stopping at its deadline (`pass_context.check_stop`) while it waits."""
+    """The claim's rows lease, taken once no batch holds it (`batch_held`). A lease store
+    that does not answer is a transient failure: the take is retried in the same way, and
+    `EntryLockUnavailable` raised only once the store has not answered for as long as a
+    lease lives (`entry_lease_ttl_s`), as an entry lease's take fails. While it waits the
+    pass stops when its supervisor stops it (`pass_context.check_stop`), and its deadline
+    cuts it."""
     from server.workers import pass_context
 
+    unanswered: float | None = None  # when the store first did not answer, in a row
     while True:
-        with contextlib.suppress(EntryLockHeld):
+        try:
             return await _take_rows(claim.key)
+        except EntryLockHeld:
+            unanswered = None
+        except EntryLockUnavailable as e:
+            if unanswered is None:
+                unanswered = time.monotonic()
+                logger.warning("%s; the claim retries", e)
+            elif time.monotonic() - unanswered >= entry_lease_ttl_s():
+                raise
         pass_context.check_stop()
         await asyncio.sleep(_POLL_S)
 
@@ -403,7 +425,7 @@ async def _take_rows(key: tuple[str, str, str]) -> leases.Lease:
     holder of its own, so a second take in this process is refused as another process's
     is: `EntryLockHeld` while any other holder keeps it, `EntryLockUnavailable` when the
     lease store does not answer."""
-    return await _take_lease(key[1], key[2], wait=False, name=rows_lease_name(*key))
+    return await _take_lease(key[1], key[2], wait=False, name=rows_lease_name(*key), kind="rows")
 
 
 async def _unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:

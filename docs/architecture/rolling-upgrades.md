@@ -6830,8 +6830,10 @@ full stop covers it.
      takes neither of the entry's own leases: the `entry-lock` wrapper holds
      `scip_entry:` while its upload's batch applies, and a pass its `scip_entry:` or
      `code_tier:` lease for its whole run. A lease store that does not answer leaves the
-     batch pending and fails the pass on the entry. Under its claim, a
-     pass reads the watermark again and applies, marks, moves and clears nothing when a
+     batch pending, and the pass's take is retried as a held batch's is, failing the pass
+     on the entry once the store has not answered for as long as a lease lives (three
+     times `LOOM_CH_TIMEOUT_WRITE_S`, 180 s at least). Under its claim, a pass reads the
+     watermark again and applies, marks, moves and clears nothing when a
      batch of any process moved it since the pass read it before it built; a Go pass that
      clears it for a module failure before it builds reads it the same way first. N-1
      takes no such lease, so while N-1's workers run beside N's (a handover) an N-1

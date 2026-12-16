@@ -2280,8 +2280,11 @@ its run the pass holds them, through the lease `scip_rows:<watermark>:<org>/<nam
 a batch waits for a later `code_scip_apply` pass (`batches_held` in its outcome), and while
 a batch holds the lease to apply and move the watermark the pass's first apply waits for
 it. A worker's pass and `loom code scip-full` hold it alike. While the lease store does not
-answer, a batch stays pending and a pass fails the entry. A pass that takes them after a
-batch moved the watermark gives its run up and moves nothing. During a rolling upgrade the
+answer, a batch stays pending and a pass retries the lease as it waits for a batch: it
+fails the entry once the store has not answered for as long as a lease lives (three times
+`LOOM_CH_TIMEOUT_WRITE_S`, 180 s at least), and the pass's deadline cuts it with its tier's
+record as it was. A pass that takes them after a batch moved the watermark gives its run
+up and moves nothing. During a rolling upgrade the
 previous build takes no such lease, so its passes and batches can still overlap with this
 build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 346). A batch
 applies while the pass builds, before its first apply; a Go pass of more
