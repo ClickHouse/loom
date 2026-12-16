@@ -9,6 +9,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { takeLease } from "../lib/cursor-lease.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-flush.mjs", import.meta.url));
@@ -79,8 +80,10 @@ test("the flusher advances a cursor it owns and never follows a symlink at the c
   }
 });
 
-test("a failed post rolls back a cursor it owns and never a symlink at the cursor path", { skip: !posix }, async () => {
-  const { srv, url } = await server(500);
+test("a refused post rolls back a cursor it owns and never a symlink at the cursor path", {
+  skip: !posix,
+}, async () => {
+  const { srv, url } = await server(422);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-flushhook-"));
   const job = (cursorPath) => ({
     posts: [{ op: "memory.set", body: { k: 1 } }],
@@ -126,6 +129,33 @@ test("fifty appends that together outlast one request bound all land, and the cu
     );
     assert.equal(fs.readFileSync(own, "utf8"), "42");
   } finally {
+    srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a post with no answer in time keeps the moved cursor, and the flusher releases its lease", {
+  skip: !posix,
+}, async () => {
+  const { srv, url } = await server(200, { delayMs: 1500 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-flushhook-"));
+  try {
+    const own = path.join(dir, "loom-memory-a.offset");
+    fs.writeFileSync(own, "42", { mode: 0o600 });
+    const lease = takeLease("memory", "s", { trigger: "Stop", holdMs: 60_000, tmp: dir });
+    const job = {
+      posts: [{ op: "memory.set_from_messages", body: { k: 1 } }],
+      cursorPath: own,
+      advanceTo: 42,
+      rollbackTo: 7,
+      lease: { path: lease.path, id: lease.lease.id },
+    };
+    await flush(dir, url, job, { LOOM_HOOK_TIMEOUT_MS: "300" });
+    // The server may have kept it: the window is not sent again.
+    assert.equal(fs.readFileSync(own, "utf8"), "42");
+    assert.equal(fs.existsSync(lease.path), false, "the lease is released once the outcome is known");
+  } finally {
+    srv.closeAllConnections();
     srv.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }

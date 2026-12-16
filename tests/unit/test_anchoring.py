@@ -20,6 +20,7 @@ from server.code.domain.anchor import Definition
 from server.code.domain.anchor_globs import matches_re2
 from server.code.domain.index import repo_documents
 from server.core.hashing import sha256_document_text
+from server.core.yaml_shape import FRONTMATTER_BYTES_MAX
 from server.knowledge.app import anchor_views, anchoring
 from server.knowledge.app.document_rules import NamespaceAnchorRules
 from server.knowledge.domain import hidden_text
@@ -31,6 +32,7 @@ from server.knowledge.domain.anchor_grammar import (
 )
 from server.knowledge.domain.anchor_rows import AnchorRow
 from server.knowledge.domain.document_links import UNVERIFIED, LinkWarning
+from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.md_links import LINKS_MAX
@@ -923,6 +925,28 @@ async def test_a_kept_record_is_written_again_only_when_its_link_warnings_change
     assert kept == {k: v for k, v in stored.items() if k not in ("link_warnings", "version")}
 
 
+async def test_a_kept_record_keeps_a_later_builds_decisions_warnings(world: _World) -> None:
+    """Fails when a same-text save writes a later build's kept record again with this
+    build's replaces warnings alone: that build reads the record as current and never
+    parses it again, so its `decisions` warnings would stay lost."""
+    entry = "knowledge:team/kb/old.md"
+    first = _doc(f"---\nreplaces: {entry}\n---\n# Guide\n", namespace="docs")
+    stored = (await _plan(first)).parse
+    assert stored is not None
+    unverified = LinkWarning("replaces_unknown", "replaces", entry, UNVERIFIED)
+    replaces = {"code": "replaces_unknown", "key": "replaces", "declared": entry}
+    decisions = {"code": "unknown", "key": "decisions", "declared": "decision:" + "a" * 16}
+    later = [replaces | {"detail": UNVERIFIED}, decisions | {"detail": ""}]
+    world.records[first.source_uri] = {**stored, "link_warnings": json.dumps(later)}
+    again = await _plan(
+        first.model_copy(update={"version": 2}), prior=first, at=T0 + timedelta(minutes=1)
+    )
+    assert again.parse is None and again.with_link_warnings([unverified]).parse is None
+    rewritten = again.with_link_warnings([]).parse
+    assert rewritten is not None
+    assert json.loads(rewritten["link_warnings"]) == [decisions | {"detail": ""}]
+
+
 async def test_a_text_over_an_older_parse_versions_record_says_so(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1706,3 +1730,141 @@ async def test_a_write_opens_no_mark_on_a_document_another_one_replaces(
     opened = [t.after for t in plan.marks.transitions if t.before is None]
     assert [m.cause for m in opened] == ([] if replaced else ["code"])
     assert reads == [[(BILLING.code_namespace, "doc://guide.md")]]
+
+
+DECISION_ADDRESS = "team-arch/decision:" + "a" * 16
+
+
+def _decision_mark(doc: DocumentRow) -> Mark:
+    """`doc`'s decision mark, as a later build opens it: one open part per decision."""
+    from server.knowledge.domain import marks
+
+    change = marks.PartChange(
+        key=DECISION_ADDRESS,
+        kind="decision",
+        channel="frontmatter",
+        declared="",
+        state="revised",
+        change_kind="revised",
+        commit="",
+        author="",
+        place=None,
+        was=None,
+        revision_used=3,
+        revision_now=4,
+    )
+    mark = marks.raise_parts(
+        None,
+        [change],
+        namespace=doc.namespace,
+        source_uri=doc.source_uri,
+        cause="decision",
+        section_key="",
+        section_path=(),
+        section_sha256="",
+        at=T0,
+        mark_id="m-decision",
+    )
+    assert mark is not None
+    return mark
+
+
+async def test_drops_decisions_only_when_the_previous_record_named_them(world: _World) -> None:
+    """Fails when a revision that removed the `decisions` key leaves a later build's edges
+    live, or when a document that never named decisions, or a write over a deleted one,
+    stops taking the quick path."""
+    first = _doc("---\ndecisions:\n  - decision:" + "a" * 16 + "\n---\n# Guide\n", namespace="docs")
+    named = await _plan(first)
+    assert named.parse is not None
+    as_skipped = named.parse  # this build stores a list as a skipped property
+    plain = (await _plan(_doc("# Guide\n", namespace="docs"))).parse
+    assert plain is not None
+    with_pairs = {
+        **plain,
+        "parse_version": PARSE_VERSION + 1,
+        "fm_links": [("decisions", DECISION_ADDRESS)],
+    }
+    without = _doc("# Guide\n\nEdited.\n", namespace="docs").model_copy(update={"version": 2})
+    fm_without = read_frontmatter(without.content)
+    fm_with = read_frontmatter(first.content)
+    got = [
+        anchoring.drops_decisions(fm_without, rec)  # type: ignore[arg-type]
+        for rec in (with_pairs, as_skipped, plain, {**as_skipped, "tombstoned_at": T0})
+    ]
+    assert got == [True, True, False, False]
+    assert not anchoring.drops_decisions(fm_with, with_pairs)  # type: ignore[arg-type]
+    world.records[first.source_uri] = as_skipped
+    plan = await _plan(without, prior=first, at=T0 + timedelta(minutes=1))
+    assert plan.drops_decisions
+
+
+_DECISIONS_YAML = "decisions:\n  - decision:" + "a" * 16 + "\n"
+
+
+@pytest.mark.parametrize(
+    ("block", "detail"),
+    [
+        ("decisions: [\n", "frontmatter:the YAML parser raised ParserError"),
+        (_DECISIONS_YAML + "# " + "x" * FRONTMATTER_BYTES_MAX + "\n", "frontmatter_too_large"),
+    ],
+    ids=["refused", "oversize"],
+)
+async def test_an_unread_frontmatter_drops_no_decisions(
+    world: _World, block: str, detail: str
+) -> None:
+    """Fails when a revision whose frontmatter YAML is refused, or over the size bound,
+    ends the rests_on edges and closes the decision mark of the record before it, or when
+    the next revision, read and naming no decisions, leaves the edges that revision kept."""
+    first = _doc(f"---\n{_DECISIONS_YAML}---\n# Guide\n", namespace="docs")
+    as_skipped = (await _plan(first)).parse
+    assert as_skipped is not None
+    with_pairs = {
+        **as_skipped,
+        "parse_version": PARSE_VERSION + 1,
+        "properties_skipped": [],
+        "fm_links": [("decisions", DECISION_ADDRESS)],
+    }
+    faulty = _doc(f"---\n{block}---\n# Guide\n", namespace="docs", version=2)
+    fm_faulty = read_frontmatter(faulty.content)
+    assert fm_faulty.fault
+    for rec in (with_pairs, as_skipped):
+        assert not anchoring.drops_decisions(fm_faulty, rec)  # type: ignore[arg-type]
+    world.records[first.source_uri] = as_skipped
+    kept = await _plan(faulty, prior=first, at=T0 + timedelta(minutes=1))
+    assert not kept.drops_decisions and kept.parse is not None
+    stored = anchoring.decode_warnings(kept.parse["anchor_warnings"])
+    assert [w.detail for w in stored if w.channel == "frontmatter"] == [detail]
+    world.records[first.source_uri] = kept.parse
+    without = _doc("# Guide\n\nEdited.\n", namespace="docs", version=3)
+    plan = await _plan(without, prior=faulty, at=T0 + timedelta(minutes=2))
+    assert plan.drops_decisions
+
+
+async def test_links_skip_decisions_pairs(world: _World) -> None:
+    """Fails when a later build's `decisions` pairs reach the links planner as `replaces`
+    entries, which would plan each as a link to a document."""
+    first = _doc("# Guide\n", namespace="docs")
+    rec = (await _plan(first)).parse
+    assert rec is not None
+    a = "knowledge:docs/kb/old.md"
+    rec = {**rec, "fm_links": [("replaces", a), ("decisions", DECISION_ADDRESS)]}
+    assert anchoring._links(rec) == (("replaces", a),)  # type: ignore[arg-type]
+    assert anchoring._decision_pairs(rec) == [DECISION_ADDRESS]  # type: ignore[arg-type]
+    world.records[first.source_uri] = rec  # type: ignore[assignment]
+    edited = _doc("# Guide\n\nEdited.\n", namespace="docs", version=2)
+    plan = await _plan(edited, prior=first, at=T0 + timedelta(minutes=1))
+    assert plan.previous_fm_links == (("replaces", a),)
+
+
+async def test_a_decision_mark_passes_the_mark_plan_unchanged(world: _World) -> None:
+    """Fails when the code mark planner raises, closes or rekeys a decision mark's parts
+    on a revision that names no decision change."""
+    first = _doc("# Guide\n\nPlain.\n", namespace="docs")
+    world.store(await _plan(first))
+    world.marks = [_decision_mark(first)]
+    edited = _doc("# Guide\n\nStill plain.\n", namespace="docs", version=2)
+    plan = await _plan(edited, prior=first, at=T0 + timedelta(minutes=1))
+    assert plan.marks.transitions == [] and plan.outcome.marks_cleared == []
+    assert [(m.mark_id, m.cause, m.parts) for m in plan.outcome.marks_open] == [
+        ("m-decision", "decision", [DECISION_ADDRESS])
+    ]

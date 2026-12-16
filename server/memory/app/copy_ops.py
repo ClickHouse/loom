@@ -258,7 +258,9 @@ async def handle_memory_cross_promote(
     # ADMIN on both ends, by the canonical check: a scoped token's ns_roles
     # entry is its ceiling there, whatever its flat roles say.
     for ns in (input.from_namespace, input.to_namespace):
-        if not await row_in_scope(input.from_org, ns, _Role.ADMIN):
+        if not await row_in_scope(
+            input.from_org, ns, _Role.ADMIN, files_row=ns == input.to_namespace
+        ):
             raise await scope_refusal(
                 f"{caller!r} is not an admin of {input.from_org}/{ns}; cannot cross-promote",
                 _Role.ADMIN,
@@ -378,7 +380,7 @@ async def handle_memory_copy_to(
             input.from_org,
             input.from_namespace,
         )
-    if not await row_in_scope(input.from_org, input.to_namespace, _Role.WRITER):
+    if not await row_in_scope(input.from_org, input.to_namespace, _Role.WRITER, files_row=True):
         raise await scope_refusal(
             f"{caller!r} is not a writer of "
             f"{input.from_org}/{input.to_namespace}; cannot copy into it",

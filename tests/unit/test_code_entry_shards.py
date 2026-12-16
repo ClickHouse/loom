@@ -27,7 +27,7 @@ import pytest
 from server.code.app.index import compiler_tier, entry_lock, mirrors, shards
 from server.code.app.index import ingest_pass as ingest_worker
 from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
-from server.core import leases, pg
+from server.core import election_fence, leases, pg
 from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import leader, pass_context, status_store
@@ -341,6 +341,9 @@ class _StaleLease:
 
     def fresh(self) -> bool:
         return False
+
+    def term(self) -> election_fence.Term:
+        return election_fence.NO_TERM
 
 
 @pytest.fixture

@@ -377,9 +377,10 @@ def _mentor_hint(
         from server.insights.app import mentor as _mentor
         from server.observability.ledger import set_hint_context
 
-        # The tenant the call was admitted in, as its ledger row names it. The mentor is
-        # handed a namespace only where the gate checked it: none for an op that skips
-        # that check (or a name no op has), which is then told nothing.
+        # The tenant the call's ledger row names. The mentor is handed that row's
+        # namespace, which the gate checked or, for a call addressed by a row's id, a
+        # handler's check noted: none for an op that skips the gate's namespace check
+        # (or a name no op has), which is then told nothing.
         tenant = ledger_identity(op_name, arguments)
         op = OPERATIONS_BY_NAME.get(op_name)
         checked = op is not None and not op.skip_namespace_authz

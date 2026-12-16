@@ -35,11 +35,16 @@ import { AnswerText } from "../assistant/AnswerText";
 // The server's bound of a decision note (`NOTE_CHARS_MAX`).
 const NOTE_MAX = 500;
 
+// One line per mark cause: a cause the map lacks is a type error, never another's words.
+const MARK_LINE = {
+  code: "ui.review.mark.code",
+  source: "ui.review.mark.source",
+  decision: "ui.review.mark.decision",
+} satisfies Record<MarkRef["cause"], DocsTextKey>;
+
 /** A mark as a person reads it: its section, or the document as a whole. */
 const markLine = (m: MarkRef) =>
-  docsText(m.cause === "code" ? "ui.review.mark.code" : "ui.review.mark.source", {
-    section: m.section || docsText("ui.review.whole_document"),
-  });
+  docsText(MARK_LINE[m.cause], { section: m.section || docsText("ui.review.whole_document") });
 
 /** Whether the publish of `d` wrote its `published_revision`: one that applied the links of
  *  a draft of the live text alone records the revision it linked, its base. */
