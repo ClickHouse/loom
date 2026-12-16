@@ -176,7 +176,11 @@ export function relayContext({ sw, block, person, agent }, client) {
  *  relayContext's; `block` and `person`, as applyPromptSwitch gives them, for
  *  a client that can stop the prompt later. */
 export function promptSwitchAnswer(payload, client = hookClient()) {
-  const switched = applyPromptSwitch(payload, { client, context: () => switchContext(payload, client) });
+  const switched = applyPromptSwitch(payload, {
+    client,
+    runsActions: false,
+    context: () => switchContext(payload, client),
+  });
   return { context: relayContext(switched, client), block: switched.block, person: switched.person };
 }
 

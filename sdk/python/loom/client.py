@@ -347,6 +347,15 @@ class CodeOps:
             "_ops.CodeDraftDocOutput", await self._agent.call("code.draft_doc", body, **options)
         )
 
+    async def draft_targets(
+        self, body: _ops.CodeDraftTargetsBody | None = None, /, **options: Any
+    ) -> _ops.CodeDraftTargetsOutput:
+        """`code.draft_targets`."""
+        return cast(
+            "_ops.CodeDraftTargetsOutput",
+            await self._agent.call("code.draft_targets", body, **options),
+        )
+
     async def edit_context(
         self, body: _ops.CodeEditContextBody | None = None, /, **options: Any
     ) -> _ops.CodeSymbolOutput:
@@ -3253,6 +3262,15 @@ class MemoryOps:
         """`memory.statuses`."""
         return cast(
             "_ops.MemoryStatusesOutput", await self._agent.call("memory.statuses", body, **options)
+        )
+
+    async def suggestions(
+        self, body: _ops.MemorySuggestionsBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestionsOutput:
+        """`memory.suggestions`."""
+        return cast(
+            "_ops.MemorySuggestionsOutput",
+            await self._agent.call("memory.suggestions", body, **options),
         )
 
     async def sweep_expired(

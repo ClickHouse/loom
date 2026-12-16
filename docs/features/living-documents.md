@@ -1675,7 +1675,14 @@ A redraft compares the new digest before it asks a model or writes anything:
 `again` and `replace_edits` act on every document of a call, so the row's `command`
 names the one path; an index page's runs its whole tree again.
 Nothing redrafts a document on its own: a change to the code it cites marks it, as any
-anchored document is marked.
+anchored document is marked. While its live text is the drafted text, a mark's note ends
+with the command that drafts it again, such as
+``redraft it with `loom docs from-code src/pkg/storage --repo code-shop` ``, with
+`--namespace` when the document is outside the repository's trunk and `--tree` on an
+index page; a decision mark adds `publish it, then confirm it is still accurate` when a
+decision it names was revised or its outcome recorded. On a protected document, and once
+people edit the text, the note names the usual fix. On the Repositories page, Explore
+offers the same draft for a file no section covers ([the dashboard](dashboard.md#the-pages)).
 
 ### The change note
 

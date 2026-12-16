@@ -1,9 +1,15 @@
-"""The `code.draft_doc` operation."""
+"""The `code.draft_doc` and `code.draft_targets` operations."""
 
 from __future__ import annotations
 
-from server.code.api.models_draft_doc import CodeDraftDocInput, CodeDraftDocOutput
+from server.code.api.models_draft_doc import (
+    CodeDraftDocInput,
+    CodeDraftDocOutput,
+    CodeDraftTargetsInput,
+    CodeDraftTargetsOutput,
+)
 from server.code.app.draft_doc import CALL_BUDGET_S, handle_code_draft_doc
+from server.code.app.draft_targets import handle_code_draft_targets
 from server.operations.base import Operation, Role
 
 OPERATIONS: list[Operation] = [
@@ -28,5 +34,19 @@ OPERATIONS: list[Operation] = [
         audit_namespace=lambda _input, output: output.namespace,
         # A tree call runs up to CALL_BUDGET_S, past the SDKs' default timeout.
         client_timeout_s=CALL_BUDGET_S + 30,
+    ),
+    Operation(
+        name="code.draft_targets",
+        maturity="experimental",
+        input_model=CodeDraftTargetsInput,
+        output_model=CodeDraftTargetsOutput,
+        handler=handle_code_draft_targets,
+        idempotent=True,
+        # The handler authorizes the repository's trunk (VIEWER, else the unknown
+        # repository's answer) and reads drafts only for its maintainers; a scoped token
+        # shows the transport no namespace, as for code.draft_doc.
+        required_role=Role.VIEWER,
+        skip_namespace_authz=True,
+        row_scoped=True,
     ),
 ]

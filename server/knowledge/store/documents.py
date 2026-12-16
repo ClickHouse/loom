@@ -1024,13 +1024,16 @@ class DocumentOwnerRow(TypedDict):
     # '' for none: unchecked, so a read serves them through `source_fields.served`.
     source_link: str
     source_modified_at: str
-    # Who wrote it and how: `metadata`'s `source_name` and `repo_path` ('' for none)
-    # stand for its metadata.
+    # Who wrote it and how: `metadata`'s `source_name` and `repo_path` ('' for none), and
+    # its `loom_code_doc` object as JSON ('' for none), stand for its metadata; with the
+    # hash of its text they say whether its live text is the text Loom drafted from code.
     actor: str
     format: str
     ingestion_id: str
     source_name: str
     repo_path: str
+    code_doc_meta: str
+    content_sha256: str
     # Who protected the document; '' for no one.
     protected_by: str
     # A source's copy listed at the address it is served at: the address it is stored at,
@@ -1063,9 +1066,9 @@ class DocumentListRow(DocumentOwnerRow):
     # When the document was protected; None for never.
     protected_at: datetime | None
     chunk_count: int
-    # Internal, never served: what the row's parse record must match to be current.
+    # Internal, never served: what the row's parse record must match to be current, with
+    # `content_sha256`.
     version: int
-    content_sha256: str
     # Internal, never served: the revision whose turn map names a transcript's topic.
     revision: NotRequired[int]
     # Internal, never served: a source's copy's `ingested_format` where it is stored; its
@@ -1078,7 +1081,9 @@ _OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags, source_link,
                JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
                actor, toString(format) AS format, ingestion_id,
                JSONExtractString(metadata, 'source_name') AS source_name,
-               JSONExtractString(metadata, 'repo_path') AS repo_path, protected_by"""
+               JSONExtractString(metadata, 'repo_path') AS repo_path,
+               JSONExtractRaw(metadata, 'loom_code_doc') AS code_doc_meta, content_sha256,
+               protected_by"""
 # What a knowledge.list row reads of loom.documents (DocumentListRow without chunk_count).
 # The preview is the stored `content_preview`, never a substring of `content`: ClickHouse
 # reads a column to take a substring of it, so one page would read every document's text
@@ -1089,7 +1094,7 @@ _LIST_COLUMNS = f"""{_OWNER_COLUMNS},
                content_preview, hidden_json,
                hidden_checked, hidden_visible, hidden_visible_by, hidden_reviewed,
                JSONExtractString(metadata, 'ingested_format') AS ingested_format,
-               version, content_sha256, protected_at, revision"""
+               version, protected_at, revision"""
 
 # A hidden-text filter of a list: `holds` keeps the documents holding a detected hidden
 # passage, `not_checked` those of a checked format whose latest extraction did not check.

@@ -43,7 +43,8 @@ const person = (events, now = T0 + 1000, opts) => dueNotices(events, now, opts).
 
 const KEPT_A = "Loom kept 1 memory from your save: A.";
 const PENDING = "Loom: your save is still being processed; the result comes with a later prompt.";
-const UNCONFIRMED = "Loom could not confirm what your save kept. Search for it.";
+const UNCONFIRMED =
+  'Loom could not confirm what your save kept. Search for it, or type loom: save "<sentence>" to keep the key point as written.';
 
 test("an outcome not yet told is due once, then told final", () => {
   const dir = tmp();

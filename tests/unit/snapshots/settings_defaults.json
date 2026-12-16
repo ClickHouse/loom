@@ -1150,6 +1150,8 @@
  "oauth_issuer": "",
  "oauth_login_provider": "password",
  "oauth_signin_state_sweep_interval_seconds": 300,
+ "observe_extract_backoff_base_seconds": 1800,
+ "observe_extract_backoff_cap_seconds": 21600,
  "observe_extract_buffer_chars": 0,
  "observe_extract_buffer_min_observations": 8,
  "observe_extract_enabled": false,

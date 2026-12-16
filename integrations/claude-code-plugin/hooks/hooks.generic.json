@@ -46,7 +46,7 @@
       "stdin": "json hook payload"
     },
     "on_user_prompt_switch": {
-      "description": "Each user prompt, before on_user_prompt: applies a loom: switch (off-record, on-record, no-recall, save, help) and tells the agent the answer, also when it refuses a near miss. This wiring has no session-memory hand-off, so loom: save answers that it is not available. Wire it first on the same event.",
+      "description": "Each user prompt, before on_user_prompt: applies a loom: switch (off-record, on-record, no-recall, save, help) and tells the agent the answer, also when it refuses a near miss. This wiring has no session-memory hand-off, so loom: save alone answers that it is not available; loom: save \"<sentence>\" keeps that sentence. Wire it first on the same event.",
       "command": "sh ${LOOM_PLUGIN_DIR}/bin/loom-node ${LOOM_PLUGIN_DIR}/hooks/loom-session-switch.mjs UserPromptSubmit generic",
       "stdin": "json hook payload (prompt, session_id, cwd)"
     },

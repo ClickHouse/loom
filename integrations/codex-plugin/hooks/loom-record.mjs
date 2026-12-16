@@ -40,11 +40,12 @@
 //       the host had started it, then removes the job file.
 //
 // A prompt's `loom:` switch (lib/session-switches.mjs) is applied first. A
-// prompt that is only a switch, or whose `off-record` could be kept nowhere
-// while the session reads on, is blocked with the person's answer; any other
-// prompt with text after the switch runs on without the switch line, the
-// answer as the systemMessage and the agent's line first in the context. A
-// switch that sends something (`loom: save`) runs its action
+// prompt that is only a switch, whose `off-record` could be kept nowhere
+// while the session reads on, or that starts with a verbatim save (`loom:
+// save "<text>"`, even one too long to keep) is blocked with the person's
+// answer; any other prompt with text after the switch runs on without the
+// switch line, the answer as the systemMessage and the agent's line first in
+// the context. A switch that sends something (`loom: save`) runs its action
 // (lib/switch-actions.mjs), alone on a blocked prompt and otherwise beside
 // the scripts the host waits for, whose waits end inside the host's timeout
 // for the hook. A prompt that reaches the model also carries what the
@@ -102,8 +103,8 @@ import { readStdinText } from "../lib/hook-stdin.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
-import { failedLine, withDueNotices } from "../lib/save-report.mjs";
-import { applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
+import { withDueNotices } from "../lib/save-report.mjs";
+import { actionFailedLine, applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
 import { commandText, readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
@@ -295,12 +296,12 @@ function run(raw, names, payload, waits, opts) {
 }
 
 /** A switch's action (applyPromptSwitch's `action`), its library loaded for it
- *  alone: its answer, or that the save failed where the library does not load.
+ *  alone: its answer, or actionFailedLine's where the library does not load.
  *  Never rejects. */
 function act(switched, payload) {
   return import("../lib/switch-actions.mjs").then(
     ({ runSwitchAction }) => runSwitchAction(switched, payload),
-    () => ({ person: failedLine("plugin error"), agent: "" }),
+    () => ({ person: actionFailedLine(switched.action.sw), agent: "" }),
   );
 }
 
@@ -367,9 +368,10 @@ async function hook(script, event, client) {
   const sent = off ? { ...base, loom_off_record: true } : base;
   let job = sent === payload ? raw : JSON.stringify(sent);
   if (switched.block) {
-    // A prompt that is only a switch, or one whose `off-record` could be kept
-    // nowhere while the session reads on: the person reads the answer, and
-    // nothing else runs but the switch's action, which answers it.
+    // A prompt that is only a switch, one whose `off-record` could be kept
+    // nowhere while the session reads on, or one that starts with a verbatim
+    // save, even one too long to keep: the person reads the answer, and nothing
+    // else runs but the switch's action, which answers it.
     process.stdin.destroy();
     const { person } = switched.action ? await act(switched, payload) : switched;
     return printHookAnswer({ decision: "block", reason: person }, () => process.exit(0));

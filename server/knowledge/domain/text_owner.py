@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from server.code.domain.index.repo_documents import repo_document_of
+from server.knowledge.domain.code_doc_meta import redraft_command
 from server.knowledge.domain.mcp_identity import resource_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 
@@ -37,6 +38,9 @@ class TextOwner(BaseModel):
     # source: the source's name and the document's link at the source ('' none).
     source_name: str = ""
     source_link: str = ""
+    # loom: the command that drafts the document again from the code index while its live
+    # text is the text Loom drafted; a mark note's fix names it. '' otherwise.
+    redraft: str = ""
 
 
 LOOM_OWNER = TextOwner(kind="loom")
@@ -58,13 +62,19 @@ def text_owner(
     source_link: str,
     repo_names: Mapping[str, str],
     synced_name: str = "",
+    namespace: str = "",
+    content_sha256: str = "",
 ) -> TextOwner:
     """Where the text of the document at `source_uri` is changed, by the first rule that
     holds: a repository's own document (`repo-doc:<id>:<path>` tagged as one; `repo_names`
     maps an id to its display name); a source's copy (`synced_name` names the source, the
     sync wrote it, or the address is an MCP worker copy's); an ingested file (`fmt` or
     `ingestion_id` set); else Loom. A synced file also has a format, so the source rule
-    comes first. `source_link` is the served link, never the raw metadata value."""
+    comes first. `source_link` is the served link, never the raw metadata value.
+
+    `namespace` and `content_sha256` are the document's: a caller that sends them gets, for
+    a document drafted from code whose live text is the drafted text, its redraft command
+    in `redraft` (`code_doc_meta.redraft_command`)."""
     found = repo_document_of(source_uri, tags)
     if found is not None:
         rid, path = found
@@ -81,4 +91,12 @@ def text_owner(
         return TextOwner(kind="source", source_name=name, source_link=source_link)
     if fmt or ingestion_id:
         return TextOwner(kind="file")
-    return LOOM_OWNER
+    command = redraft_command(
+        source_uri=source_uri,
+        namespace=namespace,
+        tags=tags,
+        metadata=metadata,
+        content_sha256=content_sha256,
+        repo_names=repo_names,
+    )
+    return TextOwner(kind="loom", redraft=command) if command else LOOM_OWNER

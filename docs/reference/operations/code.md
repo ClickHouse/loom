@@ -816,6 +816,26 @@ Draft a cited document of a directory, a file or a tree of modules.
 | `degraded` | `list[str]` | Parts left out: purpose_model_skipped, files_truncated, called_by_unread, calls_into_unread, tests_unread, decisions_truncated, protected_skipped and paths_refused_skipped. |
 | `cost_usd` | `float` | Model spend of the call, USD. |
 
+## `code.draft_targets`
+
+The scopes Explore offers to draft for the file a person views.
+
+`POST /v1/code.draft_targets` · MCP `loom_code_draft_targets` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
+| `repo` | `str` | required | The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces. |
+| `path` | `str` | required | The file viewed, from the repository root, as the code index names it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `repo` | `str` | The repository, owner/name. |
+| `namespace` | `str` | Its trunk code namespace, where the dashboard drafts. |
+| `may_draft` | `bool` | Whether the caller may draft into the trunk: a maintainer of the repository. |
+| `targets` | `list[DraftTarget]` | The file's directory, then its module when that is a directory above it, each holding a file of a code language; empty when the file is not in the trunk's index. |
+| `degraded` | `list[str]` | Parts left out: drafts_unread. |
+
 ## `code.edit_context`
 
 Before editing, read source, tests and notes.

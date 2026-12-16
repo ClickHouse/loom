@@ -6638,6 +6638,18 @@
           "type": "integer",
           "description": "Seconds between passes of the always-on sweep that drops sign-in state (loom.oauth_signin_state keys) past its credential's expiry."
         },
+        "observe_extract_backoff_base_seconds": {
+          "default": 1800,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Seconds a failed or empty ready session waits before a pass retakes it, doubled per further failure up to the cap; the default outlasts a pass and its interval. Above 0."
+        },
+        "observe_extract_backoff_cap_seconds": {
+          "default": 21600,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Longest wait, in seconds, of a ready session whose distillation keeps failing. Above 0."
+        },
         "observe_extract_buffer_chars": {
           "default": 0,
           "type": "integer",

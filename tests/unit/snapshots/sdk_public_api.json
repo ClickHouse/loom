@@ -400,6 +400,10 @@
               "body",
               "options"
             ],
+            "draft_targets": [
+              "body",
+              "options"
+            ],
             "edit_context": [
               "body",
               "options"
@@ -1778,6 +1782,10 @@
               "options"
             ],
             "statuses": [
+              "body",
+              "options"
+            ],
+            "suggestions": [
               "body",
               "options"
             ],

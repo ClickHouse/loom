@@ -64,6 +64,10 @@ _SAVE_SHORT = re.compile(r"[a-z]{3,5}")
 # and case.
 _SAVE_ARG = re.compile(r"save(?![A-Za-z0-9_-])([^\r\u2028\u2029]*)", re.IGNORECASE | re.ASCII)
 _BARE_TAIL = re.compile(r"[\s,:;.!?—–-]*")
+# The plugin's VERBATIM and VERBATIM_MAX: `save "<text>"`, the text from the first quote to
+# the last, kept when it holds 1 to _VERBATIM_MAX code points once stripped.
+_VERBATIM = re.compile(r"save\s+[\"“](.*)[\"”]\s*", re.IGNORECASE)
+_VERBATIM_MAX: Final = 2_000
 # The plugin's PUNCTUATION: a mistyped form is read only before the first of them.
 _PUNCTUATION = re.compile(r"[,:;.!?—–]")
 
@@ -388,11 +392,12 @@ def _fold(text: str) -> str:
 
 def switch_word(text: str) -> tuple[str, str] | None:
     """The switch a prompt's first line types, and the rest of the prompt, as the plugin's
-    `parseSwitch` reads them; None for a prompt with no switch. A line the plugin refuses is
-    `refused`, its rest the lines after it: a near miss, a one-word form (`save` too) with
-    text after it on its line, the skill with a word that names no switch, or, with text
-    after it on its line, a mistyped off-record or no-recall or a one-edit typo of `off` in
-    the words before any punctuation."""
+    `parseSwitch` reads them; None for a prompt with no switch. `save "<text>"` is `save`,
+    its rest the lines after it, never the text. A line the plugin refuses is `refused`, its
+    rest the lines after it: a near miss, a one-word form (`save` too) with text after it on
+    its line other than a quoted text of 1 to 2,000 characters, the skill with a word
+    that names no switch, or, with text after it on its line, a mistyped off-record or
+    no-recall or a one-edit typo of `off` in the words before any punctuation."""
     start = len(text) - len(text.lstrip())
     if start == len(text) or text.startswith("<task-notification>", start):
         return None
@@ -408,7 +413,11 @@ def switch_word(text: str) -> tuple[str, str] | None:
         return None
     after = "" if end < 0 else text[end + 1 :].replace("\r\n", "\n").strip()
     if save := _SAVE_ARG.fullmatch(arg):
-        return ("save" if _BARE_TAIL.fullmatch(save.group(1)) else "refused"), after
+        if _BARE_TAIL.fullmatch(save.group(1)):
+            return "save", after
+        quoted = _VERBATIM.fullmatch(arg)
+        chars = len(quoted.group(1).strip()) if quoted else 0
+        return ("save" if 0 < chars <= _VERBATIM_MAX else "refused"), after
     if head := _SWITCH_HEAD.match(arg):
         form = _fold(head.group(1))
         rest = head.group(2).strip()

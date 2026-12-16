@@ -351,6 +351,7 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "ingestion_id": row.get("ingestion_id") or "",
         "source_name": row.get("source_name") or "",
         "repo_path": row.get("repo_path") or "",
+        "code_doc_meta": "",  # a copy's text is fixed at its source, never redrafted
         "stored_at": (item.candidate["namespace"], item.candidate["source_uri"]),
         # A mirrored copy stores no protection of its own.
         "protected_by": "",
