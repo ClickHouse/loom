@@ -7056,7 +7056,21 @@ full stop covers it.
      `tests/unit/test_arg_feedback.py` checks N's answers. The mixed-version gate does
      not check this rule.
 
-366. **The ledger row and the rate buckets of a call whose namespace the gate does not
+366. **The read-back queue is written by N's PR history pass only**
+     (`loom.code_pr_decision_reads`, migration `259_code_pr_decision_reads.sql`): N-1
+     neither reads nor writes it. Only N's `code_pr_history` pass queues merged PR
+     descriptions: under ClickHouse alone once an N replica holds the worker lease
+     (rule 6), and under the Postgres authority each N-1 workers pod keeps syncing the
+     entries it owns until it is replaced (rule 6). A PR an N-1 pass synced is not queued
+     until an N pass reads it again, which the tail does when the PR's `updated_at`
+     moves; the history walk never reads a PR the ledger holds. No PR is lost that way:
+     N stores read-back off and no call turns it on (rule 364), so N queues nothing
+     either. N-1's `code_index.purge` reads the `loom.code_*` tables from
+     `system.columns`, so a namespace erasure N-1 runs erases this table too. A rollback
+     leaves the rows, which N-1 neither reads nor writes. The mixed-version gate does not
+     check this rule.
+
+367. **The ledger row and the rate buckets of a call whose namespace the gate does not
      check follow N's rules on N only** (no migration, no stored form, no statement):
      N files the ledger row of a call to an op that skips the gate's namespace check and
      names a namespace in one of its input fields, or to a code op that skips that check,
