@@ -551,6 +551,8 @@ separate the rule from noise.
   `--dry` self-checks on synthetic briefs. Each read builds a brief: 3 s at the median and
   at most 12 s on ClickHouse/ClickHouse.
 
+<a id="swe-bench-verified-file-localization"></a>
+
 ### SWE-bench Verified file localization
 
 This is a **file-localization benchmark**, not the official SWE-bench Verified

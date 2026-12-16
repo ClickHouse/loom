@@ -267,6 +267,8 @@ repository has a `loom/instructions` branch, the CI workflow's open rules PR.
 The offer and its background plan are memory-plane work: an install in code mode shows
 no offer and sends no request for it.
 
+<a id="from-github-actions"></a>
+
 ## From GitHub Actions
 
 `integrations/instructions-ci/loom-instructions.yml` is a workflow template that runs the

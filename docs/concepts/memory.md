@@ -512,6 +512,8 @@ Each line:
   supersedes is left out with it, so an older row never reads as current; a taken-up line
   is never left out and names the row that supersedes it instead.
 
+<a id="memories-linked-to-code"></a>
+
 ## Memories linked to code
 
 What this gives a coding agent, and where to start:

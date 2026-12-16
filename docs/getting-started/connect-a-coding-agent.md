@@ -67,6 +67,8 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
 
 <a id="claude-code"></a>
 
+<a id="how-do-i-give-claude-code-shared-memory"></a>
+
 ## How do I give Claude Code shared memory?
 
 Install the Loom plugin with the server URL and a writer token for the namespace you

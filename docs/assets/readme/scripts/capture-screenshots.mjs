@@ -67,9 +67,7 @@ async function webp(name) {
   }, png);
   await blank.close();
   const file = path.join(outDir, `${name}.webp`);
-  await import("node:fs").then((fs) =>
-    fs.writeFileSync(file, Buffer.from(data.split(",", 2)[1], "base64")),
-  );
+  await import("node:fs").then((fs) => fs.writeFileSync(file, Buffer.from(data.split(",", 2)[1], "base64")));
   console.log(file);
 }
 
@@ -89,7 +87,10 @@ const codeBox = page.getByPlaceholder("Search code:");
 await codeBox.click();
 await codeBox.fill(codeQuery);
 await page.getByRole("button", { name: "Search", exact: true }).click();
-await page.getByText(/billing\.py/).first().waitFor();
+await page
+  .getByText(/billing\.py/)
+  .first()
+  .waitFor();
 const symbol = page.getByRole("button", { name: /fetch_page/ }).first();
 if (await symbol.count()) await symbol.click();
 const callers = page.getByText(/^Callers \(\d+\)$/).first();

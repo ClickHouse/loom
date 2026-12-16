@@ -65,6 +65,8 @@ the `code_ingest` worker, on by default, then follows every push. The
 - You need history, provenance, audit or verifiable erasure.
 - Coding agents need an index of your repositories.
 
+<a id="when-it-does-not-fit"></a>
+
 ## When it does not fit
 
 | Situation                                                    | Why not                                                     | Consider instead                                |

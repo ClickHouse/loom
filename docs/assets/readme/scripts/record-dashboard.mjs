@@ -94,7 +94,10 @@ const started = Date.now();
 const mark = (label) => console.log(`${((Date.now() - started) / 1000).toFixed(1)}s ${label}`);
 
 await page.goto(`${base}/memories?namespace=local`, { waitUntil: "networkidle" });
-await page.getByRole("button", { name: "Dismiss for this session" }).click({ timeout: 3000 }).catch(() => {});
+await page
+  .getByRole("button", { name: "Dismiss for this session" })
+  .click({ timeout: 3000 })
+  .catch(() => {});
 await page.getByRole("heading", { name: "Memories", exact: true }).waitFor();
 mark("memories");
 await page.waitForTimeout(1600);
@@ -112,7 +115,11 @@ await page.getByRole("heading", { name: "Repositories", exact: true }).waitFor()
 mark("repositories");
 await page.waitForTimeout(500);
 await point(page.getByRole("button", { name: "Open", exact: true }));
-await page.getByRole("tab", { name: "Explore" }).or(page.getByText("Explore", { exact: true })).first().waitFor();
+await page
+  .getByRole("tab", { name: "Explore" })
+  .or(page.getByText("Explore", { exact: true }))
+  .first()
+  .waitFor();
 await page.waitForTimeout(500);
 await point(page.getByText("Explore", { exact: true }));
 await page.waitForTimeout(300);
@@ -125,7 +132,10 @@ await codeBox.pressSequentially(codeQuery, { delay: 55 });
 await page.waitForTimeout(250);
 await point(page.getByRole("button", { name: "Search", exact: true }));
 await page.getByText(`${codeQuery}`, { exact: false }).first().waitFor();
-await page.getByText(/billing\.py/).first().waitFor();
+await page
+  .getByText(/billing\.py/)
+  .first()
+  .waitFor();
 mark("code search");
 await page.waitForTimeout(2600);
 
