@@ -830,3 +830,28 @@ def test_merge_does_not_truncate_an_input_named_like_the_temporary(tmp_path: Pat
         "result.scip.tmp",
         "second.scip",
     ]
+
+
+def test_merge_dedupes_external_symbols_on_the_raw_payload(tmp_path: Path) -> None:
+    """Every member's part names the same external package; the merged index
+    keeps one copy of each, the way documents are keyed on their raw path."""
+    scip_pb2 = _scip_pb2()
+    parts = []
+    for own in ("lodash", "react"):
+        idx = scip_pb2.Index()
+        idx.metadata.project_root = "file:///repo"
+        shared = idx.external_symbols.add()
+        shared.symbol = "scip-typescript npm lodash 1.0.0 `index.d.ts`/"
+        other = idx.external_symbols.add()
+        other.symbol = f"scip-typescript npm {own} 1.0.0 `index.d.ts`/"
+        part = tmp_path / f"{own}.scip"
+        part.write_bytes(idx.SerializeToString())
+        parts.append(part)
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(parts, out)
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    assert [s.symbol for s in merged.external_symbols] == [
+        "scip-typescript npm lodash 1.0.0 `index.d.ts`/",
+        "scip-typescript npm react 1.0.0 `index.d.ts`/",
+    ]
