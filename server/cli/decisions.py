@@ -135,9 +135,10 @@ def register_decisions_cli(sub: Any) -> None:
         "LOOM_CODE_PR_DECISIONS_MIN_CHARS calls no model and leaves the decisions an earlier "
         "read wrote as they are. Dry run by default (still calls "
         "the model); --apply writes. Runs whether read-back is on or off, for any merged "
-        "PR. Exits 1 when it could not run (not a trunk code namespace, a repository with "
-        "no PR source, the PR not merged or not readable on the forge, no usable model), 2 "
-        "when a write or a read it needed was refused or failed.",
+        "PR. Exits 1 when it could not run (not a trunk code namespace, a repository whose "
+        "PRs are on neither GitHub nor a Forgejo host, the PR not merged or not readable on "
+        "the forge, no usable model), 2 when a write or a read it needed was refused or "
+        "failed.",
     )
     p_pr.add_argument("--org", required=True, help="The repository's org")
     p_pr.add_argument("--namespace", required=True, help="The repository's trunk code namespace")
@@ -190,8 +191,12 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
-        if not cfg.pr_source:
-            print(f"error: {cfg.repo} has no PR source (GitHub or Forgejo)", file=sys.stderr)
+        # A `forge: git` entry's PRs come from its mirror's history, which holds no description.
+        if cfg.pr_source not in ("github", "forgejo"):
+            print(
+                f"error: {cfg.repo}'s PRs are on neither GitHub nor a Forgejo host",
+                file=sys.stderr,
+            )
             return 1
         try:
             pr = await pr_history.merged_pr(cfg, args.pr)

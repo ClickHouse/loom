@@ -69,13 +69,23 @@ class _Cli:
     extractor, which records each call."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, *, trunk: str = TRUNK, remote: str = ""
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        trunk: str = TRUNK,
+        remote: str = "",
+        forge: str = "",
     ) -> None:
         self.extracted: list[Any] = []
         self.forge_reads = 0
         self.body = BLOCK
         cfg = repo_config(
-            org=ORG, namespace=TRUNK, repo="acme/shop", git_remote=remote, github_token="tok"
+            org=ORG,
+            namespace=TRUNK,
+            repo="acme/shop",
+            git_remote=remote,
+            forge=forge,
+            github_token="tok",
         )
 
         async def refresh(**_: Any) -> list[Any]:
@@ -123,14 +133,19 @@ def test_extract_pr_branch_namespace_exits_1(
     assert stub.forge_reads == 0 and stub.extracted == []
 
 
-def test_extract_pr_without_a_pr_source_exits_1(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("remote", "forge"),
+    [("https://gitlab.com/acme/shop.git", ""), ("https://git.example.org/acme/shop.git", "git")],
+)
+def test_extract_pr_off_github_and_forgejo_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], remote: str, forge: str
 ) -> None:
     """A GitLab trunk has no PR source: its `owner/name` would name another repository on
-    GitHub, so the command refuses before it reads any forge."""
-    stub = _Cli(monkeypatch, remote="https://gitlab.com/acme/shop.git")
+    GitHub. A `forge: git` trunk's PRs come from its mirror's history, which holds no
+    description. The command refuses both before it reads any forge."""
+    stub = _Cli(monkeypatch, remote=remote, forge=forge)
     assert cli._cmd_extract_pr(_args("--apply")) == 1
-    assert "acme/shop has no PR source (GitHub or Forgejo)" in capsys.readouterr().err
+    assert "acme/shop's PRs are on neither GitHub nor a Forgejo host" in capsys.readouterr().err
     assert stub.forge_reads == 0 and stub.extracted == []
 
 

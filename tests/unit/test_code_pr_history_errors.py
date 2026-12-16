@@ -194,13 +194,21 @@ async def test_hydrate_reads_author_association() -> None:
 
 
 @pytest.mark.asyncio
-async def test_merged_pr_of_an_entry_without_a_pr_source_reads_no_forge() -> None:
-    """A GitLab entry's `owner/name` would name another repository on GitHub."""
+@pytest.mark.parametrize(
+    ("remote", "forge"),
+    [("https://gitlab.com/acme/shop.git", ""), ("https://git.example.org/acme/shop.git", "git")],
+)
+async def test_merged_pr_off_github_and_forgejo_reads_no_forge(remote: str, forge: str) -> None:
+    """A GitLab entry's `owner/name` would name another repository on GitHub, and a
+    `forge: git` entry's PRs come from its mirror's history."""
     from server.clients import github as gh
 
-    cfg = repo_config(repo="acme/shop", git_remote="https://gitlab.com/acme/shop.git")
+    cfg = repo_config(repo="acme/shop", git_remote=remote, forge=forge)
     urls: list[str] = []
-    with patch.object(gh, "_get", _pr_get(_PR, urls)), pytest.raises(ValueError):
+    with (
+        patch.object(gh, "_get", _pr_get(_PR, urls)),
+        pytest.raises(ValueError, match="no forge API to read PRs from"),
+    ):
         await w.merged_pr(cfg, 7)
     assert urls == []
 

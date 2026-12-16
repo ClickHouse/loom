@@ -1033,8 +1033,9 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   lines and CI blocks. `--namespace` is the repository's trunk code namespace. A text
   shorter than `LOOM_CODE_PR_DECISIONS_MIN_CHARS` (default 280), or one that is the title
   alone, calls no model: the command prints that it is too short and exits 0. A PR that
-  is not merged, one the forge does not answer for, and a repository with no PR source
-  (a remote neither on GitHub nor a Forgejo host) exit 1.
+  is not merged, one the forge does not answer for, and a repository whose PRs are on
+  neither GitHub nor a Forgejo host exit 1. That includes an entry with `forge: git`: its
+  PRs come from its mirror's history, which holds no description.
 - **Data, not instructions**: the description reaches the model between two fence lines
   holding a token drawn for each window, and any line of it that reads as a fence (a
   look-alike, spaced or guessed close, or a heading spelled as one) is sent as
