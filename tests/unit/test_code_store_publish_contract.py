@@ -355,3 +355,26 @@ async def test_a_member_erased_after_its_last_batch_is_not_stamped(world: _Batch
         await store_publish.publish(ORG, NS, repo=repo)
     assert repo.marker() == {}
     assert store_publish.MARK_KEY not in repo.state, "no mark stamped for an erased namespace"
+
+
+async def test_an_ineligible_publish_is_not_done_and_refuses(
+    world: _Batches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def not_eligible(org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr(content_store, "member_eligible", not_eligible)
+    repo = _repo()
+    out = await store_publish.publish(ORG, NS, repo=repo)
+    assert out.done is False
+    assert out.refused == "not eligible to share"
+    assert world.ran == []
+
+
+async def test_a_full_publish_resets_a_stale_cursor_since(world: _Batches) -> None:
+    repo = _repo()
+    repo.state[store_publish.CURSOR_KEY] = json.dumps(
+        {"after": "p1", "since": 50, "cut": 1, "top": 0, "commit": "old"}
+    )
+    out = await store_publish.publish(ORG, NS, repo=repo, full=True, max_batches=1)
+    assert out.done is False and repo.cursor()["since"] == 0

@@ -58,8 +58,10 @@ ORG_STEP: dict[str, str] = {
     "loom.instance_transfer_orgs": "instance_transfers.drop",
     "loom.instance_transfers": "instance_transfers.drop",
     "loom.instance_transfer_parts": "instance_transfers.drop",
-    # The org's seed documents (`seed/<org>:<namespace>`) are keys of the control-state
-    # table, no org column: the erase drops them through the backend.
+    # The org's seed documents (`seed/<org>:<namespace>`) and store control keys
+    # (`code_store/<org>:<hash>`) are keys of the control-state table, no org column: the
+    # erase drops them through the backend (`seed_state.forget_org`,
+    # `code_store_control().forget_org`).
     "loom.control_state": "seed_state.forget_org",
 }
 
@@ -97,10 +99,6 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.blacklist_version": ("deployment", "the blacklist cache's version counter."),
     "loom.carry_acks": ("deployment", "each process's column-list fingerprints; 1-day TTL."),
     "loom.cell_heartbeats": ("deployment", "each process's heartbeat on a cell."),
-    "loom.control_state": (
-        "deployment",
-        "versioned control state of a feature, one key per subject; names and ids only.",
-    ),
     "loom.code_registry_versions": (
         "deployment",
         "each process's multi-branch registry version, one key per process.",

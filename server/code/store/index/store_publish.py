@@ -5,7 +5,8 @@ A pinned member keeps chunk rows of its own. Publishing copies, inside ClickHous
 one, the prefix twin and each model's vector table, vectors included, so nothing is
 embedded again), then writes the member rows that name the member's live chunks and
 tombstones the ones it no longer holds. Every statement is bounded to a batch of paths
-and run under the store's lease by `server.code.app.index.store_publish`.
+and run under the store's lease by `server.code.app.index.store_publish` (`publish_member_rows`,
+`publish_store_rows`, `publish_gaps`).
 """
 
 from __future__ import annotations

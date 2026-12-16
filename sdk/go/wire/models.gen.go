@@ -2530,6 +2530,9 @@ type CodeIndexStatusOutput struct {
 	LastRefreshAt      *string                       `json:"last_refresh_at,omitempty"`
 	LastRefreshDetail  *string                       `json:"last_refresh_detail,omitempty"`
 	OrgReadable        *bool                         `json:"org_readable,omitempty"`
+	Pinned             *bool                         `json:"pinned,omitempty"`
+	StoreShared        *bool                         `json:"store_shared,omitempty"`
+	StoreReason        *string                       `json:"store_reason,omitempty"`
 	PathPrefixes       *[]string                     `json:"path_prefixes,omitempty"`
 	Counts             *map[string]int64             `json:"counts,omitempty"`
 	State              *map[string]map[string]string `json:"state,omitempty"`
@@ -2929,6 +2932,7 @@ type CodeRepoAddBranchInput struct {
 	Namespace string  `json:"namespace"`
 	Branch    string  `json:"branch"`
 	Base      *string `json:"base,omitempty"`
+	Pinned    *bool   `json:"pinned,omitempty"`
 }
 
 // CodeRepoAddBranchOutput is the response from code.repo.add_branch.
@@ -2952,23 +2956,24 @@ type CodeRepoAddInput struct {
 
 // CodeRepoAddOutput is the response from code.repo.add.
 type CodeRepoAddOutput struct {
-	IgnoredArgs    *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                `json:"mirrored,omitempty"`
-	Degraded       *[]string            `json:"degraded,omitempty"`
-	Org            string               `json:"org"`
-	Namespace      string               `json:"namespace"`
-	Repo           string               `json:"repo"`
-	Remote         *string              `json:"remote,omitempty"`
-	Provider       *string              `json:"provider,omitempty"`
-	Branch         string               `json:"branch"`
-	JoinPolicy     string               `json:"join_policy"`
-	Classification string               `json:"classification"`
-	IndexStage     *string              `json:"index_stage,omitempty"`
-	MyRole         *string              `json:"my_role,omitempty"`
-	RemoteHead     *string              `json:"remote_head,omitempty"`
-	Also           *[]map[string]string `json:"also,omitempty"`
-	Skipped        *[]map[string]string `json:"skipped,omitempty"`
+	IgnoredArgs    *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                    `json:"mirrored,omitempty"`
+	Degraded       *[]string                `json:"degraded,omitempty"`
+	Org            string                   `json:"org"`
+	Namespace      string                   `json:"namespace"`
+	Repo           string                   `json:"repo"`
+	Remote         *string                  `json:"remote,omitempty"`
+	Provider       *string                  `json:"provider,omitempty"`
+	Branch         string                   `json:"branch"`
+	JoinPolicy     string                   `json:"join_policy"`
+	Classification string                   `json:"classification"`
+	IndexStage     *string                  `json:"index_stage,omitempty"`
+	MyRole         *string                  `json:"my_role,omitempty"`
+	RemoteHead     *string                  `json:"remote_head,omitempty"`
+	Also           *[]map[string]string     `json:"also,omitempty"`
+	Skipped        *[]map[string]string     `json:"skipped,omitempty"`
+	Store          Optional[CodeStoreShare] `json:"store,omitempty"`
 }
 
 // CodeRepoDocuments is a model used by Loom operations.
@@ -3040,6 +3045,24 @@ type CodeRepoGroupSetOutput struct {
 	Created     bool               `json:"created"`
 	Added       *[]string          `json:"added,omitempty"`
 	Removed     *[]string          `json:"removed,omitempty"`
+}
+
+// CodeRepoPinInput is the request to code.repo.pin.
+type CodeRepoPinInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Pinned    bool   `json:"pinned"`
+}
+
+// CodeRepoPinOutput is the response from code.repo.pin.
+type CodeRepoPinOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Namespace   string             `json:"namespace"`
+	Pinned      bool               `json:"pinned"`
+	Settled     bool               `json:"settled"`
 }
 
 // CodeRepoPrDecisions is a model used by Loom operations.
@@ -3281,6 +3304,9 @@ type CodeRepoSummary struct {
 	JoinPolicy        *string                       `json:"join_policy,omitempty"`
 	Classification    *string                       `json:"classification,omitempty"`
 	MyStatus          *string                       `json:"my_status,omitempty"`
+	Pinned            *bool                         `json:"pinned,omitempty"`
+	StoreShared       *bool                         `json:"store_shared,omitempty"`
+	StoreReason       *string                       `json:"store_reason,omitempty"`
 	MyRole            *string                       `json:"my_role,omitempty"`
 	Groups            *[]string                     `json:"groups,omitempty"`
 	Source            *string                       `json:"source,omitempty"`
@@ -3573,6 +3599,12 @@ type CodeSettingFactsOutput struct {
 	TestsTotal     *int64                        `json:"tests_total,omitempty"`
 	Control        *map[string]json.RawMessage   `json:"control,omitempty"`
 	TraceRunID     *string                       `json:"trace_run_id,omitempty"`
+}
+
+// CodeStoreShare is a model used by Loom operations.
+type CodeStoreShare struct {
+	Shared bool    `json:"shared"`
+	Reason *string `json:"reason,omitempty"`
 }
 
 // CodeSymbolHistoryInput is the request to code.symbol_history.

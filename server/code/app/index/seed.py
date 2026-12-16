@@ -707,6 +707,76 @@ async def _copy_phase(
     return None
 
 
+async def _finish_copy(
+    repo: Any,
+    cfg: Any,
+    base_ns: str,
+    ns: str,
+    before: tuple[Any, ...],
+    copied: dict[str, int],
+    *,
+    advance: bool,
+) -> None:
+    """A held copy's finish: carry the base's owed state, log the copy, and advance to
+    `heal` under the same entry locks when `advance` is set."""
+    await _carry(repo, cfg, base_ns, before[2])
+    logger.info(
+        "seed: %s copied from %s: %s, owed: %s",
+        cfg.label,
+        base_ns,
+        copied,
+        sorted(before[2]),
+    )
+    if advance:
+        from server.code.store.index.rows import version_now
+
+        # The greatest of the clock and the target's copied row versions,
+        # so a replica clock step between the last copy table and here
+        # cannot leave a copied row above the ceiling; written with the
+        # phase that follows the copy, under the same entry locks.
+        mark = version_now()
+        written = await repo.seed_write_mark(cfg.org, ns)
+        await seed_state.advance(
+            cfg.org,
+            ns,
+            HEAL,
+            expect=(COPY,),
+            copy_mark=max([mark, *written]),
+        )
+
+
+async def _copy_marks(repo: Any, org: str, base_ns: str) -> tuple[Any, ...]:
+    """The base's head, write mark and owed state: read before and after a copy try."""
+    return (
+        await repo.get_state(org, base_ns, "git_head"),
+        await repo.seed_write_mark(org, base_ns),
+        await _owed_state(repo, org, base_ns),
+    )
+
+
+async def _publish_base_through_store(org: str, base_ns: str) -> str:
+    """Publish the base's member rows before a copy that reads them through the store;
+    '' on success, else the outcome the copy returns (`busy`, `moved` or the erase)."""
+    try:
+        await store_publish.publish(org, base_ns)
+    except leases.LeaseBusy:
+        return "busy"
+    except store_publish.PublishIncompleteError:
+        # Another writer was writing the base's chunks: the same as a base that moved
+        # during the copy.
+        return "moved"
+    except store_publish.ErasedError:
+        return "the base is being erased"
+    return ""
+
+
+async def _pin_copy_paths(repo: Any, org: str, base_ns: str, ns: str, store: str) -> None:
+    """Pin every base path before the member rows land: the registry row is written, the
+    intents next, then the copy (the sweep's liveness)."""
+    paths = [str(p) for p, _c, _b in await repo.file_identities(org, base_ns)]
+    await code_store_control(repo).pin_paths(org, store, paths)
+
+
 async def copy(repo: Any, cfg: Any, base: Any, *, epoch: str = "", advance: bool = False) -> str:
     """Copy the base's live rows into the branch: '' once a copy held, `busy` when
     another pass holds either entry, `moved` when the base was written to during every
@@ -757,24 +827,10 @@ async def copy(repo: Any, cfg: Any, base: Any, *, epoch: str = "", advance: bool
                 if through_store:
                     # What the copy reads are the base's member rows: bring them up to date
                     # with its own rows, before the marks that prove nothing wrote to it.
-                    try:
-                        await store_publish.publish(org, base_ns)
-                    except leases.LeaseBusy:
+                    if why_pub := await _publish_base_through_store(org, base_ns):
                         await repo.seed_discard(org, ns)
-                        return "busy"
-                    except store_publish.PublishIncompleteError:
-                        # Another writer was writing the base's chunks: the same as a base
-                        # that moved during the copy.
-                        await repo.seed_discard(org, ns)
-                        return "moved"
-                    except store_publish.ErasedError:
-                        await repo.seed_discard(org, ns)
-                        return "the base is being erased"
-                before = (
-                    await repo.get_state(org, base_ns, "git_head"),
-                    await repo.seed_write_mark(org, base_ns),
-                    await _owed_state(repo, org, base_ns),
-                )
+                        return why_pub
+                before = await _copy_marks(repo, org, base_ns)
                 if not await target_is_copy():
                     return "moved"
                 if through_store and not await store_publish.published_at_head(
@@ -785,11 +841,9 @@ async def copy(repo: Any, cfg: Any, base: Any, *, epoch: str = "", advance: bool
                     logger.info("seed: %s: %s advanced after its publication", cfg.label, base_ns)
                     continue
                 await repo.seed_discard(org, ns)
-                if store := stores.store_of(org, ns):
-                    # Pin every path before the member rows land: the registry row is
-                    # written, the intents next, then the copy (the sweep's liveness).
-                    paths = [str(p) for p, _c, _b in await repo.file_identities(org, base_ns)]
-                    await code_store_control(repo).pin_paths(org, store, paths)
+                store = stores.store_of(org, ns)
+                if store:
+                    await _pin_copy_paths(repo, org, base_ns, ns, store)
                 try:
                     copied = {}
                     for t in seed_tables(bool(store)):
@@ -798,36 +852,9 @@ async def copy(repo: Any, cfg: Any, base: Any, *, epoch: str = "", advance: bool
                 except SeedCopyMismatch as e:
                     logger.info("seed: %s: the base moved during the copy: %s", cfg.label, e)
                     continue
-                after = (
-                    await repo.get_state(org, base_ns, "git_head"),
-                    await repo.seed_write_mark(org, base_ns),
-                    await _owed_state(repo, org, base_ns),
-                )
+                after = await _copy_marks(repo, org, base_ns)
                 if after == before:
-                    await _carry(repo, cfg, base_ns, before[2])
-                    logger.info(
-                        "seed: %s copied from %s: %s, owed: %s",
-                        cfg.label,
-                        base_ns,
-                        copied,
-                        sorted(before[2]),
-                    )
-                    if advance:
-                        from server.code.store.index.rows import version_now
-
-                        # The greatest of the clock and the target's copied row versions,
-                        # so a replica clock step between the last copy table and here
-                        # cannot leave a copied row above the ceiling; written with the
-                        # phase that follows the copy, under the same entry locks.
-                        mark = version_now()
-                        written = await repo.seed_write_mark(org, ns)
-                        await seed_state.advance(
-                            org,
-                            ns,
-                            HEAL,
-                            expect=(COPY,),
-                            copy_mark=max([mark, *written]),
-                        )
+                    await _finish_copy(repo, cfg, base_ns, ns, before, copied, advance=advance)
                     return ""
                 logger.info("seed: %s: %s was written to during the copy", cfg.label, base_ns)
             if not await target_is_copy():

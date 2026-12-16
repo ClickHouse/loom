@@ -14,6 +14,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import pydantic
 
@@ -158,7 +159,6 @@ async def _apply_batch(
 
     org, ns = str(batch["org"]), str(batch["namespace"])
     producer = str(batch.get("producer") or "")
-    watermark = (org, ns, watermark_key_for(producer))
     batch_id = str(batch["batch_id"])
     commit = _fixed_str(batch.get("commit_sha"))
     try:

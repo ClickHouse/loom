@@ -570,6 +570,11 @@ module ClickHouse
       CODE = "INDEXED_ELSEWHERE"
     end
 
+    # `INDEXING`: HTTP 503. 503 — a code read names a namespace whose chunks, shared with other branches of its repository through a code store, cannot be read now.
+    class Indexing < Error
+      CODE = "INDEXING"
+    end
+
     # `INTEGRATION_NOT_CONFIGURED`: Server code
     class IntegrationNotConfigured < Error
       CODE = "INTEGRATION_NOT_CONFIGURED"
@@ -633,6 +638,16 @@ module ClickHouse
     # `MAPPING_FAILED`: Server code
     class MappingFailed < Error
       CODE = "MAPPING_FAILED"
+    end
+
+    # `MEMBER_NOT_ELIGIBLE`: Server code
+    class MemberNotEligible < Error
+      CODE = "MEMBER_NOT_ELIGIBLE"
+    end
+
+    # `MEMBER_ROWS_STALE`: Server code
+    class MemberRowsStale < Error
+      CODE = "MEMBER_ROWS_STALE"
     end
 
     # `MISDIRECTED_REQUEST`: Server code
@@ -723,6 +738,11 @@ module ClickHouse
     # `NOTHING_TO_SET`: Server code
     class NothingToSet < Error
       CODE = "NOTHING_TO_SET"
+    end
+
+    # `NOT_A_MEMBER`: Server code
+    class NotAMember < Error
+      CODE = "NOT_A_MEMBER"
     end
 
     # `NOT_A_QUESTION_INBOX`: HTTP 422. 422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with `questions-`.
@@ -1490,6 +1510,7 @@ module ClickHouse
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
       "IDENTITY_INDEX_OFF" => IdentityIndexOff,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
+      "INDEXING" => Indexing,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
       "INVALID_AGG" => InvalidAgg,
@@ -1503,6 +1524,8 @@ module ClickHouse
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,
+      "MEMBER_NOT_ELIGIBLE" => MemberNotEligible,
+      "MEMBER_ROWS_STALE" => MemberRowsStale,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,
       "MISSING_IDENTITY_FIELD" => MissingIdentityField,
       "MISSING_REQUIRED_FIELD" => MissingRequiredField,
@@ -1521,6 +1544,7 @@ module ClickHouse
       "NAMESPACE_NOT_FOUND" => NamespaceNotFound,
       "NAMESPACE_TAKEN" => NamespaceTaken,
       "NOTHING_TO_SET" => NothingToSet,
+      "NOT_A_MEMBER" => NotAMember,
       "NOT_A_QUESTION_INBOX" => NotAQuestionInbox,
       "NOT_A_REPO" => NotARepo,
       "NOT_A_SOURCE" => NotASource,

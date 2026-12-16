@@ -6,9 +6,9 @@
    `StoreRowsRemain`) is tried a bounded number of times with a growing pause, and the lease
    is then released: the fleet has read the switch, the registry refresh or the sweep runs the
    step again, and the member's ingest, pin and move are not starved by a loop that renews it.
-3. A write the fence was told to expect that the backend answers not landed is no switch of
-   the call: the pending mark is cleared (`Fence.write_not_landed`) and the block's end
-   releases the entry lease instead of holding it for the lease's TTL.
+3. A compare-and-set answered not landed keeps the pending switch: the write may have landed
+   and been superseded, so its read-back cannot prove the switch absent; the block's end
+   leaves the entry lease to expire for its TTL rather than releasing it.
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ async def test_a_write_answered_not_landed_releases_the_entry_lease_instead_of_e
     assert events == ["release"]
 
 
-async def test_a_toggle_whose_cas_is_answered_not_landed_clears_the_pending_switch(
+async def test_a_toggle_whose_cas_is_answered_not_landed_keeps_the_pending_switch(
     monkeypatch: pytest.MonkeyPatch, events: list[str]
 ) -> None:
     """The store control's mutate tells the fence a write answered not landed; a retry
@@ -126,7 +126,9 @@ async def test_a_toggle_whose_cas_is_answered_not_landed_clears_the_pending_swit
         with pytest.raises(RuntimeError):
             await registry.mutate(_Repo(), key, decide, fence=fence)
     assert attempts == [1, 1]
-    assert events == ["release"], "the CAS was answered not landed: no switch holds the lease"
+    assert events == ["expire", "release"], (
+        "a lost CAS kept the pending switch: the lease is left to expire, then released"
+    )
 
 
 async def test_a_written_switch_is_not_cleared_by_a_not_landed_answer(events: list[str]) -> None:

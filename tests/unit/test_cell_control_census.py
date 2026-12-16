@@ -233,7 +233,6 @@ GENERIC_SQL_EXCLUSIONS = {
         ("StorePublishMixin.publish_member_tombstones", "INSERT INTO", "{MEMBERS_TABLE}"): 1,
         ("StorePublishMixin.publish_store_rows", "INSERT INTO", "{table}"): 1,
     },
->>>>>>> 74a7d658e (Bring the store tests to the floor-8 contract API)
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {

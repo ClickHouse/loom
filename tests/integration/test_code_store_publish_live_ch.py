@@ -230,7 +230,7 @@ async def _build_from_base(repo: Any, cfg: Any, base: Any, head: str) -> None:
     from server.code.app.index import seed
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
 
-    await seed.offer(repo, cfg.org, cfg.namespace, [base.namespace])
+    await seed.offer(cfg.org, cfg.namespace, [base.namespace])
     for _ in range(10):
         result = CodeIngestResult()
         with git_text_source(cfg.git_dir, head):

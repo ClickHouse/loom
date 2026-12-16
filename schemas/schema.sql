@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 268 tables + 6 views + 26 materialized views.
+-- Counts: 273 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (268)
+-- Tables (273)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -716,6 +716,27 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, from_symbol_id, path)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
+-- loom.code_chunk_members
+CREATE TABLE IF NOT EXISTS loom.code_chunk_members
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `store` LowCardinality(String),
+    `path` String,
+    `chunk_id` UUID,
+    `content_hash` FixedString(64) DEFAULT '',
+    `start_line` UInt32 DEFAULT 0,
+    `end_line` UInt32 DEFAULT 0,
+    `kind` Enum8('function' = 1, 'class_skeleton' = 2, 'comment_block' = 3, 'file_header' = 4, 'other' = 5) DEFAULT 'other',
+    `indexed_commit` FixedString(40) DEFAULT '',
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `doc_lines` Array(UInt32) DEFAULT []
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, path, chunk_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.code_chunks
 CREATE TABLE IF NOT EXISTS loom.code_chunks
 (
@@ -1123,6 +1144,16 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, path, pr_number, comment_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
+-- loom.code_registry_versions
+CREATE TABLE IF NOT EXISTS loom.code_registry_versions
+(
+    `instance_id` String,
+    `registry_version` UInt64 DEFAULT 0,
+    `reported_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = KeeperMap('/loom/code_registry_versions')
+PRIMARY KEY instance_id;
+
 -- loom.code_repair_done
 CREATE TABLE IF NOT EXISTS loom.code_repair_done
 (
@@ -1186,7 +1217,8 @@ CREATE TABLE IF NOT EXISTS loom.code_repos
     `scip_ts_projects` Array(String) DEFAULT [],
     `include_contrib` UInt8 DEFAULT 0,
     `include_contrib_paths` Array(String) DEFAULT [],
-    `ignore_file` Nullable(String) DEFAULT NULL
+    `ignore_file` Nullable(String) DEFAULT NULL,
+    `store_member` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
@@ -1379,6 +1411,59 @@ PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, ts)
 TTL ts + toIntervalDay(180)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.code_store_intents
+CREATE TABLE IF NOT EXISTS loom.code_store_intents
+(
+    `org` LowCardinality(String),
+    `store` LowCardinality(String),
+    `path` String,
+    `at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(at)
+ORDER BY (org, store, path)
+TTL toDateTime(at) + toIntervalDay(1)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.code_store_term_df
+CREATE TABLE IF NOT EXISTS loom.code_store_term_df
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `term` String,
+    `df` UInt32,
+    `avgdl` Float32 DEFAULT 0,
+    `refreshed_at` DateTime DEFAULT now(),
+    `generation` UInt64
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, term, generation)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.code_stores
+CREATE TABLE IF NOT EXISTS loom.code_stores
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `row_kind` LowCardinality(String),
+    `store` String DEFAULT '',
+    `repository` String DEFAULT '',
+    `repo_key` String DEFAULT '',
+    `git_remote` String DEFAULT '',
+    `trunk_namespace` String DEFAULT '',
+    `id_seed` String DEFAULT '',
+    `profile_digest` String DEFAULT '',
+    `rho_admit` Float32 DEFAULT 0,
+    `rho_evict` Float32 DEFAULT 0,
+    `external` Bool DEFAULT false,
+    `active` Bool DEFAULT true,
+    `pinned` UInt8 DEFAULT 0,
+    `updated_at` DateTime DEFAULT now(),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.code_summaries
 CREATE TABLE IF NOT EXISTS loom.code_summaries

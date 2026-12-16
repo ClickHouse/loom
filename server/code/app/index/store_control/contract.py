@@ -184,6 +184,11 @@ class CodeStoreControl(Protocol):
         member is left (its content purged first). Returns rows written."""
         ...
 
+    async def forget_org(self, org: str) -> int:
+        """Delete every store control key of `org` (an org deletion, after its members are
+        gone); the number deleted."""
+        ...
+
     async def withdraw_member(self, org: str, namespace: str) -> int:
         """A pinned member that cannot share leaves the store but keeps its own rows."""
         ...

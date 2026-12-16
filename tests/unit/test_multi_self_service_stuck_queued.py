@@ -31,6 +31,7 @@ from server.code.store.index import CodeRepo, content_store
 from server.identity.app import org_rule_readers
 from server.identity.store import grants as grants_repo
 from tests.unit.code_fixtures import repo_config
+from tests.unit.store_keys_fake import StoreKeysFake
 
 ORG = "acme"
 TRUNK = "code-widgets-mb"
@@ -101,21 +102,15 @@ def grants(monkeypatch: pytest.MonkeyPatch) -> _Grants:
 
 
 @pytest.fixture
-def written(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    sent: list[dict[str, Any]] = []
-
-    async def _insert(self: Any, rows: list[dict[str, Any]]) -> None:
-        sent.extend(rows)
-
-    monkeypatch.setattr(CodeRepo, "insert_store_rows", _insert)
+def written(monkeypatch: pytest.MonkeyPatch) -> StoreKeysFake:
+    keys = StoreKeysFake()
+    keys.install(monkeypatch)
     monkeypatch.setattr(repo_admin.reg, "read_stores", AsyncMock())
     monkeypatch.setattr(snapshot, "read_stores", AsyncMock())
-    # The store registry read at creation (a re-add revives this repository's store) and
-    # the bindings a name re-added over an unpurged earlier one kept: both are durable
-    # reads this suite's doubles do not answer, and neither is what it tests.
-    monkeypatch.setattr(CodeRepo, "store_registry_rows", AsyncMock(return_value=[]))
+    # The bindings a name re-added over an unpurged earlier one kept: a durable read
+    # this suite's doubles do not answer, and not what it tests.
     monkeypatch.setattr(CodeRepo, "drop_member_rows", AsyncMock())
-    return sent
+    return keys
 
 
 async def _add_defaults() -> str:
@@ -134,8 +129,8 @@ async def _add_defaults() -> str:
     )
 
 
-def _trunk(written: list[dict[str, Any]]) -> dict[str, Any]:
-    [row] = [r for r in written if r["row_kind"] == stores.MEMBER_ROW]
+def _trunk(written: StoreKeysFake) -> dict[str, Any]:
+    [row] = [r for r in written.rows() if r["row_kind"] == stores.MEMBER_ROW]
     return row
 
 
@@ -179,7 +174,7 @@ async def _the_sweep_says(grants: _Grants) -> bool:
 )
 async def test_the_store_decision_of_a_default_add_is_the_sweeps(
     grants: _Grants,
-    written: list[dict[str, Any]],
+    written: StoreKeysFake,
     held: list[str],
     ours: set[str],
     shared: bool,

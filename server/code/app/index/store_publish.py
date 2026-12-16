@@ -56,8 +56,9 @@ The publication shares the settled-base rule of the seed (`seed.settled_index_re
 
 The publication contract (`store_sweep`) holds as the writers hold it: the batch's paths
 are pinned as intents, the statements run under the store's lease, a store row at or below
-an open generation's mark that the member does not name is written fresh above it, and no
-store row is ever re-versioned or deleted here. A pass publishes what changed since its
+an open generation's mark that the member does not name is written fresh above it; a store
+row is re-versioned only to put its vector above an open mark in place of a member's stub,
+and is never deleted here. A pass publishes what changed since its
 last publish: the paths with a chunk row written after the member's published mark
 (`store_publish_mark`), whichever writer wrote it.
 """
@@ -186,7 +187,7 @@ async def publish(
         # A restricted or not org-readable member, or one an outside grant reaches, never
         # shares content: its siblings' readers would see its chunks through the store.
         _say_skipped(org, ns, store)
-        return Published()
+        return Published(done=False, refused="not eligible to share")
     _skipped_said.pop((org, ns))
     tables = await repo.store_chunk_tables()
     cursor: dict[str, Any] = {}
@@ -207,9 +208,13 @@ async def publish(
                 org,
                 ns,
                 stand,
-                since=int(cursor["since"])
-                if cursor
-                else (0 if full else int(await repo.get_state(org, ns, MARK_KEY) or 0)),
+                since=0
+                if full
+                else (
+                    int(cursor["since"])
+                    if cursor
+                    else int(await repo.get_state(org, ns, MARK_KEY) or 0)
+                ),
             )
         todo = await repo.publish_changed_paths(org, ns, int(cursor["since"]), tables)
         todo = [p for p in todo if p > str(cursor["after"])]

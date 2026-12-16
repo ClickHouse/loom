@@ -147,6 +147,19 @@ class KeeperStoreControl:
     async def forget_member(self, org: str, namespace: str) -> int:
         return await membership.forget_member(org, namespace, repo=self.repo)
 
+    async def forget_org(self, org: str) -> int:
+        """Delete every store control key of `org` (org deletion, after its members are
+        gone); the number deleted. Reached through the contract so no other module names
+        the control table."""
+        from server.code.store.index.store_control import STORE_KEY_PREFIX
+        from server.core.control_state import control_state
+
+        state = control_state(getattr(self.repo, "_ch", None))
+        docs = await state.read_prefix(f"{STORE_KEY_PREFIX}{org}:")
+        for doc in docs:
+            await state.delete_if(doc.key, doc.rev, doc.gen)
+        return len(docs)
+
     async def withdraw_member(self, org: str, namespace: str) -> int:
         return await membership.withdraw_member(org, namespace, repo=self.repo)
 

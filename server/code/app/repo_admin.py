@@ -187,11 +187,12 @@ async def _shares_store(org: str, namespace: str, classification: str, join_poli
     left a grant, or the access settings keep the name out of the org rule.
 
     A rule that answers no is a decision and the branch keeps content of its own. A rule
-    that cannot be *read* is not an answer: this raises, and `_create_store` takes the
-    store's rows back before the add fails. The member's `store` is written once and
-    nothing rewrites it, so degrading here would create a repository that can never share
-    content (every row of its own, an empty `crs-` store, no member row) and no log would
-    say which read failed. The add is retried for free: nothing of it is registered yet."""
+    that cannot be *read* is not an answer: an unread rule is not a decision, so this
+    raises and the add fails; it is retried for free, nothing of it is registered yet. The
+    member's `store` is written once and nothing rewrites it (the join sweep may rewrite a
+    waiting member's store, not this decision), so degrading here would create a repository
+    that can never share content (every row of its own, an empty `crs-` store, no member
+    row) and no log would say which read failed."""
     from server.core.errors import BackendUnavailableError
     from server.identity.app import org_rule_readers
 

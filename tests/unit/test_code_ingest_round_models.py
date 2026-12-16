@@ -311,7 +311,6 @@ _PATH_PARAM_REVIEWED = {
     "publish_gaps": "a pinned member's publish, run at the pass's end on flushed rows",
     "own_chunk_identities": "a pinned member's publish, run at the pass's end on flushed rows",
     "scip_stale_marks": "index state rows, which a round never buffers",
->>>>>>> 74a7d658e (Bring the store tests to the floor-8 contract API)
 }
 
 

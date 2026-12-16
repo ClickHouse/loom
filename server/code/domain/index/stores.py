@@ -33,10 +33,10 @@ MEMBER_ROW = "member"
 MEMBERS_TABLE = "loom.code_chunk_members"
 
 
-# 256_code_chunk_member_doc_lines.sql is the last store migration: a build below it
+# 266_code_chunk_member_doc_lines.sql is the last store migration: a build below it
 # reads no store or not every store table (tests/unit/test_code_repo_self_service.py
 # ties it to the file).
-STORES_MIGRATION = 256
+STORES_MIGRATION = 266
 
 
 def new_store_name() -> str:

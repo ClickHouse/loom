@@ -8,9 +8,10 @@ to share and the store admits it (the scan factor is at or below the admission m
 sweep turns it into a store reader with the mechanisms a pin and an unpin already are, and
 adds no move of its own:
 
-1. pin (`pin.pin`): the member becomes a pinned member, which keeps reading its own
-   rows. The entry's `joining` mark is written first, so that only a member this path
-   pinned is unpinned by it: a branch an operator pinned stays pinned.
+1. pin (`pin.pin`, `joining=True`): the member becomes a pinned member, which keeps
+   reading its own rows. The entry's `joining` mark is written in the same compare-and-set
+   as the pin, so that only a member this path pinned is unpinned by it: an operator pin
+   writes `joining=False` and a branch an operator pinned stays pinned.
 2. publish (`store_publish.publish`, whole): member rows naming its chunks, the store rows
    the store lacks, vectors copied. A publication cut at its batch budget continues on
    the next sweep.
@@ -30,6 +31,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.code.app.index.entry_lock import EntryLockHeld, EntryLockUnavailable
+from server.code.app.index.store_control.keeper import fence as entry_fence
 from server.code.app.index.store_control.keeper import state
 from server.code.app.index.store_control.keeper.registry import (
     Change,
@@ -116,17 +119,26 @@ async def step(org: str, ns: str, *, repo: Any) -> str:
         if row.get("store"):
             await _mark(repo, org, ns, False)
             return JOINED
-        # Marked before the pin: a failure after it leaves the mark that lets the next
-        # sweep finish what it started, never a pin nobody owns.
-        await _mark(repo, org, ns, True)
-        if await pin.pin(org, ns, repo=repo) != POSITION_PINNED:
+        # The joining mark is written atomically by the pin's own compare-and-set: a
+        # failure leaves no mark a later operator pin could inherit.
+        if await pin.pin(org, ns, repo=repo, joining=True) != POSITION_PINNED:
             return WAITING
         return PINNED
     if not row.get("joining"):
         return WAITING
-    published = await store_publish.publish(
-        org, ns, full=True, repo=repo, max_batches=int(settings.code_store_publish_batches_per_pass)
-    )
+    try:
+        # Held as the sweep's `_pinned_moves` holds its publication: a pass, a pin, an
+        # unpin or a withdrawal neither runs meanwhile nor straddles the publish.
+        async with entry_fence.member_write(org, ns):
+            published = await store_publish.publish(
+                org,
+                ns,
+                full=True,
+                repo=repo,
+                max_batches=int(settings.code_store_publish_batches_per_pass),
+            )
+    except (EntryLockHeld, EntryLockUnavailable):
+        return WAITING
     if not published.done:
         return PUBLISHING
     if await pin.unpin(org, ns, repo=repo) != UNPINNED:

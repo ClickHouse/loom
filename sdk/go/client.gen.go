@@ -707,6 +707,12 @@ type CodeRepoGroupSetInput = wire.CodeRepoGroupSetInput
 // CodeRepoGroupSetOutput is the response from code.repo_group.set.
 type CodeRepoGroupSetOutput = wire.CodeRepoGroupSetOutput
 
+// CodeRepoPinInput is the request to code.repo.pin.
+type CodeRepoPinInput = wire.CodeRepoPinInput
+
+// CodeRepoPinOutput is the response from code.repo.pin.
+type CodeRepoPinOutput = wire.CodeRepoPinOutput
+
 // CodeRepoPrDecisions is a model used by Loom operations.
 type CodeRepoPrDecisions = wire.CodeRepoPrDecisions
 
@@ -802,6 +808,9 @@ type CodeSettingFactsInput = wire.CodeSettingFactsInput
 
 // CodeSettingFactsOutput is the response from code.setting_facts.
 type CodeSettingFactsOutput = wire.CodeSettingFactsOutput
+
+// CodeStoreShare is a model used by Loom operations.
+type CodeStoreShare = wire.CodeStoreShare
 
 // CodeSymbolHistoryInput is the request to code.symbol_history.
 type CodeSymbolHistoryInput = wire.CodeSymbolHistoryInput
@@ -6854,6 +6863,20 @@ func (s CodeService) RepoAddBranch(ctx context.Context, branch string, opts ...O
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoAddBranchOutput](s.client, ctx, "code.repo.add_branch", in)
+}
+
+// RepoPin calls code.repo.pin.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoPin(ctx context.Context, pinned bool, opts ...Option[CodeRepoPinInput]) (*CodeRepoPinOutput, error) {
+	in := applyOptions(opts)
+	in.Pinned = pinned
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoPinOutput](s.client, ctx, "code.repo.pin", in)
 }
 
 // RepoRemoteBranches calls code.repo.remote_branches.
@@ -13395,6 +13418,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.rename_plan":                       {idempotent: true, readOnly: true},
 	"code.repo.add":                          {idempotent: false, readOnly: false},
 	"code.repo.add_branch":                   {idempotent: false, readOnly: false},
+	"code.repo.pin":                          {idempotent: true, readOnly: false},
 	"code.repo.remote_branches":              {idempotent: true, readOnly: true},
 	"code.repo.remove":                       {idempotent: true, readOnly: false},
 	"code.repo.remove_all":                   {idempotent: true, readOnly: false},

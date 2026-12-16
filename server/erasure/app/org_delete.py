@@ -243,8 +243,10 @@ async def _erase_one(record: Deletion) -> bool:
     await drop_instance_transfers(org, org)
     await org_scope.delete_objects(org)
     from server.code.app.index import seed_state
+    from server.code.app.index.store_control import code_store_control
 
     await seed_state.forget_org(org)
+    await code_store_control().forget_org(org)
     names = await store.org_namespaces(org)
     if names:
         for backend in backends.all_backends():

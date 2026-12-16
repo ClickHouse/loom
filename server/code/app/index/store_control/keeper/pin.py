@@ -114,11 +114,13 @@ async def _restat(org: str, store: str, repo: Any) -> None:
     await refresh_code_views(repo._ch)
 
 
-async def pin(org: str, ns: str, *, repo: Any) -> str:
+async def pin(org: str, ns: str, *, repo: Any, joining: bool = False) -> str:
     """Pin member `ns`: its own rows, read plain. Returns `pinned` once every live process
     maps it as pinned, `unpinning` (a switch still being read, the one token both toggles
     answer by) while a process does not yet, for the call that switched; the lease stays
-    held until they do. A repeated call finds it pinned and answers so. Idempotent."""
+    held until they do. A repeated call finds it pinned and answers so. Idempotent.
+    `joining` marks the pin as the join sweep's own (`join.step`); an operator pin leaves
+    it false, clearing a stale mark a failed join could have left behind."""
     sk, row, _ = await _member(org, ns, repo)
     if row.get("pinned"):
         return PINNED
@@ -143,7 +145,7 @@ async def pin(org: str, ns: str, *, repo: Any) -> str:
             if m.get("pinned"):
                 return keep(None)
             body = state.edited(cur.body)
-            body["members"][ns].update(store="", pinned=1, updated_at=state.now())
+            body["members"][ns].update(store="", pinned=1, joining=joining, updated_at=state.now())
             return write(body, None)
 
         # Held until every process reads the switch: one that began a pass under the old
@@ -334,9 +336,17 @@ async def resume_pending(repo: Any) -> list[tuple[str, str]]:
     """Finish every unpin under way whose switch the whole fleet has read; the ones
     still waiting for a process, or that failed, are returned and tried again by the
     next call. The registry refresher calls it every `code_repos_refresh_seconds` on every
-    process (the drop is idempotent), the sweep once a pass."""
+    process (the drop is idempotent), the sweep once a pass. The work-refusal gate is the
+    passes' too: a shut cell gate resumes nothing, and a suspended org's unpins wait."""
+    from server.core import org_registry
+
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return []
     waiting: list[tuple[str, str]] = []
     for org, ns in await pending(repo):
+        if not org_registry.takes_work(org, refused):
+            continue
         try:
             result = await unpin(org, ns, repo=repo)
         except Exception as e:  # noqa: BLE001 — an unpin resumes from its toggle next call

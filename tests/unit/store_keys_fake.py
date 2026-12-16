@@ -225,7 +225,10 @@ class ControlStateSql:
                         params["body"],
                     )
             elif cur[2] == params.get("gen") and params.get("tombstone") != cur[3]:
-                self.keys[key] = (cur[0] + 1, params["by"], cur[2], params["body"])
+                # UPDATE carries a new nonce; TOMBSTONE_UPDATE keeps the replaced
+                # value's `by` and writes the tombstone body as a row at rev + 1.
+                by = params["by"] if "by = {by:String}" in sql else cur[1]
+                self.keys[key] = (cur[0] + 1, by, cur[2], params["body"])
         elif key in self.keys and self.keys[key][0] == params["rev"]:
             del self.keys[key]
 

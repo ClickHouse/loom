@@ -63,8 +63,10 @@ async def eligible_members(org: str, store: str, *, repo: Any | None = None) -> 
 
 class _RepoKeys:
     """The key statements of a repository (a `CodeRepo`, or a stand-in in a test), as the
-    generic layer's `mutate` asks for them. A write answered not landed tells the fence so
-    (`Fence.write_not_landed`): the switch the fence was told to expect is not in the key."""
+    generic layer's `mutate` asks for them. A lost compare-and-set leaves the fence's
+    pending switch alone: the write may have landed and been superseded, so its read-back
+    cannot prove the switch absent; the lease is kept (or left to expire) rather than
+    released against a mapping a process still uses."""
 
     def __init__(self, repo: Any, fence: Any | None = None) -> None:
         self._repo = repo
@@ -83,10 +85,7 @@ class _RepoKeys:
         return int(written)
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
-        landed = bool(await self._repo.cas_store_key(key, rev, gen, body))
-        if not landed and self._fence is not None:
-            self._fence.write_not_landed()
-        return landed
+        return bool(await self._repo.cas_store_key(key, rev, gen, body))
 
 
 async def mutate[T](
@@ -100,12 +99,11 @@ async def mutate[T](
     it with one compare-and-set on the `rev` read, and decide again from the new read when it
     lost. `fence`, a toggle's hold on its member's entry, is told before each write that the
     switch may land from here on, so it never lets the entry go before the fleet has read the
-    revision it waits for; a write answered not landed clears that pending mark again, and
-    each attempt starts with no pending switch of its own."""
+    revision it waits for. A lost compare-and-set does not clear that pending mark (the write
+    may have landed and been superseded): it stays until `switch_written` names the landed
+    revision, or the lease is left to expire."""
 
     async def attempt(cur: StoreKey | None) -> Change[T]:
-        if fence is not None:
-            fence.write_not_landed()  # this attempt has not sent a write yet
         return await decide(cur)
 
     return await control_state.mutate(

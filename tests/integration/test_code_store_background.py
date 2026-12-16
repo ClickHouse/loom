@@ -134,7 +134,7 @@ async def _seed(
         return await real_heal(*a, **kw)
 
     monkeypatch.setattr(seed, "_heal_phase", heal_cut_once)
-    await seed.offer(repo, feat.org, feat.namespace, [main.namespace])
+    await seed.offer(feat.org, feat.namespace, [main.namespace])
     for _ in range(tries):
         # The source's own ingest pass, which publishes it; the branch's pass follows.
         passed = CodeIngestResult()
@@ -271,7 +271,7 @@ async def test_a_second_branch_returns_at_once_and_the_source_is_published_in_th
         ],
     )
     assert await reg.read_stores()
-    await seed.offer(repo, org, feat.namespace, [main.namespace])
+    await seed.offer(org, feat.namespace, [main.namespace])
 
     async def branch_pass() -> dict[str, Any] | None:
         with git_text_source(feat.git_dir, head):
@@ -494,7 +494,7 @@ async def test_a_branch_is_not_seeded_from_a_sibling_that_keeps_its_own_rows(
     want = await _contents(sibling)
     assert sum(map(len, want.values())) > 0, "the sibling holds chunks of its own"
 
-    await seed.offer(repo, org, feat.namespace, [sibling.namespace])
+    await seed.offer(org, feat.namespace, [sibling.namespace])
     progress: dict[str, Any] | None = {"stage": "indexing"}
     for _ in range(10):
         with git_text_source(feat.git_dir, head):

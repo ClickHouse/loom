@@ -101,7 +101,9 @@ async def create_store(
     )
     digest = stores.profile_digest(entry)
 
-    async def decide(cur: StoreKey | None) -> Change[tuple[str, dict[str, Any] | None]]:
+    async def decide(
+        cur: StoreKey | None,
+    ) -> Change[tuple[str, dict[str, Any] | None, bool]]:
         prior = None if cur is None else dict(cur.body["repository"])
         if cur is not None and prior is not None and prior.get("retiring"):
             raise _retiring_refusal(repo)
@@ -138,7 +140,7 @@ async def create_store(
             # another writer has built on it since. It is the store this call made; keep it
             # and answer the same, never REPO_EXISTS against it. (`store` is asked again of
             # the sharing rule above, so it is not what tells the entry apart.)
-            return keep((name, prior))
+            return keep((name, prior, False))
         if (
             cur is not None
             and prior is not None
@@ -151,15 +153,18 @@ async def create_store(
                 "instead of the repository again",
                 code="REPO_EXISTS",
             )
-        return write(state.new_body(org, head, {namespace: member}), (name, prior))
+        fresh = prior is None or not prior.get("active")
+        return write(state.new_body(org, head, {namespace: member}), (name, prior, fresh))
 
     done = await mutate(CodeRepo(), key, decide)
-    name, prior = done.result
+    name, prior, fresh = done.result
     try:
         # A branch added again under a name whose earlier incarnation was never purged:
         # its bindings would read as this build's own and be adopted from a store it does
-        # not write, so they leave before the build starts.
-        await CodeRepo().drop_member_rows(org, namespace)
+        # not write, so they leave before the build starts. A losing create that kept the
+        # winner's store drops nothing: its source may have published already.
+        if fresh:
+            await CodeRepo().drop_member_rows(org, namespace)
         await snapshot.read_stores()
     except Exception:  # any failure of the creation: the store goes, the error is re-raised
         try:
@@ -313,11 +318,12 @@ async def backfill_members(org: str, src: Any, store: str) -> list[str]:
 async def drop_store(
     org: str, name: str, namespace: str, prior: dict[str, Any] | None = None
 ) -> None:
-    """Undo `create_store` when the branch's registration failed: the member and the
-    repository both made inactive, in one write. The store holds nothing yet. A store that
-    was revived goes back to the entry it was revived from, inactive, with its repository
-    key, remote and `id_seed`: the retry finds it by that key and takes the same name and
-    seed, instead of creating a second store."""
+    """Undo `create_store` when the branch's registration failed: the member and, when it
+    was the last live member, the repository both made inactive, in one write. Another
+    member that joined after the create keeps the store live. The store holds nothing
+    yet. A store that was revived goes back to the entry it was revived from, inactive,
+    with its repository key, remote and `id_seed`: the retry finds it by that key and
+    takes the same name and seed, instead of creating a second store."""
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
@@ -340,6 +346,19 @@ async def drop_store(
         body = state.edited(cur.body)
         body["members"][namespace].update(active=False, toggle=None, joining=False)
         body["members"][namespace]["updated_at"] = state.now()
+        live = state.live_members(body)
+        if live:
+            # Another member joined after this create landed: the store stays live, only
+            # this branch's registration is undone. A trunk that was this member hands
+            # its name on to a live member.
+            if str(body["repository"].get("trunk_namespace") or "") == namespace:
+                body["repository"]["trunk_namespace"] = live[0]
+                if str(body["repository"].get("id_seed") or "") == namespace:
+                    body["repository"]["id_seed"] = live[0]
+            body["repository"]["active"] = True
+            body["repository"]["retiring"] = False
+            body["repository"]["updated_at"] = state.now()
+            return write(body, None)
         if prior is not None:
             body["repository"] = {**prior, "active": False, "retiring": False}
         else:

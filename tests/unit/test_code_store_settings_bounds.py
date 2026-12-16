@@ -41,7 +41,7 @@ def test_a_grace_shorter_than_the_sweep_interval_is_refused() -> None:
 
 def _intents_ttl_seconds() -> int:
     ddl = (
-        Path(__file__).resolve().parents[2] / "schemas/migrations/253_code_stores.sql"
+        Path(__file__).resolve().parents[2] / "schemas/migrations/263_code_stores.sql"
     ).read_text()
     days = re.search(r"TTL toDateTime\(at\) \+ INTERVAL (\d+) DAY", ddl)
     assert days, "code_store_intents lost its TTL"

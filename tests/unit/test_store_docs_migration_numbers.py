@@ -14,7 +14,6 @@ _STORE_FILES = (
     "code_store_term_df",
     "code_registry_versions",
     "code_chunk_member_doc_lines",
-    "control_state",
 )
 
 

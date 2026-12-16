@@ -160,11 +160,16 @@ def copy_world(monkeypatch: pytest.MonkeyPatch) -> None:
     ],
 )
 async def test_a_publication_that_stops_the_copy_discards_what_an_earlier_try_copied(
-    monkeypatch: pytest.MonkeyPatch, copy_world: None, raised: Exception, outcome: str
+    monkeypatch: pytest.MonkeyPatch,
+    copy_world: None,
+    seed_control: Any,
+    raised: Exception,
+    outcome: str,
 ) -> None:
     async def publish(org: str, ns: str, *a: Any, **kw: Any) -> Any:
         raise raised
 
+    seed_control.seed(ORG, "code-plain", phase="copy")
     monkeypatch.setattr(store_publish, "publish", publish)
     repo = _Repo()
     assert await seed.copy(repo, _cfg("code-plain"), _cfg("code-pinned")) == outcome
