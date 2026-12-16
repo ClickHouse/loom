@@ -102,10 +102,7 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
     require_code_intel()
     started = time.monotonic()
     kind, scope = _scope(input)
-    try:
-        since, until = cu.parse_since(input.since), cu.parse_until(input.until)
-    except ValueError as e:
-        raise ValidationError(f"{_OP}: {e}") from None
+    since, until = cu.parse_since(input.since), cu.parse_until(input.until)
     org, target = await requested_repository(input)
     now = _now()
     out = CodeCatchUpOutput(

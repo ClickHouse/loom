@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.ch_writes import async_insert_settings, batched_insert_settings
+from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.naming import SENTINEL, named
 from server.core.repo_base import _CHClient
@@ -83,10 +83,11 @@ async def insert(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> 
 
 async def insert_cursor(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """Write a position's receipt and wait for it: the caller answers that it is kept, and
-    reads it back on the next call."""
+    reads it back on the next call. A request waits on it, so it takes the request window
+    of the table's other waited async inserts."""
     from server.core.repo_base import _default_client
 
-    await (ch or _default_client()).insert(TABLE, rows, settings=batched_insert_settings())
+    await (ch or _default_client()).insert(TABLE, rows, settings=async_insert_settings())
 
 
 async def cursor_watermark(

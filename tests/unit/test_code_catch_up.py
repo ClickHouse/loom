@@ -29,7 +29,7 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.app.code_plane_reads import PER_PATH_ROWS, DecisionRows
 from server.operations.base import Role
-from server.operations.dashboard import NOT_IN_DASHBOARD
+from server.operations.reach_manifest import STATIC_REACH
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.api.models_run import LinkedRun
 from server.tasks.app.linked_runs import LinkedViews
@@ -249,7 +249,8 @@ def test_the_op_is_an_experimental_handler_gated_viewer_read_refused_to_narrowed
     assert op.idempotent and op.skip_namespace_authz and op.row_scoped
     assert "code.catch_up" not in NARROW_SAFE_OPS and "code.catch_up" not in SCOPED_OPS
     assert "code.catch_up" in NARROW_REFUSED_OPS and not honours_read_scope("code.catch_up")
-    assert "code.catch_up" in NOT_IN_DASHBOARD
+    # The Repositories page's Catch up tab calls it.
+    assert "dashboard" in STATIC_REACH["code.catch_up"]
 
 
 @pytest.mark.parametrize(

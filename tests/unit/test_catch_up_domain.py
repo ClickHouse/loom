@@ -9,6 +9,7 @@ import pytest
 
 from server.code.domain import catch_up as cu
 from server.code.domain.time_window import iso_z
+from server.core.errors import ValidationError
 
 AT = datetime(2026, 12, 3, 10, 15)
 
@@ -68,7 +69,7 @@ def test_since_hex_without_dashes_is_a_commit(text: str) -> None:
     ["yesterday", "abc12", "a" * 41, "2026-13-01", "2026-12-01#x", "2026-12-01#99999999999", "#5"],
 )
 def test_since_in_any_other_form_is_refused(text: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError, match="^code.catch_up: "):
         cu.parse_since(text)
 
 
@@ -81,7 +82,7 @@ def test_until_a_date_runs_through_its_last_second() -> None:
 
 @pytest.mark.parametrize("text", ["last", "2026-12-01T00:00:00Z#5", "soon"])
 def test_until_names_no_position(text: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError, match="^code.catch_up: "):
         cu.parse_until(text)
 
 

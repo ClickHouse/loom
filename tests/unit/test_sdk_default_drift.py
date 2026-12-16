@@ -55,6 +55,12 @@ ALLOWED = {
 
 OPS = {op.name: op for op in so.ALL_OPERATIONS}
 
+# (client, method) -> the one argument a method refuses to run without, when its
+# signature leaves every one optional because the call names exactly one of them.
+CHOSEN = {
+    ("CodeClient", "catch_up"): {"path": "x"},
+}
+
 
 class _Recorder:
     def __init__(self) -> None:
@@ -111,7 +117,7 @@ def _drift() -> set[tuple[str, str, Any, Any]]:
                 params = list(inspect.signature(fn).parameters.values())[1:]
                 required = {
                     p.name: _value_for(p) for p in params if p.default is inspect.Parameter.empty
-                }
+                } | CHOSEN.get((cls.__name__, name), {})
                 rec = _Recorder()
                 client = cls(SimpleNamespace(org="o", namespace="ns", agent="bot", transport=rec))
                 await fn(client, **required)
