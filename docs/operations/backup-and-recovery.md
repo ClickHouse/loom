@@ -790,7 +790,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   of the value the head of a redacted version's key serves when the version's row or the
   head has no hash, and of the evidence, rejection reason and extracted terms that head
   holds when it may serve the version's value, which give away a short or guessable value
-  to anyone who hashes the candidates, and in clear the keys, user ids, erasure scopes,
+  to anyone who hashes the candidates, and in clear the keys, the ids of the typed
+  records the store holds of such a key, user ids, erasure scopes,
   blacklist patterns, grant subjects, the actors and requesters of the removals and the
   reasons given for redactions and patterns: keep it as you keep the blacklist, off the
   machine with the backup.
@@ -872,8 +873,11 @@ and no apply has ended since, in place when it is the copy's head (the write tha
 replaced it was lost with the restore) unless the store's head still serves its text,
 which a redaction leaves: that head keeps its value, and loses its evidence and
 rejection reason, and its extracted terms, each where the store's head holds others,
-since equal values need not share them, with the cached answers and precedents of its
-key. A redaction may have stopped when its call ended after the backup started, by the
+since equal values need not share them, and the typed records of the version (a
+decision's, requirement's, hypothesis's or experiment's) the store holds none of, since
+equal text need not name the same maker, with the cached answers and precedents of its
+key. A record a pin copied forward with the store's head is the head's, which the store
+keeps. A redaction may have stopped when its call ended after the backup started, by the
 store's audit row of the version or of the version on its key
 whose call gave it the same mark, else by its time; or when a failed apply's call marked
 it. The apply also writes each refusal fingerprint the copy does not hold for the
