@@ -14,6 +14,7 @@ from server.core.datetimes import naive_utc_now
 
 async def _backfill_prs(args: argparse.Namespace) -> int:
     from server.clients.github import RateLimited
+    from server.code.domain.index.repos import no_pr_source
     from server.code.store.index import CodeRepo
     from server.code.workers.pr_history import walk_window
     from server.core.ch import get_client
@@ -26,7 +27,7 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
         return await _backfill_prs_git(args, cfg)
     if not cfg.pr_source:
         print(
-            f"backfill-prs: no PR history for {cfg.provider} remotes",
+            f"backfill-prs: no PR history for {no_pr_source(cfg)}",
             file=sys.stderr,
         )
         return 2
@@ -63,7 +64,7 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
 
 async def _backfill_prs_git(args: argparse.Namespace, cfg: Any) -> int:
     """The worker's git-history read over the whole window back `--months`, up to the
-    indexed head."""
+    indexed head; the worker's cursor stays where it is."""
     from server.code.store.index import CodeRepo
     from server.code.workers.pr_history import CodePrHistoryResult, sync_git
     from server.core.ch import get_client
@@ -72,15 +73,12 @@ async def _backfill_prs_git(args: argparse.Namespace, cfg: Any) -> int:
     await connect_code_plane(get_client(), args)
     result = CodePrHistoryResult()
     months = args.months or settings.code_pr_backfill_months
-    await sync_git(cfg, CodeRepo(), result, months=months)
+    read = await sync_git(cfg, CodeRepo(), result, backfill_months=months)
     _note(prs=result.prs_upserted)
-    if not result.cursor:  # the note says why nothing was read
+    if not read:
         print(f"backfill-prs: {result.note}", file=sys.stderr)
         return 1
-    print(
-        f"backfill-prs: {result.prs_upserted} PRs from the git history, "
-        f"read to {result.cursor[:12]}"
-    )
+    print(f"backfill-prs: {result.prs_upserted} PRs from the git history")
     return 0
 
 

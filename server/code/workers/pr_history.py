@@ -28,7 +28,8 @@ from typing import Any
 
 from server.code.app import run_links
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
-from server.code.domain.index.git_history import Landed
+from server.code.domain.index import git_history
+from server.code.domain.index.repos import no_pr_source
 from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
@@ -55,7 +56,7 @@ _SEARCH_GAP_S = 2.5  # not a setting: GitHub's search limit sets it
 # The newest first-parent commits a git-history entry's first pass lists: a year of the
 # busiest repositories. No pass reads the window's older commits.
 _GIT_LIST_MAX = 20_000  # not a setting: a bound on one listing
-_GIT_BATCH = 500  # commits whose files one `git log --numstat` reads, and one insert writes
+_GIT_BATCH = 100  # commits whose files one `git log --numstat` reads, and one insert writes
 
 
 @dataclass
@@ -142,7 +143,7 @@ async def _run(result: CodePrHistoryResult) -> None:
         pass_context.set_cursor(nxt.namespace)
         pass_context.set_namespace(cfg.namespace)
         if not cfg.pr_source:
-            result.note = f"PR history is not available for {cfg.provider} remotes"
+            result.note = f"PR history is not available for {no_pr_source(cfg)}"
             continue
         try:
             if await awaits_first_index(cfg, repo):
@@ -423,44 +424,50 @@ async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
     )
 
 
-async def sync_git(cfg: Any, repo: Any, result: CodePrHistoryResult, *, months: int = 0) -> None:
+async def sync_git(
+    cfg: Any, repo: Any, result: CodePrHistoryResult, *, backfill_months: int = 0
+) -> bool:
     """The ledger rows of an entry read from its mirror's git history, up to the indexed
     head (`git_head`), so the ledger never holds a change the index does not: the
     commits since the head the last pass read (`pr_git_head`), or the window back the
-    setting's months on the first pass. `months` (the CLI's backfill) rereads the window
-    back that far whatever the cursor says. The cursor moves to the head read whether
-    or not a commit named a PR; a pass cut short leaves it, and the next reads the same
-    commits again, skipping the numbers already written. A pass that reads nothing (no
-    mirror on this host, a trunk entry not indexed yet, a refused history) leaves the
-    cursor and says why in the note."""
+    setting's months on the first pass. The cursor moves to the head read whether or not
+    a commit named a PR; a pass cut short leaves it, and the next reads the same commits
+    again, skipping the numbers already written. A backfill (`backfill_months`, the CLI)
+    reads the window back that far whatever the cursor says, and leaves the cursor to
+    the worker. False when nothing was read; the note says why."""
     from server.code.app.index import mirrors
 
     org, ns = cfg.org, cfg.namespace
     head = str(await repo.get_state(org, ns, "git_head") or "")
-    last = "" if months else str(await repo.get_state(org, ns, "pr_git_head") or "")
-    result.cursor = last
-    if head and head == last:
-        return
+    last = "" if backfill_months else str(await repo.get_state(org, ns, "pr_git_head") or "")
+    refused = f"{cfg.label}: PR history not read: its merges in the window are GitLab's or "
+    refused += "Azure DevOps's, whose #N names an issue"
+    if not head:
+        result.note = f"{cfg.label}: PR history not read: no indexed head"
+        return False
+    if head == last:
+        result.cursor = last
+        return True
+    # The head a refusal read: the same head would be refused again.
+    if not backfill_months and head == await repo.get_state(org, ns, "pr_git_refused"):
+        result.note = refused
+        return False
     git = await mirrors.dir_on_disk(cfg)
-    on_trunk = await _trunk_chain(cfg, repo, git) if git and head else set()
-    if not head or not git or on_trunk is None:
-        why = (
-            "no indexed head"
-            if not head
-            else "no mirror on this host"
-            if not git
-            else "its trunk entry has no indexed head yet"
-        )
-        result.note = f"{cfg.label}: PR history not read: {why}"
-        return
-    since = naive_utc_now() - timedelta(days=30 * (months or settings.code_pr_backfill_months))
+    if not git:
+        result.note = f"{cfg.label}: PR history not read: no mirror on this host"
+        return False
+    on_trunk = await _trunk_chain(cfg, git)
+    if on_trunk is None:
+        result.note = f"{cfg.label}: PR history not read: the mirror has no trunk branch yet"
+        return False
+    months = backfill_months or settings.code_pr_backfill_months
+    since = naive_utc_now() - timedelta(days=30 * months)
     changes = await git_changes(git, head=head, last=last, since=since, on_trunk=on_trunk)
     if changes is None:
-        result.note = (
-            f"{cfg.label}: PR history not read: its merges in the window are GitLab's or "
-            "Azure DevOps's, whose #N names an issue"
-        )
-        return
+        if not backfill_months:
+            await repo.set_state(org, ns, "pr_git_refused", head)
+        result.note = refused
+        return False
     async for prs in git_merged_prs(cfg, repo, git, changes):
         rows = await pr_rows(repo, org, ns, prs)
         pass_context.check_stop()  # after the git reads: a lost lease writes nothing
@@ -469,20 +476,21 @@ async def sync_git(cfg: Any, repo: Any, result: CodePrHistoryResult, *, months: 
         result.trailer_markers += marks.written
         result.trailers_ambiguous += marks.ambiguous
         result.prs_upserted += len(rows)
-    await repo.set_state(org, ns, "pr_git_head", head)
-    result.cursor = head
+    if not backfill_months:
+        await repo.set_state(org, ns, "pr_git_head", head)
+        result.cursor = head
+    return True
 
 
 async def git_changes(
     git: str, *, head: str, last: str, since: datetime, on_trunk: set[str]
-) -> dict[int, Landed] | None:
+) -> dict[int, git_history.Landed] | None:
     """number -> the commit that lands it, for the PRs that the first-parent history of
     the mirror `git` names up to `head`: the commits after `last`, or when `last` is empty
     or not an ancestor of `head`, the newest `_GIT_LIST_MAX` committed since `since`
     (naive UTC). The first commit that names a number wins; commits in `on_trunk` are left
     out. None when a commit in the window carries GitLab's or Azure DevOps's merge line."""
     from server.code.app.index import gitrepo
-    from server.code.domain.index import git_history
 
     revs = [head]
     bounded = bool(last) and await gitrepo.is_ancestor(git, last, head)
@@ -504,23 +512,22 @@ async def git_changes(
     # line still in the window; one older than the window no longer refuses.
     if any(c.at >= oldest and git_history.numbers_name_issues(c) for c in commits):
         return None
-    changes: dict[int, Landed] = {}
+    changes: dict[int, git_history.Landed] = {}
     for c in reversed(commits):
         change = None if c.sha in on_trunk else git_history.merged_change(c.subject, c.body)
         if change and change[0] not in changes:
-            changes[change[0]] = Landed(c, change[1], change[2])
+            changes[change[0]] = git_history.Landed(c, change[1], change[2])
     return changes
 
 
 async def git_merged_prs(
-    cfg: Any, repo: Any, git: str, changes: dict[int, Landed]
+    cfg: Any, repo: Any, git: str, changes: dict[int, git_history.Landed]
 ) -> AsyncIterator[list[Any]]:
     """`changes` (`git_changes`) as batches of `MergedPR`, with the files and line counts
     of each commit against its first parent, leaving out the numbers the ledger holds
     and the commits that change no file."""
     from server.clients.github import MergedPR
     from server.code.app.index import gitrepo
-    from server.code.domain.index import git_history
 
     numbers = list(changes)
     for i in range(0, len(numbers), _GIT_BATCH):
@@ -572,22 +579,22 @@ async def git_merged_prs(
             yield prs
 
 
-async def _trunk_chain(cfg: Any, repo: Any, git: str) -> set[str] | None:
-    """The commits on the first-parent chain of the indexed head of `cfg`'s trunk entry,
-    for a release-branch entry: its history from before the cut. A commit the trunk
-    only reaches, such as a release branch merged back, stays the branch's own. Empty
-    for an entry with no trunk entry, None while its trunk entry has no indexed head."""
+async def _trunk_chain(cfg: Any, git: str) -> set[str] | None:
+    """The commits on the first-parent chain of the trunk branch's tip in the mirror, for
+    a release-branch entry: its history from before the cut. A commit the trunk only
+    reaches, such as a release branch merged back, stays the branch's own. Empty for an
+    entry with no trunk entry, None while the mirror has no trunk branch."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import configured_repos, trunk_entry
 
     trunk = trunk_entry(cfg, configured_repos())
     if trunk is None:
         return set()
-    head = await repo.get_state(trunk.org, trunk.namespace, "git_head")
-    if not head:
-        return None
-    chain = await gitrepo.run(git, "rev-list", "--first-parent", "--end-of-options", head)
-    return set(chain.split())
+    ref = f"refs/heads/{trunk.git_branch}"
+    chain = await gitrepo.run(
+        git, "rev-list", "--first-parent", "--ignore-missing", "--end-of-options", ref
+    )
+    return set(chain.split()) or None
 
 
 async def _authors(git: str, shas: list[str]) -> dict[str, str]:

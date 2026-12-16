@@ -173,18 +173,17 @@ class RepoConfig:
         """Where the entry's merged-PR history is read from: `github`, `forgejo`, `git`
         (the mirror's first-parent history, for a self-hosted server this deployment
         indexes itself), or '' for none."""
+        from server.code.domain.index.remote import numbers_name_issues, remote_host
+
         if self.forge == "forgejo":
             return "forgejo"
+        # Every reader of the ledger takes `#N` for a PR. The canonical host decides, by
+        # any spelling of the remote.
+        if numbers_name_issues(remote_host(self.repo, self.git_remote)):
+            return ""
         if self.provider == "github":
             return "github"
-        from server.code.domain.index.remote import azure_devops
-
-        # gitlab.com, bitbucket.org and Azure DevOps number pull requests apart from the
-        # issues or work items their `#N` names, which every reader of the ledger takes
-        # for a PR.
-        if self.provider != "git" or externally_indexed(self) or azure_devops(self.git_remote):
-            return ""
-        return "git"
+        return "" if externally_indexed(self) else "git"
 
     @property
     def profile(self) -> str:
@@ -876,6 +875,15 @@ def repo_for_namespace(org: str, namespace: str) -> RepoConfig | None:
 
 # The tail of the mirror gates' answer for an externally indexed entry.
 INDEXED_ELSEWHERE = "is indexed by another Loom instance"
+
+
+def no_pr_source(cfg: RepoConfig) -> str:
+    """What an entry with no PR source is, as a note names it."""
+    from server.code.domain.index.remote import remote_host
+
+    if externally_indexed(cfg):
+        return "an entry another Loom instance indexes"
+    return f"{remote_host(cfg.repo, cfg.git_remote)} remotes"
 
 
 def externally_indexed(cfg: Any) -> bool:

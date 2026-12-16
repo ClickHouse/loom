@@ -203,13 +203,17 @@ def forgejo_api_repo(remote: str) -> str:
     return f"{origin}/api/v1/repos/{owner}/{name}"
 
 
-def azure_devops(remote: str) -> bool:
-    """Whether `remote` is on Azure DevOps, whose `#N` names a work item."""
-    try:
-        host = parse_remote(remote).host
-    except ValueError:
-        return False
-    return host in ("dev.azure.com", "ssh.dev.azure.com") or host.endswith(".visualstudio.com")
+def remote_host(repo: str, git_remote: str) -> str:
+    """The entry's host as `repo_key` spells it (aliases folded), without a port."""
+    return repo_key(repo, git_remote).partition("/")[0].partition(":")[0]
+
+
+def numbers_name_issues(host: str) -> bool:
+    """Whether `host` numbers its pull requests apart from the issues or work items its
+    `#N` names: gitlab.com, bitbucket.org and Azure DevOps."""
+    return host in {"gitlab.com", "bitbucket.org", "dev.azure.com", "ssh.dev.azure.com"} or (
+        host.endswith(".visualstudio.com")
+    )
 
 
 def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "") -> str:

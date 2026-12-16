@@ -101,6 +101,14 @@ def test_only_a_self_hosted_server_this_deployment_indexes_reads_git() -> None:
     assert repo_config(git_remote="https://dev.azure.com/acme/p/_git/w").pr_source == ""
     assert repo_config(git_remote="git@ssh.dev.azure.com:v3/acme/p/w").pr_source == ""
     assert repo_config(git_remote="https://acme.visualstudio.com/p/_git/w").pr_source == ""
+    for alias in (
+        "ssh://git@altssh.gitlab.com:443/acme/w.git",
+        "https://www.gitlab.com/acme/w",
+        "git@altssh.bitbucket.org:acme/w.git",
+        "https://www.bitbucket.org/acme/w.git",
+        "https://acme@dev.azure.com/acme/p/_git/w",
+    ):
+        assert repo_config(git_remote=alias).pr_source == "", alias
     assert repo_config(repo="acme/widgets").pr_source == "github"
 
 
@@ -194,7 +202,7 @@ def _repo(state: dict[str, str], held: dict[int, str] | None = None) -> AsyncMoc
 async def _prs(cfg: Any, repo: Any, head: str, last: str = "") -> list[Any]:
     from server.code.workers import pr_history as w
 
-    on_trunk = await w._trunk_chain(cfg, repo, cfg.git_dir)
+    on_trunk = await w._trunk_chain(cfg, cfg.git_dir)
     assert on_trunk is not None
     changes = await w.git_changes(cfg.git_dir, head=head, last=last, since=SINCE, on_trunk=on_trunk)
     assert changes is not None
@@ -337,22 +345,24 @@ async def test_a_release_branch_leaves_out_its_trunks_history(
     git(work, "commit", "-q", "-m", "Backport the fix (#60)")
     head = git(work, "rev-parse", "HEAD").strip()
     trunk, release = _cfg(git_dir), _cfg(git_dir, namespace="code-r", git_branch="release-1")
-    state = {f"{trunk.namespace}:git_head": shas["late"]}
-    with patch("server.code.domain.index.repos.configured_repos", return_value=[trunk, release]):
-        assert [p.number for p in await _prs(release, _repo(state), head)] == [60]
+    entries = "server.code.domain.index.repos.configured_repos"
+    with patch(entries, return_value=[trunk, release]):
+        assert [p.number for p in await _prs(release, _repo({}), head)] == [60]
         # Trunk merges the release branch back: the backport is still the branch's own.
         git(work, "checkout", "-q", "main")
         git(work, "merge", "-q", "--no-ff", "release-1", "-m", "Merge release-1 back")
-        state[f"{trunk.namespace}:git_head"] = git(work, "rev-parse", "HEAD").strip()
-        assert [p.number for p in await _prs(release, _repo(state), head)] == [60]
-        # Before the trunk's first index, the branch waits: its cursor stays.
-        state = {"code-r:git_head": head}
-        repo = _repo(state)
-        with _worker_at(datetime(2026, 2, 1)):
-            await w.sync_git(release, repo, result := w.CodePrHistoryResult())
+        assert [p.number for p in await _prs(release, _repo({}), head)] == [60]
+    # A trunk whose branch the mirror has not fetched yet: the branch waits, cursor kept.
+    state = {"code-r:git_head": head}
+    repo = _repo(state)
+    with (
+        patch(entries, return_value=[_cfg(git_dir, git_branch="master"), release]),
+        _worker_at(datetime(2026, 2, 1)),
+    ):
+        assert not await w.sync_git(release, repo, result := w.CodePrHistoryResult())
     assert not repo.insert_rows.called and "code-r:pr_git_head" not in state
-    assert result.note == (
-        f"{release.label}: PR history not read: its trunk entry has no indexed head yet"
+    assert (
+        result.note == f"{release.label}: PR history not read: the mirror has no trunk branch yet"
     )
 
 
@@ -376,12 +386,22 @@ async def test_a_history_whose_number_names_an_issue_is_not_read(
     cfg = _cfg(work / ".git")
     state = {f"{cfg.namespace}:git_head": head}
     repo = _repo(state)
-    with _worker_at(datetime(2026, 2, 1)):
-        await w.sync_git(cfg, repo, result := w.CodePrHistoryResult())
+    with (
+        _worker_at(datetime(2026, 2, 1)),
+        patch.object(w, "git_changes", wraps=w.git_changes) as listed,
+    ):
+        assert not await w.sync_git(cfg, repo, result := w.CodePrHistoryResult())
+        # The same head again: refused without listing it a second time.
+        assert not await w.sync_git(cfg, repo, again := w.CodePrHistoryResult())
+    assert listed.await_count == 1 and state[f"{cfg.namespace}:pr_git_refused"] == head
     assert not repo.insert_rows.called and f"{cfg.namespace}:pr_git_head" not in state
-    assert result.note == (
-        f"{cfg.label}: PR history not read: its merges in the window are GitLab's or "
-        "Azure DevOps's, whose #N names an issue"
+    assert (
+        result.note
+        == again.note
+        == (
+            f"{cfg.label}: PR history not read: its merges in the window are GitLab's or "
+            "Azure DevOps's, whose #N names an issue"
+        )
     )
 
 
@@ -403,11 +423,15 @@ async def test_a_history_moved_off_gitlab_is_read_once_its_merges_leave_the_wind
     with _worker_at(datetime(2026, 2, 1)):
         await w.sync_git(cfg, repo, w.CodePrHistoryResult())
     assert not repo.insert_rows.called and f"{cfg.namespace}:pr_git_head" not in state
-    # A year on, the GitLab merge and the issue squash next to it are past the window.
+    # A year on, the GitLab merge and the issue squash next to it are past the window,
+    # and the next merge moves the head: the history since the kept cursor is read.
+    head = _commit(work, monkeypatch, "Add the y option (#8)", "y.py", "2026-03-15")
+    state[f"{cfg.namespace}:git_head"] = head
     with _worker_at(datetime(2026, 4, 1)):
-        await w.sync_git(cfg, repo, w.CodePrHistoryResult())
+        assert await w.sync_git(cfg, repo, w.CodePrHistoryResult())
     ((_, rows),) = [c.args for c in repo.insert_rows.call_args_list]
-    assert [r["pr_number"] for r in rows] == [7] and state[f"{cfg.namespace}:pr_git_head"] == head
+    assert [r["pr_number"] for r in rows] == [7, 8]
+    assert state[f"{cfg.namespace}:pr_git_head"] == head
 
 
 @pytest.mark.asyncio
@@ -422,7 +446,7 @@ async def test_the_worker_notes_a_host_with_no_pr_source() -> None:
         ),
     ):
         result = await w.run_pass()
-    assert result.note == "PR history is not available for gitlab remotes"
+    assert result.note == "PR history is not available for gitlab.com remotes"
 
 
 # ---- the backfill command ------------------------------------------------------------
@@ -454,7 +478,8 @@ async def test_backfill_prs_rereads_the_window_or_says_why_it_read_nothing(
             assert await code_prs._backfill_prs(args) == 1
     ((_, rows),) = [c.args for c in repo.insert_rows.call_args_list]
     assert sorted(r["pr_number"] for r in rows) == [12, 41, 50]
+    assert not repo.set_state.called  # the worker's cursor is the worker's
     out = capsys.readouterr()
-    assert f"backfill-prs: 3 PRs from the git history, read to {shas['late'][:12]}" in out.out
-    assert "backfill-prs: no PR history for gitlab remotes" in out.err
+    assert "backfill-prs: 3 PRs from the git history" in out.out
+    assert "backfill-prs: no PR history for gitlab.com remotes" in out.err
     assert f"backfill-prs: {cfg.label}: PR history not read: no mirror on this host" in out.err

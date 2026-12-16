@@ -229,19 +229,21 @@ server's link form is not known.
 
 The worker's first pass reads the newest 20,000 first-parent commits in the window back
 to `LOOM_CODE_PR_BACKFILL_MONTHS`; each later pass reads the commits since the head the
-last one read. `loom code backfill-prs` rereads the window at once, under the same cap, and exits 1
-with the reason when it reads nothing. A release-branch entry leaves out the commits on
-its trunk entry's first-parent chain, its history from before the cut, so a trunk PR is
-not counted twice; it waits for the trunk entry's first index.
+last one read. `loom code backfill-prs` rereads the window at once, under the same cap, and leaves the
+worker's cursor where it is; it exits 1 with the reason when it reads nothing. A
+release-branch entry leaves out the commits on the first-parent chain of the trunk
+branch, its history from before the cut, so a trunk PR is not counted twice; it waits
+while the mirror has no trunk branch.
 
 gitlab.com, bitbucket.org and Azure DevOps (`dev.azure.com`, `*.visualstudio.com`)
-remotes have no PR history: there `#N` names an issue or a work item, and every reader of
+remotes, by any spelling of the host, have no PR history: there `#N` names an issue or a work item, and every reader of
 the ledger (blame, the out-of-date checks, co-change) takes `#N` for a pull request. For
 the same reason the history of any other host is not read while a first-parent commit in
 the window carries GitLab's `See merge request` line or Azure DevOps's `Merged PR N:`
 subject, as a self-hosted GitLab's or Azure DevOps Server's merges do. Such a pass
-leaves its cursor and names the entry in the worker's note; a repository moved off one of
-them is read once those commits are past the window. An entry another Loom indexes
+leaves its cursor and names the entry in the worker's note, and the same head is not
+listed again; a repository moved off one of them is read, from the cursor it kept, at the
+first new head after those commits are past the window. An entry another Loom indexes
 (`indexer: external`) has no mirror here and no PR history.
 
 ## Which op answers which question

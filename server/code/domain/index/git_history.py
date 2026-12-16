@@ -110,14 +110,11 @@ def parse_numstat(text: str) -> dict[str, tuple[list[str], int, int]]:
 def merged_change(subject: str, body: str) -> tuple[int, str, str] | None:
     """(number, title, description) of the pull request a first-parent commit lands,
     from the message its server writes; None for a commit that names none."""
-    lines = body.splitlines()
-    first = next((i for i, ln in enumerate(lines) if ln.strip()), None)
-    head = lines[first].strip() if first is not None else ""
-    rest = "\n".join(lines[first + 1 :]).strip() if first is not None else ""
     if m := _GITEA_MERGE.match(subject):
         return int(m[2]), m[1], body
     if m := _GITHUB_MERGE.match(subject):
-        return int(m[1]), head or subject, rest
+        head, _, rest = body.strip().partition("\n")  # the title, then the description
+        return int(m[1]), head.strip() or subject, rest.strip()
     if m := _BITBUCKET_SERVER.match(subject):
         return int(m[1]), m[2], body
     if m := _BITBUCKET_SERVER_OLD.match(subject):
