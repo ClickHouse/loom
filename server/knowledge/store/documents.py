@@ -786,6 +786,44 @@ async def copies_under(
     ]
 
 
+async def written_outside(
+    org: str,
+    namespace: str,
+    prefix: str,
+    keep: str,
+    actor: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """One page of the addresses of the live documents of `namespace` that `actor` wrote
+    under `prefix` and not under `keep` ('' keeps nothing), in address order past
+    `after`, at most `limit`. The range of the sort key under `prefix` is read without
+    the range under `keep`, and no document text is read. `actor` and `superseded_at`
+    are read from each address's newest version, so a retired document and one another
+    writer took over are not returned."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String}) "
+        "AND ({keep:String} = '' OR NOT startsWith(source_uri, {keep:String})) "
+        "AND source_uri > {after:String} "
+        "AND superseded_at IS NULL AND actor = {actor:String} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": prefix,
+            "keep": keep,
+            "actor": actor,
+            "after": after,
+            "limit": limit,
+        },
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
 class RevisionHead(NamedTuple):
     """A live document's identifiers: its revision, its row version and the UTF-8 bytes
     of its stored text."""

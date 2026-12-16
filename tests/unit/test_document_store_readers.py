@@ -97,6 +97,7 @@ READS: dict[str, frozenset[str]] = {
             "revision_heads",
             "section_slice",
             "shared_document_exists",
+            "written_outside",
             "written_since",
         }
     ),
@@ -321,6 +322,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "health._backlog": "count",
     "health._postgres_block": "count",
     "knowledge.app.address_copies.held": "retirement and sync",
+    "knowledge.app.address_copies.outside": "retirement and sync",
     "knowledge.app.address_copies.owed": "retirement and sync",
     "knowledge.app.address_copies.page": "retirement and sync",
     # the pending sweep reads a stored document's text for the names a section cites

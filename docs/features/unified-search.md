@@ -35,7 +35,14 @@ flowchart LR
 | Conversations | `conversation.search` over every author, words and meaning fused; with `phrase` the turns holding it, newest first; words alone with `recipe` `verbatim`.                                                                                                                                                                            | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).        |
 | Tracker       | `tracker.similar` over readable tracker namespaces. A defect-shaped query under `X-Loom-Code-Scope` uses the duplicate check. One shared 3 s budget includes namespace discovery.                                                                                                                                                    | General matches cite their issue or PR and tracker namespace; a duplicate verdict leads. |
 
-A leg that fails returns `{"error": ...}` under its own key; the other sections still answer.
+A memory, knowledge, profile or conversations leg that fails returns `{"error": ..., "results": []}` under its own
+key and is named in `degraded` as `loom_search: <leg>_leg_dropped` with the reason; the other sections still
+answer. A tracker leg that fails, times out or finds its tracker unavailable leaves `tracker` out and is named only
+in `degraded`, as `loom_search: tracker_dropped` with the reason, such as `(TimeoutError)` or
+`(tracker_unavailable)` ([degraded answers](../reference/http-api.md#degraded-answers)). The text summary adds a
+`Degraded:` line that lists these notes. In a general search over several tracker namespaces, one that fails or is
+unavailable adds the same `tracker_dropped` entry, which names no namespace; the `tracker` section's `namespaces`
+lists the ones that answered, and their matches stay.
 
 | Argument        | Meaning                                                                                                                                                                     |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -79,9 +86,13 @@ The tool has no `namespace` argument; the server picks. A call that sends one an
 and its result names `namespace` in `ignored_args`, beside any other argument the op has no field for, and on an
 `Ignored arguments:` line of the text summary.
 
-- **Fan-out:** the caller's namespaces of the kinds in `LOOM_MEMORY_SEARCH_FANOUT_KINDS` (default `memory`). Code and
-  tracker namespaces have separate legs. Tracker search reads up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`
-  readable records (default 4, general-search ceiling 8). Under a code scope (`X-Loom-Code-Scope`), the memory and
+- **Fan-out:** the memory, profile and conversation legs read the caller's namespaces of the kinds in
+  `LOOM_MEMORY_SEARCH_FANOUT_KINDS` (default `memory`), up to `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` (default 32)
+  besides the addressed one, and the result's `namespaces_skipped` names the rest. The knowledge leg reads those of
+  `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default `memory,collection,personal`), up to
+  `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000), and names the rest in the knowledge section's
+  `namespaces_skipped`. Code and tracker namespaces have separate legs. Tracker search reads up to
+  `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` readable records (default 4, general-search ceiling 8). Under a code scope (`X-Loom-Code-Scope`), the memory and
   knowledge legs also read the scoped repository's trunk decisions and documents when authorized. A
   namespace with no recorded kind counts as memory. The fan-out and the tracker sweep skip soft-deleted
   namespaces.
@@ -93,8 +104,9 @@ and its result names `namespace` in `ignored_args`, beside any other argument th
 - **Capture consent:** tracker targets are resolved before any parallel leg starts. Prompt capture uses the most
   restrictive policy across memory, scoped repository and planned tracker namespaces. Execution cannot add targets.
 - **Tracker budget:** general search uses lexical, field, frame and mention matching without embeddings or model
-  calls. No match, failure or timeout leaves the other sections as they were. The result has `mode="search"` and
-  `results` with `namespace`, `kind`, `number`, `title`, `state`, `url` and `score`; it carries no duplicate verdict.
+  calls. No match, failure or timeout leaves the other sections as they were; a failure, timeout or unavailable
+  tracker is also named in `degraded`. The result has `mode="search"` and `results` with `namespace`, `kind`,
+  `number`, `title`, `state`, `url` and `score`; it carries no duplicate verdict.
 
 ### What it withholds
 
@@ -591,13 +603,14 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 
 ## Settings
 
-| Setting                                    | Effect                                                                                                                                      |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MCP_LOOM_SEARCH_*`                   | Legs, floors and withholding rules ([Mcp](../reference/configuration.md#mcp)).                                                              |
-| `LOOM_MEMORY_SEARCH_FANOUT_KINDS`          | Namespace kinds a fan-out spans ([MemorySearch](../reference/configuration.md#memorysearch)).                                               |
-| `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` | How many of the caller's namespaces a fan-out reads besides the addressed one ([MemorySearch](../reference/configuration.md#memorysearch)). |
-| `LOOM_MCP_TOOLSET`                         | Which tools `tools/list` shows ([toolsets](../reference/mcp.md#toolsets)).                                                                  |
-| `LOOM_CONTEXT_OFFLOAD_MAX_BYTES`           | The largest body `context.offload` stores ([Context](../reference/configuration.md#context)).                                               |
+| Setting                                                                      | Effect                                                                                                                                      |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MCP_LOOM_SEARCH_*`                                                     | Legs, floors and withholding rules ([Mcp](../reference/configuration.md#mcp)).                                                              |
+| `LOOM_MEMORY_SEARCH_FANOUT_KINDS`                                            | Namespace kinds the memory, profile and conversation legs span ([MemorySearch](../reference/configuration.md#memorysearch)).                |
+| `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES`                                   | How many of the caller's namespaces those legs read besides the addressed one ([MemorySearch](../reference/configuration.md#memorysearch)). |
+| `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`, `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` | The knowledge leg's kinds and cap ([Knowledge → Search](../reference/configuration.md#search)).                                             |
+| `LOOM_MCP_TOOLSET`                                                           | Which tools `tools/list` shows ([toolsets](../reference/mcp.md#toolsets)).                                                                  |
+| `LOOM_CONTEXT_OFFLOAD_MAX_BYTES`                                             | The largest body `context.offload` stores ([Context](../reference/configuration.md#context)).                                               |
 
 ## Limits
 

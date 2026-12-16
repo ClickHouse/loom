@@ -160,7 +160,7 @@ def test_mcp_failures_keep_the_mark_after_protocol_unwrapping(
     from server.transport import mcp_outcome
 
     error = {
-        403: AuthInsufficientError("refused"),
+        403: AuthInsufficientError("notes de l'équipe"),
         503: BackendUnavailableError("unavailable"),
         500: RuntimeError("private detail"),
     }[status]
@@ -185,8 +185,12 @@ def test_mcp_failures_keep_the_mark_after_protocol_unwrapping(
     assert next(iter(result)) == "mirrored" and result["mirrored"] is True
     if status == 403:
         body = result["result"]
+        text = body["content"][0]["text"]
         assert next(iter(body["structuredContent"])) == "mirrored"
-        assert json.loads(body["content"][0]["text"])["mirrored"] is True
+        assert json.loads(text)["mirrored"] is True
+        # The JSON text block writes the refusal's non-ASCII text as structuredContent does.
+        assert "notes de l'équipe" in text and "\\u" not in text
+        assert json.loads(text) == body["structuredContent"]
     else:
         assert next(iter(result["error"]["data"])) == "mirrored"
 

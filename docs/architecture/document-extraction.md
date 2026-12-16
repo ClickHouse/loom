@@ -119,6 +119,16 @@ file-size and core-dump limits hold as on Linux; the process limit stops a new p
 does not count there. The service reads each child's physical footprint every 10 ms and kills one past
 `LOOM_EXTRACTOR_MEMORY_MB`.
 
+On Windows the service builds a temporary copy of Python and the parser packages for
+an AppContainer. The container has read and execute access to that copy and no network
+capabilities. Each parser starts with just its input and output pipes in a job that
+limits CPU time, committed memory and the number of processes to one. The helper holds
+the only job handle. Ending the helper closes that handle and stops the parser.
+The service creates a dedicated profile for the AppContainer, uses its own temporary
+folder and removes the profile when the service exits normally.
+Before it accepts documents, the service starts a probe in the same container and
+refuses to run if the probe can list the private directory.
+
 ## The artifact
 
 | Part       | Holds                                                                                                                                                                                                                                                                                                                                                                                                                |

@@ -23,7 +23,8 @@ those (`child.confine`). With `LOOM_EXTRACTOR_PRIVATE_DIR` (a supervisor sets it
 its data directory when the extractor runs as the user, with no container
 around it) a child reads only what Python loads it from and the system's own
 files and nothing in that directory: Landlock on Linux, which the service then
-requires; on macOS the profile holds a child to those reads with or without it.
+requires. On macOS the profile holds a child to those reads with or without it.
+Windows starts each parser in a job and an AppContainer with no capabilities.
 """
 
 from __future__ import annotations
@@ -100,6 +101,7 @@ class Config:
     ocr_max_images: int = 30
     # A directory a child may not read (`child.confine`): the user's own data.
     private_dir: str = ""
+    windows_runtime: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Config:
@@ -232,19 +234,25 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
         },
         "private_dir": config.private_dir,
     }
+    if sys.platform == "win32":
+        if config.windows_runtime is None:
+            raise RuntimeError("the Windows parser isolation check has not run")
+        from loom_extractor.windows_runtime import command, environment
+
+        argv = command(config.windows_runtime, json.dumps(limits))
+        env = {**environment(config.windows_runtime), **_NATIVE_ENV}
+        cwd = str(config.windows_runtime)
+    else:
+        argv = [sys.executable, "-B", "-s", "-P", "-m", _CHILD_MODULE, json.dumps(limits)]
+        env = {"PYTHONPATH": _PACKAGE_ROOT, "PATH": os.defpath, "LC_ALL": "C.UTF-8", **_NATIVE_ENV}
+        cwd = "/"
     proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-B",
-        "-s",
-        "-P",
-        "-m",
-        _CHILD_MODULE,
-        json.dumps(limits),
+        *argv,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        cwd="/",
-        env={"PYTHONPATH": _PACKAGE_ROOT, "PATH": os.defpath, "LC_ALL": "C.UTF-8", **_NATIVE_ENV},
+        cwd=cwd,
+        env=env,
         start_new_session=True,
     )
     stdin, stdout, stderr = proc.stdin, proc.stdout, proc.stderr
@@ -259,7 +267,10 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
 
     def stop() -> None:
         with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
+            if sys.platform == "win32":
+                proc.kill()  # Closing the helper also closes its job.
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
 
     async def run() -> tuple[bytes | None, int]:
         _, out, _ = await asyncio.gather(
@@ -296,6 +307,8 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
         raise _Refused("resource_limit", f"the artifact is over {config.max_artifact_bytes} bytes")
     if code == 0:
         return out
+    if code == child.EXIT_RESOURCE_LIMIT:
+        raise _Refused("resource_limit", "the parser crashed or reached its CPU or memory limit")
     if code == child.EXIT_REFUSED:
         refused = json.loads(out)["error"]
         raise _Refused(refused["code"], refused["message"])

@@ -224,6 +224,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
+          enable-cache: false
       - name: Install Loom from uv.lock (no extras)
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
@@ -574,6 +575,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
       - name: Log in to ghcr.io
         if: ${{ !inputs.dry_run }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -625,6 +628,7 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+          cache: false
       # Tagged by docker-tag, which waits for every image to scan.
       - name: Record the scanned image, digest and tags
         env:
@@ -672,6 +676,8 @@ jobs:
           latest=$(python3 scripts/release/make_latest.py "$VERSION")
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:

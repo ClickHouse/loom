@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import fcntl
 import functools
 import json
 import logging
@@ -618,6 +617,8 @@ def _on_disk(path: Path) -> Path:
     resolved = path.resolve()
     if sys.platform != "darwin":
         return resolved
+    import fcntl
+
     found, tail = resolved, []
     while not found.exists() and found != found.parent:
         tail.append(found.name)
