@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { OFF_RECORDERS, RECORDERS, WAITED } from "../hooks/loom-record.mjs";
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
 import { processIdentity, publishProject } from "../lib/mcp-project.mjs";
-import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
+import { OFF_GOAL, offAllows, sendBlocked } from "../lib/off-record-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { A_OFF, agentLine, confirmationText } from "../lib/session-switches.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
@@ -119,6 +119,19 @@ test("the send gate lets out a run's turn and wait and nothing else it reports",
   for (const key of ["checks", "commits", "pr_number", "summary"]) {
     assert.equal(offAllows("run.complete", { ...done, [key]: [] }), false, key);
   }
+});
+
+test("a blocked send answers code OFF_RECORD, so a hand-off reads it as never sent", () => {
+  const env = { LOOM_GATE_OFF: "1" };
+  assert.deepEqual(sendBlocked("http://h/v1/memory.set_from_messages", { messages: [] }, { env }), {
+    status: 0,
+    body: null,
+    error: "off the record",
+    code: "OFF_RECORD",
+  });
+  const mark = { org: "o", namespace: "n", session_id: "s", run_id: "r", waiting: "" };
+  assert.equal(sendBlocked("http://h/v1/run.progress", mark, { env }), null);
+  assert.equal(sendBlocked("http://h/v1/memory.set_from_messages", {}, { env: {} }), null);
 });
 
 /** A session record that holds the session off from its start. */

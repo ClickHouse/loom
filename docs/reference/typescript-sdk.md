@@ -59,7 +59,7 @@ Breaking a lock and releasing one both rename it away under the claim
 directory `~/.loom/.credentials.lock.d.breaking`, so a break never renames a
 lock taken after a release.
 
-A blank or whitespace key counts as no key, so an exported-but-empty
+A blank or whitespace key counts as no key, so the next source is read and an exported-but-empty
 variable does not become `Authorization: Bearer `. The key is held in an
 ECMAScript private field: `JSON.stringify` shows `apiKey: "…1234"` and
 `util.inspect` shows no key at all.
