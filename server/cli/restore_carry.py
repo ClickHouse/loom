@@ -94,11 +94,13 @@ _DELETES = (
 )
 # The tombstones of rows stored with no hash of their value (written before the column,
 # or restored from a snapshot entry without one) in a scope with a point refusal: the
-# delete's refusal holds the hash of the value, matched in `_unhashed`. An apply's
-# tombstone is read by `_DELETES`.
+# delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of
+# one replaces the value the refusal's hash names, and keeps the empty hash: it is read
+# as a delete whatever its value. An apply's tombstone is read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
-    "'' AS swept, tombstoned_at, source_trace, {served} AS served FROM loom.memory_versions "
+    "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
+    "redacted_at IS NOT NULL AS scrubbed FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
     "AND NOT startsWith(source_trace, {{carried:String}}) "
     "AND (namespace, agent, user_id, session_id) IN (SELECT scope_value, agent, user_id, "
@@ -693,7 +695,8 @@ def _head_keeps(
 
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
-    holds, a page at a time, each page's refusals read once the page is read."""
+    holds, or whose value a redaction replaced, a page at a time, each page's refusals
+    read once the page is read."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.store.sql import SERVED_VALUE
@@ -718,7 +721,7 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         rows = await query_all_sliced(ch, _UNHASHED_HELD, keys, "keys")
         held = {(*(str(h[c]) for c in _UNHASHED_IDENTITY), str(h["digest"])) for h in rows}
         for k, r in page:
-            if k in held:
+            if r.pop("scrubbed") or k in held:
                 yield {**r, "memory_id": str(r["memory_id"])}
         if len(page) < _UNHASHED_PAGE:
             return

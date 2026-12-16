@@ -1005,11 +1005,14 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
 ) -> None:
     """A row stored with no hash of its value (written before the column, or restored
     from a snapshot entry without one) keeps the placeholder on its tombstone, while the
-    delete's refusal holds the hash of the value. The tombstones are read a page at a
-    time, after the last key of the page before, each page's refusals in one read."""
+    delete's refusal holds the hash of the value. A redaction of the tombstone replaces
+    the value that hash names, and the tombstone is recorded whatever its value. The
+    tombstones are read a page at a time, after the last key of the page before, each
+    page's refusals in one read."""
     from server.core.hashing import sha256_value
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
 
-    def tombstone(key: str, value: str) -> dict[str, Any]:
+    def tombstone(key: str, value: str, scrubbed: bool = False) -> dict[str, Any]:
         return {
             "namespace": "n",
             "agent": "a",
@@ -1021,10 +1024,12 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
             "swept": "",
             "tombstoned_at": datetime(2000, 1, 1),
             "source_trace": "",
-            "served": json.dumps(value),
+            "served": value if scrubbed else json.dumps(value),
+            "scrubbed": scrubbed,
         }
 
     stored = [tombstone("k1", "deleted"), tombstone("k2", "expired"), tombstone("k3", "deleted")]
+    stored.append(tombstone("k4", REDACTED_VALUE, scrubbed=True))
     keys = ("namespace", "agent", "user_id", "session_id", "memory_key", "version")
 
     def page(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1057,13 +1062,15 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     assert [(e["kind"], e["memory_key"]) for e in entries] == [
         ("memory_delete", "k1"),
         ("memory_delete", "k3"),
+        ("memory_delete", "k4"),
     ]
     assert "served" not in entries[0] and entries[0]["at"] == "2000-01-01T00:00:00+00:00"
     assert entries[0]["memory_id"] == str(uuid.UUID(int=1))
-    assert [len(part) for part in asked] == [2, 1]
+    assert [len(part) for part in asked] == [2, 2]
     assert asked[0][0] == ("n", "a", "u1", "-", sha256_value("deleted"))
-    (_, second) = ch.statements("content_sha256 IN ('', '0')")
+    (_, second, third) = ch.statements("content_sha256 IN ('', '0')")
     assert second.params["after"] == ("n", "a", "u1", "-", "k2", 3)
+    assert third.params["after"] == ("n", "a", "u1", "-", "k4", 3)
     # The org list reads the tombstones' table too: a sweep records no refusal.
     (orgs,) = ch.statements("SELECT DISTINCT org FROM (")
     assert "FROM loom.memory_versions" in orgs.sql and "FROM loom.memory_refusals" in orgs.sql
@@ -3817,23 +3824,28 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
 ) -> None:
     """On clickhouse-local, a page a row: agent a deleted k1, whose row holds no hash, and
     k2 expired. Agent b's k3 expired with the text a deleted: b holds a point refusal of
-    another value, and a's refusal is not its identity's."""
+    another value, and a's refusal is not its identity's. A redaction of a's deleted k5
+    replaced the value its refusal's hash names and kept the empty hash."""
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
 
     monkeypatch.setattr(restore_carry, "_UNHASHED_PAGE", 1)
 
-    def version(agent: str, key: str, value: str, sha: str = "0") -> str:
+    def version(agent: str, key: str, value: str, sha: str = "0", **more: str) -> str:
         row = {"org": "o", "namespace": "n", "agent": agent, "user_id": "u1", "session_id": "-"}
         row |= {"memory_key": key, "memory_type": "semantic", "memory_id": str(uuid.uuid4())}
         row |= {"version": 3, "value": json.dumps(value), "content_sha256": sha}
-        return json.dumps(row | {"tombstoned_at": "2026-01-01 00:00:00"})
+        return json.dumps(row | {"tombstoned_at": "2026-01-01 00:00:00"} | more)
 
+    marker = json.loads(REDACTED_VALUE)  # the value a redaction stores
+    scrubbed = {"redacted_at": "2026-01-02 00:00:00"}
     rows = [
         version("a", "k1", "deleted"),
         version("a", "k2", "expired"),
         version("b", "k3", "deleted"),
         version("a", "k4", "deleted", sha="d" * 64),
+        version("a", "k5", marker, "", **scrubbed),
     ]
     setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals")]
     setup += [_insert("memory_versions", r) for r in rows]
@@ -3854,7 +3866,8 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     async def read() -> list[dict[str, Any]]:
         return [r async for r in restore_carry._unhashed(clickhouse_local.LocalCH(*setup), "o")]
 
-    assert [(r["agent"], r["memory_key"]) for r in asyncio.run(read())] == [("a", "k1")]
+    read_back = [(r["agent"], r["memory_key"]) for r in asyncio.run(read())]
+    assert read_back == [("a", "k1"), ("a", "k5")]
 
 
 def test_a_refusal_of_another_identity_of_the_value_does_not_stand_for_one(
@@ -3909,6 +3922,7 @@ def test_the_fingerprint_and_unhashed_reads_bind_lists_in_parts_one_form_field_c
             "swept": "",
             "tombstoned_at": "2026-01-01 00:00:00",
             "served": '"text"',
+            "scrubbed": False,
         }
         for i in range(restore_carry._UNHASHED_PAGE - 1)
     ]
