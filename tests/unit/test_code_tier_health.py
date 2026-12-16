@@ -308,6 +308,9 @@ class _StateRepo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {k: self.state[k] for k in keys if k in self.state}
+
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         self.state[key] = value
         self.writes.append((key, value))
@@ -895,6 +898,12 @@ class _FullArgs:
     jobs = 0
 
 
+class _ClangCfg(_Cfg):
+    """An entry that names the clang tier, the one scip-full builds."""
+
+    scip_producer = "clang"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["harness", "disk", "error", "lease_lost", "ok"])
 async def test_scip_full_records_the_full_run(
@@ -937,9 +946,9 @@ async def test_scip_full_records_the_full_run(
     with patch("server.code.store.index.CodeRepo", return_value=repo):
         if outcome in ("error", "lease_lost"):
             with pytest.raises(type(raised)):
-                await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
+                await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _ClangCfg())
         else:
-            code = await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
+            code = await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _ClangCfg())
             assert code == (0 if outcome == "ok" else 1)
     if outcome == "disk":
         assert "stopped: 4.0 GiB free at /cache" in capsys.readouterr().err

@@ -1002,6 +1002,7 @@ async def test_scip_full_runs_its_harness_as_a_gated_repository_job(
     monkeypatch.setattr(sandbox, "_available", False)
     repo = AsyncMock()
     repo.get_state.return_value = "a" * 40
+    repo.get_states.return_value = {"git_head": "a" * 40}
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
     ample_disk_space(monkeypatch)
@@ -1036,6 +1037,7 @@ async def test_scip_full_runs_in_the_clang_tree_when_clang_is_an_extra_tier(
     monkeypatch.setattr(sandbox, "_available", True)
     repo = AsyncMock()
     repo.get_state.return_value = "a" * 40
+    repo.get_states.return_value = {"git_head": "a" * 40}
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
     ample_disk_space(monkeypatch)
@@ -1202,6 +1204,7 @@ async def test_scip_full_hands_the_sandbox_an_absolute_checkout(
     monkeypatch.setattr(sandbox, "_available", False)
     repo = AsyncMock()
     repo.get_state.return_value = "a" * 40
+    repo.get_states.return_value = {"git_head": "a" * 40}
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     move = AsyncMock()
     monkeypatch.setattr(scip_full, "move_checkout", move)

@@ -13,7 +13,7 @@ import stat
 import subprocess
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -214,19 +214,16 @@ async def test_scip_full_skips_an_entry_that_does_not_run_the_clang_tier(
         scip_extra_producers=extra,
         scip_excluded_producers=excluded,
     )
-    locked = AsyncMock(return_value=0)
+    build = Mock(side_effect=AssertionError("scip-clang ran on an entry without the clang tier"))
     args = argparse.Namespace(org="acme", namespace="code-web")
     head = "a" * 40
     repo = AsyncMock()
     repo.get_states.return_value = {"git_head": head, TREE_KEY: f"{head}:{tree_scope(cfg)}:"}
     with (
-        patch("server.core.ch.get_client", return_value=AsyncMock()),
         patch("server.code.store.index.CodeRepo", return_value=repo),
-        patch.object(code_scip, "_repo_cfg", return_value=cfg),
-        patch.object(code_scip, "_scip_full_locked", locked),
+        patch.object(code_scip, "_scip_full_paths", build),
     ):
-        assert await code_scip._scip_full(args) == 0
-    assert not locked.await_count, "scip-clang ran on an entry that does not run the clang tier"
+        assert await code_scip._scip_full_locked(args, "acme", "code-web", cfg) == 0
     assert "code-web: the entry does not run the clang tier" in capsys.readouterr().out
 
 
@@ -239,23 +236,88 @@ async def test_scip_full_judges_the_head_it_builds_not_the_branch_tip(capsys) ->
     from server.code.app.index.producer_inference import TREE_KEY, tree_scope
 
     cfg = repo_config(org="acme", namespace="code-web", scip_producer="python", git_branch="main")
-    locked = AsyncMock(return_value=0)
+    build = Mock(
+        side_effect=AssertionError("scip-full built the head for a tier only the tip calls for")
+    )
     tip_tree = AsyncMock(return_value=["clang"])
     args = argparse.Namespace(org="acme", namespace="code-web")
     head = "a" * 40
     repo = AsyncMock()
     repo.get_states.return_value = {"git_head": head, TREE_KEY: f"{head}:{tree_scope(cfg)}:"}
     with (
-        patch("server.core.ch.get_client", return_value=AsyncMock()),
         patch("server.code.store.index.CodeRepo", return_value=repo),
-        patch.object(code_scip, "_repo_cfg", return_value=cfg),
-        patch.object(code_scip, "_scip_full_locked", locked),
+        patch.object(code_scip, "_scip_full_paths", build),
         patch.object(gitrepo, "head_sha", AsyncMock(return_value="b" * 40)),
         patch.object(producer_inference, "commit_producers", tip_tree),
     ):
-        assert await code_scip._scip_full(args) == 0
-    assert not locked.await_count, "scip-full built the head for a tier only the tip calls for"
+        assert await code_scip._scip_full_locked(args, "acme", "code-web", cfg) == 0
     assert not tip_tree.await_count
+    assert "code-web: the entry does not run the clang tier" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("producer", ["go", "none"])
+async def test_scip_full_skips_an_entry_that_can_never_run_clang_before_its_first_index(
+    producer, capsys
+) -> None:
+    """An entry whose configuration rules the clang tier out (excluded, or `none`) is
+    skipped as a success before scip-full reads any state, also while `git_head` is unset."""
+    from server.cli import code_scip
+
+    cfg = repo_config(
+        org="acme", namespace="code-web", scip_producer=producer, scip_excluded_producers=("clang",)
+    )
+    repo = AsyncMock()
+    repo.get_states.return_value = {}
+    repo.get_state.return_value = ""
+    build = Mock(side_effect=AssertionError("scip-full went on to build"))
+    args = argparse.Namespace(org="acme", namespace="code-web")
+    with (
+        patch("server.core.ch.get_client", return_value=AsyncMock()),
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch.object(code_scip, "_repo_cfg", return_value=cfg),
+        patch.object(code_scip, "_scip_full_paths", build),
+    ):
+        assert await code_scip._scip_full(args) == 0
+    assert "code-web: the entry does not run the clang tier" in capsys.readouterr().out
+    assert not repo.get_states.await_count and not repo.get_state.await_count
+
+
+@pytest.mark.asyncio
+async def test_scip_full_judges_the_clang_tier_on_the_head_it_reads_under_the_lock(
+    monkeypatch, capsys
+) -> None:
+    """The head has a root CMakeLists.txt when scip-full starts. While it waits for the
+    entry lock, the ingest pass lands a head without one. scip-full judges the head it
+    reads once it holds the lock and builds nothing."""
+    from server.cli import code_scip
+    from server.code.app.index import entry_lock as el
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+
+    cfg = repo_config(org="acme", namespace="code-web")
+    old, new = "a" * 40, "b" * 40
+    rows = {"git_head": old, TREE_KEY: f"{old}:{tree_scope(cfg)}:clang"}
+    repo = AsyncMock()
+    repo.get_states.side_effect = lambda _o, _n, keys: {k: rows[k] for k in keys if k in rows}
+    repo.get_state.side_effect = lambda _o, _n, key: rows.get(key, "")
+    held = el.entry_lock
+
+    @contextlib.asynccontextmanager
+    async def moved_while_waiting(org, ns, *, wait):
+        async with held(org, ns, wait=wait):
+            rows.update({"git_head": new, TREE_KEY: f"{new}:{tree_scope(cfg)}:python"})
+            yield
+
+    monkeypatch.setattr(el, "entry_lock", moved_while_waiting)
+    build = Mock(side_effect=AssertionError("scip-full went on to build"))
+    args = argparse.Namespace(org="acme", namespace="code-web")
+    with (
+        patch("server.core.ch.get_client", return_value=AsyncMock()),
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch.object(code_scip, "_repo_cfg", return_value=cfg),
+        patch.object(code_scip, "_scip_full_paths", build),
+    ):
+        assert await code_scip._scip_full(args) == 0
     assert "code-web: the entry does not run the clang tier" in capsys.readouterr().out
 
 
