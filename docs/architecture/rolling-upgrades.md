@@ -7277,7 +7277,41 @@ full stop covers it.
      `tests/integration/test_knowledge_job_leases_pg.py` check the paths; the mixed-version
      gate does not check this rule.
 
-377. **A repository's documents follow its id** (no migration): N's ingest pass retires
+377. **Read-back is turned on, and read, on N only** (`code.repo.set_pr_decisions`'
+     `read_back`, the `code_pr_decisions` worker, no migration): N-1 serves
+     `code.repo.set_pr_decisions` without `read_back`, and names it in `ignored_args`
+     when the call also sends `offers`, or refuses a call that sends it alone with
+     `NOTHING_TO_SET`; the dashboard and the SDKs report either as not saved. N-1's
+     `code.repos` sends no read-back fields, which the card reads as no read-back switch.
+     Once N turns read-back on, both builds' PR history passes queue the trunk's merged
+     PRs (rule 366), and only N's worker reads them, under each trunk's lease; N-1 has no
+     such worker, so a PR is read once whichever build queued it. N-1 ignores the
+     settings `code_pr_decisions_max_per_day` and `code_pr_decisions_interval_seconds`.
+     A listing served from a published status snapshot shows the switches as stored when
+     the snapshot was taken, for up to `code_status_ttl_s`, on either build: N-1's snapshot
+     keeps the switch row whole. N takes a lease on the trunk's switch row for each save;
+     N-1 saves without it, so during the upgrade an N-1 save of offers that overlaps an N
+     save of read-back can keep only the later one. A rollback stops the reads: N-1's PR
+     history pass keeps queuing the trunk's merged PRs, with their text, while the stored
+     switch stays on; N's worker reads them, or skips them after 7 days, once N is back.
+     N-1's `decision.pr_block` reads the stored switch without acting on read-back.
+     `tests/unit/test_repo_admin_pr_decisions.py`,
+     `tests/unit/test_sdk_not_applied.py` and the card's tests check N's side. The
+     mixed-version gate does not check this rule.
+
+378. **History rules for a call addressed by a row's id** (no migration): N asks the
+     rules of the namespace that holds the row, or that a copy writes to, in the op's
+     handler. For `code.why`, `code.catch_up` and `code.draft_targets` N asks, in the
+     handler, the rules of the code namespace the call reads, which for a call that
+     names a repository and no branch namespace of it is its trunk; for `audit.list` N
+     asks those of the namespace the call names. N-1 asks only for the namespace the
+     request names: for a code read that names a repository and no namespace, the
+     deployment's code namespace or none. The rules hold for these calls, and
+     `policy.decisions` lists them, once every replica runs N. Nothing is stored in a
+     new shape, and a rollback needs no step. `tests/unit/test_policy_row_namespace.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+379. **A repository's documents follow its id** (no migration): N's ingest pass retires
      the documents it wrote at `repo-doc:<id>:<path>` in a repository's trunk code
      namespace under an id the entry does not hold, and records the id it brought the
      documents under as `repo_id` in the detail of the `repo_documents_head` row. An N-1

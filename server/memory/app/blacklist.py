@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
+from server.identity.app.policy_gate import gate_row
 from server.memory.api.models_blacklist import (
     BlacklistAddInput,
     BlacklistAddOutput,
@@ -310,6 +311,7 @@ async def handle_blacklist_remove(
             # An org-scoped pattern of another org is not addressable here.
             return BlacklistRemoveOutput(removed=False)
         _require_scope_authority(scope, "remove", row_org=row_org)
+    await gate_row("blacklist.remove")
     await blacklist_repo.tombstone_pattern(input.pattern_id, now)
     invalidate_cache()
     await _bump_version(updated_by=f"remove:{input.removed_by or 'unknown'}", org=row_org)

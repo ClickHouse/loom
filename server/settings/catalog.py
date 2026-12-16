@@ -1727,8 +1727,15 @@ class CodeSettings(BaseModel):
     # Seconds between PR-history sync passes.
     code_pr_history_interval_seconds: int = 900
     # Characters of a merged PR's title and description, stripped of the Loom block,
-    # HTML comments, checkbox lines and CI blocks, below which read-back calls no model.
+    # HTML comments, checkbox lines and CI blocks, below which read-back calls no model,
+    # unless it read an earlier text of the PR.
     code_pr_decisions_min_chars: int = Field(default=280, ge=0)
+    # Merged PRs whose descriptions read-back reads per repository per UTC day; the rest
+    # wait for a later day, for at most 7 days after they were queued.
+    code_pr_decisions_max_per_day: int = Field(default=200, ge=1)
+    # Seconds between passes of the code_pr_decisions worker, which reads the merged PR
+    # descriptions the PR history pass queued; it runs while PR history is on.
+    code_pr_decisions_interval_seconds: int = Field(default=300, ge=30)
 
     # --- the set-wide backport report ----------------------------------------
     # Nightly pass: runs `code.backport_gap(exact, history)` for every trunk PR of the

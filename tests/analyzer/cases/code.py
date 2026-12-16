@@ -708,8 +708,25 @@ async def _run_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     await run_links.pending(ch, ORG, repo_id, (datetime(2026, 1, 1, tzinfo=UTC), NS, "r1", "a"))
 
 
+async def _pr_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`loom.code_pr_decision_reads`: the read-back worker's due rows (the backoff filter
+    under `FINAL` on the `(org, namespace)` prefix), the bodies held per PR, and the reads
+    since midnight that the daily cap counts."""
+    from server.code.store.index import pr_decision_reads
+
+    await pr_decision_reads.due(ch, ORG, NS, now_ns=1_767_225_600_000_000_000, limit=100)
+    await pr_decision_reads.heads(ch, ORG, NS, [41, 42])
+    await pr_decision_reads.read_today(ch, ORG, NS, since=datetime(2026, 1, 1))
+
+
 def cases() -> list[Case]:
     return [
+        Case(
+            "code_pr_decision_reads.reads",
+            "server.code.store.index.pr_decision_reads",
+            _pr_decision_reads,
+            {},
+        ),
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
         Case(
             "code_repo.search",
