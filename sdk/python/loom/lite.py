@@ -126,7 +126,8 @@ def start(
                     stdin=subprocess.DEVNULL,
                     stdout=out,
                     stderr=out,
-                    start_new_session=True,  # not stopped with the application's terminal
+                    start_new_session=True,  # outlive the application and its terminal
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
         elif url is None and proc is not None and proc.poll() is not None:
             if _named(data):  # another start on this directory won

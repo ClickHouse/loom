@@ -781,3 +781,42 @@ def test_apply_without_the_restore_cleanup_is_refused(
 
     monkeypatch.setattr(lite, "run", lambda args: 0)
     assert app.main(["lite", "--path", str(tmp_path / "lite"), "--apply"]) == 2
+
+
+def test_the_directory_lock_is_exclusive_until_close(tmp_path: Path) -> None:
+    for _ in range(2):
+        held = lite._lock(tmp_path)
+        assert held is not None
+        try:
+            assert lite._lock(tmp_path) is None
+        finally:
+            os.close(held)
+
+
+def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from unittest.mock import Mock
+
+    server = Mock(pid=501)
+    server.poll.return_value = None
+    start = Mock(return_value=server)
+    monkeypatch.setattr(lite, "_WINDOWS", True)
+    monkeypatch.setattr(lite.subprocess, "Popen", start)
+    assert lite._child("server.cli", ["serve"], {}) is server
+    assert start.call_args.kwargs["stdin"] == subprocess.PIPE
+    assert start.call_args.args[0][-3:] == ["server.cli._lite_child", "server.cli", "serve"]
+    (tmp_path / "lite.pid").write_text("502")
+    replies = iter([{"instance": "host:501"}, {"instance": "host:502"}, None])
+    monkeypatch.setattr(lite, "_running", lambda url: next(replies))
+    monkeypatch.setattr(lite, "_readiness", lambda url: (True, []))
+    monkeypatch.setattr(lite.time, "sleep", lambda seconds: None)
+    assert lite._wait_until_serving(server, "http://localhost", tmp_path) == {
+        "instance": "host:502"
+    }
+    monkeypatch.setattr(lite.signal, "signal", lambda *args: None)
+    lite._stop([server])
+    server.stdin.close.assert_called_once()
+    server.wait.assert_called_once()
+    server.terminate.assert_not_called()
+    server.kill.assert_not_called()

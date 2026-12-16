@@ -1,16 +1,15 @@
 """One extraction in a process of its own: `python -P -m loom_extractor.child
 <limits JSON>`, with the request as the first line of stdin (`{"format",
 "name", "options"}`) and the source bytes after it. Before it reads stdin
-the process confines itself (`confine`) and limits itself (CPU seconds, file
-size, no core dump, no new process, and on Linux its address space); it writes
+the process checks its confinement and resource limits. It writes
 the artifact JSON to stdout and exits 0, or writes `{"error": {"code",
 "message"}}` and exits 3.
 
-The service starts it in `/` with only `PYTHONPATH`, `PATH`, `LC_ALL` and the
+On Linux and macOS the service starts it in `/` with only `PYTHONPATH`, `PATH`, `LC_ALL` and the
 native libraries' thread and allocator settings (`service._NATIVE_ENV`) in its
 environment, so a parser does not see the service's token, and with the
 request off its command line, so no other local user sees the file's name.
-It runs on Linux and macOS (`confine`).
+On Windows a job and an AppContainer confine it before its first instruction.
 """
 
 from __future__ import annotations
@@ -21,8 +20,6 @@ import json
 import logging
 import os
 import platform
-import pwd
-import resource
 import site
 import struct
 import sys
@@ -151,6 +148,8 @@ def read_roots(private: str = "") -> list[str]:
     it; macOS denies `private` last (`seatbelt_profile`) and keeps such a root. The
     service refuses a `private` that holds a root, and on Linux one inside a root
     (`__main__.refuse_unconfinable`)."""
+    import pwd
+
     home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
     inside = os.path.realpath(private) if private else ""
     closed = [home] + ([inside] if inside and sys.platform != "darwin" else [])
@@ -329,12 +328,19 @@ def restrict_reads(roots: list[str]) -> None:
 def confine(private: str = "") -> None:
     """On Linux: no-new-privileges, non-dumpable, with a `private` directory the
     Landlock read allowlist (`restrict_reads`), and the socket filter; on macOS the
-    Seatbelt profile. Another system refuses to extract."""
+    Seatbelt profile. On Windows verify the AppContainer before reading stdin."""
+    if sys.platform == "win32":
+        from loom_extractor.windows_job import check_container
+
+        check_container()
+        return
     if sys.platform == "darwin":
         sandbox(private)
         return
     if sys.platform != "linux":
-        raise OSError(f"no confinement for {sys.platform}: the extractor runs on Linux or macOS")
+        raise OSError(
+            f"no confinement for {sys.platform}: the extractor runs on Linux, macOS or Windows"
+        )
     no_new_privileges()
     no_dump()
     if private:
@@ -343,6 +349,8 @@ def confine(private: str = "") -> None:
 
 
 def _limit(memory_bytes: int, cpu_s: int) -> None:
+    import resource
+
     # macOS refuses an address-space limit: the service holds the child to its memory there.
     if sys.platform == "linux":
         resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
@@ -360,10 +368,26 @@ def _refuse(code: str, message: str) -> int:
     return EXIT_REFUSED
 
 
+def _probe(private: str) -> int:
+    """Run before accepting any requests, using the same job as every extraction."""
+    if private:
+        try:
+            os.listdir(private)
+        except PermissionError:
+            pass
+        else:
+            raise OSError("the parser can list the private directory")
+    sys.stdout.buffer.write(b"confined")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     limits = json.loads(argv[1])
     confine(limits.get("private_dir", ""))
-    _limit(limits["memory_bytes"], limits["cpu_s"])
+    if sys.platform != "win32":  # The Windows job sets both before process creation.
+        _limit(limits["memory_bytes"], limits["cpu_s"])
+    elif limits.get("probe"):
+        return _probe(limits["private_dir"])
     ocr.configure(**limits["ocr"])
     # sqlglot warns once per statement it falls back on, pypdf on each repair it
     # makes; coverage records what was lost.

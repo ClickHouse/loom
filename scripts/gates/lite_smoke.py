@@ -1,7 +1,7 @@
 """Loom Lite from an installed `clickhouse-loom-lite`, as an application starts it: the
 Python SDK's `loom.lite.start` runs it on a fresh data directory, then a memory is
 written and found, a Word file is ingested through the bundled extractor, the
-dashboard is served, and the supervisor stops cleanly on SIGTERM. Then the backup and
+dashboard is served, and the supervisor stops cleanly. Then the backup and
 restore of docs/operations/backup-and-recovery.md#loom-lite: the stopped directory is
 copied, `--restore-cleanup` runs on the copy (a dry run, then `--apply`), and the copy,
 started with its workers off on another port, serves the same memory and the Word
@@ -63,14 +63,17 @@ async def exercise_copy(url: str, ingestion_id: str) -> None:
 
 
 def stop(data: Path) -> None:
-    """SIGTERM to the supervisor `lite.json` names, then wait for the file to go."""
+    """Ask the supervisor to drain both children, then wait for its running file to go."""
     running = data / lite.RUNNING_FILE
-    pid = json.loads(running.read_text())["pid"]
-    os.kill(pid, signal.SIGTERM)
+    if sys.platform == "win32":
+        # SIGTERM on Windows would kill the supervisor without draining its children.
+        (data / "lite.stop").touch()
+    else:
+        os.kill(json.loads(running.read_text())["pid"], signal.SIGTERM)
     deadline = time.monotonic() + 60
     while running.exists() and time.monotonic() < deadline:
         time.sleep(0.5)
-    assert not running.exists(), "Loom Lite did not stop within 60 s of SIGTERM"
+    assert not running.exists(), "Loom Lite did not stop within 60 s"
 
 
 def restore_cleanup(data: Path, *flags: str) -> None:
@@ -91,20 +94,25 @@ def main(data: Path) -> None:
     started = time.monotonic()
     url = lite.start(data, port=PORT)
     print(f"Loom Lite served {data} at {url} after {time.monotonic() - started:.0f} s")
-    ingestion_id = asyncio.run(exercise(url))
-    with urllib.request.urlopen(f"{url}/", timeout=10) as page:
-        assert page.status == 200 and b'<div id="root"' in page.read()
-    stop(data)
+    try:
+        ingestion_id = asyncio.run(exercise(url))
+        with urllib.request.urlopen(f"{url}/", timeout=10) as page:
+            assert page.status == 200 and b'<div id="root"' in page.read()
+    finally:
+        stop(data)
     print("Loom Lite: memory written and found, a document ingested, the dashboard served")
 
     copy = data.with_name(f"{data.name}-restored")
-    shutil.copytree(data, copy, symlinks=True)  # with its modes, as `cp -a`
+    copy.mkdir(mode=0o700)  # On Windows the copied files inherit access from this directory.
+    shutil.copytree(data, copy, symlinks=True, dirs_exist_ok=True)
     restore_cleanup(copy)
     restore_cleanup(copy, "--apply")
     os.environ["LOOM_BACKGROUND_WORKERS"] = "off"  # the re-issue pass of the restore
     url = lite.start(copy, port=PORT + 1)
-    asyncio.run(exercise_copy(url, ingestion_id))
-    stop(copy)
+    try:
+        asyncio.run(exercise_copy(url, ingestion_id))
+    finally:
+        stop(copy)
     print("Loom Lite: a stopped, copied and cleaned directory serves the same memory and file")
 
 

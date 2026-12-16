@@ -109,7 +109,9 @@ def test_the_service_refuses_a_machine_its_socket_filter_does_not_cover(
     monkeypatch.setattr(entry.platform, "machine", lambda: "riscv64")
     entry.refuse_unfiltered_machine()
     monkeypatch.setattr(entry.sys, "platform", "win32")
-    with pytest.raises(SystemExit, match="no confinement for win32"):
+    entry.refuse_unfiltered_machine()
+    monkeypatch.setattr(entry.sys, "platform", "unsupported")
+    with pytest.raises(SystemExit, match="no confinement for unsupported"):
         entry.refuse_unfiltered_machine()
 
 
@@ -647,8 +649,8 @@ def test_a_machine_with_no_socket_filter_refuses_to_extract(
     monkeypatch.setattr(child.platform, "machine", lambda: "riscv64")
     with pytest.raises(OSError, match="no socket filter for riscv64"):
         child.no_sockets()
-    monkeypatch.setattr(child.sys, "platform", "win32")
-    with pytest.raises(OSError, match="no confinement for win32"):
+    monkeypatch.setattr(child.sys, "platform", "unsupported")
+    with pytest.raises(OSError, match="no confinement for unsupported"):
         child.confine()
 
 
@@ -1292,3 +1294,18 @@ def test_service_entrypoint_disables_request_access_logs(
     monkeypatch.setattr(entry.uvicorn, "run", run)
     entry.main()
     assert started["access_log"] is False
+
+
+def test_a_windows_parser_refuses_to_start_if_it_can_read_lite_data(tmp_path: Path) -> None:
+    from loom_extractor import child
+
+    with pytest.raises(OSError, match="private directory"):
+        child._probe(str(tmp_path))
+
+
+async def test_windows_extraction_requires_a_checked_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(service.sys, "platform", "win32")
+    with pytest.raises(RuntimeError, match="isolation check"):
+        await service.run_child(service.Config(token=TOKEN), b"", {})

@@ -15,7 +15,6 @@ on the same directory finds it.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import secrets
@@ -31,6 +30,7 @@ from typing import Any
 
 from server.cli._paths import write_private
 from server.cli.up import _http_get_json, print_connect
+from server.core.file_lock import lock_exclusive
 
 # Under the data directory: the root secret the server signs with and seals the keys
 # saved in the dashboard with (kept with the data it decrypts); the running server's
@@ -41,6 +41,10 @@ RUNNING_FILE = "lite.json"
 LOCK_FILE = "lite.lock"
 # The data directory's settings, read in place of a `.env` in the start directory.
 SETTINGS_FILE = "loom.env"
+_WINDOWS = sys.platform == "win32"
+_TERMINATION: tuple[signal.Signals, ...] = (signal.SIGTERM,)
+if sys.platform != "win32":
+    _TERMINATION += (signal.SIGHUP,)
 _SECRET_MIN_BYTES = 32  # server.auth.keyring.MIN_HMAC_BYTES
 _HEALTH_POLL_S = 0.25  # not a setting: a poll interval of this command
 _PROGRESS_S = 10.0  # not a setting: how often this command says what it waits for
@@ -99,15 +103,53 @@ def secret(data: Path) -> str:
     return value
 
 
+def _check_private(data: Path) -> None:
+    """Windows mode bits say nothing about who may read the store or its signing key."""
+    if sys.platform != "win32":
+        return
+    import win32api
+    import win32con
+    import win32security as security
+
+    token = security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    user, _ = security.GetTokenInformation(token, security.TokenUser)
+    trusted = (
+        user,
+        security.CreateWellKnownSid(security.WinLocalSystemSid),
+        security.ConvertStringSidToSid("S-1-3-4"),  # OWNER RIGHTS in mkdir(0700)
+        security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid),
+    )
+    info = security.GetNamedSecurityInfo(
+        str(data),
+        security.SE_FILE_OBJECT,
+        security.DACL_SECURITY_INFORMATION | security.OWNER_SECURITY_INFORMATION,
+    )
+    acl = info.GetSecurityDescriptorDacl()
+    if acl is not None and info.GetSecurityDescriptorOwner() in trusted:
+        for index in range(acl.GetAceCount()):
+            ace = acl.GetAce(index)
+            if ace[0][0] == security.ACCESS_DENIED_ACE_TYPE:
+                continue
+            if ace[0][0] != security.ACCESS_ALLOWED_ACE_TYPE or ace[-1] not in trusted:
+                break
+        else:
+            return
+    raise SystemExit(f"Use a private Loom Lite directory. Check who can access {data}.")
+
+
 def _lock(data: Path) -> int | None:
     """An open descriptor holding this directory's lock, or None while another
     `loom lite` holds it. Not inherited by the children (PEP 446)."""
+    _check_private(data)
     fd = os.open(data / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_exclusive(fd)
     except BlockingIOError:
         os.close(fd)
         return None
+    except OSError:
+        os.close(fd)
+        raise
     return fd
 
 
@@ -143,6 +185,21 @@ def _fetch_model(settings: Any, env: dict[str, str]) -> bool:
     return subprocess.run(fetch, env=env, stdout=subprocess.DEVNULL, check=False).returncode == 0
 
 
+def _child(
+    module: str, args: list[str], env: dict[str, str], **kwargs: Any
+) -> subprocess.Popen[bytes]:
+    """Each child has its own process group. Windows uses a pipe to request a clean stop."""
+    command = [sys.executable, "-m"]
+    if _WINDOWS:
+        command.append("server.cli._lite_child")
+        kwargs["stdin"] = subprocess.PIPE
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        env["PYTHONIOENCODING"] = "utf-8"
+    else:
+        kwargs["start_new_session"] = True
+    return subprocess.Popen([*command, module, *args], env=env, **kwargs)
+
+
 class _Extractor:
     """The reference extractor on loopback, from an environment that holds its own
     settings and token alone: a parser it runs can read its environment
@@ -174,15 +231,23 @@ class _Extractor:
             "LOOM_EXTRACTOR_TOKEN": self.token,
             "LOOM_EXTRACTOR_PRIVATE_DIR": str(self.log.parent),
         }
+        if _WINDOWS:
+            env.update(
+                {
+                    k: os.environ[k]
+                    for k in ("SYSTEMROOT", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP")
+                    if k in os.environ
+                }
+            )
         with self.log.open("ab") as out:
-            self.proc = subprocess.Popen(
-                [sys.executable, "-m", "loom_extractor"],
-                env=env,
-                cwd="/",
+            self.proc = _child(
+                "loom_extractor",
+                [],
+                env,
+                cwd=Path(sys.executable).anchor,
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=out,
-                start_new_session=True,
             )
 
     def keep_up(self) -> None:
@@ -210,7 +275,7 @@ class _Extractor:
 
 
 def _stop(procs: list[subprocess.Popen[bytes] | None]) -> None:
-    """SIGTERM to each child still running, then SIGKILL to those left after
+    """Ask each child to stop (pipe EOF on Windows, SIGTERM elsewhere), then kill after
     `_STOP_S`, one deadline for all. A signal that comes meanwhile (a second Ctrl-C,
     a service manager's repeat) kills them at once rather than interrupting this, so
     no child is left running; its handlers go in before anything else here."""
@@ -221,13 +286,16 @@ def _stop(procs: list[subprocess.Popen[bytes] | None]) -> None:
             if p.poll() is None:
                 p.kill()
 
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for signum in (signal.SIGINT, *_TERMINATION):
         signal.signal(signum, escalate)
     live = [p for p in children if p.poll() is None]
     if live:
         print("\nStopping Loom Lite…", flush=True)
     for p in live:
-        p.terminate()
+        if _WINDOWS and p.stdin is not None:
+            p.stdin.close()
+        else:
+            p.terminate()
     deadline = time.monotonic() + _STOP_S
     for p in live:
         try:
@@ -367,13 +435,19 @@ def _bundled_extractor(settings: Any, data: Path, env: dict[str, str]) -> _Extra
 
 
 def run(args: argparse.Namespace) -> int:
+    if _WINDOWS:
+        # Redirected output from an SDK launch can have a legacy Windows encoding.
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="backslashreplace")
     settings = _settings(args)
     if settings is None:
         return 2
     url = f"http://127.0.0.1:{args.port}"
     data = Path(settings.chdb_path).expanduser().resolve()
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
+    if not _WINDOWS:
+        os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
     try:
         lock, known = _held_by_another_start(data)
     except KeyboardInterrupt:  # Ctrl-C while another start held the directory
@@ -384,7 +458,7 @@ def run(args: argparse.Namespace) -> int:
             return 0
         print(f"✗ another loom lite holds {data} and does not serve it", file=sys.stderr)
         return 1
-    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, *_TERMINATION)}
     try:
         # Its supervisor is gone, but the server it started may still serve.
         if known := _already_running(data):
@@ -403,7 +477,7 @@ def run(args: argparse.Namespace) -> int:
             )
             return 1
         extractor = _bundled_extractor(settings, data, env)
-        for signum in (signal.SIGTERM, signal.SIGHUP):
+        for signum in _TERMINATION:
             signal.signal(signum, _interrupted)
         try:
             return _supervise(args, settings, data, env, extractor)
@@ -417,14 +491,26 @@ def run(args: argparse.Namespace) -> int:
         os.close(lock)
 
 
-def _wait_until_serving(server: subprocess.Popen[bytes], url: str) -> dict[str, Any] | None:
+def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
+    # A Windows virtual environment may put a launcher between Popen and Python.
+    if _WINDOWS:
+        try:
+            return int((data / "lite.pid").read_text())
+        except (OSError, ValueError):
+            return -1
+    return server.pid
+
+
+def _wait_until_serving(
+    server: subprocess.Popen[bytes], url: str, data: Path
+) -> dict[str, Any] | None:
     """The health body of `server` once it serves at `url`, or None when it exits
     first. Every `_PROGRESS_S` it says which required checks still fail."""
     started = said = time.monotonic()
     failing: list[str] = []
     while server.poll() is None:
         body = _running(url)
-        if body is not None and _is_process(body, server.pid):
+        if body is not None and _is_process(body, _server_pid(server, data)):
             ready, failing = _readiness(url)
             if ready:
                 return _running(url) or body
@@ -448,19 +534,25 @@ def _supervise(
     url = f"http://127.0.0.1:{args.port}"
     running = data / RUNNING_FILE
     # A fresh process: the settings this one loaded name no chDB.
-    serve = [sys.executable, "-m", "server.cli", "serve", "--host", "127.0.0.1"]
+    serve = ["serve", "--host", "127.0.0.1", "--port", str(args.port)]
     server: subprocess.Popen[bytes] | None = None
     wrote = False
     try:
         if extractor is not None:
             extractor.start()
-        server = subprocess.Popen(
-            [*serve, "--port", str(args.port)], env=env, start_new_session=True
-        )
-        body = _wait_until_serving(server, url)
+        if _WINDOWS:
+            (data / "lite.pid").unlink(missing_ok=True)
+            (data / "lite.stop").unlink(missing_ok=True)
+        server = _child("server.cli", serve, env)
+        body = _wait_until_serving(server, url, data)
         if body is None:
             return server.returncode or 1
-        known = {"pid": os.getpid(), "server_pid": server.pid, "port": args.port, "url": url}
+        known = {
+            "pid": os.getpid(),
+            "server_pid": _server_pid(server, data),
+            "port": args.port,
+            "url": url,
+        }
         write_private(running, json.dumps(known))
         wrote = True
         _banner(settings, url, body)
@@ -469,6 +561,8 @@ def _supervise(
 
             webbrowser.open(f"{url}/")
         while server.poll() is None:
+            if _WINDOWS and (data / "lite.stop").is_file():
+                return 0
             if extractor is not None:
                 extractor.keep_up()
             time.sleep(1.0)
@@ -479,6 +573,9 @@ def _supervise(
         finally:
             if wrote:
                 running.unlink(missing_ok=True)
+            if _WINDOWS:
+                (data / "lite.pid").unlink(missing_ok=True)
+                (data / "lite.stop").unlink(missing_ok=True)
 
 
 def _banner(settings: Any, url: str, health: dict[str, Any]) -> None:
