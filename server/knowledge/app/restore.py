@@ -36,7 +36,7 @@ from server.core.logging_config import request_id_var
 from server.core.pg_lease import PublicationPending
 from server.core.shielded import shielded
 from server.erasure.app import ledger_reads
-from server.erasure.domain.scopes import may_cover
+from server.erasure.domain.scopes import may_cover_documents
 from server.knowledge.api.models_knowledge import (
     DecisionsNotRestored,
     KnowledgeRestoreInput,
@@ -438,7 +438,9 @@ async def _ledger_covering(doc: DocumentRow, *, signed: bool) -> list[dict[str, 
         doc.org, doc.namespace, user, since, ledger_reads.LEDGER_CLOCK_MARGIN_S
     )
     return [
-        r for r in rows if may_cover(str(r["scope_type"]), str(r["scope_value"]), doc.namespace)
+        r
+        for r in rows
+        if may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), doc.namespace)
     ]
 
 

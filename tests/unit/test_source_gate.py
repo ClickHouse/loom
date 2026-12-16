@@ -1,7 +1,7 @@
 """The sync gate a served source's turn opens before it lists: an item past the source's
 retention is kept out before any fetch, a Drive export recognized once is skipped while
-its time is unchanged, an unreadable retention or hold state blocks the turn before any
-listing, and the ids kept out stay within their bounds."""
+its time is unchanged, an unreadable retention, hold or speaker suppression state blocks
+the turn before any listing, and the ids kept out stay within their bounds."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.erasure.app import speaker_entries
 from server.knowledge.app import source_gate
 from server.knowledge.app.source_gate import PER_REASON, TOTAL, Blocked, Gate, _iso
 from server.knowledge.domain.discussion import ItemMeta
@@ -304,6 +305,47 @@ class TestOpen:
             await source_gate.open_gate(_src(), {})
         assert e.value.found == ("exclusion_rules_unreadable",)
         assert "exclusion_rules_unreadable" in e.value.checked
+
+    @pytest.mark.asyncio
+    async def test_unreadable_speaker_suppressions_block_the_turn(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A turn that cannot read the erased people of its namespace writes nothing: it
+        would store their turns again."""
+
+        async def controls(src: KnowledgeSource) -> Controls:
+            return Controls(SID, 0, "all")
+
+        async def holds(org: str, ns: str) -> HeldSet:
+            return HeldSet({}, {})
+
+        async def unreadable(org: str, ns: str) -> Any:
+            raise RuntimeError("store down")
+
+        monkeypatch.setattr(source_gate.source_controls, "controls_for_turn", controls)
+        monkeypatch.setattr(source_gate.legal_holds, "held_set", holds)
+        monkeypatch.setattr(speaker_entries, "active_entries", unreadable)
+        with pytest.raises(Blocked) as e:
+            await source_gate.open_gate(_src(), {})
+        assert e.value.found == ("suppression_unreadable",)
+        assert e.value.reason == "suppression_unreadable"
+        assert "suppression_unreadable" in e.value.checked
+
+    @pytest.mark.asyncio
+    async def test_an_open_gate_carries_the_namespaces_suppressor(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def controls(src: KnowledgeSource) -> Controls:
+            return Controls(SID, 0, "all")
+
+        async def holds(org: str, ns: str) -> HeldSet:
+            return HeldSet({}, {})
+
+        monkeypatch.setattr(source_gate.source_controls, "controls_for_turn", controls)
+        monkeypatch.setattr(source_gate.legal_holds, "held_set", holds)
+        gate = await source_gate.open_gate(_src(), {"state_value": "s", "detail": "{}"})
+        assert gate.suppressor is not None and gate.suppressor.entries == ()
+        assert "suppression_unreadable" in gate.checked
 
     @pytest.mark.asyncio
     async def test_a_recording_title_rule_reads_kept_items_of_the_last_listing_window(
