@@ -369,7 +369,7 @@ def _save_claim(org: str, namespace: str, stored_key: str) -> AbstractAsyncConte
     """The claim a save holds from its head read to its insert. A key has no fencing
     token, so `settle_writes` keeps it while an unanswered insert may still land: the
     next holder must not rebase on a head that insert is about to replace."""
-    digest = hashlib.sha1(stored_key.encode()).hexdigest()[:16]
+    digest = hashlib.sha256(stored_key.encode()).hexdigest()
     return leases.holding(
         f"session.brief/{org}/{namespace}/{digest}",
         ttl_s=SAVE_CLAIM_TTL_S,

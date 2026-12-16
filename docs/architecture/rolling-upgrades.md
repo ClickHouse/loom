@@ -6772,7 +6772,47 @@ full stop covers it.
      set it again. `tests/unit/test_namespace_link_suggestions_switch.py` checks N's side,
      and the mixed-version gate does not check this rule.
 
-348. **The compiler tiers a head's tree calls for** (`tree_producers` in
+348. **Cache generations and their listener** (`loom.cache_generations`, Postgres migration
+     `060_cache_generations.sql`): under the Postgres authority N records a grant, group or
+     collection change as a bump of its org's generation in Postgres and sends the new
+     generation as a notice once the change committed; each web process of N hears it on one
+     listen session, and reads every generation at boot, after each reconnect and on a poll
+     while its session is unverified. N neither writes nor polls `loom.acl_versions` there;
+     N-1 writes and polls it, so neither build would hear the other's changes before a
+     cached entry's `grant_cache_ttl_seconds`. N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process serves beside N. Nothing is copied: the table
+     starts empty, every generation at 0, and a process of N starts with empty caches. A web
+     process of N opens one Postgres connection more, which the chart's figure counts. Under
+     the ClickHouse authority N writes and polls `loom.acl_versions` as N-1 does. A rollback
+     is the full stop's restore; N-1 starts with empty caches and does not read the table.
+     The mixed-version gate does not check this rule.
+
+349. **Decisions read from pull request descriptions** (`loom decisions extract-pr`, no
+     migration): N writes undecided decisions into a repository's trunk citing
+     `pr:<host>/<owner>/<name>#<n>`, each with a `live` lineage edge at that address,
+     and N's decision cascade reads such an address as live. A build with the cascade of
+     rule 320 but without this rule reads it as a document with no row, so gone: its
+     cascade retires each served row whose own edges are all at PRs or removed documents
+     (R10, cause `unknown`), and when another hand tombstoned the row it drops the row's
+     PR edge (R4), after which N no longer tells that a person deleted the decision and
+     writes it again while the description states it. A pass of N's cascade within 14
+     days of such a retire revives the row (R3). Rows exist only once an operator runs
+     `loom decisions extract-pr --apply`, which no worker runs: run it only once every
+     replica runs N. 1.4 has no cascade, and the first release after it carries the
+     cascade and this rule together under a full stop, so no release serves such a build
+     beside N; a rollback is the full stop's restore, which holds no row the command
+     wrote. N tells a person's delete of an extractor row by a tombstone under the row's
+     `live` edge (`lineage.deleted_by_principal`), and its extractor drops the edge
+     before the tombstone. An extractor of a build with lineage edges but without this
+     rule (the `loom decisions extract` command or the sync worker) tombstones first and
+     logs a failed edge drop, so on a deployment that ran such a build (1.4 writes no
+     lineage edge, and no release serves one beside N), a retire it made leaves that edge
+     `live` under the extractor's own tombstone. N reads it as a person's delete, and
+     holds the decision as `deleted_by_person` once the document states it again in the
+     same words: nothing stored tells the two tombstones apart.
+     The mixed-version gate does not check this rule.
+
+350. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): N's ingest pass publishes the row right after
      `git_head` names a commit, from that commit's tree in the mirror, with a digest of
      the entry's prefixes and denylist settings. N's status, `commit_coverage`, coverage
@@ -6799,7 +6839,7 @@ full stop covers it.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 
-349. **A branch keeps the compiler tiers its entry excludes**
+351. **A branch keeps the compiler tiers its entry excludes**
      (`loom.code_repos.scip_excluded_producers`, migration
      `259_code_repo_excluded_producers.sql`): N's `code.repo.add_branch` writes the source
      entry's `scip_excluded_producers` into the branch's row, and N reads it back into the
