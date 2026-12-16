@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 263 tables + 6 views + 26 materialized views.
+-- Counts: 265 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (263)
+-- Tables (265)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1669,18 +1669,6 @@ PARTITION BY toYYYYMM(expires_at)
 ORDER BY (org, namespace, blob_key)
 TTL expires_at + toIntervalDay(1)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
-
--- loom.control_state
-CREATE TABLE IF NOT EXISTS loom.control_state
-(
-    `key` String,
-    `rev` UInt64 DEFAULT 1,
-    `by` String DEFAULT '',
-    `gen` String DEFAULT '',
-    `body` String DEFAULT ''
-)
-ENGINE = KeeperMap('/loom/control_state')
-PRIMARY KEY key;
 
 -- loom.conversation_embeddings
 CREATE TABLE IF NOT EXISTS loom.conversation_embeddings
@@ -4553,6 +4541,112 @@ ENGINE = AggregatingMergeTree
 ORDER BY (org, namespace, word, spelling)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 32, non_replicated_deduplication_window = 1000;
 
+-- loom.memory_suggestion_jobs
+CREATE TABLE IF NOT EXISTS loom.memory_suggestion_jobs
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `run_id` String DEFAULT '-',
+    `capture_id` String,
+    `memory_ids` Array(String),
+    `line_tags` Array(String),
+    `owner` String DEFAULT '',
+    `enqueued_by` String DEFAULT '',
+    `capture_origin` String DEFAULT '',
+    `read_scope` String DEFAULT '',
+    `state` Enum8('owed' = 1, 'running' = 2, 'done' = 3, 'skipped' = 4, 'failed' = 5),
+    `skip_reason` LowCardinality(String) DEFAULT '',
+    `attempts` UInt8 DEFAULT 0,
+    `lease_until` DateTime64(3) DEFAULT toDateTime64(0, 3),
+    `suggested` UInt16 DEFAULT 0,
+    `tokens_in` UInt32 DEFAULT 0,
+    `tokens_out` UInt32 DEFAULT 0,
+    `model` LowCardinality(String) DEFAULT '',
+    `enqueued_at` DateTime64(3),
+    `updated_at` DateTime64(3),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMMDD(enqueued_at)
+ORDER BY (org, namespace, capture_id)
+TTL toDateTime(enqueued_at) + toIntervalDay(3)
+SETTINGS ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.memory_suggestion_rejections
+CREATE TABLE IF NOT EXISTS loom.memory_suggestion_rejections
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `fingerprint` FixedString(64),
+    `user_id` String DEFAULT '-',
+    `target_user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `decided_at` DateTime64(3),
+    `version` UInt64,
+    INDEX user_bloom user_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX target_user_bloom target_user_id TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, fingerprint)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.memory_suggestions
+CREATE TABLE IF NOT EXISTS loom.memory_suggestions
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `fingerprint` FixedString(64),
+    `id` String,
+    `type` Enum8('kind' = 1, 'link' = 2),
+    `state` Enum8('pending' = 1, 'accepted' = 2, 'rejected' = 3, 'dropped' = 4, 'stale' = 5),
+    `memory_key` String,
+    `memory_id` String,
+    `memory_sha256` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `suggested_kind` LowCardinality(String) DEFAULT '',
+    `suggested_status` LowCardinality(String) DEFAULT '',
+    `relation` LowCardinality(String) DEFAULT '',
+    `from_key` String DEFAULT '',
+    `to_key` String DEFAULT '',
+    `target_key` String DEFAULT '',
+    `target_memory_id` String DEFAULT '',
+    `target_sha256` String DEFAULT '',
+    `target_user_id` String DEFAULT '-',
+    `reason` String DEFAULT '',
+    `quote` String DEFAULT '',
+    `said_by` Enum8('assistant' = 1, 'user' = 2, 'mixed' = 3),
+    `owners` Array(String),
+    `capture_id` String DEFAULT '',
+    `workstream` String DEFAULT '',
+    `held` UInt8 DEFAULT 0,
+    `model` LowCardinality(String) DEFAULT '',
+    `prompt_version` LowCardinality(String) DEFAULT '',
+    `first_seen_at` DateTime64(3),
+    `suggested_at` DateTime64(3),
+    `expires_at` DateTime64(3),
+    `decided_by` String DEFAULT '',
+    `decided_at` Nullable(DateTime64(3)),
+    `decision_code` LowCardinality(String) DEFAULT '',
+    `decision_note` String DEFAULT '',
+    `retain_until` DateTime64(3),
+    `version` UInt64,
+    INDEX memory_id_bloom memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX from_key_bloom from_key TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX to_key_bloom to_key TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX user_bloom user_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX target_user_bloom target_user_id TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(first_seen_at)
+ORDER BY (org, namespace, fingerprint)
+TTL toDateTime(retain_until)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.memory_term_freq
 CREATE TABLE IF NOT EXISTS loom.memory_term_freq
 (
@@ -5132,7 +5226,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `captured_conflict_confidence` Float64 DEFAULT 0.98,
     `review_policy` LowCardinality(String) DEFAULT '',
     `conversation_logging_set_at` UInt64 DEFAULT 0,
-    `user_corrections` Nullable(Bool) DEFAULT NULL
+    `user_corrections` Nullable(Bool) DEFAULT NULL,
+    `link_suggestions` Nullable(Bool) DEFAULT NULL
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

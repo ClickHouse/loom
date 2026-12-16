@@ -267,7 +267,6 @@ def docs(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Docs:
 
     monkeypatch.setattr(source_sync, "require_current", _current)
     monkeypatch.setattr(source_sync, "_may_write", _free)
-    monkeypatch.setattr(m, "_CACHE", type(m._CACHE)())
     return d
 
 

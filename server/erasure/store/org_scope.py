@@ -270,6 +270,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
 # The org-keyed Postgres tables whose rows stay, and why.
 PG_ORG_KEPT: dict[str, str] = {
     "loom.scope_generations": "a counter per (org, scope); no content.",
+    "loom.cache_generations": (
+        "a counter per (org, kind); no content; kept so a generation never climbs back to a "
+        "value a process has seen."
+    ),
     "loom.tenancy": "the cell holds the org's name, so it never comes free for another cell.",
     "loom.orgs": "the org's tombstone, which the gate refuses.",
     "loom.erasure_ledger": "the erasures a restore runs again; swept after its days.",

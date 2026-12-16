@@ -6196,13 +6196,13 @@ full stop covers it.
      the op that drafts documents from code answers, and that op waits until every
      replica runs a build that holds migration `CODE_DRAFT_READER_MIGRATION`
      (`server/knowledge/app/code_drafts.py`), the first migration merged after this
-     reader, so every replica it counts reads such a draft as open. In this build
-     nothing calls the route. N serves `DraftOut.creates`, `DraftOut.drafted_from` and
-     `OpenDraftOut.drafted_from`, which N-1 leaves out: a dashboard page from N reading
-     N-1's answer lists no new document's drafts and reads one as building on revision
-     0 until the upgrade completes. N-1 answers a trunk reader's read of a code draft
-     `draft: null`. The stored draft row is one N-1 reads, and nothing new is stored.
-     The mixed-version gate does not check this rule.
+     reader, so every replica it counts reads such a draft as open (rule 350). N serves
+     `DraftOut.creates`, `DraftOut.drafted_from` and `OpenDraftOut.drafted_from`, which
+     N-1 leaves out: a dashboard page from N reading N-1's answer lists no new
+     document's drafts and reads one as building on revision 0 until the upgrade
+     completes. N-1 answers a trunk reader's read of a code draft `draft: null`. The
+     stored draft row is one N-1 reads, and nothing new is stored. The mixed-version
+     gate does not check this rule.
 
 320. **The decision cascade, the deleted list and the decisions a restore brings back**
      (no migration): N's `decision_cascade` worker retires, purges, keeps and revives
@@ -6751,6 +6751,76 @@ full stop covers it.
      are lost for good, and a status returns only at the next recompute after the roll
      forward. `tests/unit/test_kind_state_carry.py` checks each writer and the move, and
      `tests/unit/test_kinds_migration_constant.py` the gate's migration; the
+     mixed-version gate does not check this rule.
+
+347. **Link and kind suggestions wait for the whole fleet** (migration
+     `258_memory_suggestions.sql`: `loom.memory_suggestion_jobs`, `loom.memory_suggestions`,
+     `loom.memory_suggestion_rejections` and `loom.namespaces.link_suggestions`): N-1
+     neither reads nor writes the three tables, and its erasure saga and census do not know
+     them, so no row is written to them until every live replica runs the migration
+     (`link_suggestions.MIGRATION`). N-1's `namespace.register` rewrites a registry row
+     without the `link_suggestions` column, which resets a stored `false` to `NULL`
+     (on), so N refuses turning the switch off with 503 `OVERLOADED` and
+     `retry_after_s` 30 until `fleet_at` says every replica runs the migration, as rule 242
+     does for `user_corrections`; a `true` it takes at once. N-1 names `link_suggestions` of
+     a register in `ignored_args` and serves none on `namespace.get` or `namespace.list`. A
+     rollback leaves the tables: suggestions and jobs expire by their TTL, and rejections,
+     which have none, stay until an erasure N runs. An erasure N-1 runs leaves all three
+     behind; file it again once N serves alone. A `namespace.register` N-1 serves during
+     the rollback resets a stored `false` to `NULL`: after rolling forward, check
+     `namespace.get`'s `link_suggestions` on the namespaces that turned suggestions off and
+     set it again. `tests/unit/test_namespace_link_suggestions_switch.py` checks N's side,
+     and the mixed-version gate does not check this rule.
+
+348. **Cache generations and their listener** (`loom.cache_generations`, Postgres migration
+     `060_cache_generations.sql`): under the Postgres authority N records a grant, group or
+     collection change as a bump of its org's generation in Postgres and sends the new
+     generation as a notice once the change committed; each web process of N hears it on one
+     listen session, and reads every generation at boot, after each reconnect and on a poll
+     while its session is unverified. N neither writes nor polls `loom.acl_versions` there;
+     N-1 writes and polls it, so neither build would hear the other's changes before a
+     cached entry's `grant_cache_ttl_seconds`. N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process serves beside N. Nothing is copied: the table
+     starts empty, every generation at 0, and a process of N starts with empty caches. A web
+     process of N opens one Postgres connection more, which the chart's figure counts. Under
+     the ClickHouse authority N writes and polls `loom.acl_versions` as N-1 does. A rollback
+     is the full stop's restore; N-1 starts with empty caches and does not read the table.
+     The mixed-version gate does not check this rule.
+
+349. **Decisions read from pull request descriptions** (`loom decisions extract-pr`, no
+     migration): N writes undecided decisions into a repository's trunk citing
+     `pr:<host>/<owner>/<name>#<n>`, each with a `live` lineage edge at that address,
+     and N's decision cascade reads such an address as live. A build with the cascade of
+     rule 320 but without this rule reads it as a document with no row, so gone: its
+     cascade retires each served row whose own edges are all at PRs or removed documents
+     (R10, cause `unknown`), and when another hand tombstoned the row it drops the row's
+     PR edge (R4), after which N no longer tells that a person deleted the decision and
+     writes it again while the description states it. A pass of N's cascade within 14
+     days of such a retire revives the row (R3). Rows exist only once an operator runs
+     `loom decisions extract-pr --apply`, which no worker runs: run it only once every
+     replica runs N. 1.4 has no cascade, and the first release after it carries the
+     cascade and this rule together under a full stop, so no release serves such a build
+     beside N; a rollback is the full stop's restore, which holds no row the command
+     wrote. N tells a person's delete of an extractor row by a tombstone under the row's
+     `live` edge (`lineage.deleted_by_principal`), and its extractor drops the edge
+     before the tombstone. An extractor of a build with lineage edges but without this
+     rule (the `loom decisions extract` command or the sync worker) tombstones first and
+     logs a failed edge drop, so on a deployment that ran such a build (1.4 writes no
+     lineage edge, and no release serves one beside N), a retire it made leaves that edge
+     `live` under the extractor's own tombstone. N reads it as a person's delete, and
+     holds the decision as `deleted_by_person` once the document states it again in the
+     same words: nothing stored tells the two tombstones apart.
+     The mixed-version gate does not check this rule.
+
+350. **Documents drafted from code** (`code.draft_doc`, no migration): the op is N's
+     only; N-1 answers 404 for it, and `loom docs from-code` then prints that the server
+     does not draft documents from code yet. N answers 503 (`retry_after_s: 30`) until
+     `fleet_at(ch, CODE_DRAFT_GATE_MIGRATION)` (`server/code/app/draft_doc.py`), the
+     higher of `DECISION_LINKS_MIGRATION` (rule 336) and `CODE_DRAFT_READER_MIGRATION`
+     (rule 319), so no replica reads a draft of a new address as outdated or refuses the
+     `rests_on` links of the decisions a published document lists. Each write is a draft
+     through the route of rule 319, with metadata N-1 stores and serves as any document's;
+     nothing else is stored. The setting `code_draft_doc_model` is read by N only. The
      mixed-version gate does not check this rule.
 
 ## What checks them

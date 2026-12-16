@@ -422,6 +422,11 @@ settings:
   # File and module summary cards. [restart]
   # code_summary_model: ""
 
+  # code.draft_doc's Purpose paragraph, when no docstring or README states it. "" = the
+  # deployment's llm_model; with the fake provider or a provider without its key, no
+  # model writes a purpose and the document says it is not stated in the code. [restart]
+  # code_draft_doc_model: ""
+
   # --- tracker ---
 
   # tracker.duplicate_check's rerank call. [restart]
@@ -980,11 +985,15 @@ settings:
 
   # Seconds between each process's reads of the per-org grant watermark
   # (loom.acl_versions): a revoke on one replica is enforced on every other within about
-  # this long. [restart]
+  # this long. Under Postgres a change is heard at once on each web process's listen
+  # session, which sends a ping after this long without a notice, and a process with no
+  # verified session reads loom.cache_generations this often instead. [restart]
   # acl_watermark_poll_seconds: 1.0
 
-  # Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing)
-  # cached grants are not served and every request reads its own. [restart]
+  # Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing;
+  # under Postgres, nothing heard on the listen session or read by its poll) cached
+  # grants are not served and every request reads its own. Also the longest pause before
+  # a lost listen session is opened again. [restart]
   # acl_watermark_max_stale_seconds: 10.0
 
   # Sign-ins, sign-ups and workload-token exchanges one process counts at once (each
@@ -1970,6 +1979,11 @@ settings:
 
   # Seconds between PR-history sync passes. [restart]
   # code_pr_history_interval_seconds: 900
+
+  # Characters of a merged PR's title and description, stripped of the Loom block, HTML
+  # comments, checkbox lines and CI blocks, below which read-back calls no model.
+  # [restart]
+  # code_pr_decisions_min_chars: 280
 
   # --- the set-wide backport report ---
 
@@ -4720,7 +4734,8 @@ settings:
   # --- decision extraction (loom decisions extract) ---
 
   # Decisions already recorded from a document that a re-run lists and judges against
-  # the text; one past this many is never flagged or retired. 0 = none. [live]
+  # the text (one past this many is never flagged or retired), and the decisions a
+  # person deleted that it lists. 0 = none. [live]
   # memory_decision_extract_known_max: 30
 
   # Characters one extraction read takes: a shorter document is read whole, a longer one

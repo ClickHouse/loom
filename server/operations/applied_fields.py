@@ -25,11 +25,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind writes the decision without its depends_on edges.
     "decision.record": {"depends_on": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
-    # answers them in `document_rules`.
+    # answers them in `document_rules`. A server that does not keep the `link_suggestions`
+    # switch names it in `ignored_args`; nothing else in the answer tells.
     "namespace.register": {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
+        "link_suggestions": "",
         "protected_prefixes": "document_rules",
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.

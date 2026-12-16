@@ -75,6 +75,7 @@ READS: dict[str, frozenset[str]] = {
             "get_many_by_uris",
             "get_one",
             "head_facts",
+            "head_labels",
             "holds_protected",
             "known_uris",
             "list_deleted",
@@ -115,6 +116,7 @@ READS: dict[str, frozenset[str]] = {
             "owed_originals",
             "parked_count",
             "publication_may_land",
+            "purge_residue",
             "serving",
             "settled_age",
             "unpublished",
@@ -205,6 +207,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "complete",
             "complete_own",
             "decode_row",
+            "delete_pg_knowledge_by_uris",
             "drop_unbacked",
             "drop_version",
             "encode_row",
@@ -212,6 +215,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "hold_for_republish",
             "hold_heads",
             "keep_text",
+            "locked_floors",
             "refuse_unstorable_keys",
             "release",
             "release_held",
@@ -252,6 +256,7 @@ APPLIES = frozenset(
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.deleted_documents.list_deleted",
+        "knowledge.app.discussion_reads.item_facts",
         "knowledge.app.document_reads._ordinary_get_row",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.handle_knowledge_outline",
@@ -340,6 +345,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the drafts listed read the revision of each one's document
     "knowledge.app.drafts._claimed_reads": "writer",
     "knowledge.app.drafts._lives": "count",
+    # a code draft's write reads the live head of its own document to decide what it writes
+    "knowledge.app.drafts.live_heads": "writer",
     "knowledge.app.drafts._publish": "writer",
     "knowledge.app.document_rules.rules_note": "count",
     "knowledge.app.document_gate.admit": "writer",
@@ -484,6 +491,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/pg_delivery.py": "writer",
     "server/knowledge/app/restore_reconcile.py": "listed",
     "server/knowledge/app/source_claims.py": "listed",
+    "server/knowledge/app/source_controls.py": "text",
     "server/knowledge/app/search.py": "listed",
     "server/knowledge/app/vector_index_read.py": "listed",
     "server/knowledge/app/writes.py": "listed",
@@ -511,6 +519,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
     # A draft's state reads the live revision of the draft's own document.
     "server/knowledge/store/document_drafts.py": "writer",
+    # A removed document's purge deletes every version and copy, a withheld one too, and
+    # its residue check counts what is left.
+    "server/knowledge/store/document_purge.py": "retirement and sync, count",
     # The document check's statements, the near-duplicate rule's too: a report names no
     # address the inspection hides, and its counts count every live document.
     "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.hides",
@@ -537,6 +548,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/source_access.py": "mirror",
     "server/knowledge/store/source_candidates.py": "through: knowledge.app.search._where, mirror",
     "server/knowledge/store/source_documents.py": "mirror",
+    # A source's retention plan reads its own copies, a withheld one too, to delete those
+    # past it.
+    "server/knowledge/store/source_governance.py": "retirement and sync",
     "server/knowledge/store/sources.py": "worker, retirement and sync, count",
     "server/knowledge/store/tune.py": "store",
     "server/knowledge/store/vector_index.py": "writer",

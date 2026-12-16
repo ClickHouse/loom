@@ -36,6 +36,8 @@ export const NOTICE_LINE_MAX = 4_000;
 
 /** The most queue ids one memory.extraction_status_mine takes. */
 export const QUEUE_IDS_MAX = 20;
+/** How far back a save looks for this session's deferred windows it must not overtake. */
+export const ORDER_WINDOW_MS = 1_800_000;
 
 const TITLES_MAX = 3;
 const KEYS_MAX = 20;
@@ -82,9 +84,14 @@ export function appendNotice(file, event) {
 
 /** The events of this session's notices file, each line parsed; a torn or foreign line is skipped. */
 export function readNotices(sid, { tmp } = {}) {
+  return readNoticeFile(noticesPath(sid, { tmp }));
+}
+
+/** The events of the notices file `file`, as readNotices reads them. */
+export function readNoticeFile(file) {
   let text = "";
   try {
-    text = readPrivateFile(noticesPath(sid, { tmp }));
+    text = readPrivateFile(file);
   } catch {
     return [];
   }
@@ -168,9 +175,9 @@ function reviewSeveralLine(n, k) {
 
 const NONE_LINE = "Loom: nothing new to keep from your save.";
 const PENDING_LINE = "Loom: your save is still being processed; the result comes with a later prompt.";
-const UNCONFIRMED_LINE =
-  'Loom could not confirm what your save kept. Search for it, or type loom: save "<sentence>" to keep the key point as written.';
-const failedLine = (reason) =>
+// It offers no `save` with text: the switch refuses one (parseSwitch).
+const UNCONFIRMED_LINE = "Loom could not confirm what your save kept. Search for it.";
+export const failedLine = (reason) =>
   `Loom: the save failed (${reason}). Loom tries those turns again at this session's next capture; type loom: save to retry now.`;
 // A 401 or 403 fails again, so no retry is promised.
 const deniedLine = (reason) => `Loom: the save failed (${reason}); this token cannot save here, so nothing was kept.`;
@@ -266,4 +273,20 @@ export function takeNotices(sid, now = Date.now(), { agentKeys = true, skip, tmp
   const file = noticesPath(sid, { tmp });
   for (const ev of due.told) appendNotice(file, ev);
   return due;
+}
+
+const joined = (a, b) => [a, b].filter(Boolean).join(" ");
+
+/**
+ * A prompt's answer `lines` ({person, agent, startedId?}) followed by what this
+ * session's earlier saves kept that is due now, leaving out the save
+ * `startedId` names, whose line comes at a later prompt. Where the agent never
+ * reads the person's line (`personToAgent`: Claude Code shows it to the person
+ * alone), the agent gets it for each part with no agent line of its own. Call
+ * it only for a prompt that reaches the model: what it returns is told.
+ */
+export function withDueNotices(sid, lines, { agentKeys = true, personToAgent = false, now = Date.now(), tmp } = {}) {
+  const due = takeNotices(sid, now, { agentKeys, skip: new Set([lines.startedId].filter(Boolean)), tmp });
+  const agentOf = (part) => part.agent || (personToAgent ? part.person : "");
+  return { person: joined(lines.person, due.person), agent: joined(agentOf(lines), agentOf(due)) };
 }
