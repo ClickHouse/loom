@@ -264,15 +264,19 @@ For each source, under its turn lease:
    cursor of a rule no longer active are dropped. Then each copy a turn noted at another
    revision under a swept rule (`rule_stale`) is removed, and its entry leaves the sync
    state.
-4. On a recording source, remove what Zoom deleted: the candidates of an applied
-   `store_check` change, and while the source follows the store, those of its follow
-   sweeps ([follow-the-store](#follow-the-store)).
+4. On a recording source that follows the store, remove what Zoom deleted: the
+   candidates of an applied `store_check` change and those of its follow sweeps
+   ([follow-the-store](#follow-the-store)). With the switch off the leg removes nothing:
+   an applied `store_check` change turned it on, so off means it was turned off since, and
+   step 5 cancels those candidates. A follow id in `unsettled` is a turn-off whose own
+   cancel did not finish: step 5 cancels it before the leg reads it again.
 5. Settle each of the row's `unsettled` ids: an applied rule change once its rule is
    swept or no longer active (removed, or never written); another applied change once
    the visit's legs have finished (a short page, or nothing to apply); either once it is
-   more than 8 days old; a cancelled change, or an id whose change row no longer reads,
-   at once. Its candidate records are cancelled once, by the change id (a Zoom store
-   check's by its check id), and the id leaves the row. A change still pending is left.
+   more than 8 days old; a cancelled change, or an id with no change row that reads (such
+   as the follow and check ids that turning `follow_store` off leaves), at once. Its
+   candidate records are cancelled once, by the change id (a Zoom store check's by its
+   check id), and the id leaves the row. A change still pending is left.
 6. Write the counts, and clear or set `blocked`.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
@@ -496,14 +500,18 @@ candidate records, so the confirm writes none.
 Cancelling a pending `store_check` change cancels by its `pc_` id, which names no
 candidate: the check stays done with its candidates, and **Review and turn on…** previews
 the same documents until the check goes stale or is replaced. `follow_store: false` is in
-force at once; it cancels the source's follow candidates and those of the check that
-turned it on, after the lease. A held transcript that check found stays deferred and is
-removed when its hold is released ([released holds](#released-holds)). Beside a pending
-retention change it answers `change_pending`, since that change's `next` carries
-`follow_store: true` and would turn it back on when it applies. A follow sweep that
-recorded candidates reads the controls again once it saved, and cancels the follow id's
-candidates when the source no longer follows, since the op's cancel may have run before
-its records.
+force at once. Under the lease it puts the follow id and the ids of the checks that turned
+the switch on into `unsettled`, then writes the controls; after the lease it cancels their
+candidates. A retry finds the switch off and answers unchanged, so governance finishes a
+cancel the op did not. A governance pass that reads the new controls removes nothing, and
+one that read the old ones stops at its next batch's version check. A held transcript that
+check found stays deferred and is removed when its hold is released
+([released holds](#released-holds)). Beside a pending retention change it answers
+`change_pending`, since that change's `next` carries `follow_store: true` and would turn it
+back on when it applies. A follow sweep reads the controls again when it ends, a failed one
+too (its records are written before a later page or its save can fail), and cancels the
+follow id's candidates when the source no longer follows, since the op's cancel may have
+run before its records.
 
 ### The worker
 
@@ -513,7 +521,9 @@ sources with two statements: the running check rows and the controls rows with
 `follow_store` on, joined with the served recording sources. It serves them in lanes, one
 per credential (the first 16 hex characters of the credential's sha256, held in memory
 only), at most 32 lanes side by side; with more credentials, those left out come first in
-the next pass, from a cursor that names a lane by its first source's id. Each lane asks
+the next pass, from a cursor that names a lane by its first source's id. The next pass
+starts at the lane that holds that source, else at the first lane named after it, so a
+lane whose sources changed between passes keeps its turn. Each lane asks
 Zoom twice a second (`PACE_S` 0.5 s), well under Zoom's per-account limit beside the
 sync's own calls, and stops at 80% of the pass. Within a lane the running checks go first,
 oldest first, each taking an equal share of the time left; follow sweeps keep at least a

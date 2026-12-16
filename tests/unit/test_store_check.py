@@ -619,6 +619,30 @@ def test_a_sweep_that_outlives_its_follow_cancels_what_it_recorded(
         assert world.cancelled == []
 
 
+# Fails when only a sweep that saved checks the controls again: its records are written
+# before the save raises.
+def test_a_failed_sweep_that_outlives_its_follow_cancels_what_it_recorded(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = world.source("board")
+    world.transcript(src, "zoom://board/1", days_old=3, answer="not_found")
+    world.follow(src)
+    follow = check.follow_change_id(src.source_id)
+
+    def follow_off() -> None:
+        world.following.clear()
+        world.cancelled.append(follow)
+
+    async def down(*_: Any, **__: Any) -> None:
+        raise RuntimeError("ClickHouse down")
+
+    world.before["u1board"] = follow_off
+    monkeypatch.setattr(check_store, "write_checks", down)
+    _, ctx = world.pass_()
+    assert world.missing(follow) == ["zoom://board/1", "zoom://board/1"]
+    assert world.cancelled == [follow, follow] and ctx.failures
+
+
 def test_sweeps_resume_from_their_cursors_and_restart_after_their_interval(
     world: World,
 ) -> None:
@@ -778,6 +802,31 @@ def test_more_credentials_than_lanes_leave_the_rest_first_for_the_next_pass(
     world.requests.clear()
     world.pass_(cursor=ctx.cursor)
     assert world.creds[left.name] in {r[1] for r in world.requests}
+
+
+@pytest.mark.parametrize("moved", ["first_source_gone", "earlier_source_joined"])
+def test_a_left_out_lane_whose_first_source_changed_goes_first_next_pass(
+    world: World, monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    monkeypatch.setattr(app, "MAX_PASS_SECONDS", 2.0)
+    for i in range(check.LANES):
+        world.source(f"s{i:02}", n=100 + i, cred=f"cred-{i:02}")
+    first = world.source("t-first", n=200, cred="cred-left")
+    world.source("t-second", n=201, cred="cred-left")
+    for src in world.sources:
+        world.transcripts(src, 3)
+        world.running(src)
+    _, ctx = world.pass_()
+    assert ctx.cursor == first.source_id and "cred-left" not in {r[1] for r in world.requests}
+    if moved == "first_source_gone":  # the lane is named by its next source now
+        world.sources.remove(first)
+    else:  # a source that sorts first by name renames the lane with an id before the cursor
+        joined = world.source("a-joined", n=150, cred="cred-left")
+        world.transcripts(joined, 3)
+        world.running(joined)
+    world.requests.clear()
+    world.pass_(cursor=ctx.cursor)
+    assert "cred-left" in {r[1] for r in world.requests}
 
 
 def test_a_pass_that_finishes_is_not_behind_and_counts_what_it_did(world: World) -> None:

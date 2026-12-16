@@ -24,6 +24,7 @@ slice that ends early hands its time on.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import hashlib
 import logging
 import time
@@ -33,7 +34,6 @@ from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from server.clients import recording
-from server.code.app.index.pass_budget import rotate_to
 from server.core import leases, org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -156,10 +156,7 @@ async def run_once() -> Tally:
         by_key: dict[str, list[Due]] = {}
         for due in await due_sources(refused=refused):
             by_key.setdefault(pace_key(due.src), []).append(due)
-        # The cursor names a lane by its first source's id, so nothing derived from a
-        # credential leaves memory.
-        lanes = sorted(by_key.values(), key=_lane_name)
-        lanes = rotate_to(lanes, pass_context.resume_cursor(), key=_lane_name)
+        lanes = _from_cursor(sorted(by_key.values(), key=_lane_name), pass_context.resume_cursor())
         if len(lanes) > LANES:
             pass_context.set_cursor(_lane_name(lanes[LANES]))
             tally.behind = True
@@ -179,8 +176,19 @@ async def run_once() -> Tally:
 
 
 def _lane_name(dues: list[Due]) -> str:
-    """A lane's name in the pass cursor: the id of its first source (discovery's order)."""
+    """A lane's name in the pass cursor: the id of its first source (discovery's order), so
+    nothing derived from a credential leaves memory."""
     return dues[0].src.source_id
+
+
+def _from_cursor(lanes: list[list[Due]], cursor: str) -> list[list[Due]]:
+    """The lanes, sorted by name, from the one that holds the cursor's source, else from
+    the first named after it: a lane whose first source changed since keeps its turn."""
+    start = next(
+        (i for i, dues in enumerate(lanes) if any(d.src.source_id == cursor for d in dues)),
+        bisect.bisect_left(lanes, cursor, key=_lane_name),
+    )
+    return lanes[start:] + lanes[:start]
 
 
 async def due_sources(*, refused: Collection[str] | None) -> list[Due]:
@@ -269,20 +277,17 @@ async def _slice(src: KnowledgeSource, mode: str, lane: Lane, until: float, tall
                     if ran.state != "running":
                         return  # finished, failed or replaced since discovery
                     after, part = await check_slice(src, ran, lane, until)
+                    written = await save(src, ran, after) if after != ran else ran
                 else:
-                    after, part = await follow_slice(src, ran, lane, until)
-                written = await save(src, ran, after) if after != ran else ran
+                    try:
+                        after, part = await follow_slice(src, ran, lane, until)
+                        written = await save(src, ran, after) if after != ran else ran
+                    finally:
+                        await _cancel_unfollowed(src)
                 if written.check_id != ran.check_id and ran.check_id:
                     # An op started another check meanwhile: what this slice wrote under the
                     # old id is never confirmed.
                     await document_removals.cancel_candidates(src.org, src.namespace, ran.check_id)
-                if mode == "follow" and part.missing and not await _follows(src):
-                    # Follow-the-store went off, or the source went, meanwhile: its cancel
-                    # may have run before these records were written, and nothing else
-                    # reads the follow id once the source no longer follows.
-                    await document_removals.cancel_candidates(
-                        src.org, src.namespace, check.follow_change_id(src.source_id)
-                    )
                 tally.add(part)
                 tally.behind = tally.behind or _left(written, mode, utc_now())
     except (leases.LeaseBusy, leases.LeaseLost):
@@ -292,13 +297,20 @@ async def _slice(src: KnowledgeSource, mode: str, lane: Lane, until: float, tall
         pass_context.note_failure(e, "store check")
 
 
-async def _follows(src: KnowledgeSource) -> bool:
-    """Whether the source's controls follow the store now: one keyed statement. A removal
-    writes the controls back under the nil id, which reads as not following."""
+async def _cancel_unfollowed(src: KnowledgeSource) -> None:
+    """After a follow slice, failed ones too (records are written before a later page or
+    the save raises): when the source no longer follows, its follow candidates are
+    cancelled. `follow_store: false` or a removal may have cancelled them before this
+    slice's records were written, and nothing else is sure to cancel them later. One
+    keyed statement; a removal writes the controls back under the nil id, which reads as
+    not following."""
     with sequential_reads():
         rows = await store_controls.read_controls(src.org, src.namespace, [src.name])
     row = rows.get(src.name)
-    return row is not None and str(row["source_id"]) == src.source_id and bool(row["follow_store"])
+    if row is None or str(row["source_id"]) != src.source_id or not row["follow_store"]:
+        await document_removals.cancel_candidates(
+            src.org, src.namespace, check.follow_change_id(src.source_id)
+        )
 
 
 def _left(state: CheckState, mode: str, now: datetime) -> bool:

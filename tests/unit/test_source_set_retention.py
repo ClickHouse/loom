@@ -734,6 +734,31 @@ def test_turning_it_off_cancels_only_this_sources_follow_and_check_candidates(
     out = call(follow_store=False)
     assert out.changed and not out.follow_store and out.previous.follow_store is True
     assert world.cancelled == [check.follow_change_id(SID), "sc_1"]
+    assert world.unsettled == [check.follow_change_id(SID), "sc_1"]
+
+
+# Fails when a turn-off whose cancel raised leaves nothing for governance: a retry finds
+# the switch off and answers unchanged.
+def test_turning_it_off_leaves_its_cancels_to_governance_when_they_fail(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.done_check("zoom://rec/1")
+    _follow_confirmed(world)
+    row = dict(world.newest(world.changes, "change_id")["pc_1"])
+    world.changes.append(row | {"state": "applied", "version": row["version"] + 1})
+    _following(world)
+
+    async def down(*_: Any) -> None:
+        raise RuntimeError("ClickHouse down")
+
+    monkeypatch.setattr(document_removals, "cancel_candidates", down)
+    with pytest.raises(RuntimeError):
+        call(follow_store=False)
+    assert world.unsettled == [check.follow_change_id(SID), "sc_1"]
+    assert world.in_lease[-1].index("insert governance row") < world.in_lease[-1].index(
+        "insert controls"
+    )
+    assert not call(follow_store=False).changed
 
 
 def test_turning_it_off_beside_a_pending_retention_change_is_refused(world: World) -> None:

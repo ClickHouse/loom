@@ -940,6 +940,41 @@ def test_an_applied_store_check_change_removes_its_checks_candidates(w: GovWorld
     assert {r["cause"] for r in w.recorded} == {"store_deleted"}
 
 
+# Fails when a pass drains a confirmed check's candidates after `follow_store` went off:
+# turning it off stops the removals not yet made.
+def test_an_applied_store_check_change_removes_nothing_once_following_is_off(
+    w: GovWorld,
+) -> None:
+    src = w.source("board-calls")
+    _store_check_applied(w, src)
+    w.retention(src, 0)  # turned off while its candidates were still draining
+    for uri in ("zoom://a", "zoom://b"):
+        w.doc(src, uri, 90)
+        w.store_candidate(src, uri, "sc_1")
+    _pass(w)
+    assert w.removed() == [] and w.cancelled == ["sc_1"]
+    assert w.store_states("sc_1") == {"zoom://a": "cancelled", "zoom://b": "cancelled"}
+    assert w.detail(src)["unsettled"] == []
+    assert all(s != "removals where" for s, _ in w.sent)
+
+
+def test_a_turn_off_the_op_did_not_finish_is_cancelled_before_anything_is_removed(
+    w: GovWorld,
+) -> None:
+    src = w.source("board-calls")
+    follow = f"follow_store:{src.source_id}"
+    w.retention(src, 0, follow_store=True)  # turned on again before a pass settled the off
+    w.row(src, pass_at=_ago(minutes=1), unsettled=[follow, "sc_1"])
+    for uri, change_id in (("zoom://a", follow), ("zoom://b", "sc_1")):
+        w.doc(src, uri, 90)
+        w.store_candidate(src, uri, change_id)
+    _pass(w)
+    assert w.removed() == [] and w.cancelled == [follow, "sc_1"]
+    assert w.store_states(follow) == {"zoom://a": "cancelled"}
+    assert w.store_states("sc_1") == {"zoom://b": "cancelled"}
+    assert w.detail(src)["unsettled"] == []
+
+
 def test_a_following_source_removes_its_own_follow_candidates_only(w: GovWorld) -> None:
     a = w.source("a", n=1)
     b = w.source("b", n=2)

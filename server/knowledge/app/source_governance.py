@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -615,26 +615,30 @@ async def _store_deletions(
     run: source_sync.Pass,
     result: GovernResult,
 ) -> bool:
-    """What Zoom deleted: the candidates of the source's applied `store_check` changes,
-    and while it follows the store its own follow candidates. Answers whether every id
-    was drained."""
-    ids = _store_check_ids(src, read, changes, result.applied)
-    if stored.controls.follow_store:
-        ids.append(follow_change_id(src.source_id))
-    return not ids or await _store_leg(src, stored, held, run, ids, result)
-
-
-def _store_check_ids(
-    src: KnowledgeSource, read: _Read, changes: Sequence[Change], applied_now: Sequence[str]
-) -> list[str]:
-    """The check ids of the source's applied `store_check` changes still in `unsettled`,
-    and of those this pass applied."""
+    """What Zoom deleted, while the source follows the store: the candidates of its applied
+    `store_check` changes and its own follow candidates. Off, nothing: an applied
+    `store_check` change turned it on, so off means it was turned off since, and the
+    settle step cancels them. The follow id in `unsettled` is a turn-off whose cancel did
+    not finish: the settle step cancels it first. Answers whether every id was drained."""
+    if not stored.controls.follow_store:
+        return True
     state = read.states.get(src.name)
     unsettled = (
         set(unsettled_of(state.detail))
         if state is not None and state.source_id == src.source_id
         else set()
     )
+    ids = _store_check_ids(changes, unsettled, result.applied)
+    if (follow := follow_change_id(src.source_id)) not in unsettled:
+        ids.append(follow)
+    return not ids or await _store_leg(src, stored, held, run, ids, result)
+
+
+def _store_check_ids(
+    changes: Sequence[Change], unsettled: Collection[str], applied_now: Sequence[str]
+) -> list[str]:
+    """The check ids of the applied `store_check` changes still in `unsettled`, and of
+    those this pass applied."""
     out: list[str] = []
     for change in changes:
         live = change.state == "applied" and change.change_id in unsettled

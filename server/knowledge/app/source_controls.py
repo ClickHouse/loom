@@ -1019,17 +1019,21 @@ async def _follow_off(
     stored: StoredControls,
 ) -> KnowledgeSourceSetRetentionOutput:
     """Turn follow-the-store off, at once: it deletes nothing. The source's follow-mode
-    candidates and those of the check that turned it on are cancelled after the lease."""
+    candidates and those of the checks that turned it on are cancelled after the lease;
+    their ids go into `unsettled` first, since a retry finds the switch off and answers
+    unchanged, so governance finishes a cancel this call does not."""
     before = stored.controls
     after = replace(before, follow_store=False)
     if input.dry_run:
         return await _answer(src, before, changed=False, unreadable=state.stored is None)
+    ids = [follow_change_id(src.source_id), *_applied_check_ids(state)]
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
         with sequential_reads():
             again = await source_ops._source_or_404(input.org, input.namespace, src.name)
         fresh = await read_state(again)
         moved = fresh.fingerprint() != state.fingerprint()
         if not moved:
+            await _add_unsettled(src, ids)
             await write_controls(src, after, actor=writer_actor())
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
     if moved:
@@ -1041,19 +1045,24 @@ async def _follow_off(
             "This source's retention changed meanwhile. Review it and save again.",
             reason="preview_stale",
         )
-    await document_removals.cancel_candidates(
-        src.org, src.namespace, follow_change_id(src.source_id)
-    )
-    for change in state.changes:
-        check_id = change.next.get("check_id")
-        if (
-            change.cause == "store_check"
-            and change.state == "applied"
-            and isinstance(check_id, str)
-        ):
-            await document_removals.cancel_candidates(src.org, src.namespace, check_id)
+    for change_id in ids:  # paged and idempotent
+        await document_removals.cancel_candidates(src.org, src.namespace, change_id)
     return await _answer(
         src, after, changed=True, previous=RetentionValues(**before.retention_values())
+    )
+
+
+def _applied_check_ids(state: SourceState) -> list[str]:
+    """The check ids the source's applied `store_check` changes name."""
+    return list(
+        dict.fromkeys(
+            check_id
+            for change in state.changes
+            if change.cause == "store_check"
+            and change.state == "applied"
+            and isinstance(check_id := change.next.get("check_id"), str)
+            and check_id
+        )
     )
 
 
