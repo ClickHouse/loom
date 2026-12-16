@@ -492,18 +492,20 @@ never starts an operator-configured entry; one without a `git_head` watermark is
 until `loom code backfill` runs. Every setting is in the
 [configuration reference](../../reference/configuration.md#code).
 
-A repository's id is derived from the host, owner and name of the entry's remote
-(`git_remote`, else `repo`), so editing either to another host, owner or name gives the
-entry a new id. Two things follow the entry: its
-[Markdown documents](#markdown-files-as-documents), and the documents of a synced source
-on its trunk code namespace, which take the new `repo:<id>` tag over the source's next
-sync turns. The rest stays under the former id: a run's `repo_id` with its commit and
-pull request links, a namespace's `document_repo` and a source's `repo` until each is set
-again, and the address of a document `code.draft_doc` drafted outside the trunk
-(`code-doc:<host/owner/name>/<path>`). Two reads by the entry's id no longer find what
-was recorded under the former one: the ingest pass resolves a run's pending commits only
-under the entry's current id, and it writes the marker of a `Loom-Run:` trailer again,
-under the new id, when the pull request is ingested again.
+A repository's id is derived from the host, owner and name of the entry's remote: its
+`git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
+entry of the scalar repository and the remote derived from its `repo` for any other.
+Editing that remote to another host, owner or name gives the entry a new id. Two things
+follow the entry: its [Markdown documents](#markdown-files-as-documents), and the
+documents of a synced source on its trunk code namespace, which take the new `repo:<id>`
+tag over the source's next sync turns. The rest stays under the former id: a run's
+`repo_id` with its commit and pull request links, a namespace's `document_repo` and a
+source's `repo` until each is set again, and the address of a document `code.draft_doc`
+drafted outside the trunk (`code-doc:<host/owner/name>/<path>`). Two reads by the entry's
+id no longer find what was recorded under the former one: the `code_pr_history` worker
+resolves a run's pending commits only under the entry's current id, and it writes the
+marker of a `Loom-Run:` trailer again, under the new id, when the pull request is
+ingested again.
 
 An entry's `indexer` key says who builds its index: `local` (the default) or `external`.
 An `external` entry is not cloned, fetched or indexed by this deployment's workers, and
