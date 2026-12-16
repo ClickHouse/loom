@@ -641,9 +641,12 @@ where a `:` in the authority is followed by anything but a port, the text throug
 next `@`, so `https://user:pass/word@host/owner/name` is read as
 `https://host/owner/name`. A user info that holds a `/`, `?` or `#` with no `:` before
 it, or with digits alone or nothing between the `:` and it, reads as a host and a path
-and is kept as written. Nothing else changes: an `owner/name`, a `host/owner/name`, a
-`repo:<id>`, a code namespace and a local path are read as written, and
-`user@host:path` keeps its login, which names an SSH account. In a URL whose port is
+and is kept as written, and so is one that opens with a `[` that does not close right
+before its `:`. A value is read as a URL only when it starts with its scheme (after any
+remote-helper prefix); any other text, a `user:password@host/owner/name` without a
+scheme included, is kept as written. Nothing else changes: an `owner/name`, a
+`host/owner/name`, a `repo:<id>`, a code namespace and a local path are read as written,
+and `user@host:path` keeps its login, which names an SSH account. In a URL whose port is
 not a number, an `@` after the port ends a user info: `https://host:x/owner/name@v2.git`
 is read as `https://v2.git`, which names no repository.
 

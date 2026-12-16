@@ -1431,6 +1431,23 @@ def test_the_repo_filter_of_the_list_is_read_by_the_rule_and_matches_what_is_sto
     assert _keys(repo=WITH_USER_INFO) == {"work/api"}
 
 
+def test_the_row_a_delete_writes_holds_the_repository_without_the_user_info_of_its_url(
+    mem, fleet
+) -> None:
+    """Fails when the row `session.brief_delete` writes over a head whose stored
+    repository is a URL with user info holds that user info."""
+    key = "work/api"
+    _save(brief_key=key, repo=NAMED, branch="main", sections={"goal": "g"})
+    _store_with_user_info(mem)
+    out = asyncio.run(
+        h.handle_session_brief_delete(SessionBriefDeleteInput(**IDENT, brief_key=key))
+    )
+    assert out.deleted is True
+    written = mem.rows[-1]
+    assert written["tombstoned_at"] is not None
+    assert written["repo"] == NAMED
+
+
 def test_mine_is_true_only_for_the_callers_saves(mem, monkeypatch) -> None:
     from server.settings import settings
     from tests.unit.principals import acting_as, principal

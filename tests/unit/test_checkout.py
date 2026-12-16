@@ -121,6 +121,7 @@ TYPED = [
     ("https://ci:made#up@git.example/acme/api.git", NAMED),
     ("https://ci:ma/de@up@git.example/acme/api.git", NAMED),
     ("https://[2001:db8::1]:x/y@git.example/acme/api.git", NAMED),
+    ("https://ci[bot]:made/up@git.example/acme/api.git", NAMED),
     ("helper::https://ci:made/up@git.example/acme/api", "helper::https://git.example/acme/api"),
     # A port, numeric or empty, ends the authority: an `@` after it is the path's.
     ("https://git.example:8443/acme/api@v2.git", "https://git.example:8443/acme/api@v2.git"),
@@ -170,10 +171,11 @@ def test_the_server_and_the_sdk_reduce_a_reference_alike(value: str) -> None:
 
 
 @pytest.mark.parametrize("rule", RULES, ids=RULE_IDS)
-@pytest.mark.parametrize("unit", ["a:x/@", "[a]:x/@", "a:x@", "a::"])
+@pytest.mark.parametrize("unit", ["a:x/@", "[a]:x/@", "a[b]:x/@", "a:x@", "a::"])
 def test_the_rule_reads_a_value_in_one_pass(rule: Callable[[str], str], unit: str) -> None:
     """Fails when reading a URL costs more than one pass over it: a spelling that reads
-    the value again after each cut costs its length once for each cut."""
+    the value again after each cut costs its length once for each cut. The larger value
+    is long enough that such a spelling costs several times the floor."""
 
     def cost(size: int) -> float:
         value = "https://" + unit * (size // len(unit)) + "h/o/n"
@@ -181,7 +183,7 @@ def test_the_rule_reads_a_value_in_one_pass(rule: Callable[[str], str], unit: st
         assert rule(value) == ("https://h/o/n" if "@" in unit else value)
         return time.process_time() - started
 
-    assert_linear(cost, 50_000, 200_000, floor=0.1)
+    assert_linear(cost, 100_000, 400_000, floor=0.1)
 
 
 def test_the_host_owner_and_name_of_a_url_are_those_of_the_url_without_its_user_info() -> None:

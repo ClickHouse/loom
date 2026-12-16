@@ -23,10 +23,11 @@ _SCHEME = re.compile(r"(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 _USER = re.compile(r"[^/?#]*@")
 # A host and a `:` followed by anything but a port (a run of digits, an empty one too,
 # that ends the authority): the `:` stands inside a user info that holds a raw `/`, `?`
-# or `#`, which ends at the next `@`.
-_NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|[^/?#@:\[]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
-# Above every field's own bound (the largest is 512): the refusal a caller meets is the
-# field's own, and the rule never reads megabytes.
+# or `#`, which ends at the next `@`. A `[` that opens the authority starts a host in
+# brackets, read whole with the `:` it holds; anywhere else it is a character of the run.
+_NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
+# Above every field's own bound (the largest is 512), which is checked first; only a
+# field that declares no bound meets this one. The rule never reads megabytes.
 # not a setting: the wire bound of a repository reference
 REFERENCE_CHARS_MAX = 1024
 # The one host a fork lookup asks (`code.repos`), as `repo_key` spells it.
@@ -251,9 +252,14 @@ def without_user_info(remote: str) -> str:
     takes the authority up to its last `@`; when the authority that remains holds no `@`
     and a `:` followed by anything but a port, it takes the text through the next `@`
     (a user info that holds a raw `/`, `?` or `#`); and it repeats until nothing more is
-    cut. Nothing else of the value changes: the scheme as typed, a host in brackets, a
-    port, an `@` after the authority, the login of `user@host:path`, an id, a name and a
-    local path are read as given. The value is read in one pass. The Python SDK
+    cut. Such a user info is kept where it reads as a host and a path: with no `:`
+    before the `/`, `?` or `#`, with digits alone or nothing between the `:` and it, or
+    opening with a `[` that does not close right before the `:`. A value is read as a
+    URL only when it starts with its scheme (after any remote-helper prefix); any other
+    text, a `user:password@host/owner/name` without a scheme included, is kept as
+    written. Nothing else of the value changes: the scheme as typed, a host in brackets,
+    a port, an `@` after the authority, the login of `user@host:path`, an id, a name and
+    a local path are read as given. The value is read in one pass. The Python SDK
     (`without_user_info` in loom/_checkout.py) holds the same rule; the plugins
     (`withoutUserInfo` in lib/code-shunt.mjs) cut the user info of the authority of the
     remote git prints."""

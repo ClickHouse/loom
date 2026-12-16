@@ -29,7 +29,8 @@ from tests.unit.test_cli_surface_snapshot import _build_parser
 
 PLAIN = "https://ci:made-up@git.example/acme/api.git"
 READ = "https://git.example/acme/api.git"
-_NAMES = {"repo", "repos", "repo_name", "document_repo"}
+# The names a field that takes a repository reference goes by; one ending in `_repo` too.
+_NAMES = {"repo", "repos", "repo_name", "document_repo", "repository", "remote", "git_remote"}
 
 # The fields read by the rule. A new op field that takes a repository reference is
 # declared with the wire type (`RepoReference` and its spellings) and added here.
@@ -63,13 +64,16 @@ TYPED_FIELDS = {
 UNBOUNDED = {"CodeReposInput.repos", "SkillSource.repo"}
 # A field with one of these names that is not read by the rule, and why.
 _REGISTERS = "registers a remote: `parse_remote` refuses a URL with credentials and quotes none"
-_ALLOWLIST = "an allowlisted Org/repo, refused by pattern"
 EXCEPTIONS = {
     "CodeRepoAddInput.repo": _REGISTERS,
     "CodeRepoRemoteBranchesInput.repo": _REGISTERS,
-    "TrackerSourceNamespaceSpec.repos": _ALLOWLIST,
-    "TrackerSourceInspectInput.repos": _ALLOWLIST,
-    "ConversationSearchInput.repo": "a repository id, refused by pattern",
+    "TrackerSourceNamespaceSpec.repos": "an allowlisted Org/repo, refused by pattern",
+    "TrackerSourceInspectInput.repos": (
+        "an allowlisted Org/repo, not checked: answered to the sender in the proposal"
+    ),
+    "ConversationSearchInput.repo": (
+        "a repository id, compared with the id a turn was stamped with: neither stored nor answered"
+    ),
 }
 # An option of a command the server package adds that is not read by the rule, and why.
 _TRACKER = "an allowlisted owner/name, refused without its value"
@@ -96,8 +100,9 @@ def _models(annotation: Any) -> Iterator[type[BaseModel]]:
 def _reference_fields() -> dict[str, Any]:
     """`Model.field` to its annotation with its metadata, for every field of an op's
     input (nested models and list items included) whose name says it takes a
-    repository reference. The metadata carries a scalar field's validator, which the
-    bare annotation has lost."""
+    repository reference: one of `_NAMES`, or one ending in `_repo`. A field that takes
+    one under another name is not seen here. The metadata carries a scalar field's
+    validator, which the bare annotation has lost."""
     seen: set[type[BaseModel]] = set()
     found: dict[str, Any] = {}
 
@@ -145,10 +150,10 @@ def _validate(annotation: Any, value: str) -> Any:
 
 
 def test_every_op_field_that_takes_a_repository_reference_reads_it_by_the_one_rule() -> None:
-    """Fails when an op input field named `repo`, `repos`, `repo_name`, `document_repo`
-    or `*_repo` reads a URL with its user info and is not listed in EXCEPTIONS with its
-    reason, when the fields read by the rule are not the ones listed in TYPED_FIELDS,
-    or when a listed exception no longer exists."""
+    """Fails when an op input field named `repo`, `repos`, `repo_name`, `document_repo`,
+    `repository`, `remote`, `git_remote` or `*_repo` reads a URL with its user info and
+    is not listed in EXCEPTIONS with its reason, when the fields read by the rule are
+    not the ones listed in TYPED_FIELDS, or when a listed exception no longer exists."""
     read = {name: _validate(annotation, PLAIN) for name, annotation in FIELDS.items()}
     unread = sorted(name for name, value in read.items() if value != READ)
     assert unread == sorted(EXCEPTIONS)

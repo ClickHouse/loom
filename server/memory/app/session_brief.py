@@ -825,6 +825,8 @@ async def handle_session_brief_delete(inp: SessionBriefDeleteInput) -> SessionBr
             tombstoned_at=stamp,
             updated_at=stamp,
             actor=writer_actor(fallback="process:session_brief"),
+            # The row copies the head's columns: its repository is written as read.
+            repo=without_user_info(str(row.get("repo") or "")),
         ),
     )
     return SessionBriefDeleteOutput(

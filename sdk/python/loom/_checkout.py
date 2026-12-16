@@ -35,8 +35,9 @@ SCHEME = re.compile(r"(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 USER = re.compile(r"[^/?#]*@")
 # A host and a `:` followed by anything but a port (a run of digits, an empty one too,
 # that ends the authority): the `:` stands inside a user info that holds a raw `/`, `?`
-# or `#`, which ends at the next `@`.
-NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|[^/?#@:\[]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
+# or `#`, which ends at the next `@`. A `[` that opens the authority starts a host in
+# brackets, read whole with the `:` it holds; anywhere else it is a character of the run.
+NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
 # What the checkout's copy of a section means, as tests/fixtures/checkout_compare/cases.json
 # pins it for this module and the file hook.
 Verdict = Literal["equal", "different", "predates", "changes", "still_names"]
@@ -89,9 +90,14 @@ def without_user_info(reference: str) -> str:
     which can be a credential, cut after any remote-helper prefixes. The cut takes the
     authority up to its last `@`; when the authority that remains holds no `@` and a `:`
     followed by anything but a port, it takes the text through the next `@` (a user info
-    that holds a raw `/`, `?` or `#`); and it repeats until nothing more is cut. Nothing
-    else of the value changes, and the value is read in one pass. The server reads a
-    reference by the same rule (`without_user_info` in
+    that holds a raw `/`, `?` or `#`); and it repeats until nothing more is cut. Such a
+    user info is kept where it reads as a host and a path: with no `:` before the `/`,
+    `?` or `#`, with digits alone or nothing between the `:` and it, or opening with a
+    `[` that does not close right before the `:`. A value is read as a URL only when it
+    starts with its scheme (after any remote-helper prefix); any other text, a
+    `user:password@host/owner/name` without a scheme included, is kept as written.
+    Nothing else of the value changes, and the value is read in one pass. The server
+    reads a reference by the same rule (`without_user_info` in
     server/code/domain/index/remote.py). An option of this package's commands that takes
     a repository reference declares this as its `type`, so what a command sends, prints
     and compares is the value read here."""
