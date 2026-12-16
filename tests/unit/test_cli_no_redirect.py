@@ -117,7 +117,10 @@ def stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Stage]:
         for handler in (First, Second):
             one = ThreadingHTTPServer(("127.0.0.1", 0), handler)
             stack.callback(one.server_close)
-            threading.Thread(target=one.serve_forever, daemon=True).start()
+            # `shutdown` waits one poll of the serving loop, so the poll is short.
+            threading.Thread(
+                target=one.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+            ).start()
             stack.callback(one.shutdown)
             servers.append(one)
         held.first = f"http://127.0.0.1:{servers[0].server_port}"

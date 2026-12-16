@@ -181,7 +181,8 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
             {},
         )
     if 300 <= status < 400:
-        # No request that carries the token follows: the auth check is skipped.
+        # The doctor's own requests that carry a token are skipped: the auth check and
+        # each probe.
         return (
             (
                 name,
@@ -2044,7 +2045,7 @@ def client_checks(
         auth_check(base_url, token, claims, post_json, agent=agent, server=named)
         if server[1] != FAIL
         else (
-            ("client:auth", WARN, "skipped: the server was not reachable"),
+            ("client:auth", WARN, "skipped: the `client:server` check failed"),
             [],
         )
     )
