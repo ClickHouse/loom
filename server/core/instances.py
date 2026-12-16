@@ -556,6 +556,9 @@ async def start(
 
 # A shutdown's stop write gets this long: past it the row ages out instead.
 STOP_S = 5.0
+# Shutdown's drain window for the sweep task: past it `stop` writes the stop row
+# whatever the sweep is still doing (a cancelled sweep stuck in its read).
+SWEEP_DRAIN_S = 5.0
 # The lifespan's shutdown drains (supervisor, write drains, judge, scores,
 # emitter, HTTP pool) together get at most this, counted from before the stop
 # write; participant retirement and the client close run after it whatever
@@ -582,10 +585,18 @@ async def _drain_dead_sweep() -> None:
 
 async def stop(ch: Any) -> None:
     """Mark this process's row stopped, so it stops counting at once; best effort,
-    within `STOP_S`."""
+    within `STOP_S`. The sweep task gets `SWEEP_DRAIN_S` to drain: past that the stop
+    write goes on whatever the sweep is still awaiting."""
     from server.core.ch import statement_timeout
 
-    await _drain_dead_sweep()
+    # `wait` bounds the drain without cancelling it: a sweep stuck in an
+    # uninterruptible read swallows a cancel, so a cancel would never land and the
+    # bound would never fire. A drain still pending at the deadline is left to
+    # finish on its own; the stop write goes on.
+    drain = asyncio.create_task(_drain_dead_sweep(), name="loom-sweep-drain")
+    done, _ = await asyncio.wait({drain}, timeout=SWEEP_DRAIN_S)
+    if not done:  # shutdown goes on: the stop write is not held by the sweep
+        log.warning("control state sweep not drained in %ss: the stop write goes on", SWEEP_DRAIN_S)
     try:
         async with asyncio.timeout(STOP_S):
             with query_tag(QUERY_TAG), statement_timeout(STOP_S), heartbeat_slot():
