@@ -428,6 +428,19 @@ _REFUSED = [
         items={0},
         built=len(_UNKNOWN) + _required(KnowledgeSourceCrawlSubject),
     ),
+    _Refused(
+        "knowledge.source.set_rules",
+        {
+            "org": "o",
+            "namespace": "n",
+            "name": "s",
+            "add": [{"kind": "thread", "value": _keyed(_MANY)}],
+        },
+        collection="value",
+        items={"k0"},
+        built=1,
+        listed=({**_WRONG_TEXT, "loc": ["add", 0, "value", "k0"]},),
+    ),
 ]
 
 # The declarations that state `fail_fast` inside the annotation: on an item of a list,

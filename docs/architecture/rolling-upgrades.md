@@ -7229,7 +7229,19 @@ full stop covers it.
      tag after the experiment row is deleted or its user erased, until the key's next
      recompute. The mixed-version gate does not check this rule.
 
-373. **The startup slot of a pack stays inside the read scope** (no migration, no stored
+373. **`namespace.list` and the restricted namespaces the caller may not read** (no
+     migration): N's `namespace.list` leaves out the restricted namespaces the caller may
+     not read, on every page and under every filter. N runs the handler for a call
+     repeated with one idempotency key: it neither stores nor reads an answer of the op
+     in `loom.idempotency`. With the restricted set unread, N lists no namespace and
+     names `identity: restricted_unread` under `degraded`. A call is answered by the
+     build of the replica it reaches, so each of these holds for every call once every
+     replica runs N. The cursor scope is the same on both builds, so a cursor of either
+     resumes on the other. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_namespace_list_restricted.py` checks N's side, and the
+     mixed-version gate does not check this rule.
+
+374. **The startup slot of a pack stays inside the read scope** (no migration, no stored
      form): on N the `out_of_date` slot of a session-start `context.pack` lists a request
      narrowed to one user or session only memories inside its read scope, counts only
      those in `total`, sets `gap` from them alone, or with no memory read where none can

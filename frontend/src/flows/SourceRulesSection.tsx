@@ -14,19 +14,17 @@ import { toast } from "../components/Toast";
 import { Alert, Loading, SectionHeading } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { ApiError } from "../lib/errors";
-import { humanizeError } from "../lib/errorWords";
-import { listTimeTitle } from "../lib/format";
 import { useMounted } from "../lib/hooks";
 import {
   letBackInRuleConfirm,
-  PRIVACY_WORDS,
   retentionNotReady,
   ruleLabel,
   type KnowledgeSourceDetail,
   type RuleOut,
 } from "../lib/knowledgeSources";
-import { isOpAbsent } from "../lib/opAbsent";
 import {
+  isPreviewStale,
+  NOTE_CHARS,
   occurrenceWindow,
   previewLines,
   removeRuleLine,
@@ -35,6 +33,7 @@ import {
   RULE_CHOICES,
   RULE_WORDS,
   ruleAddedToast,
+  rulesErrorLine,
   rulesInOrder,
   ruleDeleteLines,
   ruleRemovalLine,
@@ -43,31 +42,8 @@ import {
   type RuleInput,
   type RuleKind,
 } from "../lib/sourceRules";
+import { RuleSamples } from "./RuleSamples";
 import { ErrorNote } from "./TaskDialogFrame";
-
-/** The `retry_after_s` of the server's rules fleet gate (`require_rules_fleet`). */
-const FLEET_WAIT_S = 30;
-/** The server's bound on a rule's note (`source_rules.NOTE_CHARS`). */
-const NOTE_CHARS = 200;
-
-/** A refused rules call in words, by its code and `detail.reason`; the server's own words
- *  for a value it refused, and the usual sentence for anything else. */
-export function rulesErrorLine(e: unknown): string {
-  if (isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND")) return RULE_WORDS.notSupported;
-  if (e instanceof ApiError) {
-    const reason = e.detail.reason;
-    if (e.code === "AUTH_INSUFFICIENT") return RULE_WORDS.adminOnly;
-    if (e.code === "OVERLOADED" && e.detail.retry_after_s === FLEET_WAIT_S) return PRIVACY_WORDS.fleet;
-    if (e.code === "RULE_UNCHECKABLE") return RULE_WORDS.uncheckable;
-    if (e.code === "BAD_CONFIG" && reason === "rule_limit") return RULE_WORDS.limit;
-    if (e.code === "PRECONDITION_FAILED" && reason === "preview_stale") return RULE_WORDS.stale;
-    if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;
-    if (e.code === "CONFIRM_REQUIRED") return PRIVACY_WORDS.typeName;
-    if (e.code === "HOLDS_UNREADABLE") return PRIVACY_WORDS.holds;
-    if ((e.code === "BAD_CONFIG" || e.code === "RESOURCE_NOT_FOUND") && e.serverMessage) return e.serverMessage;
-  }
-  return humanizeError(e);
-}
 
 /** The add form as typed. */
 interface Fields {
@@ -212,7 +188,7 @@ export function SourceRulesSection({
       if (!mounted.current) return;
       // The stored items moved since the preview, or a rule that matched nothing now
       // matches: a new preview shows them.
-      const stale = e instanceof ApiError && e.code === "PRECONDITION_FAILED" && e.detail.reason === "preview_stale";
+      const stale = isPreviewStale(e);
       const asks = e instanceof ApiError && e.code === "CONFIRM_REQUIRED" && !would;
       if (stale || asks) void preview(rule, true);
       else setError(rulesErrorLine(e));
@@ -544,24 +520,7 @@ function PreviewStep({
             {line}
           </p>
         ))}
-      {!!first?.sample.length && (
-        <ul className="max-h-48 overflow-y-auto divide-y divide-border text-xs">
-          {first.sample.map((s, i) => (
-            <li key={`${s.title}:${i}`} className="py-1">
-              <span className="block break-words">{s.title}</span>
-              <span className="block text-text-muted break-words">
-                {[
-                  s.first_line && s.first_line !== s.title ? s.first_line : "",
-                  listTimeTitle(s.item_time),
-                  `${s.matched_field}: ${s.matched_text}`,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
+      {!!first?.sample.length && <RuleSamples samples={first.sample} />}
       {would &&
         ruleDeleteLines(would, out.previews).map((line) => (
           <p key={line} className="text-sm">

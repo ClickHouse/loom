@@ -352,7 +352,8 @@ class _NamespaceEntry(BaseModel):
 
 
 class NamespaceListOutput(BaseModel):
-    # The org's registry rows matching the filters, in namespace-name order.
+    # The org's registry rows matching the filters, in namespace-name order, but for the
+    # collections and the restricted namespaces the caller cannot read.
     rows: list[_NamespaceEntry]
     # Pass as `cursor` for the next page; None when this page is the last.
     next_cursor: str | None = None
