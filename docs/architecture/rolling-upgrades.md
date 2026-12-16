@@ -6947,7 +6947,16 @@ full stop covers it.
      `content_sha256` columns; nothing is stored. The mixed-version gate does not check
      this rule.
 
-358. **`admin.users` and the restricted namespaces the caller may not read** (no
+358. **`memory.suggestions` is served by N only** (no migration): N-1 answers it as an
+     unknown operation, 404 on `/v1/memory.suggestions` and through `loom_op`, which a
+     client reads as a server that predates the op, and the SDK methods raise `NotFound`.
+     The op reads the suggestion tables of rule 347 and writes nothing. Its cursor is new
+     in N, so no N-1 reader of it exists: it is sealed under the root secret and bound to
+     the caller's read scope, so any replica of N reads it back, and rotating the secret
+     retires it with a 422 `bad_cursor`, after which a client reads the first page again.
+     A rollback leaves nothing behind. The mixed-version gate does not check this rule.
+
+359. **`admin.users` and the restricted namespaces the caller may not read** (no
      migration): N's `admin.users` leaves out the memberships of the restricted
      namespaces the caller may not read (their grants, requests and owner rows, in the
      page, `total` and the counts) and answers a call that names one as a call that names

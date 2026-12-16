@@ -28,6 +28,7 @@ from server.memory.domain.link_suggestions import (
     SuggestionState,
     retain_until,
 )
+from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.store.rows import next_version
 
 JOB_COLS: Final = (
@@ -109,7 +110,7 @@ REJECTION_COLS: Final = (
 )
 _JOB_SELECT: Final = ", ".join(JOB_COLS)
 _SELECT: Final = ", ".join(COLS)
-# not a setting: the newest suggestions one key read answers for each key.
+# not a setting: a key read answers at most this many suggestions per key asked, in all.
 _PER_KEY: Final = 20
 # not a setting: the most suggestions one key read answers.
 _KEYS_READ_CAP: Final = 2000
@@ -437,12 +438,25 @@ async def pending_count(
 
 
 async def pending_for_keys(
-    org: str, namespace: str, keys: Sequence[str], *, now: datetime, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    now: datetime,
+    kinds_only: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The live pending suggestions naming one of `keys` at either end, newest first."""
+    """The live pending suggestions naming one of `keys` at either end, newest first, at
+    most `_PER_KEY` per key asked in all (`_KEYS_READ_CAP` at most), so a busy key can crowd
+    out a quiet one. With `kinds_only`, every kind suggestion on those keys: a kind's
+    fingerprint is its key and kind, so a key holds at most one a kind."""
     if not keys:
         return []
     where, params = _pending_where(now=now, keys=keys)
+    limit = min(_PER_KEY * len(keys), _KEYS_READ_CAP)
+    if kinds_only:
+        where += " AND type = 'kind'"
+        limit = len(KIND_TYPES) * len(keys)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT {_SELECT} FROM loom.memory_suggestions FINAL
@@ -450,12 +464,7 @@ async def pending_for_keys(
         ORDER BY suggested_at DESC
         LIMIT {{limit:UInt32}}
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "limit": min(_PER_KEY * len(keys), _KEYS_READ_CAP),
-            **params,
-        },
+        params={"org": org, "ns": namespace, "limit": limit, **params},
     )
 
 
