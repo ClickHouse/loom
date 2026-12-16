@@ -437,3 +437,38 @@ def test_a_module_counts_only_its_own_go_files(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert _indexed_dirs(indexed, repo) == [] and not go_calls.exists()
     assert (tmp_path / "deltas" / ".json").read_text() == ""
+
+
+@pytest.mark.parametrize("left", ["a/b/e.go", "a/vendor/q/d.go", "a/b/vendor/q/d.go"])
+def test_a_module_counts_none_of_the_files_a_nested_module_or_vendor_tree_holds_at_any_depth(
+    tmp_path: Path, left: str
+) -> None:
+    """The window deletes `main.go`, the root module's last file of its own, and leaves a
+    `.go` file two or more directories down: in the module `a/b`, or in a vendor tree below
+    the root or below `a/b`. A pathspec without the `glob` magic lets `*` match `/`, so
+    `*/go.mod` lists `a/b/go.mod` and `:!:*/vendor/*` leaves out both vendor trees: the
+    root counts no file, is not built (no `go mod download`, no scip-go run in it), and its
+    delta, from an empty index, tombstones `main.go`."""
+    repo = tmp_path / "repo"
+    for path in ("go.mod", "main.go", "a/b/go.mod", left):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(
+            "module example.com/m\n" if path.endswith("go.mod") else "package m\n"
+        )
+    _git(tmp_path, "init", "-q", str(repo))
+    base = _commit(repo, "init")
+    _git(repo, "rm", "-q", "main.go")
+    _commit(repo, "delete the root's last file")
+    deleted, go_calls = tmp_path / "deleted", tmp_path / "go_calls"
+    modules = tmp_path / "selected"
+    modules.write_bytes(b".\0")
+    env = {"DELETED": str(deleted), "GO_CALLS": str(go_calls), "MODULES_FILE": str(modules)}
+    proc, indexed = _run(tmp_path, repo, env, base=base)
+    assert proc.returncode == 0, proc.stderr
+    assert _indexed_dirs(indexed, repo) == [] and not go_calls.exists()
+    assert (tmp_path / "deltas" / ".json").read_text() == ""
+    assert deleted.read_bytes() == b"main.go\0"
+    proc, indexed = _run(tmp_path, repo, {"MODULES_FILE": str(modules)})
+    assert proc.returncode == 0, proc.stderr
+    assert "skip . (0 go files)" in proc.stdout
+    assert _indexed_dirs(indexed, repo) == []
