@@ -956,8 +956,8 @@ async def test_run_harness_mounts(
 
 def test_the_supervisor_paces_and_bounds_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     """A pass runs every `code_scip_jvm_delta_interval_seconds`, and its deadline outlives
-    the harness timeout by the headroom and four git budgets: the fetch, the forced
-    checkout, the clean and its one retry."""
+    the harness timeout by the headroom and five git budgets: the fetch, the forced
+    checkout, the clean and its one retry, and the mirror's ls-tree for the kept list."""
     from server.workers import registry
 
     monkeypatch.setattr(settings, "code_scip_jvm_delta_interval_seconds", 600)
@@ -965,7 +965,7 @@ def test_the_supervisor_paces_and_bounds_a_pass(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 300)
     spec = registry.worker_spec("code_scip_jvm_delta")
     assert spec.interval_seconds == 600
-    assert spec.deadline_seconds() == 7200 + registry._TIER_HEADROOM_S + 4 * 300
+    assert spec.deadline_seconds() == 7200 + registry._TIER_HEADROOM_S + 5 * 300
 
 
 @pytest.mark.asyncio

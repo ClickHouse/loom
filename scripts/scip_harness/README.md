@@ -518,7 +518,8 @@ the list as `JVM_KEPT`:
 
 ```bash
 git -C <checkout> ls-files -z -- <dir> >kept.txt
-JVM_KEPT=kept.txt DELTA_OUT=delta.json run_jvm_delta.sh <checkout> --full <head>
+JVM_KEPT=kept.txt DELTA_OUT=/tmp/delta.json \
+  scripts/scip_harness/run_jvm_delta.sh <checkout> --full $(git -C <checkout> rev-parse HEAD)
 ```
 
 The run builds only a module holding a listed source and retires nothing

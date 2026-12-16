@@ -721,8 +721,9 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_headroom=_TIER_HEADROOM_S,
         behind_interval="code_tier_behind_interval_seconds",
         sharded=True,
-        # fetch, forced checkout, clean and its one retry
-        max_pass_fetch_budgets=4,
+        # fetch, forced checkout, clean and its one retry, and the mirror's ls-tree for
+        # the kept list
+        max_pass_fetch_budgets=5,
     ),
     # The C++ tier's full re-index (seeds and heals scip_commit) and the
     # SQL <-> C++ crossref.
