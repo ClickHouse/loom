@@ -325,21 +325,26 @@ bound, today's bound with a poll replaced by a notification.
 
 `jobs (org, id)` in the cell's Postgres replaces the queues built on ClickHouse
 (`memory_extraction_queue`, `memory_projection_failures`, `memory_webhook_outbox`,
-`code_scip_batches`, `delete_version_checks`), one row per job with a `kind`, a typed
-state machine (`ready`, `running`, `done`, `failed`, `cancelled`), a lease and a fencing
-token, and the kind's arguments in an opaque `jsonb` payload. Knowledge ingestion is not
-a `jobs` kind: it keeps its own `knowledge_jobs`, a named exception: it already holds
-its jobs in Postgres with a fencing token and a cancel column, `knowledge_ingestions` is
-its ClickHouse projection for reports, and folding it into `jobs` would be a
-Postgres-to-Postgres move this page does not need. `server/core/jobs.py` holds its
-statements; each queue moves onto it in a change of its own, and a ClickHouse-only
-deployment has no such table and keeps its own queues. Under the Postgres authority a
-memory.delete_version check is a job of kind `delete_version_check` that the tombstone's
-commit inserts (`server/memory/store/pg_delete_checks.py`): neither the delete nor the
-worker writes or reads `delete_version_checks`, the first boot under that authority carries
-the checks it still owes as jobs before the process serves, erasure still deletes rows an
-earlier build left there until their TTL, and ClickHouse-only keeps the table. Requirements,
-as the module meets them:
+`code_scip_batches`, `delete_version_checks`), one row per job with a `kind`, a typed state
+machine (`ready`, `running`, `done`, `failed`, `cancelled`), a lease and a fencing token,
+the kind's arguments in an opaque `jsonb` payload, the identity tuple of its request
+(`agent`, `user_id` and `session_id`, `'-'` for a job of none) and a `summary` `jsonb` of
+what a status read shows or filters on, never content. A status read, a count or an
+extraction session's erasure reads the columns and the summary and never the payload, which
+may hold a whole transcript that any `payload->>` read would decompress; a conversation
+thread's erasure matches the `thread_id` that its publish jobs' small payload names
+(_Session erasure._ below). Knowledge ingestion is not a `jobs` kind: it keeps its own
+`knowledge_jobs`, a named exception: it already holds its jobs in Postgres with a fencing
+token and a cancel column, `knowledge_ingestions` is its ClickHouse projection for reports,
+and folding it into `jobs` would be a Postgres-to-Postgres move this page does not need.
+`server/core/jobs.py` holds its statements; each queue moves onto it in a change of its own,
+and a ClickHouse-only deployment has no such table and keeps its own queues. Under the
+Postgres authority a memory.delete_version check is a job of kind `delete_version_check`
+that the tombstone's commit inserts (`server/memory/store/pg_delete_checks.py`): neither the
+delete nor the worker writes or reads `delete_version_checks`, the first boot under that
+authority carries the checks it still owes as jobs before the process serves, erasure still
+deletes rows an earlier build left there until their TTL, and ClickHouse-only keeps the
+table. Requirements, as the module meets them:
 
 - **Claim.** `FOR UPDATE SKIP LOCKED` on due rows of a kind, one org per statement, orgs
   taken in turn so one backlog does not starve the rest, and inside an org the kind's
@@ -347,8 +352,21 @@ as the module meets them:
   webhooks today, `due_events` in `server/memory/store/webhooks.py`), a webhook's events
   still going out in order, its id their serial key; a claim raises the token and sets
   the lease from the database clock; an expired `running` row is reclaimed in place.
-  `claim` takes the org past the one its caller served last. `lease_until` is a ready job's
-  due time and a running job's lease end, so one index on it finds both.
+  `claim` takes the org past the one its caller served last, found by a skip scan over the
+  orgs holding open jobs of the kind: one descent of `jobs_due` and one refusal check an
+  org, so a suspended or switched-off org's backlog costs a claim that passes it one probe,
+  not a read of each of its jobs. `lease_until` is a ready job's due time and a running
+  job's lease end, so one index on it finds both.
+- **Claims by key and by id.** `claim_keys` takes the due jobs of the fairness keys its
+  caller names, for a kind whose worker knows which keys it can serve now (the webhook pass,
+  its sendable webhooks): a key it does not name is neither read nor claimed. It takes one
+  job a key, the key's first due by `(created_at, id)`, so a job retried after later ones
+  were enqueued goes first once due, and among the keys the oldest of those first, one probe
+  of `jobs_due_by_key` a key. A key whose serial key runs a job under a live lease is left
+  out; once that lease passes, the running job is taken again in place. `claim_ids` takes
+  the listed jobs still due, so an operator's op and a worker never run one job at once.
+  Both take a job of a serial key only under the key's advisory lock and lock with
+  `SKIP LOCKED`, as `claim` does.
 - **Serialization.** A kind that runs one at a time per key (extraction per namespace,
   user and enqueuer while a request is held, as `claim_batch` in
   `server/memory/app/extraction_queue.py` rules today; `knowledge_jobs` keeps its
@@ -371,17 +389,42 @@ as the module meets them:
   raised token raises `JobLost`; a cancel raises the token too.
 - **Transactional outbox.** A job a commit causes (a webhook event, a delete's
   follow-up) is inserted in that commit: `enqueue` takes the commit's connection.
+- **Jobs of given ids.** A kind whose work has its own id (an event id, a queue id, a
+  failure id) enqueues with `job_id`: a repeat inserts nothing and answers the same id.
+  `enqueue_many` inserts many such jobs, with their index rows, in one statement for each
+  thousand. A moved queue's one-time step carries its open rows with `copy` at their ids,
+  states, due times and enqueue times, `ready`, `failed` or `done` and never `running`,
+  since no run survives the move and two running rows of one serial key would fail
+  `jobs_serial`; a row whose id Postgres holds is left as it is. `encoded` writes `?` for
+  what `jsonb` cannot hold in a payload's or summary's content, and a job's error text, from
+  a run's `fail` or a row `copy` carries, gets the same; a job whose identity, or a user or
+  namespace its payload names, Postgres cannot store is refused, as the memory write refuses
+  it, so its content never runs or stays under another user's name. `copy` skips such a row,
+  which a ClickHouse-only deployment may hold, and counts it for the step's boot log.
+- **Withdraw.** A job whose work landed elsewhere (an intent its writer settled) is
+  withdrawn: deleted while no run has started it, otherwise cancelled, a running one keeping
+  its lease until the sweep finds it quiet. A withdraw locks its jobs in id order first, as
+  the fences do, so it never deadlocks with an erasure.
 - **Erasure and redaction.** A job's payload may hold memory content:
   - _Payload and index._ `job_users (org, user_id, job_id)` and
     `job_memories (org, namespace, memory_id, job_id)`, each `ON DELETE CASCADE`, index the
     users and memories a job carries. A payload's `users` maps each user id to that user's
     content and its `memories` maps each namespace to each user's memories by id; `enqueue`
-    and `save` write the index rows from them, a memory's with its user.
+    and `save` write the index rows from them, a memory's with its user. A job's `users`
+    always names its own `user_id`, as an empty map when it carries none of that user's
+    content, so `job_users` finds every job a user's erasure reaches.
   - _User erasure._ Deletes a job that names only that user and, from one that names
     several, removes the user and scrubs the user's content (an extraction job's messages)
-    and memories from its payload.
+    and memories from its payload, and resets its `user_id` and `session_id` to `'-'` when
+    they are that user's.
   - _Namespace erasure._ Deletes the namespace's own jobs and scrubs its memories from the
     jobs of other namespaces.
+  - _Finished jobs first._ Before its fence, the step deletes the scope's finished jobs it
+    drops whole and no run can still send under, a thousand a transaction, skipping a row
+    another transaction holds (`erase_finished`). The fence then locks what is left: open
+    jobs, jobs finished too recently or since, skipped ones and the jobs it scrubs. A kind
+    that keeps 30 days of finished status rows costs an erasure batches, not one
+    transaction's row locks and id arrays.
   - _Waits and the two transactions._ A scrub raises the token, and the fenced runs' leases
     are waited out before the saga's ClickHouse steps: a running or cancelled job's
     `lease_until`, or, for a ready job whose last run failed with a retry, `fenced_until`,
@@ -424,6 +467,18 @@ as the module meets them:
   a retention sweep's cursor (`server/workers/pg_sweep.py`). Each leaves a job to a later
   pass while a run of it may still send, as an erasure would wait it out: its row is the
   only record of that run's lease, and a running job's row holds its serial key.
+- **Indexes by kind.** A claim, renewal or end rewrites the indexed `lease_until`, so it is
+  never a HOT update and writes an entry into every index whose predicate the row meets.
+  Each index a kind reads alone holds that kind alone, and a statement that reads one
+  repeats its predicate as literal SQL, since a bound kind proves no partial index under a
+  generic plan (`schemas/pg_migrations/072_jobs_identity.sql`):
+  `jobs_by_namespace_kind (org, namespace, kind, created_at)`, every kind's, for a
+  namespace's erasure, its in-use check and a kind's status list in it;
+  `jobs_repair_by_org (org, created_at)` for `projection_repair`;
+  `jobs_open_identity (org, namespace, user_id, agent)` and
+  `jobs_by_session (org, namespace, session_id)` for `extraction`; and
+  `jobs_due_by_key (org, kind, fair_key, created_at, id, lease_until)` and
+  `jobs_open_by_age (kind, created_at)` for `webhook` and `extraction`, open jobs only.
 - **Instance transfers.** A platform admin's export, upload or import is a job of kind
   `instance_transfer` under org `''`, since it spans orgs
   (`server/identity/store/pg_transfers.py`): its payload is the ledger's columns but the id
@@ -677,7 +732,7 @@ message's tombstone and its saved state, to Postgres
 
 `write_marks (org, namespace, surface)` holds the last insert per namespace and surface
 (memory, chunk, evidence, record, summary). It serves the namespace sweep and precedent
-reuse; a search's read-your-writes is decided by its barrier ([storage
+reuse; a search's read-your-writes is decided by its gap read ([storage
 authority](storage-authority.md#search)).
 
 - Every write, memory included, sets its surface's mark before it answers, by an
@@ -1460,16 +1515,18 @@ What that costs this family:
 
 ### Erasure and idempotency
 
-| Table                 | Today                                                   | Target | Kind    | Erasure                                      | Wave | Why, and code that names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------------------- | ------------------------------------------------------- | ------ | ------- | -------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `erasure_requests`    | RMT(version) `id`, TTL                                  | stays  | SoR     | no content                                   | —    | ClickHouse's erasure record, saga checkpoints as version rows, a session erasure's for 7 days and every other's for 90; Postgres keeps its own record in `erasure_ledger`, so after a restore of either store `loom reconcile` runs again the erasures the other records past the point ([restores](#restores)); moving it would put both records in one store; named in `server/erasure/store/ledger.py`, `server/identity/store/namespace_census.py`                                                      |
-| `erasure_reversals`   | RMT(version) `(org, erasure_id, memory_id)`, TTL        | stays  | Log     | no content                                   | —    | evidence of restored rows, append-only with a 5-year TTL; read only joined with `erasure_requests`, so it stays beside it; named in `server/memory/app/restore.py`, `server/erasure/store/ledger.py`                                                                                                                                                                                                                                                                                                        |
-| `erasure_hold_waits`  | RMT(version) `(org, namespace, erasure_id, source_uri)` | stays  | Coord   | step `erasure_hold_waits.record`             | —    | the documents an erasure skipped because a [legal hold](legal-holds.md#erasures-and-legal-holds) covered them, one row per erasure and address, `waiting` until the release leg runs the erasure's document steps for them and then `done`; deleted with every version 90 days after they finished, never by TTL, which would leave an older `waiting` version for `FINAL`; it extends the erasure record beside it; named in `server/erasure/store/hold_waits.py`, `server/knowledge/store/legal_holds.py` |
-| `retention_restamps`  | RMT(updated_at) `(org, namespace, table_name)`          | stays  | Coord   | no content                                   | —    | per namespace or org default and table, the change the table's last restamp applied, the lowering its last TTL recalculation covered, and the one of each in flight; it tracks ClickHouse mutations and patch parts, so it stays beside the tables they run on; named in `server/erasure/store/retention_recalc.py`, `server/erasure/store/retention_restamp.py`                                                                                                                                            |
-| `retention_backfills` | RMT(updated_at) `(table_name, stamp)`                   | stays  | Coord   | no content                                   | —    | per managed table and stamp, how far the backfill of the stamps got and when it finished, which switches the table's TTL to the stamps; it tracks ClickHouse mutations, so it stays beside the tables they run on; named in `server/erasure/store/retention_backfill.py`                                                                                                                                                                                                                                    |
-| `retention_tables`    | RMT(updated_at) `table_name`                            | stays  | Coord   | no content                                   | —    | per managed table, the default its TTL carries and when its restamp runs, recalculation and patch fold started; it follows ClickHouse's own TTLs, so it stays beside them; named in `server/storage/retention_state.py`                                                                                                                                                                                                                                                                                     |
-| `idempotency`         | RMT(created_at) `idempotency_key`, TTL                  | stays  | SoR     | census, `idempotency.delete`, user scope too | —    | the `Idempotency-Key` records of the ClickHouse authority, which reads and writes it alone; under the Postgres authority no request reads or writes it: Postgres `idempotency` holds the replay answers (`server/transport/gates.py`), the rows written before a deployment moved leave by their TTL, and an erasure deletes from it; named in `server/core/idempotency.py`, `server/erasure/store/steps_ledgers.py`                                                                                        |
-| `usage_acted_credits` | RMT(credited_at) `pair_sha256`, TTL                     | stays  | Derived | no content                                   | —    | which `acted` usage events the fold has emitted into `memory_usage_events`, so no pair is credited twice; wave 4 rebuilds it with an `org` column and puts the pair digest on each `acted` event, so it is rebuilt from `memory_usage_events` inside its retention window; named in `server/memory/workers/usage_fold.py`                                                                                                                                                                                   |
+| Table                   | Today                                                       | Target | Kind    | Erasure                                      | Wave | Why, and code that names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | ----------------------------------------------------------- | ------ | ------- | -------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `erasure_requests`      | RMT(version) `id`, TTL                                      | stays  | SoR     | no content                                   | —    | ClickHouse's erasure record, saga checkpoints as version rows, a session erasure's for 7 days and every other's for 90; Postgres keeps its own record in `erasure_ledger`, so after a restore of either store `loom reconcile` runs again the erasures the other records past the point ([restores](#restores)); moving it would put both records in one store; named in `server/erasure/store/ledger.py`, `server/identity/store/namespace_census.py`                                                      |
+| `erasure_reversals`     | RMT(version) `(org, erasure_id, memory_id)`, TTL            | stays  | Log     | no content                                   | —    | evidence of restored rows, append-only with a 5-year TTL; read only joined with `erasure_requests`, so it stays beside it; named in `server/memory/app/restore.py`, `server/erasure/store/ledger.py`                                                                                                                                                                                                                                                                                                        |
+| `erasure_hold_waits`    | RMT(version) `(org, namespace, erasure_id, source_uri)`     | stays  | Coord   | step `erasure_hold_waits.record`             | —    | the documents an erasure skipped because a [legal hold](legal-holds.md#erasures-and-legal-holds) covered them, one row per erasure and address, `waiting` until the release leg runs the erasure's document steps for them and then `done`; deleted with every version 90 days after they finished, never by TTL, which would leave an older `waiting` version for `FINAL`; it extends the erasure record beside it; named in `server/erasure/store/hold_waits.py`, `server/knowledge/store/legal_holds.py` |
+| `speaker_suppressions`  | RMT(version) `(org, namespace, entry_id)`                   | stays  | SoR     | census, `speaker_suppressions.delete`        | —    | the hashed identifiers of each person a [speaker erasure](speaker-erasure.md) erased in a namespace, which every later discussion write of the namespace applies; no clear identifier and no text; kept until a namespace erasure or the org's deletion, never by TTL, since a re-sync would bring the person back; named in `server/erasure/store/speaker_suppressions.py`                                                                                                                                 |
+| `speaker_erasure_items` | RMT(version) `(org, erasure_id, kind, namespace, key)`, TTL | stays  | Coord   | no content                                   | —    | a speaker erasure's write-ahead lists (addresses, revisions read, decision keys), each written before the write it guards, which its resume and a restore's replay read; Postgres keeps a copy, so a restore of either store finds them in the other; 90-day TTL, as its `erasure_requests` rows; named in `server/erasure/store/speaker_items.py`                                                                                                                                                          |
+| `retention_restamps`    | RMT(updated_at) `(org, namespace, table_name)`              | stays  | Coord   | no content                                   | —    | per namespace or org default and table, the change the table's last restamp applied, the lowering its last TTL recalculation covered, and the one of each in flight; it tracks ClickHouse mutations and patch parts, so it stays beside the tables they run on; named in `server/erasure/store/retention_recalc.py`, `server/erasure/store/retention_restamp.py`                                                                                                                                            |
+| `retention_backfills`   | RMT(updated_at) `(table_name, stamp)`                       | stays  | Coord   | no content                                   | —    | per managed table and stamp, how far the backfill of the stamps got and when it finished, which switches the table's TTL to the stamps; it tracks ClickHouse mutations, so it stays beside the tables they run on; named in `server/erasure/store/retention_backfill.py`                                                                                                                                                                                                                                    |
+| `retention_tables`      | RMT(updated_at) `table_name`                                | stays  | Coord   | no content                                   | —    | per managed table, the default its TTL carries and when its restamp runs, recalculation and patch fold started; it follows ClickHouse's own TTLs, so it stays beside them; named in `server/storage/retention_state.py`                                                                                                                                                                                                                                                                                     |
+| `idempotency`           | RMT(created_at) `idempotency_key`, TTL                      | stays  | SoR     | census, `idempotency.delete`, user scope too | —    | the `Idempotency-Key` records of the ClickHouse authority, which reads and writes it alone; under the Postgres authority no request reads or writes it: Postgres `idempotency` holds the replay answers (`server/transport/gates.py`), the rows written before a deployment moved leave by their TTL, and an erasure deletes from it; named in `server/core/idempotency.py`, `server/erasure/store/steps_ledgers.py`                                                                                        |
+| `usage_acted_credits`   | RMT(credited_at) `pair_sha256`, TTL                         | stays  | Derived | no content                                   | —    | which `acted` usage events the fold has emitted into `memory_usage_events`, so no pair is credited twice; wave 4 rebuilds it with an `org` column and puts the pair digest on each `acted` event, so it is rebuilt from `memory_usage_events` inside its retention window; named in `server/memory/workers/usage_fold.py`                                                                                                                                                                                   |
 
 ### Telemetry, audit and usage
 
@@ -1618,6 +1675,7 @@ Postgres step the flip splits off it, which joins `PG_ONLY_STEPS`
 | `task_inboxes`, `task_poster_policies`                                                                                                                                                                                                                              | `(org, inbox)`, `(org, inbox, poster, kind)`                                                                                                                                            | SoR                                                                                                                                                                                                                                  | no content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `erased_messages`                                                                                                                                                                                                                                                   | `(org, erasure_id, namespace, agent, thread_id, msg_id)`                                                                                                                                | SoR                                                                                                                                                                                                                                  | evidence, no content; the messages a conversation erasure matched by their saver, which its ClickHouse replay reads, swept with its `erasure_ledger` row                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `erasure_ledger`                                                                                                                                                                                                                                                    | [storage authority](storage-authority.md#the-tables)                                                                                                                                    | SoR                                                                                                                                                                                                                                  | evidence, no content; Postgres's erasure record, which `loom reconcile` runs again after a ClickHouse restore, swept after `erasure_ledger_days` once completed, an unfinished one after 90 days                                                                                                                                                                                                                                                                                                                                                                                |
+| `speaker_erasure_items`                                                                                                                                                                                                                                             | `(org, erasure_id, kind, namespace, key)`                                                                                                                                               | Coord                                                                                                                                                                                                                                | evidence, no content; a speaker erasure's write-ahead lists, written before ClickHouse's copy, which its ClickHouse replay reads; deleted with its `erasure_ledger` row                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `record_schemas`, `namespace_visits`, `extraction_policies`, `namespace_policies`, `namespace_types`, `namespace_ontology`, `profile_schemas`, `user_state`, `webhooks`, `knowledge_sources`, `knowledge_mirrors`, `code_repos`, `code_repo_groups`, `qa_sources`   | led by `org`, as the ClickHouse key                                                                                                                                                     | SoR                                                                                                                                                                                                                                  | no memory content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `knowledge_uploads`                                                                                                                                                                                                                                                 | `(org, namespace, upload_id)`, as the ClickHouse key                                                                                                                                    | SoR                                                                                                                                                                                                                                  | a `pg:` census row owned by `pg_knowledge.delete`, which deletes a user's or a namespace's uploads; in the in-use check (`PG_IN_USE_TABLES`)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `code_coverage_watches`                                                                                                                                                                                                                                             | led by `org`, as the ClickHouse key                                                                                                                                                     | SoR                                                                                                                                                                                                                                  | no memory content; reached by the Postgres part of `code_index.purge` ([restores](#restores))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |

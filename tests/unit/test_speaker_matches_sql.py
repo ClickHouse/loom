@@ -1,17 +1,18 @@
 """The speaker preview's statements on clickhouse-local against the production table
 definitions: S7's map keys per bound (address, revision), S0 and S1 over the heads and
 maps they join, S1's count past its cap, S4's sample, S4t's top labels and the uploads'
-labels, and S5's titles by whole words as names are compared. Skips without the
-`clickhouse` binary."""
+labels, S5's titles by whole words as names are compared, and S6's match on the latest
+map of a head, unmerged versions included. Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 import pytest
 
 from server.core.naming import not_reserved_sql
-from server.erasure.domain.person_hash import title_token_sequences
+from server.erasure.domain.person_hash import key_prefix, title_token_sequences
 from server.knowledge.store import speaker_matches as sm
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl
@@ -230,3 +231,54 @@ def test_s5_matches_titles_as_names_are_compared() -> None:
     params = {"org": "acme", "ns": "eng", "pattern": sm.title_pattern(needles), "limit": 10}
     rows = _rows(setup, sm.TITLES_NAMING, params)
     assert [r["source_uri"] for r in rows] == ["zoom://a", "zoom://b", "zoom://c"]
+
+
+_ANA = "email:ana@acme.com"
+_BEN = "email:ben@acme.com"
+
+
+def _s6(setup: list[str]) -> list[tuple[str, int]]:
+    """S6's email and Slack hits for Ana over `setup`, live heads only."""
+    p = key_prefix("acme")
+    params = {
+        "org": "acme",
+        "ns": "eng",
+        "p": p,
+        "emails": [hashlib.sha256(f"{p}{_ANA}".encode()).hexdigest()],
+        "slack": [],
+        "names": [],
+        "name_only": False,
+        "deleted": False,
+        "limit": 10,
+    }
+    return [
+        (r["source_uri"], int(r["revision"])) for r in _rows(setup, sm.MATCHING_BY_HASH, params)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "matched"), [([_ANA], [_BEN], False), ([_BEN], [_ANA], True)]
+)
+def test_s6_reads_the_later_of_two_unmerged_versions_of_one_revision(
+    first: list[str], second: list[str], matched: bool
+) -> None:
+    setup = [
+        _map("eng", "zoom://a", 2, 1, first),
+        _map("eng", "zoom://a", 2, 2, second),
+        _doc("eng", "zoom://a", 2),
+    ]
+    assert _s6(setup) == ([("zoom://a", 2)] if matched else [])
+
+
+@pytest.mark.parametrize(
+    ("older", "head", "matched"), [([_ANA], [_BEN], False), ([_BEN], [_ANA], True)]
+)
+def test_s6_reads_the_head_revision_over_a_higher_version_of_an_older_one(
+    older: list[str], head: list[str], matched: bool
+) -> None:
+    setup = [
+        _map("eng", "zoom://a", 1, 9, older),
+        _map("eng", "zoom://a", 2, 1, head),
+        _doc("eng", "zoom://a", 2),
+    ]
+    assert _s6(setup) == ([("zoom://a", 2)] if matched else [])

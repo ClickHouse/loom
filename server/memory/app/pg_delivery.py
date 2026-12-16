@@ -49,15 +49,26 @@ _CARRIED = ("concepts", "temporal_anchor", "temporal_confidence", "mentioned_at"
 
 
 def _search_documents(claims: list[Claimed], *, stub: bool = False) -> list[dict[str, Any]]:
-    """The search documents of these claims, built from their revisions with the vectors
-    their writers staged; `stub`, or a claim with none staged under the embedder's model:
-    with no vector (`embedding_dim = 0`), for the embedding worker to fill."""
+    """The search documents of these claims (`search_document`); `stub`: each with no
+    vector, whatever its writer staged."""
     from server.embedding import get_embedder
-    from server.memory.domain.embed_text import embedding_texts
 
     if not claims:
         return []
     model = get_embedder().model_name
+    return [search_document(c.row, None if stub else c.staged, model) for c in claims]
+
+
+def search_document(
+    row: dict[str, Any], staged: pg_memory.Staged | None, model: str
+) -> dict[str, Any]:
+    """The search document a lane sends for a revision's `row`, with the vectors its writer
+    `staged` when they are of `model`, the embedder's; otherwise a stub with no vector
+    (`embedding_dim = 0`), for the embedding worker to fill. A search scores the same
+    document before the lane sends it (`server.memory.app.search.overlay`)."""
+    from server.memory.domain.embed_text import embedding_texts
+
+    s = staged if staged is not None and staged.embedding_model == model else None
     # A stub built here never had its writer's resolver mark: it owes the resolver a
     # judgement whenever it runs.
     owed_mark = None
@@ -65,33 +76,22 @@ def _search_documents(claims: list[Claimed], *, stub: bool = False) -> list[dict
         from server.memory.store.conflict_resolver import OWED_MARK
 
         owed_mark = OWED_MARK
-    docs = []
-    for c in claims:
-        raw = str(c.row.get("value") or "")
-        excerpt, _, key = embedding_texts(
-            c.row["memory_type"], parse_memory_value(raw), raw, c.row["memory_key"]
-        )
-        s = None if stub else _usable(c, model)
-        embedding = s.embedding if s else []
-        key_embedding = (s.key_embedding or [0.0] * len(embedding)) if s and key else []
-        doc = search_document_row(
-            c.row,
-            conflict_checked_at=s.mark if s else owed_mark,
-            embedding_model=model,
-            embedding=embedding,
-            key_embedding=key_embedding,
-            key_text=key,
-            excerpt=excerpt,
-        )
-        docs.append({**doc, **{f: c.row.get(f, doc[f]) for f in _CARRIED}})
-    return docs
-
-
-def _usable(c: Claimed, model: str) -> pg_memory.Staged | None:
-    """The vectors `c`'s writer staged, when they are of `model`, the embedder's."""
-    if c.staged is None or c.staged.embedding_model != model:
-        return None
-    return c.staged
+    raw = str(row.get("value") or "")
+    excerpt, _, key = embedding_texts(
+        row["memory_type"], parse_memory_value(raw), raw, row["memory_key"]
+    )
+    embedding = s.embedding if s else []
+    key_embedding = (s.key_embedding or [0.0] * len(embedding)) if s and key else []
+    doc = search_document_row(
+        row,
+        conflict_checked_at=s.mark if s else owed_mark,
+        embedding_model=model,
+        embedding=embedding,
+        key_embedding=key_embedding,
+        key_text=key,
+        excerpt=excerpt,
+    )
+    return {**doc, **{f: row.get(f, doc[f]) for f in _CARRIED}}
 
 
 def _stage_late(c: Claimed) -> bool:
@@ -431,12 +431,18 @@ async def _still_heads(claims: list[Claimed], deadline: float) -> list[Claimed]:
 
 def _served(c: Claimed, heads: dict[IdentityKey, dict[str, Any]]) -> dict[str, Any] | None:
     """The row `c`'s document is built from (`_still_heads`), None for none."""
-    head = heads.get(identity_key(c.row))
+    return served_row(c.row, heads.get(identity_key(c.row)))
+
+
+def served_row(row: dict[str, Any], head: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The row the search document of revision `row` is built from, given its key's
+    `head`: `row` while it is the head, the head when that is a newer copy of it, else
+    None. A search overlay builds the same (`server.memory.app.search.overlay`)."""
     if head is None or head.get("redacted_at") is not None:
         return None
-    if int(head["version"]) <= int(c.row["version"]):
-        return c.row
-    return head if pg_memory.newer_copy(head, c.row) else None
+    if int(head["version"]) <= int(row["version"]):
+        return row
+    return head if pg_memory.newer_copy(head, row) else None
 
 
 async def _retire_old_vectors(
