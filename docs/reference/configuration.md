@@ -993,7 +993,7 @@ The coverage sweep gives the turns an extraction's first pass cited nowhere a se
 | `LOOM_OBSERVE_EXTRACT_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between observe-extraction worker passes. |
 | `LOOM_OBSERVE_EXTRACT_MAX_PASS_SECONDS` | `float` | `900.0` |  | Seconds an observe-extract pass may run before the supervisor abandons it. |
 | `LOOM_OBSERVE_EXTRACT_MAX_EVENTS_PER_SESSION` | `int` | `12` | live | Most transition events written per distilled session. |
-| `LOOM_OBSERVE_EXTRACT_BACKOFF_BASE_SECONDS` | `int` | `1800` | live | Seconds a ready session whose distillation failed, or that loaded no observation, waits before a pass takes it again; each further failure doubles it. Longer than a pass and its interval, so the next pass passes over it. Above 0. |
+| `LOOM_OBSERVE_EXTRACT_BACKOFF_BASE_SECONDS` | `int` | `1800` | live | Seconds a failed or empty ready session waits before a pass retakes it, doubled per further failure up to the cap; the default outlasts a pass and its interval. Above 0. |
 | `LOOM_OBSERVE_EXTRACT_BACKOFF_CAP_SECONDS` | `int` | `21600` | live | Longest wait, in seconds, of a ready session whose distillation keeps failing. Above 0. |
 | `LOOM_OBSERVE_SKIP_TOOLS` | `str` | `'mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_lo…` | live | Tool names (case-insensitive globs, comma-separated) whose observations are stored content-less and already distilled: loom's own MCP tools (observing one copies a memory outside the key the user can delete) and the harness's meta tools, which say nothing about the task. "" disables the skip. |
 

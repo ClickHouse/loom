@@ -3207,9 +3207,9 @@ settings:
   # Most transition events written per distilled session. [live]
   # observe_extract_max_events_per_session: 12
 
-  # Seconds a ready session whose distillation failed, or that loaded no observation,
-  # waits before a pass takes it again; each further failure doubles it. Longer than a
-  # pass and its interval, so the next pass passes over it. Above 0. [live]
+  # Seconds a failed or empty ready session waits before a pass retakes it, doubled per
+  # further failure up to the cap; the default outlasts a pass and its interval. Above
+  # 0. [live]
   # observe_extract_backoff_base_seconds: 1800
 
   # Longest wait, in seconds, of a ready session whose distillation keeps failing. Above

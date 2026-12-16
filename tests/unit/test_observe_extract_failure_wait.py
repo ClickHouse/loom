@@ -130,11 +130,42 @@ async def test_a_held_call_waits_its_hold_and_keeps_the_failure_wait(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_hold_that_names_no_wait_leaves_the_session_to_the_next_scan(monkeypatch) -> None:
+async def test_an_unread_switch_leaves_the_session_to_the_next_scan(monkeypatch) -> None:
+    """The next scan reads the switch again, and ends the pass while it stays unread."""
+    world = _World(monkeypatch)
+    world.outcome = customer.SwitchUnread("switch too old")
+    await world.a_pass()
+    assert await world.taken() == "bad"
+
+
+@pytest.mark.asyncio
+async def test_a_call_with_no_customer_waits_as_a_failure(monkeypatch) -> None:
+    """Never retried by the call path, so a pass would take it again for nothing."""
     world = _World(monkeypatch)
     world.outcome = customer.Unattributed("names no customer")
     await world.a_pass()
+    await world.back_after(BASE)
+
+
+@pytest.mark.asyncio
+async def test_a_wait_a_cap_past_its_end_is_forgotten(monkeypatch) -> None:
+    world = _World(monkeypatch)
+    await world.a_pass()
+    await world.back_after(BASE)
+    await world.a_pass()  # the next failure would wait twice the base
+    world.clock.advance(2 * BASE + 3 * BASE + 1)
     assert await world.taken() == "bad"
+    assert observe_extract._backoff == {}
+    await world.a_pass()
+    await world.back_after(BASE)
+
+
+@pytest.mark.asyncio
+async def test_the_first_wait_is_capped_too(monkeypatch) -> None:
+    world = _World(monkeypatch)
+    monkeypatch.setattr(settings, "observe_extract_backoff_base_seconds", 5 * BASE)
+    await world.a_pass()
+    await world.back_after(3 * BASE)
 
 
 @pytest.mark.asyncio
@@ -152,7 +183,7 @@ async def test_a_waiting_session_takes_no_rank_from_the_sessions_behind_it(monke
         _observations("s1", 2, "now() - INTERVAL 1 DAY", "now() - INTERVAL 1 DAY"),
         _observations("s2", 3, "now() - INTERVAL 1 DAY", "now() - INTERVAL 1 DAY"),
     )
-    observe_extract._failed(
+    observe_extract._note_failure(
         {"org": "o", "namespace": "ns", "agent": "a", "user_id": "-", "session_id": "waiting"}
     )
     cfg = observe_extract.ObserveExtractConfig(max_sessions_per_pass=2)

@@ -57,19 +57,19 @@ def _session_key(session: dict[str, Any]) -> tuple[str, ...]:
     )
 
 
-def _failed(session: dict[str, Any]) -> None:
+def _note_failure(session: dict[str, Any]) -> None:
     key = _session_key(session)
     last = _backoff.get(key)
-    base = float(settings.observe_extract_backoff_base_seconds)
-    wait = (
-        min(float(settings.observe_extract_backoff_cap_seconds), last.wait * 2)
+    wait = min(
+        float(settings.observe_extract_backoff_cap_seconds),
+        last.wait * 2
         if last and last.wait
-        else base
+        else float(settings.observe_extract_backoff_base_seconds),
     )
     _backoff[key] = _Wait(time.monotonic() + wait, wait)
 
 
-def _held(session: dict[str, Any], e: BaseException) -> None:
+def _note_hold(session: dict[str, Any], e: BaseException) -> None:
     """A held call waits its hold, and the next failure's wait stays as it was."""
     key = _session_key(session)
     last = _backoff.get(key)
@@ -530,7 +530,7 @@ async def run_pass(
             try:
                 observations = await _load_session_observations(session, cfg, ch)
                 if not observations:
-                    _failed(session)  # listed, but every head is done (a mark not delivered)
+                    _note_failure(session)  # listed, but every head is done (a mark not delivered)
                     continue
                 with customer.for_org(
                     str(session["org"]),
@@ -554,9 +554,9 @@ async def run_pass(
                 )
                 result.failures.append(f"{type(e).__name__}: {e}")
                 if isinstance(e, customer.GROUP_HOLDS):
-                    _held(session, e)
-                elif not isinstance(e, customer.HOLDS):  # any other hold: the scan decides
-                    _failed(session)
+                    _note_hold(session, e)
+                elif not isinstance(e, customer.SwitchUnread):  # the next scan ends the pass
+                    _note_failure(session)
                 # Keep going — one bad session shouldn't stop the pass.
         rec.outcome = {
             "distilled_sessions": result.distilled_count,

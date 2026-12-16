@@ -6642,7 +6642,7 @@
           "default": 1800,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Seconds a ready session whose distillation failed, or that loaded no observation, waits before a pass takes it again; each further failure doubles it. Longer than a pass and its interval, so the next pass passes over it. Above 0."
+          "description": "Seconds a failed or empty ready session waits before a pass retakes it, doubled per further failure up to the cap; the default outlasts a pass and its interval. Above 0."
         },
         "observe_extract_backoff_cap_seconds": {
           "default": 21600,
