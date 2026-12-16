@@ -796,7 +796,11 @@ def _write_without_references(config: Path) -> Path:
     return _write_generated(config, NO_REFERENCES_PREFIX, {"extends": f"./{config.name}"})
 
 
-def _effective_exclude(config: Path, seen: set[Path] | None = None) -> list[str] | None:
+def _effective_exclude(
+    config: Path,
+    stack: set[Path] | None = None,
+    memo: dict[Path, list[str] | None] | None = None,
+) -> list[str] | None:
     """The `exclude` a run over `config` gets, as entries relative to
     `config`'s own directory: TypeScript overwrites `exclude` through
     `extends` rather than merging it, so the LAST base of an `extends`
@@ -806,47 +810,63 @@ def _effective_exclude(config: Path, seen: set[Path] | None = None) -> list[str]
     at the top, after every base was consulted). A base declares its
     paths against its own directory, so an inherited entry is rewritten
     against `config`'s directory here — the generated root member sits
-    beside the root, not beside the base that named the entry. A
-    generated config that sets `exclude` replaces the default too, so it
-    must carry it when the chain names none of its own."""
-    top = seen is None
-    seen = set() if seen is None else seen
-    if config in seen:
+    beside the root, not beside the base that named the entry. A base
+    reached by two branches is a diamond, not a cycle: `stack` holds
+    only the configs still being expanded (the cycle guard), while
+    `memo` keeps each resolved answer so a shared base still counts in
+    last position. A generated config that sets `exclude` replaces the
+    default too, so it must carry it when the chain names none of its
+    own."""
+    top = stack is None
+    stack = set() if stack is None else stack
+    memo = {} if memo is None else memo
+    if config in stack:
+        # still being expanded: a cycle, not a diamond — the chain falls
+        # through to the next base, as a base that names none does.
         return None
-    seen.add(config)
+    if config in memo:
+        # already resolved on another branch: a shared base is a diamond,
+        # not a cycle — its answer still counts where it sits last.
+        return memo[config]
+    stack.add(config)
     try:
         data = load_tsconfig(config)
     except (OSError, ValueError):
         # A base that cannot be read names no exclude: the chain falls
         # through to the next base, and the default applies at the top,
         # relative to the config that runs — not to this unreadable base.
-        return None
-    # A present `exclude` — even an empty one — is the chain's answer:
-    # TypeScript overwrites `exclude` through `extends`, so a root that
-    # sets `exclude: []` clears what it would inherit.
-    exclude = data.get("exclude")
-    if isinstance(exclude, list):
-        return [e for e in exclude if isinstance(e, str)]
-    # The last base that names a list wins; a base that names none — or
-    # cannot be read as naming one — must not stop the search.
-    inherited: list[str] | None = None
-    extends = data.get("extends") or []
-    for spec in [extends] if isinstance(extends, str) else extends:
-        base = _extended_config(config, spec) if isinstance(spec, str) else None
-        if base is None:
-            continue
-        entries = _effective_exclude(base, seen)
-        if entries is None:
-            continue
-        inherited = [
-            posix_path(
-                os.path.normpath(os.path.relpath(os.path.join(str(base.parent), e), config.parent))
-            )
-            for e in entries
-        ]
-    if inherited is not None or not top:
-        return inherited
-    return list(DEFAULT_EXCLUDE)
+        answer: list[str] | None = None
+    else:
+        # A present `exclude` — even an empty one — is the chain's answer:
+        # TypeScript overwrites `exclude` through `extends`, so a root that
+        # sets `exclude: []` clears what it would inherit.
+        exclude = data.get("exclude")
+        if isinstance(exclude, list):
+            answer = [e for e in exclude if isinstance(e, str)]
+        else:
+            # The last base that names a list wins; a base that names none
+            # — or cannot be read as naming one — must not stop the search.
+            inherited: list[str] | None = None
+            extends = data.get("extends") or []
+            for spec in [extends] if isinstance(extends, str) else extends:
+                base = _extended_config(config, spec) if isinstance(spec, str) else None
+                if base is None:
+                    continue
+                entries = _effective_exclude(base, stack, memo)
+                if entries is None:
+                    continue
+                inherited = [
+                    posix_path(
+                        os.path.normpath(
+                            os.path.relpath(os.path.join(str(base.parent), e), config.parent)
+                        )
+                    )
+                    for e in entries
+                ]
+            answer = inherited if inherited is not None or not top else list(DEFAULT_EXCLUDE)
+    stack.discard(config)
+    memo[config] = answer
+    return answer
 
 
 def _write_root_member(config: Path, members: list[str]) -> Path:

@@ -924,6 +924,65 @@ def test_an_exclude_of_only_the_config_leaves_the_member_on_its_source(
     assert discover_umbrella_projects(tmp_path) == ["src", "."]
 
 
+def test_a_shared_base_last_in_a_diamond_extends_names_the_exclude(
+    tmp_path: Path,
+) -> None:
+    """`tsconfig` extends [a, b]; a extends `shared/c`; b extends
+    [shared/d, shared/c]; c excludes `../generated`, d excludes
+    `../other`. TypeScript reads the LAST base naming an exclude, and
+    here that is `c` through `b` — a base already walked on the other
+    branch is a diamond, not a cycle: its exclusion must still win.
+    Reversing b's list must flip the answer, so the order is
+    load-bearing."""
+    for last_is_c, expected in ((True, "generated"), (False, "other")):
+        order = (
+            ["./shared/d.json", "./shared/c.json"]
+            if last_is_c
+            else ["./shared/c.json", "./shared/d.json"]
+        )
+        root = tmp_path / ("c-last" if last_is_c else "d-last")
+        _write(
+            root,
+            "tsconfig.json",
+            json.dumps({"extends": ["./a.json", "./b.json"], "include": ["packages/**/*"]}),
+        )
+        _write(root, "a.json", json.dumps({"extends": "./shared/c.json"}))
+        _write(root, "b.json", json.dumps({"extends": order}))
+        _write(root, "shared/c.json", json.dumps({"exclude": ["../generated"]}))
+        _write(root, "shared/d.json", json.dumps({"exclude": ["../other"]}))
+        _write(root, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+        records = write_plan(root, ["packages/app", "."], ["packages/app", "."])
+        configs = [Path(r[1]) for r in records if r[0] == "config"]
+        assert len(configs) == 1
+        assert json.loads(configs[0].read_text())["exclude"] == [
+            expected,
+            "./packages/app",
+        ], order
+
+
+def test_an_extends_cycle_between_bases_terminates(tmp_path: Path) -> None:
+    """a extends b and b extends a, neither naming an exclude: the walk
+    ends at the config already on the stack, and the chain that names
+    none still gets TypeScript's default in the generated root member."""
+    _write(tmp_path, "a.json", json.dumps({"extends": "./b.json"}))
+    _write(tmp_path, "b.json", json.dumps({"extends": "./a.json"}))
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"extends": ["./a.json", "./b.json"], "include": ["packages/**/*"]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert json.loads(configs[0].read_text())["exclude"] == [
+        "node_modules",
+        "bower_components",
+        "jspm_packages",
+        "./packages/app",
+    ]
+
+
 def test_a_nested_extends_chain_rewrites_at_every_level(tmp_path: Path) -> None:
     """`tsconfig.json` extends `configs/mid.json` which extends
     `configs/base.json` naming `../generated`: the entry is rewritten
