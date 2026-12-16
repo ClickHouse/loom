@@ -1,7 +1,7 @@
-"""The bound on the errors the validation of one request body builds: an op input, or
-the declared body of any other route.
+"""The bound on the errors the validation of one op input or route body builds. A
+route body is the declared body of a route that is not an op.
 
-A list of such a body whose items can be refused states a maximum length or
+A list of either whose items can be refused states a maximum length or
 `Field(fail_fast=True)`, which stops it at its first invalid item; an object of typed
 keys or values, a set, a frozenset and a variable tuple always state
 `Field(fail_fast=True)`, since each checks its maximum as its items validate. An
@@ -19,7 +19,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, model_validator
 from pydantic_core import PydanticCustomError
 
-ERRORS_BUILT_MAX = 20_000  # not a setting: the most errors one request body may build
+ERRORS_BUILT_MAX = 20_000  # not a setting: the most errors one op input or route body may build
 UNKNOWN_KEYS_NAMED = 20  # not a setting: as many as a refusal lists
 
 

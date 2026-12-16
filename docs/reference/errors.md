@@ -110,7 +110,9 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   result's `structuredContent` carries the same `errors` and `errors_more`, and the
   [MCP reference](./mcp.md#errors) describes the example call the tool error shows. A
   422 from a route that is not an op has the list itself as `detail`, under the same
-  rules, and no count.
+  rules, and no count; a
+  [cell administration](../architecture/cells.md#administration-across-cells) action
+  whose context parses answers its `invalid_arguments` refusal envelope instead.
 - The `X-Request-Id` response header (echoed from your request when it is 1 to 64
   letters, digits, `.`, `_` or `-`, else a fresh UUID)
   identifies the call on the server's ledger and in its logs. Quote it in a bug

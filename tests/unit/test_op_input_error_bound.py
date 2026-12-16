@@ -1,5 +1,5 @@
-"""The validation of one request body builds at most `ERRORS_BUILT_MAX` errors: an op
-input, or the declared body of a route that is not an op.
+"""The validation of one op input or route body builds at most `ERRORS_BUILT_MAX`
+errors. A route body is the declared body of a route that is not an op.
 
 A list whose items can be refused states a maximum length or stops at its first
 invalid item (`Field(fail_fast=True)`); an object of typed keys or values, a set, a
@@ -226,14 +226,24 @@ def _errors(
 
 def _route_bodies() -> dict[str, FieldInfo]:
     """The declared body of every route of the server that is not an op route, by
-    `"<METHODS> <path>"`. The routes of the two routers a setting attaches are read from
-    their routers: the app holds them only where that setting is on."""
-    from server.auth.oauth import connect_router
-    from server.auth.scim_routes import router as scim_router
+    `"<METHODS> <path>"`. A router a setting attaches is read from its router, since the
+    app holds it only where that setting is on."""
+    from server.auth import device, oauth, platform_signin, scim_routes
+    from server.identity.app import agent_claim, password_link
     from server.main import app
 
     op_paths = {op.http_path for op in ALL_OPERATIONS}
-    served = _routes([*app.routes, *scim_router.routes, *connect_router.routes])
+    attached_by_a_setting = (
+        oauth.router,
+        oauth.connect_router,
+        platform_signin.router,
+        device.router,
+        agent_claim.router,
+        password_link.router,
+        scim_routes.router,
+    )
+    by_setting = [route for router in attached_by_a_setting for route in router.routes]
+    served = _routes([*app.routes, *by_setting])
     return {
         f"{','.join(sorted(route.methods))} {route.path}": route.body_field.field_info
         for route in served
@@ -268,7 +278,7 @@ def test_a_collection_that_can_refuse_an_item_states_a_maximum_or_stops_at_its_f
     assert not unbounded, "\n".join(unbounded)
 
 
-def test_a_nested_object_that_takes_no_unknown_key_is_a_closed_model() -> None:
+def test_an_object_that_takes_no_unknown_key_is_a_closed_model() -> None:
     """Fails when a model reachable from an op input, or a route's declared body or a
     model reachable from it, refuses unknown keys without the bound on how many it
     names."""
@@ -281,7 +291,7 @@ def test_a_nested_object_that_takes_no_unknown_key_is_a_closed_model() -> None:
     assert not unbounded, "\n".join(unbounded)
 
 
-def test_no_op_input_can_build_more_errors_than_the_ceiling() -> None:
+def test_no_op_input_or_route_body_can_build_more_errors_than_the_ceiling() -> None:
     """Fails when the declarations of an op's input, or of a route's declared body, let
     one validation build more than `ERRORS_BUILT_MAX` errors: a collection or a closed
     object with no bound, or stated maxima that multiply past it, where the list with

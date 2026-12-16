@@ -734,17 +734,17 @@ of its tenant slot, and `-` outside a request.
 
 ### Batch sizes and queues
 
-| Path                              | Bound                                                                                                                         |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it, or above the body pool once parsed ([process admission](#process-admission)) |
-| Validation of one request body    | At most 20,000 errors built, 20 listed ([op inputs and route bodies](../reference/errors.md#the-error-envelope-over-http))    |
-| `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                    |
-| `memory.bulk_get`                 | Up to 1000 keys                                                                                                               |
-| `memory.set_from_messages`        | Up to 400 messages                                                                                                            |
-| Embedding requests                | OpenAI: up to 2,000 inputs and 300,000 tokens a request, counted as UTF-8 bytes without tiktoken; Gemini: up to 100 inputs    |
-| `agent_events` emitter            | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                                         |
-| Events stream (budget violations) | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                                   |
-| Worker status rows                | Flushed every 15 s or 200 rows                                                                                                |
+| Path                                     | Bound                                                                                                                         |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Request body                             | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it, or above the body pool once parsed ([process admission](#process-admission)) |
+| Validation of one op input or route body | At most 20,000 errors built, 20 listed ([op inputs and route bodies](../reference/errors.md#the-error-envelope-over-http))    |
+| `memory.bulk_set`                        | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                    |
+| `memory.bulk_get`                        | Up to 1000 keys                                                                                                               |
+| `memory.set_from_messages`               | Up to 400 messages                                                                                                            |
+| Embedding requests                       | OpenAI: up to 2,000 inputs and 300,000 tokens a request, counted as UTF-8 bytes without tiktoken; Gemini: up to 100 inputs    |
+| `agent_events` emitter                   | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                                         |
+| Events stream (budget violations)        | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                                   |
+| Worker status rows                       | Flushed every 15 s or 200 rows                                                                                                |
 
 ### Vector cost
 
