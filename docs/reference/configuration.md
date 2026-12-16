@@ -663,6 +663,11 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED` | `bool` | `True` |  | When the recorded parser/chunker/grammar stamp differs from the running process, re-chunk the namespace in paced batches per ingest pass. A first observation is recorded, never acted on. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` | `int` | `200` |  | Live paths re-chunked per ingest pass while the stamp differs. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_CONCURRENCY` | `int` | `4` |  | Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one interpreter, so raising this barely shortens a heal (32 at once healed at about the rate 4 does) and adds that much concurrent load on the cluster. |
+
+### Code drafts
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
 | `LOOM_CODE_DRAFT_VERIFY_CONCURRENCY` | `int` | `2` |  | Groups of citation paths code.draft_doc verifies at once per request, from 1 to 4. |
 
 ### Document anchors (the code_doc_anchors worker)
