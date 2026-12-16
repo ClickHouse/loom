@@ -11,6 +11,7 @@ export interface ListToolbarAction {
   label: string;
   icon: IconName;
   onClick: () => void;
+  iconOnly?: boolean;
   danger?: boolean;
   disabled?: boolean;
   loading?: boolean;
@@ -65,6 +66,10 @@ export function ListToolbar({ label, search = true, children, count, selection }
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const Bar = search ? "search" : "div";
   const selecting = !!selection && selection.count > 0;
+  // Touch cannot show an icon's tooltip before the action runs.
+  const hasIconActions = selection?.actions.some((action) => action.iconOnly);
+  const wideActions = hasIconActions ? "@min-[680px]:not-any-pointer-coarse:flex" : "@min-[680px]:flex";
+  const narrowMenu = hasIconActions ? "@min-[680px]:not-any-pointer-coarse:hidden" : "@min-[680px]:hidden";
   const reasons = menuReasons(selection?.actions.map((a) => a.reason) ?? [], "list-toolbar-actions");
   const wasSelecting = useRef(selecting);
   useLayoutEffect(() => {
@@ -101,23 +106,25 @@ export function ListToolbar({ label, search = true, children, count, selection }
             <Button type="empty" htmlType="button" onClick={selection.onClear} aria-label="Clear selection">
               Clear
             </Button>
-            <div className="ml-auto hidden items-center gap-2 @min-[680px]:flex">
+            <div className={`ml-auto hidden items-center gap-2 ${wideActions}`}>
               {selection.actions.map((a) => (
-                <Unavailable key={a.label} reason={a.reason}>
+                <Unavailable key={a.label} reason={a.reason} tip={a.iconOnly ? a.label : undefined}>
                   <Button
                     type={a.danger ? "danger" : "secondary"}
                     htmlType="button"
                     iconLeft={a.icon}
+                    aria-label={a.iconOnly ? a.label : undefined}
+                    className={a.iconOnly ? "px-2" : undefined}
                     disabled={a.disabled}
                     loading={a.loading}
                     onClick={a.onClick}
                   >
-                    {a.label}
+                    {a.iconOnly ? null : a.label}
                   </Button>
                 </Unavailable>
               ))}
             </div>
-            <div className="ml-auto @min-[680px]:hidden">
+            <div className={`ml-auto ${narrowMenu}`}>
               <Dropdown modal={false}>
                 <MenuTrigger>
                   <Button ref={actionsTrigger} type="secondary" htmlType="button" iconRight="chevron-down">

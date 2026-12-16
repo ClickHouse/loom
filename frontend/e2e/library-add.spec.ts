@@ -244,9 +244,13 @@ test("bulk actions fit the toolbar beside the sidebar and Ask AI", async ({ page
         await expect(inline).toBeHidden();
         await bar.getByRole("button", { name: "Actions", exact: true }).click();
         await expect(page.getByRole("menuitem", { name: "Add to collection…" })).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: "Protect…" })).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: "Remove protection" })).toBeVisible();
         await page.keyboard.press("Escape");
       } else {
         await expect(inline).toBeVisible();
+        await expect(bar.getByRole("button", { name: "Protect…" })).toBeVisible();
+        await expect(bar.getByRole("button", { name: "Remove protection" })).toBeVisible();
         await expect(bar.getByRole("button", { name: "Actions", exact: true })).toBeHidden();
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
@@ -256,12 +260,28 @@ test("bulk actions fit the toolbar beside the sidebar and Ask AI", async ({ page
     if (width >= 1280) {
       await page.getByRole("button", { name: "Ask AI", exact: true }).click();
       await expect(page.getByRole("textbox", { name: "Question", exact: true })).toBeVisible();
+      // The tree leaves after the panel narrows the page, changing the toolbar width again.
+      await expect(page.getByRole("navigation", { name: "Library places" })).toHaveCount(0);
       if (width === 1280) await expect.poll(async () => (await bar.boundingBox())!.width).toBeLessThan(640);
       await checkFit();
       await page.screenshot({ path: info.outputPath(`ask-ai-${width}-bulk.png`) });
       await page.getByRole("button", { name: "Ask AI", exact: true }).click();
     }
   }
+});
+
+test.describe("wide touch selection", () => {
+  test.use({ viewport: { width: 1440, height: 900 }, hasTouch: true, isMobile: true });
+
+  test("keeps protection actions in the labeled menu", async ({ page }) => {
+    await open(page);
+    await page.getByRole("checkbox", { name: "Select Drain a lane", exact: true }).click();
+    const bar = page.getByLabel("Search and filters");
+    await expect(bar.getByRole("button", { name: "Remove protection" })).toBeHidden();
+    await bar.getByRole("button", { name: "Actions", exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: "Protect…" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Remove protection" })).toBeVisible();
+  });
 });
 
 test.describe("375 px with touch", () => {
