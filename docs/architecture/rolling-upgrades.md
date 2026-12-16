@@ -7241,7 +7241,16 @@ full stop covers it.
      `tests/unit/test_namespace_list_restricted.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
-374. **History rules for a call addressed by a row's id** (no migration): N asks the
+374. **The startup slot of a pack stays inside the read scope** (no migration, no stored
+     form): on N the `out_of_date` slot of a session-start `context.pack` lists, for a
+     request narrowed to one user or session, only memories inside its read scope, counts
+     only those in `total`, sets `gap` from them alone, or with no memory read where none
+     can be checked yet (the org indexes no repository, or the link worker is off), and
+     names no `memory.verify` in `instruction`. A process answers by its own build, so
+     this holds for every such pack once every process runs N. The mixed-version gate
+     does not check this rule.
+
+375. **History rules for a call addressed by a row's id** (no migration): N asks the
      rules of the namespace that holds the row, or that a copy writes to, in the op's
      handler. For `code.why`, `code.catch_up` and `code.draft_targets` N asks, in the
      handler, the rules of the code namespace the call reads, which for a call that
