@@ -903,6 +903,21 @@ def test_a_double_star_without_a_slash_spans_directories(tmp_path: Path) -> None
     assert discover_umbrella_projects(tmp_path) == ["src", "src/deep", "."]
 
 
+def test_a_middle_double_star_reaches_a_literal_filename(tmp_path: Path) -> None:
+    """`packages/**/index.ts` spans directories and still constrains the
+    filename: the member is reached through the file TypeScript picks, and
+    `**/` spans zero directories too, so a file directly in `packages`
+    counts as well — and a pattern naming a file that is not there reaches
+    no member."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/**/index.ts"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["index.ts"]}))
+    _write(tmp_path, "packages/app/index.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/**/other.ts"]}))
+    assert discover_umbrella_projects(tmp_path) == []
+
+
 def test_glob_matching_stays_within_one_directory() -> None:
     """The TypeScript glob semantics the matchers must keep: `*` and `?`
     stop at a `/`, `**/` spans zero or more directories, a bare directory
