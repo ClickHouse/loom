@@ -27,7 +27,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import ch_errors, org_registry, pg, pg_lease, unconfirmed, write_stamps
+from server.core import ch_errors, org_registry, pg, pg_lease, unconfirmed
 from server.core.ch_writes import Partition, partition_blocks
 from server.core.error_summary import error_summary
 from server.memory.store import pg_memory, pg_publish, refusals, visibility
@@ -864,15 +864,15 @@ async def _try(batch: list[Claimed], run: _Pass, *, may_count: bool = False) -> 
 
 async def _release_unanswered(run: _Pass) -> None:
     """Hand back the claims sends left with no outcome (`pg_memory.release_unanswered`),
-    uncounted unless the evidence rule says otherwise. A lane's: a namespace's write stamp
-    raised since the claim's send started (`write_stamps.newest_age`) shows that ClickHouse
-    took rows from some process meanwhile. Then a claim sent alone counts an attempt: the
-    claim after its last one parks it or sends its stub (`pg_memory.claim_due`), and a stub
-    past the limit parks here. A suspect silent again adds one to its `silent_sends`, and is
-    isolated from now on when its send held only it or at its `_ISOLATE_AFTER`th; until then
-    it stays a suspect, split again next pass. Without that evidence (ClickHouse down or
-    hung for every insert) none counts or is isolated. An admission's or a reconcile's never
-    count nor isolate."""
+    uncounted unless the evidence rule says otherwise. A lane's: a send of this process that
+    landed since the claim's send started (`_landed_since`) shows that ClickHouse took rows
+    meanwhile. Then a claim sent alone counts an attempt: the claim after its last one parks
+    it or sends its stub (`pg_memory.claim_due`), and a stub past the limit parks here. A
+    suspect silent again adds one to its `silent_sends`, and is isolated from now on when
+    its send held only it or at its `_ISOLATE_AFTER`th; until then it stays a suspect, split
+    again next pass. Without that evidence (ClickHouse down, hung for every insert, or out
+    of this process's reach) none counts or is isolated. An admission's or a reconcile's
+    never count nor isolate."""
     unanswered = [u for u in run.to_release if run.serves(u.claim)]
     run.to_release = []
     if not unanswered:
@@ -883,18 +883,13 @@ async def _release_unanswered(run: _Pass) -> None:
             [u.claim for u in unanswered], isolate=none, silent=none, counted=none
         )
         return
-    # Read only when it can count or isolate a claim; the clock read before it, so a stamp
-    # newer than the send's start by Postgres's clock is newer by this one too.
-    now, age = time.monotonic(), None
-    if any(u.may_count or u.claim.suspect for u in unanswered):
-        age = await write_stamps.newest_age()
     limit = settings.pg_delivery_max_attempts
     claims: list[Claimed] = []
     isolate: list[bool] = []
     silent: list[bool] = []
     counted: list[bool] = []
     for u in unanswered:
-        seen = age is not None and age < now - u.started
+        seen = _landed_since(u.started)
         if u.may_count and seen and u.claim.attempts >= limit:
             await _park(u.claim, u.error, run)
             continue
@@ -948,10 +943,20 @@ async def drain_alone(timeout_s: float) -> None:
     await asyncio.gather(*pending, return_exceptions=True)
 
 
+# When a send of this process last landed (monotonic), for the evidence rule.
+_last_landed = -math.inf
+
+
+def _landed_since(started: float) -> bool:
+    """Whether a send of this process landed after `started` (monotonic)."""
+    return _last_landed > started
+
+
 async def _publish_marked(claims: list[Claimed], run: _Pass, *, stub: bool = False) -> int:
     """`_publish`, cut at the claims' deadline or an admission's wait (`TimeoutError`),
     with the claims marked as running while it does: a lane's pass cancelled in it keeps
     them held. A publish that ends, either way, or is cut, clears the mark."""
+    global _last_landed
     keys = {_key(c) for c in claims} if run.worker else set()
     run.running |= keys
     try:
@@ -963,6 +968,8 @@ async def _publish_marked(claims: list[Claimed], run: _Pass, *, stub: bool = Fal
         run.running -= keys
         raise
     run.running -= keys
+    if landed:
+        _last_landed = time.monotonic()
     if run.worker and landed:
         # A lane's statements name no org: usage_cost_rollup splits their ClickHouse work
         # in an hour by each org's revisions published in it.

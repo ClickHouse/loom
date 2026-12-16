@@ -186,30 +186,6 @@ async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
     assert await behind(ORG, None, pg_memory.MEMORY_ROW) == {"a": generations[ORG, "a"]}
     assert await behind(OTHER, None) == {"b": generations[OTHER, "b"]}
     await _read_through_the_index(conn, sent)
-    for sql in sent:
-        assert "namespace_write_stamps" not in sql  # no search reads a stamp
-
-
-async def test_the_barrier_reads_no_stamp_a_clear_raised(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A clear still raises its namespace's stamp, for the lanes' evidence rule: the
-    barrier finds nothing owed and no marker, so the read stays plain."""
-    import asyncpg
-
-    from server.core import write_stamps
-
-    async with own_database() as dsn:
-        conn = await asyncpg.connect(dsn)
-        try:
-            # The statement a cleared delivery's transaction sends before its commit.
-            await write_stamps.raise_stamps(conn, [(ORG, "b")])
-            monkeypatch.setattr(pg, "fetch", conn.fetch)
-            for namespaces in (["a", "b"], None):
-                seen = await pg_memory.barrier(ORG, namespaces, pg_memory.SEARCHED, marked=True)
-                assert seen == pg_memory.Barrier({})
-        finally:
-            await conn.close()
 
 
 async def test_the_watermark_capture_reads_the_owed_deliveries_through_their_index(

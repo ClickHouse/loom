@@ -1601,10 +1601,6 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a change counter per (org, kind) the process caches listen for; an org, a kind and "
         "a number, no content."
     ),
-    "loom.namespace_write_stamps": (
-        "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
-        "content; erasure raises and deletes none."
-    ),
     "loom.graph_inflight": (
         "a random token and a start time per graph projection in flight; no content; "
         "deleted at the projection's end, or by the namespace's next begin once stale."

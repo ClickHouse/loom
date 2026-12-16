@@ -6,11 +6,13 @@ may read any replica keeps a marker for such rows until a confirm
 (`server.memory.store.visibility`) sees them on every replica the cluster lists. A clear
 of a searched delivery that no confirm covered inserts one marker per cleared delivery per
 searched table, in its own transaction (`pg_memory.complete_each`), and a direct write one
-per table, namespace and partition of its insert (`direct_markers`): a replica takes a
-part whole, so one row of it, the witness, stands for the rest. A search's barrier waits
-on the markers it captured and confirms them itself (`captured`), a publication lane
-sweeps its share of the rest (`oldest`), and an erasure deletes the markers of what it
-erases (storage-authority.md, "Confirmed publication").
+per table, namespace and partition of its insert (`direct_markers`), in the
+`pg.transaction()` block it runs in, before that block commits, or else in a transaction of
+its own before it returns (`mark_direct`): a replica takes a part whole, so one row of it,
+the witness, stands for the rest. A search's barrier waits on the markers it captured and
+confirms them itself (`captured`), a publication lane sweeps its share of the rest
+(`oldest`), and an erasure deletes the markers of what it erases (storage-authority.md,
+"Confirmed publication").
 
 On one server there is no listing: an insert is visible at its acknowledgement, and no
 marker is written. Boot refuses a replicated `loom.memory` with no cluster listing its
@@ -20,7 +22,9 @@ replicas (`require_listing`): a confirm through it would ask too few.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -53,7 +57,7 @@ _UNCARRIED: dict[str, Spec] = {
     ),
 }
 # Every table a marker may name: the two a delivery publishes for search, and those a
-# direct write marks (`write_stamps.direct_rows`).
+# direct write marks (`direct_rows`).
 TABLES = ("memory", "memory_embeddings", "shared", "session_summaries", *_UNCARRIED)
 
 
@@ -231,6 +235,94 @@ async def insert(conn: Any, markers: Iterable[Marker]) -> None:
             [m.version for m in rows],
             [m.user_id for m in rows],
         )
+
+
+# Every row of these is a direct write: a ClickHouse insert no memory delivery publishes.
+# A loom.memory row is a delivery's publication, and a loom.memory_embeddings row is one
+# too, but for the shared mirror (`direct_rows`).
+DIRECT_TABLES = frozenset(
+    {
+        "loom.shared",
+        "loom.memory_chunks",
+        "loom.memory_evidence",
+        "loom.memory_records",
+        "loom.session_summaries",
+    }
+)
+EMBEDDINGS = "loom.memory_embeddings"
+
+
+def direct_rows(table: str, rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The rows of a write into `table` that are a direct write, each with an org and a
+    namespace: a row without both has no namespace to mark."""
+    if table == EMBEDDINGS:
+        rows = [r for r in rows if r.get("scope") == "shared"]
+    elif table not in DIRECT_TABLES:
+        return []
+    return [r for r in rows if r.get("org") and r.get("namespace")]
+
+
+class Noted:
+    """The markers of one open `pg.transaction()` block's direct writes, inserted once
+    before its commit."""
+
+    def __init__(self) -> None:
+        self.markers: list[Marker] = []
+        self.open = True
+
+
+_noted: ContextVar[Noted | None] = ContextVar("unconfirmed_noted", default=None)
+
+
+@contextmanager
+def collecting() -> Iterator[Noted]:
+    """Open the marker set of a `pg.transaction()` block for its body."""
+    noted = Noted()
+    token = _noted.set(noted)
+    try:
+        yield noted
+    finally:
+        noted.open = False
+        _noted.reset(token)
+
+
+def note(markers: Iterable[Marker]) -> bool:
+    """Add a direct write's markers to the innermost open block's set. False when there is
+    none, or its set was already inserted (a task that outlived its block)."""
+    noted = _noted.get()
+    if noted is None or not noted.open:
+        return False
+    noted.markers.extend(markers)
+    return True
+
+
+async def insert_noted(conn: Any, noted: Noted) -> None:
+    """Close the block's set and insert its markers on the block's connection."""
+    noted.open = False
+    await insert(conn, noted.markers)
+
+
+async def mark_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    """After a direct write returned, on a replicated ClickHouse: note its markers
+    (`direct_markers`) into the open block, which inserts them before its commit, else
+    insert them now in a transaction of their own. A write with none sends no statement,
+    and neither does one on one server, where an insert is visible at its
+    acknowledgement."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return
+    direct = direct_rows(table, rows)
+    if not direct:
+        return
+    found = await listing()
+    if found is None:
+        return
+    markers = direct_markers(table, direct, found)
+    if not markers or note(markers):
+        return
+    async with pg.transaction() as conn:
+        await insert(conn, markers)
 
 
 class Stored(NamedTuple):

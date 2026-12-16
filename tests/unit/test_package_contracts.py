@@ -65,7 +65,6 @@ CORE_IO = (
     "server.core.idempotency",
     "server.core.ratelimit_shared",
     "server.core.namespace_write_marks",
-    "server.core.write_stamps",
     "server.core.hosts",
     "server.core.webhooks",
     "server.core.leases",
