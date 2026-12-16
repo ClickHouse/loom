@@ -11,6 +11,7 @@ from pathlib import Path
 from server.erasure.store.census import namespace_tables
 from server.erasure.store.steps_pg import PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
+from tests.unit._pg_tables import migrated_sql
 
 ROOT = Path(__file__).resolve().parents[2]
 _CREATE = re.compile(r"CREATE\s+(?:\w+\s+)*TABLE\s+(?:IF NOT EXISTS\s+)?([\w.]+)\s*\(", re.I)
@@ -179,13 +180,13 @@ PG_EXEMPT: dict[str, str] = {
     "loom.erased_documents": "evidence that documents were erased; holds no content",
     "loom.audit_outbox": _REQUEST,
     "loom.scope_generations": "a counter per scope; no content",
-    "loom.namespace_write_stamps": "a namespace's last write time; no content",
     "loom.graph_inflight": "the graph projections in flight; ids and start times, no content",
     "loom.graph_writes": "a graph-write counter per namespace; no content",
     "loom.suite_sends": "written by no build; tokens and deadlines, no content",
     "loom.summary_deliveries": (
         "a digest's send in flight; a user id, a random token and a lease end, no content"
     ),
+    "loom.content_deliveries": "a content send in flight; a random token and a lease end",
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (
         "the method, reset requests and build state of the name's document vector index, "
@@ -233,10 +234,7 @@ def test_the_in_use_check_reads_no_org_admin_row() -> None:
 
 
 def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:
-    sql = "\n".join(
-        p.read_text() for p in sorted((ROOT / "schemas" / "pg_migrations").glob("*.sql"))
-    )
-    keyed = _keyed_by_name(sql)
+    keyed = _keyed_by_name(migrated_sql())
     read = set(PG_IN_USE_TABLES)
     missing = keyed - read - set(PG_EXEMPT)
     assert not (read & set(PG_EXEMPT)), "a table is both read and exempt"

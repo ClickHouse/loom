@@ -294,9 +294,9 @@ jobs:
             -v "$RUNNER_TEMP/pylib:/pylib:ro" -e PYTHONPATH=/pylib -e PYTHONDONTWRITEBYTECODE=1 \
             -e LOOM_ENV_FILE= -e LOOM_TEST_REQUIRE_OWNER_CHECK=1 --entrypoint python loom:sandbox-ci \
             -m pytest -q -p no:cacheprovider tests/unit/test_scip_checkout_fetch_ref.py
-      # The worker's own steps on a Maven reactor: a full pass, the checkout's move and
-      # clean, a one-file window. The default bridge network: the egress relay needs a
-      # route to Maven Central.
+      # The worker's own steps on each fixture, Maven and Gradle: a full pass, the
+      # checkout's move and clean, a one-file window. The default bridge network: the
+      # egress relay needs a route to Maven Central and the Gradle distributions.
       - name: JVM tier under the profile
         run: |
           docker run --rm --user loom --pids-limit 8192 \

@@ -410,8 +410,9 @@ async def _call_tool(
     capture consent (so a replay skips its lookup) → the handler → success telemetry →
     the response. The early rate charge and an org token's in-flight slot come before
     all of these (`mcp._charged_call`). Every phase that can end the call returns its
-    response and this function returns it at once, so no gate runs after a refusal and
-    none runs after the handler."""
+    response and this function returns it at once, so no gate runs after a refusal.
+    After the handler nothing refuses: `gates.handled` writes the restricted-access
+    audit row of the namespace the handler's own check admitted the caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -494,6 +495,7 @@ async def _call_tool(
         stamped_run,
     )
     with ExitStack() as slots:
+        slots.callback(request_work.drop_policy_call)  # the call ends with this block
         refused = _hold_tenant_slot(call, slots) or await _admission_refusal(call)
         if refused is not None:
             # RATE_LIMITED (org slot or namespace tier), AUTH_INSUFFICIENT (read scope) or
@@ -549,7 +551,7 @@ async def _call_tool(
                     llm_free.serving(op),
                     hint_naming(toolset, schema_profile) as namer,
                 ):
-                    result = await op.handler(input_obj)
+                    result = await gates.handled(op, auth, target, input_obj, transport="mcp")
             except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
                 return _handler_failed(
                     await gates.handler_refusal(op, e, auth),

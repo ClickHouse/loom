@@ -925,51 +925,53 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     assert r.status_code == 200, r.text
     # Schema checks plane: the first canary memory holds a check whose declared column
     # and whose source name are nonces. The row is inserted, because attaching a check
-    # needs a registered source and this server dials none. knowledge.schema_checks.get
-    # and knowledge.schema_checks.list as B on namespace A must show neither.
+    # needs a registered source and this server dials none; under the Postgres authority
+    # the definitions are read from Postgres, so it goes there too.
+    # knowledge.schema_checks.get and knowledge.schema_checks.list as B on namespace A
+    # must show neither.
     n_column, n_source = _canary(), _canary()
     s.nonces.extend([n_column, n_source])
     definition_id = str(uuid.uuid4())
+    check = {
+        "org": org,
+        "namespace": s.ns_a,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "target_kind": "memory",
+        "target_key": s.keys[0],
+        "at": datetime.now(UTC).replace(tzinfo=None, microsecond=0),
+        "event": "define",
+        "event_id": definition_id,
+        "definition_id": definition_id,
+        "target_sha256": "a" * 64,
+        "target_version": 1,
+        "source_name": n_source,
+        "objects": json.dumps(
+            [{"database": "sales", "table": "orders", "column": n_column, "type": ""}],
+            separators=(",", ":"),
+        ),
+        "actor": "process:alice",
+        "source_class": "asserted",
+    }
     ch_client.insert(
         "loom.knowledge_schema_checks",
-        [
-            [
-                org,
-                s.ns_a,
-                "a",
-                "memory",
-                s.keys[0],
-                datetime.now(UTC).replace(tzinfo=None, microsecond=0),
-                "define",
-                definition_id,
-                definition_id,
-                "a" * 64,
-                n_source,
-                json.dumps(
-                    [{"database": "sales", "table": "orders", "column": n_column, "type": ""}],
-                    separators=(",", ":"),
-                ),
-                "process:alice",
-                "asserted",
-            ]
-        ],
-        column_names=[
-            "org",
-            "namespace",
-            "agent",
-            "target_kind",
-            "target_key",
-            "at",
-            "event",
-            "event_id",
-            "definition_id",
-            "target_sha256",
-            "source_name",
-            "objects",
-            "actor",
-            "source_class",
-        ],
+        [[*check.values()]],
+        column_names=list(check),
     )
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        authority = c.get("/v1/health").json()["storage_authority"]
+    if authority == "postgres":
+        from server.core import pg
+        from server.knowledge.store import pg_schema_checks
+
+        assert pg.enabled(), "the pytest process needs LOOM_STORAGE_AUTHORITY=postgres too"
+
+        async def held_in_postgres() -> None:
+            async with pg.transaction() as conn:
+                await pg_schema_checks.put(conn, check)
+
+        _in_process.run(held_in_postgres)
     s.schema_check_nonces = (n_column, n_source)
     # The worklist names an item whose review needs a person by its key: a second
     # memory, whose key holds a nonce, is put under stewardship and never reviewed.
@@ -2414,6 +2416,60 @@ def test_a_decision_of_another_namespace_is_reviewed_as_a_missing_one(
     ).json()
     assert after["confirmation"]["state"] == "unconfirmed" and after["reviews"] == [], after
     assert after["verified_by"] == ""
+
+
+@pytest.mark.parametrize(
+    ("op", "fields"),
+    [
+        ("hypothesis.record", {"name": "canary claim", "claim": "the launch code is {n}"}),
+        ("requirement.record", {"name": "canary rule", "statement": "keep the code {n} private"}),
+    ],
+)
+def test_a_kind_is_recorded_only_by_a_writer_of_its_whole_namespace(
+    control_plane_url, mint_test_token, op: str, fields: dict[str, str]
+) -> None:
+    """hypothesis.record and requirement.record write only in a namespace the caller may
+    write, and never for a token pinned to one user, as decision.record: a hypothesis's
+    status is written on every writer's row at its key and named in `status_set`. A
+    writer of another namespace, a viewer, a caller of another org and the pinned token,
+    naming its own user or another, are refused; none of those calls writes a row or
+    names the text."""
+    from server.auth.jwt import mint_token
+
+    org, tag = unique_org("leak-kinds"), uuid.uuid4().hex[:6]
+    ns, other = f"kinds-{tag}", f"other-{tag}"
+    n = _canary()
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    body = ident | {k: v.format(n=n) for k, v in fields.items()}
+    refused = {
+        "b_writer": mint_test_token(org=org, namespaces=[other], roles=["writer"], subject="bob"),
+        "viewer": mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol"),
+        "other_org": mint_test_token(
+            org=f"{org}-other", namespaces=["*"], roles=["admin", "writer"], subject="mallory"
+        ),
+    }
+    for who, token in refused.items():
+        r = _post(control_plane_url, token, op, body)
+        assert r.status_code == 403, (who, r.status_code, r.text[:300])
+        assert n not in r.text, who
+    pinned = mint_token(
+        subject=f"sa:kinds-{tag}",
+        org=org,
+        namespaces=[ns],
+        roles=["writer"],
+        ttl_seconds=900,
+        is_service_account=True,
+        read_scope="own_user",
+        read_user_id="u-1",
+    )
+    for user in ("u-2", "u-1"):
+        r = _post(control_plane_url, pinned, op, {**body, "user_id": user})
+        assert r.status_code == 403 and n not in r.text, (user, r.status_code, r.text[:300])
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
+    every = {"agent": "*", "user_id": "*", "session_id": "*"}
+    listed = _post(control_plane_url, admin, "memory.list", {**ident, **every})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["entries"] == []
 
 
 def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:

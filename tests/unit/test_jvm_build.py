@@ -53,6 +53,12 @@ def _run(
             str(work),
             "--m2",
             str(work / "m2"),
+            "--gradle-home",
+            str(work / "gradle"),
+            "--sbt-dir",
+            str(work / "sbt"),
+            "--coursier",
+            str(work / "coursier"),
             "--timeout",
             timeout,
             "--",
@@ -130,16 +136,18 @@ def test_a_passed_build_prints_its_output(tmp_path: Path) -> None:
 
 
 def test_build_env_passes_the_jvm_options() -> None:
-    """The heap and temporary directory the harness gives every JVM reach the build."""
+    """The heap and temporary directory the harness gives every JVM, and the root's own
+    org.gradle.jvmargs, reach the build; an inherited GRADLE_USER_HOME does not."""
     environ = {
         "SCIP_JAVA_OPTS": "-Xmx2048m -Djava.io.tmpdir=/w/rw/jtmp",
         "JVM_TMP": "/w/rw/jtmp",
         "JVM_HEAP_MB": "2048",
+        "JVM_GRADLE_JVMARGS": "-Xmx6g -XX:+UseParallelGC",
         "LOOM_API_KEY": "secret",
+        "GRADLE_USER_HOME": "/srv/operator/gradle",
     }
-    assert _jvm_build.build_env(environ) == {
-        name: environ[name] for name in ("SCIP_JAVA_OPTS", "JVM_TMP", "JVM_HEAP_MB")
-    }
+    passed = ("SCIP_JAVA_OPTS", "JVM_TMP", "JVM_HEAP_MB", "JVM_GRADLE_JVMARGS")
+    assert _jvm_build.build_env(environ) == {name: environ[name] for name in passed}
     assert _jvm_build.build_env({"JVM_TMP": ""}) == {}
 
 
@@ -190,6 +198,12 @@ def _job(tmp_path: Path, maven_opts: str, *extra: str, sandboxed: bool = True) -
                 str(work),
                 "--m2",
                 str(work / "m2"),
+                "--gradle-home",
+                str(work / "gradle"),
+                "--sbt-dir",
+                str(work / "sbt"),
+                "--coursier",
+                str(work / "coursier"),
                 *extra,
                 "--",
                 "true",
@@ -210,6 +224,26 @@ def test_the_operator_maven_cache_is_mounted_in_the_sandbox(tmp_path: Path) -> N
 def test_the_pass_cache_is_mounted_when_no_operator_override(tmp_path: Path) -> None:
     paths = _module_args(tmp_path, "")
     assert str(tmp_path / "work" / "m2") in paths
+
+
+@pytest.mark.parametrize("sandboxed", [True, False])
+def test_the_gradle_home_is_writable_and_the_builds_own(tmp_path: Path, sandboxed: bool) -> None:
+    """`--gradle-home` is mounted writable and is the build's GRADLE_USER_HOME, never the
+    one the harness inherited."""
+    with patch.dict("os.environ", {"GRADLE_USER_HOME": str(tmp_path / "operator")}):
+        job = _job(tmp_path, "", sandboxed=sandboxed)
+    gradle = tmp_path / "work" / "gradle"
+    assert gradle in job["writable"]
+    assert job["env"]["GRADLE_USER_HOME"] == str(gradle)
+
+
+def test_sbt_directories_are_writable_and_named_to_the_build(tmp_path: Path) -> None:
+    """sbt's boot, global and Ivy directories and the coursier cache are the pass's,
+    shared by every build: mounted writable, the cache named in COURSIER_CACHE."""
+    work = tmp_path / "work"
+    captured = _job(tmp_path, "")
+    assert {str(work / "sbt"), str(work / "coursier")} <= {str(p) for p in captured["writable"]}
+    assert captured["env"]["COURSIER_CACHE"] == str(work / "coursier")
 
 
 def test_the_repository_a_worktree_names_is_mounted_read_only(tmp_path: Path) -> None:
@@ -359,6 +393,12 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
             str(project),
             "--m2",
             str(m2),
+            "--gradle-home",
+            str(tmp_path / "gradle"),
+            "--sbt-dir",
+            str(tmp_path / "sbt"),
+            "--coursier",
+            str(tmp_path / "coursier"),
             "--timeout",
             "600",
             "--",

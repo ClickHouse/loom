@@ -756,6 +756,12 @@ _WORKERS: tuple[_Worker, ...] = (
         sharded=True,
     ),
     _Worker(
+        "code_pr_decisions",
+        "server.code.workers.pr_decisions",
+        "code_pr_history_enabled",
+        "code_pr_decisions_interval_seconds",
+    ),
+    _Worker(
         "knowledge_source_sync",
         "server.knowledge.workers.source_sync",
         "knowledge_source_sync_enabled",
@@ -1195,7 +1201,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
     "pg_payload_clear": "drops payloads ClickHouse's history holds: a deletion",
-    "pg_journal_partitions": "adds and drops the journal's empty hourly partitions; no org's rows",
+    "pg_journal_partitions": (
+        "adds and drops the journal's hourly partitions, carrying forward the rows a delivery "
+        "or a marker still needs"
+    ),
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
@@ -1366,6 +1375,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_scip_full": _CODE_TIER,
     "code_crossref": _picks("server.code.workers.crossref.run_pass"),
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
+    "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
@@ -1412,6 +1422,7 @@ LANE_PICKS = _picks(
 # Every other server function or statement constant that holds SKIP LOCKED, and why it
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
+    "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
     "server.core.jobs._SWEEP_ENQUEUED": "deletes jobs enqueued before their retention",
     "server.core.jobs._SWEEP_EXPIRED": "deletes jobs a retention past their expiry",
@@ -1452,6 +1463,7 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
         "server.memory.workers.usage_reconcile",
     ),
     "server.core.idempotency.sweep_expired": _MEMORY_RETENTION,
+    "server.core.content_deliveries.sweep_expired": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_erasure_evidence": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_settled": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_staged": _MEMORY_RETENTION,
@@ -1475,6 +1487,9 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     # These two write only on the `conn` of the batch's fenced transaction.
     "server.erasure.store.org_deletions.raise_quiet": _ORG_DELETE,
     "server.erasure.store.org_scope.delete_pg_batch": _ORG_DELETE,
+    "server.memory.store.pg_journal.trim_redactions": (
+        "server.memory.workers.pg_journal_partitions",
+    ),
 }
 
 # The Postgres writes leader-run code sends that LEADER_WRITES leaves out, and why: (a) a
@@ -1514,6 +1529,9 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.knowledge.store.pg_jobs._TAKE": "(b) a job's claim, by its lease",
     "server.cli.instance_jobs._run": "(b) a ledger transfer's run, under its lease",
     "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",
-    "server.memory.store.pg_journal.drop_empty": "(c) DDL: two passes at once are harmless",
+    "server.memory.store.pg_journal.drop_past": (
+        "(b, c) DDL and its carry-forward, under a session advisory lock: a second pass at "
+        "once skips the drops, and a later one finds each partition gone"
+    ),
     "server.core.scan_slots.CLAIM_SQL": "no leader write: a search's scan slot",
 }

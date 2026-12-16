@@ -69,7 +69,10 @@ partial copy and starts again.
   statements by the tag in their HTTP `User-Agent`, which chDB has none of. On Lite,
   every statement in `system.processes` but the engine's refreshes of refreshable
   materialized views is the serving process's, and another participant has none
-  (`server.insights.store.provider_participants`).
+  (`server.insights.store.provider_participants`). Only the process holding the data
+  directory can write to this engine. A model change waits for that process to
+  acknowledge the exact transition. Registrations from another boot or a restored
+  copy cannot block it, even on Windows where the host supplies no retirement proof.
 
 Each connection takes a server's `mutations_sync = 0`, where chDB's default of 1 would
 hold every `ALTER … UPDATE` or `DELETE` until its mutation ends. `/v1/admin/schema.status` does not expect the
@@ -94,13 +97,15 @@ and a loopback ClickHouse HTTP endpoint over the same engine
 chDB lets one process open a data directory; a second one is refused by the engine
 (`Cannot lock file`). Lite is therefore one local daemon per data directory, not a
 library that each client loads. `loom lite` (`server/cli/lite.py`) supervises two
-children, each in a process group of its own, so that a Ctrl-C or a SIGTERM reaches
-them once, from it:
+children. Each runs in its own process group so that the supervisor can stop both
+when it receives Ctrl-C.
 
 - It loads the settings first, so a refused setting stops it before anything starts.
-- It makes the directory owner-only (`0700`), one that already existed included, and
-  takes `lite.lock` there (`flock`, not inherited by the children) for its whole life,
-  so one start at a time runs on a directory. A start that finds it held waits, up to 10
+- On Linux and macOS it makes the directory owner-only (`0700`). On Windows it checks
+  the owner and the access list with pywin32. A directory shared with accounts beyond
+  the current user, administrators and the system is refused. The supervisor holds
+  `lite.lock` for its lifetime using `flock` on Unix and a byte-range lock on Windows.
+  Only one start at a time runs on a directory. A start that finds it held waits, up to 10
   minutes, for that start to serve, then prints its URL; one that finds it free after
   the other start ended without serving goes on itself.
 - A Loom serving the directory is the server `lite.json` names, when the process that
@@ -132,9 +137,13 @@ them once, from it:
   a kernel without Landlock, a data directory that holds the Python it loads, a setting it
   refuses) would refuse again, so `loom lite` says once that documents are stored but not
   extracted and leaves it stopped.
-- To stop, it first sets SIGINT, SIGTERM and SIGHUP to kill the children at once, then
-  sends SIGTERM to both and waits for them against one 30 s deadline, then SIGKILLs what
-  is left. A second Ctrl-C while it stops leaves no child running, and `lite.json` is
+- On Windows the server writes its process ID to `lite.pid`. A virtual environment
+  can start an intermediary whose process ID differs from the one in the health response.
+  Creating `lite.stop` in the data directory requests a clean stop without a console,
+  including while the supervisor waits for the server to become ready.
+  The supervisor closes a pipe to each child. Each handles the closure as Ctrl-C.
+- On Unix the supervisor sends SIGTERM to both children. On all platforms it waits
+  up to 30 seconds for both children to exit, then kills any that remain. A second Ctrl-C while it stops leaves no child running, and `lite.json` is
   removed even when the stop is cut short. A Ctrl-C while it waits for another start on
   the directory exits with 130.
 - The workers run in the serving process (`LOOM_BACKGROUND_WORKERS=on`).
@@ -259,7 +268,12 @@ extractor refuses to start on a kernel without Landlock, or when the data direct
 holds a directory Python loads it from or, on Linux, sits inside one, since a child
 could not load its parsers. On macOS a Seatbelt profile refuses the network, new
 processes, file writes, reads of the home directory and reads of the data directory
-wherever it is ([document extraction](document-extraction.md#the-service-boundary)). OCR
+wherever it is. On Windows each parser runs in an AppContainer with no capabilities.
+A job limits its memory, CPU time and process count. The extractor checks that a parser
+cannot list the Lite directory before it accepts a document
+([document extraction](document-extraction.md#the-service-boundary)).
+
+OCR
 loads Tesseract and Leptonica from the system: Debian's `libtesseract5` and
 `tesseract-ocr-eng`, or Homebrew's `tesseract` on a Mac. Without them a scanned page or
 a large picture is reported not complete, as on an image built without OCR, and
@@ -275,7 +289,9 @@ bubblewrap does (a memory limit, a per-job process count, ending a process that 
 the job's process group, ssh remotes) is listed under
 [repository-job sandbox](../operations/code-index-operations.md#repository-job-sandbox).
 A Linux host without bubblewrap refuses the add, as a server does, and still indexes
-the repositories `LOOM_CODE_REPOS_JSON` lists.
+the repositories `LOOM_CODE_REPOS_JSON` lists. Native Windows lacks the repository
+sandbox and the resource limits for bounded code parsing. Use WSL 2 for repository jobs,
+bounded code parsing and instance transfers.
 
 ## Packaging
 
@@ -292,14 +308,16 @@ Two wheels, both pure Python:
   Lite was tested with, and pins every package beneath the server's extras to the
   version `uv.lock` holds (`lite/hatch_build.py`). The `lemma` extra's pins (lemmagen3)
   carry a marker for macOS and Linux x86_64, the platforms it has wheels for; on Linux
-  arm64 the lemma column holds plain lowercase tokens, while the stem leg is the same
-  everywhere. chdb-core is not in `uv.lock`, so its own dependencies (pandas, and
-  `pytz` and `tzdata` beneath it) are not pinned and resolve at install. Its command,
+  arm64 and Windows the lemma column holds plain lowercase tokens. Stemming works
+  on all four platforms. Windows pins `tzdata` for the extractor so Parquet timestamps
+  keep their time zone offsets. Other dependencies that only chdb-core needs, such as
+  pandas, resolve at install because chdb-core is outside `uv.lock`. Its command,
   `clickhouse-loom-lite`, is `loom lite`, and it puts no other `loom` command on PATH.
   It is installed as an application (uvx, pipx), which is what makes exact pins safe.
 
 Every pinned package has a wheel for macOS 14 or later on Apple silicon and for Linux on
-x86_64 and arm64 with glibc 2.28 or later, so an install needs no compiler there. Intel
+x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses Python 3.12.4 or
+later in the 3.12 or 3.13 series for private directory creation. Intel
 macOS is not among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple
 silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc,
 below `pyarrow`'s. The `lite` workflow first checks that the chdb-core release Lite pins

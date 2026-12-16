@@ -246,6 +246,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a chat client calls it for the message its user picks, and the user finds saved "
         "messages there",
     ),
+    # ---- development knowledge an agent records
+    dict.fromkeys(
+        ("hypothesis.record", "requirement.record"), "recorded by agents through loom_op"
+    ),
     # ---- a pull request's description, edited on the forge
     {
         "decision.pr_block": (

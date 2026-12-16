@@ -3043,16 +3043,21 @@ type CodeRepoGroupSetOutput struct {
 
 // CodeRepoPrDecisions is a model used by Loom operations.
 type CodeRepoPrDecisions struct {
-	Namespace string                      `json:"namespace"`
-	Offers    *bool                       `json:"offers,omitempty"`
-	Effects   *CodeRepoPrDecisionsEffects `json:"effects,omitempty"`
-	Undecided Optional[int64]             `json:"undecided,omitempty"`
-	SetAt     *string                     `json:"set_at,omitempty"`
+	Namespace       string                      `json:"namespace"`
+	Offers          *bool                       `json:"offers,omitempty"`
+	ReadBack        *bool                       `json:"read_back,omitempty"`
+	ReadBackSince   *string                     `json:"read_back_since,omitempty"`
+	Effects         *CodeRepoPrDecisionsEffects `json:"effects,omitempty"`
+	InactiveBecause *[]string                   `json:"inactive_because,omitempty"`
+	InactiveLines   *[]string                   `json:"inactive_lines,omitempty"`
+	Undecided       Optional[int64]             `json:"undecided,omitempty"`
+	SetAt           *string                     `json:"set_at,omitempty"`
 }
 
 // CodeRepoPrDecisionsEffects is a model used by Loom operations.
 type CodeRepoPrDecisionsEffects struct {
-	Offers *string `json:"offers,omitempty"`
+	Offers   *string `json:"offers,omitempty"`
+	ReadBack *string `json:"read_back,omitempty"`
 }
 
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
@@ -3207,20 +3212,26 @@ type CodeRepoSetPrDecisionsInput struct {
 	Org       string         `json:"org"`
 	Namespace string         `json:"namespace"`
 	Offers    Optional[bool] `json:"offers,omitempty"`
+	ReadBack  Optional[bool] `json:"read_back,omitempty"`
 }
 
 // CodeRepoSetPrDecisionsOutput is the response from code.repo.set_pr_decisions.
 type CodeRepoSetPrDecisionsOutput struct {
-	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                      `json:"mirrored,omitempty"`
-	Degraded       *[]string                  `json:"degraded,omitempty"`
-	Org            string                     `json:"org"`
-	Namespace      string                     `json:"namespace"`
-	Offers         bool                       `json:"offers"`
-	PreviousOffers bool                       `json:"previous_offers"`
-	Effects        CodeRepoPrDecisionsEffects `json:"effects"`
-	SetAt          *string                    `json:"set_at,omitempty"`
+	IgnoredArgs      *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                      `json:"mirrored,omitempty"`
+	Degraded         *[]string                  `json:"degraded,omitempty"`
+	Org              string                     `json:"org"`
+	Namespace        string                     `json:"namespace"`
+	Offers           bool                       `json:"offers"`
+	PreviousOffers   bool                       `json:"previous_offers"`
+	ReadBack         bool                       `json:"read_back"`
+	PreviousReadBack bool                       `json:"previous_read_back"`
+	ReadBackSince    *string                    `json:"read_back_since,omitempty"`
+	Effects          CodeRepoPrDecisionsEffects `json:"effects"`
+	InactiveBecause  *[]string                  `json:"inactive_because,omitempty"`
+	InactiveLines    *[]string                  `json:"inactive_lines,omitempty"`
+	SetAt            *string                    `json:"set_at,omitempty"`
 }
 
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
@@ -7865,6 +7876,46 @@ type HookMarkRow struct {
 	ShortLine      string           `json:"short_line"`
 	Mark           MarkOut          `json:"mark"`
 	Checkout       CheckoutLinesOut `json:"checkout"`
+}
+
+// HypothesisRecordInput is the request to hypothesis.record.
+type HypothesisRecordInput struct {
+	Org                 string           `json:"org"`
+	Namespace           string           `json:"namespace"`
+	Agent               string           `json:"agent"`
+	UserID              *string          `json:"user_id,omitempty"`
+	SessionID           *string          `json:"session_id,omitempty"`
+	RunID               *string          `json:"run_id,omitempty"`
+	MemoryKey           *string          `json:"memory_key,omitempty"`
+	Name                string           `json:"name"`
+	DependsOn           *[]string        `json:"depends_on,omitempty"`
+	Tags                *[]string        `json:"tags,omitempty"`
+	Sensitivity         Optional[string] `json:"sensitivity,omitempty"`
+	Claim               string           `json:"claim"`
+	RefutationCriterion *string          `json:"refutation_criterion,omitempty"`
+	Rationale           *string          `json:"rationale,omitempty"`
+	Status              Optional[string] `json:"status,omitempty"`
+}
+
+// HypothesisRecordOutput is the response from hypothesis.record.
+type HypothesisRecordOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	MemoryKey        string             `json:"memory_key"`
+	MemoryID         string             `json:"memory_id"`
+	RecordID         string             `json:"record_id"`
+	SupersededPrior  *bool              `json:"superseded_prior,omitempty"`
+	EdgesWritten     *int64             `json:"edges_written,omitempty"`
+	DependsOnLinked  *[]string          `json:"depends_on_linked,omitempty"`
+	DependsOnUnknown *[]string          `json:"depends_on_unknown,omitempty"`
+	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
+	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
+	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
+	KindState        KindState          `json:"kind_state"`
+	StatusSet        *[]StatusSet       `json:"status_set,omitempty"`
+	Next             *string            `json:"next,omitempty"`
 }
 
 // IdentityDecisionRef is a model used by Loom operations.
@@ -18488,6 +18539,47 @@ type Requirement struct {
 	Text *string `json:"text,omitempty"`
 }
 
+// RequirementRecordInput is the request to requirement.record.
+type RequirementRecordInput struct {
+	Org         string           `json:"org"`
+	Namespace   string           `json:"namespace"`
+	Agent       string           `json:"agent"`
+	UserID      *string          `json:"user_id,omitempty"`
+	SessionID   *string          `json:"session_id,omitempty"`
+	RunID       *string          `json:"run_id,omitempty"`
+	MemoryKey   *string          `json:"memory_key,omitempty"`
+	Name        string           `json:"name"`
+	DependsOn   *[]string        `json:"depends_on,omitempty"`
+	Tags        *[]string        `json:"tags,omitempty"`
+	Sensitivity Optional[string] `json:"sensitivity,omitempty"`
+	Statement   string           `json:"statement"`
+	Rationale   *string          `json:"rationale,omitempty"`
+	Source      *string          `json:"source,omitempty"`
+	Exception   *string          `json:"exception,omitempty"`
+	DerivedFrom *[]string        `json:"derived_from,omitempty"`
+}
+
+// RequirementRecordOutput is the response from requirement.record.
+type RequirementRecordOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	MemoryKey        string             `json:"memory_key"`
+	MemoryID         string             `json:"memory_id"`
+	RecordID         string             `json:"record_id"`
+	SupersededPrior  *bool              `json:"superseded_prior,omitempty"`
+	EdgesWritten     *int64             `json:"edges_written,omitempty"`
+	DependsOnLinked  *[]string          `json:"depends_on_linked,omitempty"`
+	DependsOnUnknown *[]string          `json:"depends_on_unknown,omitempty"`
+	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
+	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
+	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
+	KindState        KindState          `json:"kind_state"`
+	StatusSet        *[]StatusSet       `json:"status_set,omitempty"`
+	Next             *string            `json:"next,omitempty"`
+}
+
 // RequirementView is a model used by Loom operations.
 type RequirementView struct {
 	ID      string  `json:"id"`
@@ -20619,6 +20711,18 @@ type StackEntry struct {
 	Actor          *string                  `json:"actor,omitempty"`
 	Namespace      *string                  `json:"namespace,omitempty"`
 	Event          Optional[EventFlag]      `json:"event,omitempty"`
+}
+
+// StatusSet is a model used by Loom operations.
+type StatusSet struct {
+	MemoryKey string  `json:"memory_key"`
+	MemoryID  string  `json:"memory_id"`
+	Agent     string  `json:"agent"`
+	UserID    string  `json:"user_id"`
+	SessionID string  `json:"session_id"`
+	Status    string  `json:"status"`
+	StatusBy  *string `json:"status_by,omitempty"`
+	StatusOn  *string `json:"status_on,omitempty"`
 }
 
 // StewardshipAssignInput is the request to stewardship.assign.

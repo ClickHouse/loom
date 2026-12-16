@@ -26,6 +26,14 @@ ClickHouse.
   in another failure domain, so an acknowledged write survives the loss of the primary.
 - `wal_level = logical` if the database will also feed a replication tool; Loom itself
   does not need it.
+- A lock table with room for 4 × P + 200 locks for each connection Loom holds at once, where
+  P is the memory journal's partition count, about 100 with the default settings: a
+  statement on the journal that does not prune its hourly partitions locks each one with its
+  three indexes, and the content keys' 64 partitions with theirs, and its transaction holds
+  them until it ends
+  ([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
+  Postgres sizes the table as `max_locks_per_transaction` times `max_connections`, so
+  `max_locks_per_transaction = 1024` covers any connection count with the default settings.
 
 ## Settings
 
@@ -503,10 +511,11 @@ parked, or, when all it still owes is its search document, gets a stub the embed
 fills.
 
 A send that ClickHouse does not answer by its deadline counts nothing unless the revision
-was sent alone and ClickHouse took other rows meanwhile, from any process (a namespace write
-stamp raised since the send started; `last_error` `no answer to a send of this row alone
-while other inserts landed`), so a ClickHouse that is down or hangs every insert parks no
-revision ([delivery](../architecture/storage-authority.md#delivery)).
+was sent alone and another send of the same process landed, in the same pass or after this
+one started (`last_error` `no answer to a send of this row alone while other inserts
+landed`). So a ClickHouse that is down, hangs every insert or is out of the process's reach
+parks no revision, even while other processes land rows
+([delivery](../architecture/storage-authority.md#delivery)).
 
 One parked with `last_error` `payload cleared, nothing to send` is a version whose
 payload the [payload clearing](../architecture/storage-authority.md#payload-clearing)

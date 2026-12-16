@@ -164,6 +164,24 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "prs_unchanged",
         }
     ),
+    "code_pr_decisions": frozenset(
+        {
+            "prs_read",
+            "prs_skipped_too_short",
+            "prs_skipped_daily_cap",
+            "prs_skipped_cost_cap",
+            "prs_skipped_no_model",
+            "prs_skipped_switch_off",
+            "prs_skipped_replaced",
+            "prs_retries_over",
+            "decisions_written",
+            "decisions_already_in_block",
+            "decisions_already_recorded",
+            "decisions_revised",
+            "decisions_retired",
+            "cost_micro_usd",
+        }
+    ),
 }
 
 

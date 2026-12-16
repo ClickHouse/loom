@@ -15,6 +15,7 @@ from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
+from server.identity.app.policy_gate import gate_row
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import sources
@@ -187,20 +188,14 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         # The op sets skip_namespace_authz so the org-wide read reaches the
         # handler; a named namespace takes the gate here, as a read of it would
         # (restricted, collections, delegated tokens), and an empty page when it
-        # refuses, so the answer confirms nothing.
+        # refuses, so the answer confirms nothing. The check notes the namespace it
+        # admits the caller on, and the transport writes its restricted-access audit row
+        # once the handler has answered (`gates.handled`).
         from server.auth.authz import row_in_scope
-        from server.auth.context import current_auth
-        from server.identity.app.restricted_access import note_restricted_access
 
         if not await row_in_scope(input.org, input.namespace, files_row=True):
             return AuditListOutput(rows=[], next_cursor=None)
-        await note_restricted_access(
-            current_auth(),
-            op="audit.list",
-            org=input.org,
-            namespace=input.namespace,
-            transport="op",
-        )
+        await gate_row("audit.list")
         scope_where = " AND namespace = {ns:String}"
         params["ns"] = input.namespace
     else:

@@ -18,13 +18,13 @@ Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 
 ## Choosing a backup
 
-| Method                                                                  | Covers                                                    | Consistent snapshot          | Use for                                                                                                      |
-| ----------------------------------------------------------------------- | --------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| ClickHouse Cloud backups                                                | every table of the service                                | yes (service-level)          | disaster recovery on Cloud                                                                                   |
-| `BACKUP DATABASE loom TO Disk(...)` / `S3(...)`, or `clickhouse-backup` | every `loom.*` table                                      | yes                          | disaster recovery on self-managed OSS                                                                        |
-| `BACKUP DATABASE loom_telemetry TO ...`                                 | the SLI rollup (`loom_telemetry.sli_minute`)              | yes                          | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
-| `dev/backup_loom.py` portable dump                                      | every Loom table (below)                                  | per table, not across tables | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
-| `namespace.snapshot`                                                    | one namespace's curated memory, types, grants, audit tail | one call                     | copying or freezing a namespace through the API                                                              |
+| Method                                                                  | Covers                                                    | Consistent snapshot                                                | Use for                                                                                                      |
+| ----------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| ClickHouse Cloud backups                                                | every table of the service                                | yes (service-level)                                                | disaster recovery on Cloud                                                                                   |
+| `BACKUP DATABASE loom TO Disk(...)` / `S3(...)`, or `clickhouse-backup` | every `loom.*` table                                      | yes, after [folding patch parts](#patch-parts-and-a-native-backup) | disaster recovery on self-managed OSS                                                                        |
+| `BACKUP DATABASE loom_telemetry TO ...`                                 | the SLI rollup (`loom_telemetry.sli_minute`)              | yes                                                                | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
+| `dev/backup_loom.py` portable dump                                      | every Loom table (below)                                  | per table, not across tables                                       | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
+| `namespace.snapshot`                                                    | one namespace's curated memory, types, grants, audit tail | one call                                                           | copying or freezing a namespace through the API                                                              |
 
 ## The portable dump
 
@@ -372,6 +372,95 @@ ran with its seconds and, where it counts them, the rows it handled. With `--jso
 them as one JSON object on stdout, each step with its start and end too, and the report on
 stderr; a step that fails still prints the times of the steps before it.
 
+### Patch parts and a native backup
+
+The retention restamp writes a retention change onto older rows as a lightweight `UPDATE`
+([retention stamps](../architecture/clickhouse.md#retention-stamps)), which leaves a patch
+part beside the parts it changes until a merge or a mutation folds it in. `BACKUP`, and the
+tools built on `ALTER TABLE … FREEZE` such as `clickhouse-backup`, copy no patch part
+([ClickHouse issue 136109](https://github.com/ClickHouse/ClickHouse/issues/136109)). A
+table restored from such a backup answers the stamps from before the restamp, while the
+restored `loom.retention_restamps` records the restamp as done. The worker does not send it
+again, and the table's TTL reads the old stamps, so rows leave early where retention was
+lengthened and late where it was shortened. The worker folds a table's patch parts when
+the next restamp would take them past half of `max_uncompressed_bytes_in_patches`, or once
+they are `LOOM_RETENTION_PATCH_FOLD_AGE_S` old, so a stamp can live in a patch part alone
+for that long. A ClickHouse-only deployment runs no restamp and writes no patch part.
+
+Before a native backup, run the steps below. In each statement, `loom` is your
+`LOOM_CH_DATABASE`: the `loom.` prefix, the `'loom'` string and the cluster name. Where
+the database has another name, steps 2 and 6 left with `'loom'` list nothing and raise no
+error.
+
+1. Note the ClickHouse server's time: `SELECT now()`.
+2. List the tables that hold a patch part:
+
+   ```sql
+   SELECT table FROM system.parts
+   WHERE database = 'loom' AND active AND startsWith(name, 'patch-')
+   GROUP BY table
+   ```
+
+3. Fold the patches of each table into its parts, a mutation of every part a patch
+   changes. With `mutations_sync = 2` the statement returns once every replica has applied
+   it:
+
+   ```sql
+   ALTER TABLE loom.<table> APPLY PATCHES SETTINGS mutations_sync = 2
+   ```
+
+4. Check each table: run this once with `apply_patch_parts = 0`, which reads the parts
+   without their patches, and once with `apply_patch_parts = 1`. A part in both lists has
+   the same sum in both; one whose sums differ still has an unfolded patch, so fold that
+   table again (step 3) and check it again. A part written or merged between the two reads
+   is in one list only. A patch part stays active for a while after its fold, so the count
+   of patch parts is no check.
+
+   ```sql
+   SELECT _part, sum(cityHash64(retention_days, org_retention_days, warm_days))
+   FROM loom.<table>
+   GROUP BY _part ORDER BY _part
+   SETTINGS apply_patch_parts = 0
+   ```
+
+5. Take the backup.
+6. Run `SYSTEM FLUSH LOGS`, then list the patch parts written since step 1. Each row is a
+   patch part that a restamp wrote during these steps, and the backup may lack it: delete
+   that backup and start again from step 1. `system.part_log` keeps the row of a patch
+   part that a merge has applied during the backup, which `system.parts` no longer lists
+   once the server removes that part.
+
+   ```sql
+   SELECT table, part_name FROM system.part_log
+   WHERE database = 'loom' AND event_type = 'NewPart' AND startsWith(part_name, 'patch-')
+     AND event_time >= '<the time from step 1>'
+   ```
+
+With `LOOM_CH_REPLICATED_MERGETREE=true`, two steps read every replica. The cluster and
+the grants on `system.parts` are the ones [replicated MergeTree
+tables](deployment.md#replicated-mergetree-tables) set up.
+
+A server lists only the parts it holds, and a patch part reaches the other replicas only
+when they fetch it, so step 2 reads `clusterAllReplicas('loom', system.parts)` in place of
+`system.parts`.
+
+Only the replica that wrote a patch part logs its `NewPart` row, and `BACKUP … ON CLUSTER`
+can copy a table's parts from any replica, so step 6 runs `SYSTEM FLUSH LOGS ON CLUSTER
+'loom'` and reads every replica's `system.part_log`. That replica stamps `event_time` by
+its own clock, which can run behind the clock of the server that answered step 1, so
+step 6 compares it with step 1's time less 5 seconds, the clock difference between
+replicas that Loom's retention workers allow for. This needs `SELECT` on `system.part_log`
+and the `SYSTEM FLUSH LOGS` privilege on every replica:
+
+```sql
+SELECT table, part_name FROM clusterAllReplicas('loom', system.part_log)
+WHERE database = 'loom' AND event_type = 'NewPart' AND startsWith(part_name, 'patch-')
+  AND event_time >= toDateTime('<the time from step 1>') - INTERVAL 5 SECOND
+```
+
+The [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies
+the patch parts, and needs no fold.
+
 ### Restoring one store
 
 Before a ClickHouse restore with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` on, stop the payload
@@ -384,6 +473,10 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
 1. Stop every server and worker of the deployment.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
+   A native ClickHouse backup taken without the steps in
+   [patch parts and a native backup](#patch-parts-and-a-native-backup) restores the
+   retention stamps from before each restamp whose patch parts it lacks, and neither
+   `loom reconcile` nor the restamp worker writes them again.
 3. Run `loom migrate` with the build step 5 starts: a store restored to a point before a
    migration lacks it, and `loom reconcile` reads the tables that build's migrations
    create. For a cell, run it with the cell's configuration, run `loom router migrate`
@@ -582,10 +675,11 @@ Postgres, names them. `loom reconcile` names, in its dry run too, each source wi
 catalog row written after the point, to upload and ingest again; that includes a row
 an approval or a metadata edit wrote over rows that survived.
 
-Knowledge ingestion jobs need no step of their own: a job's reads take the newer of
-Postgres's row and ClickHouse's, and a job Postgres holds is projected again when a
-queue offers it. A job that ended after a ClickHouse restore point is not offered again,
-so `knowledge.inspect`, which reads ClickHouse, does not list it until its row expires.
+Knowledge ingestion jobs need no step of their own: a job's status, cancel and run read
+Postgres's row, and an open job's next save projects it into ClickHouse again. The
+projection of a job that ended after the restore point stays behind until the job
+expires: `knowledge.inspect`, which reads ClickHouse, shows it at its restored state or
+not at all, and its `ingestions.projection` line counts it.
 
 A replay that did not finish leaves its ClickHouse row `failed` with "replay after a
 restore pending"; run `loom reconcile` again until it exits 0 before starting the
@@ -672,7 +766,8 @@ by id. The deployment serves nothing from step 1 to step 4. With an asynchronous
 | An org `org.delete` deleted, with no router              | from a backup                    | a restore from before the deletion rewinds the org's directory row with its rows; delete it again                                                                                        |
 
 On a single self-managed OSS node, schedule `BACKUP DATABASE` (or `clickhouse-backup`)
-to storage off the host. ClickHouse Cloud replicates and backs up the service itself, so
+to storage off the host, after [folding patch parts](#patch-parts-and-a-native-backup)
+under the Postgres authority. ClickHouse Cloud replicates and backs up the service itself, so
 the portable dump there is for moving data, not for durability.
 
 ## A backup from before a delete
@@ -704,15 +799,22 @@ brings the scope back until `erasure.request` is sent again with the same scope.
 
 ## The Postgres journal and a ClickHouse restore
 
-Under the Postgres authority, `loom.memory_revisions` holds every revision. After a
-ClickHouse restore, the versions committed since the backup are in the journal and not
-in the restored `memory_versions`; their content survives only while their payload
-(`row`) is still in the journal. With `LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the
-`pg_payload_clear` worker clears the payloads of the versions every usable backup holds
+Under the Postgres authority, the journal (`loom.memory_journal`) holds each revision for
+at least the horizon below after its commit, and every revision that still owes
+ClickHouse a delivery
+([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
+After a ClickHouse restore, the versions committed since the backup are in the journal
+and not in the restored `memory_versions`, and `loom reconcile` publishes them again from
+the journal. The journal's partition worker stops with the deployment at step 1 of
+[restoring one store](#restoring-one-store), so choose a backup that started less than the
+horizon minus 60 minutes before that stop. Older history is in ClickHouse alone.
+
+`loom.memory_revisions` holds every revision too, which no restore reads. With
+`LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the `pg_payload_clear` worker clears the payloads of the
+versions every usable backup holds
 ([payload clearing](../architecture/storage-authority.md#payload-clearing)). Leave it off
 when ClickHouse is not backed up, or keeps only its newest backup (ClickHouse Cloud's
-default): when that backup fails, no backup holds the cleared versions. The journal then
-keeps every payload.
+default): when that backup fails, no backup holds the cleared versions.
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse
 backup starts. The pass clears a version only once it was delivered to ClickHouse more
@@ -887,21 +989,34 @@ local embedding model in `~/.loom/models` does not: a start fetches it again.
 
 ### Backing up Lite
 
-1. Stop Lite: Ctrl-C in the terminal that runs `loom lite`, or, for a Lite an
-   application started with `loom.lite.start`, SIGTERM to the `pid` in
-   `<dir>/lite.json`. Wait for `lite.json` to go: Lite removes it once its server and
-   extractor have exited.
-2. Check that no process holds the directory: `lsof +D ~/.loom/lite` prints nothing. The
+1. Press Ctrl-C in the terminal that runs `loom lite`. If an application started Lite
+   with `loom.lite.start`, send SIGTERM to the `pid` in `<dir>/lite.json` on Linux or
+   macOS. On Windows create an empty `lite.stop` beside `lite.json`. For the default
+   directory, run `New-Item -ItemType File "$HOME/.loom/lite/lite.stop"` in PowerShell.
+   Wait for `lite.json` to disappear. Lite removes it after the server and extractor exit.
+2. Check that no process holds the directory. On Linux and macOS, `lsof +D ~/.loom/lite`
+   prints nothing. On Windows search for the directory path under Associated Handles
+   in the CPU tab of Resource Monitor. The
    engine keeps its files open while it runs, so this also finds a server still
    starting, which has no `lite.json` yet, and one that a killed `loom lite` left
    running. Stop any process it lists and check again. `loom lite --path <dir>` is not
    that check: it waits for a start in progress, and on a free directory it starts Lite,
    which writes to it.
-3. Copy the directory with its modes, and the settings with it, to storage off the
-   machine:
+3. Copy the whole directory and its settings to private storage off the machine.
+   Preserve links to the table directories under `store/`. On Linux and macOS use
 
    ```bash
    cp -a ~/.loom/lite ~/loom-lite-backup-$(date +%F)
+   ```
+
+   On Windows, prepare an empty destination that only your account, administrators
+   and the system can access. Copy the links themselves with
+   [Robocopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/robocopy).
+   In PowerShell, with `$backup` set to that directory, run
+
+   ```powershell
+   robocopy "$HOME/.loom/lite" $backup /E /SL /SJ /R:1 /W:1
+   if ($LASTEXITCODE -ne 1) { throw "Check the backup before using it" }
    ```
 
    `lite.json`, `lite.lock`, the logs and `tmp/` may come along: a start ignores a
@@ -926,9 +1041,10 @@ removed since. The restore ends both before any client reaches it:
    read the org's erasures (`erasure.list`) and its audit since the backup (`audit.list`
    with `since`, every page). Read as the caller that sees the whole org: with sign-in
    off, any caller; with it on, an org admin whose namespace claim is `*`. Another
-   member sees only its own namespaces, and a restricted namespace the admin holds no
-   grant for is not listed: its own admin reads it by name. The audit names the
-   memories and documents an op removed, but it keeps a refusal's pattern and an
+   member sees only its own namespaces. A restricted namespace is listed to an org
+   admin only when the token names it and its subject holds a direct grant there, so a
+   token whose claim is `*` lists none: its own admin reads it by name. The audit names
+   the memories and documents an op removed, but it keeps a refusal's pattern and an
    erasure's scope value only as digests, and its rows are written best effort, so the
    values come from the current state and from the writer's own record of what it
    removed; the audit is a cross-check. When the current directory is lost, the writer's
@@ -949,8 +1065,11 @@ removed since. The restore ends both before any client reaches it:
    loom bot list
    ```
 
-   Move the directory aside, copy the backup to its path with `cp -a`, and put its
-   settings back.
+   Move the directory aside. On Linux and macOS, copy the backup to its path with
+   `cp -a`. On Windows create a private destination with access limited to your account,
+   administrators and the system. Use the same Robocopy command with the backup as
+   the source and the empty directory as the destination. Include the key and
+   coordination directory. Put the settings back.
 
 3. With Lite still stopped, run the restore cleanup, then the same with `--apply`. The
    `loom lite` command takes the same flags:
