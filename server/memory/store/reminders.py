@@ -27,11 +27,11 @@ async def named_inboxes(
     if pg.enabled():
         rows = await pg_registry.select(
             ("org", "namespace", "reminder_inbox"),
-            "active AND reminder_inbox <> '' AND (org, namespace) > ($1, $2) "
-            "ORDER BY org, namespace LIMIT $3",
+            "active AND reminder_inbox <> '' AND (org, namespace) > ($1, $2)",
             after[0],
             after[1],
-            limit,
+            order=("org", "namespace"),
+            limit=limit,
         )
     else:
         rows = await (ch or _default_client()).query_all(

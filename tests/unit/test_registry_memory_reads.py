@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 
 from server.core import ch, grant_cache, pg
+from server.core.registry_snapshots import NamedEntries
+from server.core.ttl_cache import TtlCache
 from server.memory.app import (
     classify,
     coverage_sweep_gate,
@@ -27,19 +29,30 @@ ORG = "acme"
 
 
 class Seams:
-    """The statements each store was sent, and the head rows a Postgres read answers."""
+    """The statements each store was sent, and the head rows a Postgres read answers.
+    `pg` also records any Postgres connection a read opens another way."""
 
     def __init__(self) -> None:
         self.ch: list[str] = []
         self.pg: list[str] = []
         self.rows: list[dict[str, Any]] = []
+        self.during_read: Callable[[], None] = lambda: None
 
     def registry_reads(self) -> list[str]:
         return [sql for sql in self.ch if "loom.namespaces" in sql]
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.pg.append(sql)
+        self.during_read()
         return list(self.rows)
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
+        rows = await self.fetch(sql, *args)
+        return rows[0] if rows else None
+
+    async def pool(self) -> Any:
+        self.pg.append("a Postgres connection")
+        raise RuntimeError("no Postgres in this test")
 
 
 def _clear_caches() -> None:
@@ -62,6 +75,8 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[Seams]:
     monkeypatch.setattr(ch.CHClient, "query_one", query_one)
     monkeypatch.setattr(ch.CHClient, "query_all", query_all)
     monkeypatch.setattr(pg, "fetch", out.fetch)
+    monkeypatch.setattr(pg, "fetchrow", out.fetchrow)
+    monkeypatch.setattr(pg, "_pool_for_loop", out.pool)
     _clear_caches()
     yield out
     _clear_caches()
@@ -184,14 +199,35 @@ async def test_a_cached_read_that_heard_a_change_keeps_nothing(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     read, before, after = _CACHED[name]
     seams.rows = [before]
-
-    async def fetch_then_hear(sql: str, *args: Any) -> list[dict[str, Any]]:
-        rows = await seams.fetch(sql, *args)
-        grant_cache._namespace_changed(ORG, "ns")  # a write committed while it read
-        return rows
-
-    monkeypatch.setattr(pg, "fetch", fetch_then_hear)
+    # A write commits while the first read runs.
+    seams.during_read = lambda: grant_cache._namespace_changed(ORG, "ns")
     first = await read()
-    monkeypatch.setattr(pg, "fetch", seams.fetch)
+    seams.during_read = lambda: None
     seams.rows = [after]
     assert await read() != first
+
+
+async def test_under_postgres_a_registration_leaves_the_defaults_to_the_head(
+    seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process's later write was heard while this one's register finished: the
+    row this process wrote is not cached over it."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    seams.rows = [{"retrieval_defaults": '{"top_k":5}'}]
+    grant_cache._namespace_changed(ORG, "ns")
+    namespace_retrieval_defaults.note_registered(ORG, "ns", {"retrieval_defaults": '{"top_k":3}'})
+    assert await namespace_retrieval_defaults.resolve(ORG, "ns") == {"top_k": 5}
+
+
+def test_a_move_that_names_no_row_drops_only_its_orgs_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(grant_cache, "_namespace_hooks", [])
+    entries: NamedEntries[int] = NamedEntries(TtlCache(60.0, name="test.named_entries"))
+    entries.put((ORG, "a"), 1, entries.heard(ORG))
+    entries.put(("other", "a"), 2, entries.heard("other"))
+    grant_cache._namespace_changed(ORG, None)
+    assert entries.get((ORG, "a")) is None
+    assert entries.get(("other", "a")) == 2
+    entries.put((ORG, "a"), 3, entries.heard(ORG))
+    assert entries.get((ORG, "a")) == 3

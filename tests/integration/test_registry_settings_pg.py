@@ -1,8 +1,8 @@
 """The memory plane's reads of the namespace settings under the Postgres authority, on a
-database of the test's own (LOOM_PG_DSN) and no ClickHouse: each answers from the
-registry's Postgres head as its ClickHouse statement answers from the mirror, and, under
-a verified listener, a change another process announces reaches the cached settings by
-name, and a move that names no row drops the org's."""
+database of the test's own (LOOM_PG_DSN) and no ClickHouse: each answers with the values
+the registry's Postgres head holds, and, under a verified listener, a change another
+process announces reaches the cached settings by name, and a move that names no row drops
+the org's."""
 
 from __future__ import annotations
 
@@ -75,15 +75,21 @@ def _clear() -> None:
     proposals._POLICY_CACHE.clear()
 
 
+async def _unsent(org: str, seqs: list[int]) -> None:
+    return None
+
+
 @pytest.fixture
 async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with own_database() as target:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_mirrors, "_mirrors", {pg_registry.TABLE: pg_registry.MIRROR})
+        # The database has no sender: a write owes its delivery and does not wait for it.
+        monkeypatch.setattr(pg_mirrors, "landed", _unsent)
         _clear()
         try:
-            await pg_registry.write(ROWS, wait=False)
+            await pg_registry.write(ROWS)
             yield target
         finally:
             _clear()
@@ -139,6 +145,13 @@ async def test_the_scheduled_passes_select_from_the_head(dsn: str) -> None:
         {"org": ORG, "namespace": "tuned", "mode": "assist"}
     ]
     assert await curator.opted_in(limit=1, refused=[]) == [
+        {"org": ORG, "namespace": "tuned", "mode": "assist"}
+    ]
+    # A deleted org's namespaces take no slot either.
+    await pg.execute(
+        "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleted', 1)", OTHER
+    )
+    assert await curator.opted_in(limit=10, refused=[]) == [
         {"org": ORG, "namespace": "tuned", "mode": "assist"}
     ]
     assert await curator.pass_mode(ORG, "tuned") == "assist"

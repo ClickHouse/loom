@@ -429,14 +429,14 @@ async def get_namespace_rerank_config(
 
     Returns ("", "") when not configured.
     """
-    from server.core.ch import get_client
-
     try:
         if pg.enabled():
             row = await pg_registry.row(
                 org, namespace, ("rerank_endpoint", "rerank_prompt_template")
             )
         else:
+            from server.core.ch import get_client
+
             row = await get_client().query_one(
                 """
                 SELECT

@@ -12,11 +12,11 @@ exactly as they run on the deployment's.
 The row is read once per (org, namespace) per TTL and cached; a lookup
 failure (ClickHouse away, say) resolves to "no defaults", so a search never
 changes shape because a directory read failed.
-`namespace.register` refreshes the cache from the row it just wrote, so a
-change applies to the next request in this process without a re-read.
-Under the Postgres authority the row is read from the registry's head, and a
-registry notice drops the entry it names, so a change another process made is
-not served once its notice arrived.
+Under ClickHouse-only `namespace.register` refreshes the cache from the row it
+just wrote, so a change applies to the next request in this process without a
+re-read. Under the Postgres authority the row is read from the registry's head,
+and a registry notice drops the entry it names (the writer's own at its commit),
+so a change another process made is not served once its notice arrived.
 """
 
 from __future__ import annotations
@@ -46,12 +46,13 @@ FIELDS: tuple[str, ...] = (
     "chunk_max_share",
 )
 
-_cache: TtlCache[tuple[str, str], dict[str, Any]] = TtlCache(
-    lambda: settings.memory_namespace_retrieval_defaults_ttl_s,
-    name="memory.retrieval_defaults",
-    maxsize=5000,
+_cache: NamedEntries[dict[str, Any]] = NamedEntries(
+    TtlCache(
+        lambda: settings.memory_namespace_retrieval_defaults_ttl_s,
+        name="memory.retrieval_defaults",
+        maxsize=5000,
+    )
 )
-_entries = NamedEntries(_cache)
 
 
 def parse(raw: Any) -> dict[str, Any]:
@@ -107,12 +108,15 @@ def serialize(model: Any) -> str:
 
 
 def note_registered(org: str, namespace: str, row: dict[str, Any]) -> None:
-    """Cache the defaults of the row `namespace.register` just wrote."""
-    _cache.put((org, namespace), parse(row.get("retrieval_defaults")))
+    """Cache the defaults of the row `namespace.register` just wrote. Under the Postgres
+    authority the write's commit dropped the entry instead: another write's notice may
+    have arrived since, and this row would hide it."""
+    if not pg.enabled():
+        _cache.put((org, namespace), parse(row.get("retrieval_defaults")), _cache.heard(org))
 
 
 def invalidate(org: str, namespace: str) -> None:
-    _cache.pop((org, namespace), None)
+    _cache.pop((org, namespace))
 
 
 def clear_cache() -> None:
@@ -126,7 +130,7 @@ async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, 
     hit = _cache.get((org, namespace))
     if hit is not None:
         return hit
-    heard = _entries.heard(org)
+    heard = _cache.heard(org)
     defaults: dict[str, Any] = {}
     try:
         if pg.enabled():
@@ -149,7 +153,7 @@ async def resolve(org: str, namespace: str, ch: Any | None = None) -> dict[str, 
     except Exception as exc:  # noqa: BLE001 — a directory read must never change a search's shape
         log.warning("namespace retrieval_defaults lookup failed (%s); none applied", exc)
         defaults = {}
-    _entries.put((org, namespace), defaults, heard)
+    _cache.put((org, namespace), defaults, heard)
     return defaults
 
 

@@ -626,7 +626,8 @@ async def used_since(
 # ---- the scheduled pass ---------------------------------------------------------------
 
 # A namespace a scheduled pass may read: active, of kind `memory`, with a mode that is
-# set and not `off`.
+# set and not `off`. Both the ClickHouse statements and the Postgres head reads use it, so
+# it stays valid in both dialects.
 _OPTED_IN = "active AND kind = 'memory' AND curator_mode NOT IN ('', 'off')"
 
 _PASS_MODE_SQL = f"""
@@ -643,13 +644,14 @@ async def opted_in(
     """Up to `limit` of the namespaces a scheduled pass may read, in every org, by org
     and name: each with its `org`, its `namespace` and the `mode` its registry row
     holds. It is the worker's selection, the one statement here that names no org. The
-    `refused` orgs' namespaces wait and take no slot."""
+    `refused` orgs' namespaces wait and take no slot, nor under Postgres a deleted org's."""
     if pg.enabled():
         rows = await pg_registry.select(
             ("org", "namespace", "curator_mode"),
-            f"{_OPTED_IN} AND org <> ALL($1::text[]) ORDER BY org, namespace LIMIT $2",
+            f"{_OPTED_IN} AND {org_registry.pg_refused_sql('namespaces.org', 1)}",
             sorted(refused),
-            limit,
+            order=("org", "namespace"),
+            limit=limit,
         )
         return [
             {"org": str(r["org"]), "namespace": str(r["namespace"]), "mode": str(r["curator_mode"])}

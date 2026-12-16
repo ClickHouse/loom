@@ -28,10 +28,13 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # (org, namespace) -> the override or None, kept the TTL from its read's start
-_cache: TtlCache[tuple[str, str], bool | None] = TtlCache(
-    lambda: settings.memory_coverage_sweep_gate_ttl_s, name="memory.coverage_sweep", maxsize=5000
+_cache: NamedEntries[bool | None] = NamedEntries(
+    TtlCache(
+        lambda: settings.memory_coverage_sweep_gate_ttl_s,
+        name="memory.coverage_sweep",
+        maxsize=5000,
+    )
 )
-_entries = NamedEntries(_cache)
 
 
 def effective(
@@ -67,19 +70,19 @@ async def resolve(org: str, namespace: str) -> bool | None:
     if hit is not MISS:
         return hit
     started = time.monotonic()
-    heard = _entries.heard(org)
+    heard = _cache.heard(org)
     override = await _load(org, namespace)
-    _entries.put(key, override, heard, started=started)
+    _cache.put(key, override, heard, started=started)
     return override
 
 
 async def _load(org: str, namespace: str) -> bool | None:
     try:
-        from server.core.ch import get_client
-
         if pg.enabled():
             row = await pg_registry.row(org, namespace, ("coverage_sweep",))
         else:
+            from server.core.ch import get_client
+
             row = await get_client().query_one(
                 """
                 SELECT coverage_sweep
@@ -101,6 +104,6 @@ async def _load(org: str, namespace: str) -> bool | None:
 def invalidate(org: str = "", namespace: str = "") -> None:
     """Drop the cached answer so a namespace write applies on the next ingest."""
     if org and namespace:
-        _cache.pop((org, namespace), None)
+        _cache.pop((org, namespace))
     else:
         _cache.clear()
