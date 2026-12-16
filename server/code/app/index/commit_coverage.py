@@ -130,11 +130,12 @@ async def commit_coverage(
     """The coverage block `code.index_status` returns for `commit`.
 
     `tiers` are the status's compiler tiers (producer, label, watermark_key,
-    commit). Every tier is required, one whose first run has not set its
-    watermark yet included: `ready` is true only when the fast tier and all of
-    them reach the commit. `waiting_on` names the tiers that do not yet, in the
-    status's order. An empty `git_dir` is a host without the mirror; `gap` says
-    why (`mirrors.history_dir`)."""
+    commit). Every tier is required. One whose first run has not set its
+    watermark yet counts only while a worker of it or code_scip_apply can run it
+    here (`tier_health.unfed_producers`). `ready` is true only when the fast tier
+    and every tier that counts reach the commit. `waiting_on` names the tiers that
+    do not yet, in the status's order. An empty `git_dir` is a host without the
+    mirror; `gap` says why (`mirrors.history_dir`)."""
     commit = (commit or "").strip()
     paths_asked = [p for p in (paths or []) if isinstance(p, str) and p][:2000]
     out: dict[str, Any] = {
@@ -175,8 +176,11 @@ async def commit_coverage(
                 # the reviewer's own files that a later merge changed (usually none)
                 moved = set(paths)
                 out["paths_changed_overlap"] = [p for p in paths_asked if p in moved]
+    from server.code.app.index import tier_health
+
     waiting: list[str] = [] if fast else ["fast tier"]
     known = fast is not None
+    unfed = tier_health.unfed_producers() if tiers else frozenset()
     for t in tiers:
         wm = str(t.get("commit") or "")
         cov = await covered(git_dir, commit, wm) if wm and not outside else None
@@ -191,7 +195,7 @@ async def commit_coverage(
                 "commits_since": await _commits_since(git_dir, commit, wm) if cov else -1,
             }
         )
-        if not cov:
+        if not cov and (wm or str(t.get("producer") or "") not in unfed):
             waiting.append(str(t.get("label") or t.get("producer") or t.get("watermark_key")))
     out["in_mirror"] = known
     if not known:

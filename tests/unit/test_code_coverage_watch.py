@@ -596,3 +596,32 @@ def test_the_event_id_is_fixed_per_commit_and_inbox() -> None:
 
 def test_a_watch_carries_every_column_of_the_table() -> None:
     assert tuple(f.name for f in dataclasses.fields(CoverageWatch)) == wrepo.WATCH_FIELDS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker", [False, True], ids=["lite", "lite-worker"])
+async def test_a_tier_nothing_here_can_run_holds_back_no_watch(
+    fake: Fake, history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch, worker: bool
+) -> None:
+    """The default Lite profile runs no compiler worker and applies no upload, so nothing
+    gives Python its first run: the watch on the head the fast and C++ tiers reached is
+    delivered. With the Python worker on, it waits for that run."""
+    from server.settings import LITE_DEFAULTS, settings
+
+    _, (_, b, _) = history
+    monkeypatch.setattr(settings, "storage", "chdb")
+    for name, value in LITE_DEFAULTS.items():
+        if name.startswith("code_scip_") and name.endswith("_enabled"):
+            monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_py_delta_enabled", worker)
+    fake.tree = {"CMakeLists.txt", "pyproject.toml"}
+    fake.state = {"git_head": {"value": b}, "scip_commit": {"value": b}}
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.commit_coverage is not None
+    if worker:
+        assert not out.ready and out.commit_coverage.waiting_on == ["Python"]
+        got = await svc.notify_once()
+        assert (got.delivered, got.emitted) == (0, 0) and not fake.events
+    else:
+        assert out.ready and out.emitted and len(fake.events) == 1

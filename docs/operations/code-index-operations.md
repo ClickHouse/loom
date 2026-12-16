@@ -716,7 +716,12 @@ is switched off is noted with the variable that turns it on, with or without a
 watermark. While `code_scip_apply` runs, each upload it applies moves the watermark of
 the tier it names: a switched-off tier with a watermark gets no note, and one without is
 noted as having no applied upload, with `code.scip_status` named for a batch already
-sent.
+sent. `commit_coverage` and coverage watches wait on a tier before its first run only
+while one of its workers or `code_scip_apply` can run it here. On Loom Lite with both off,
+and anywhere for a tier whose worker is off on purpose (the JVM tier while
+`LOOM_CODE_SCIP_JVM_DELTA_ENABLED` is off), a commit the fast tier and every tier with a
+watermark cover is ready. For C/C++ the worker that gives a first run is `code_scip_full`:
+the delta worker only moves the watermark a full run set.
 
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left

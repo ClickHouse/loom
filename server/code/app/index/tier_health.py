@@ -218,6 +218,39 @@ def switched_off_tiers() -> frozenset[str]:
     return frozenset({*tier_health.COMPILER_TIERS, "clang_full"} - enabled_tiers())
 
 
+# Record tiers whose worker only moves a watermark another worker set: the clang delta
+# skips an entry until code_scip_full seeds `scip_commit` (`scip_delta._run_repo`)
+_ADVANCES_ONLY = frozenset({"clang"})
+
+
+def unfed_producers() -> frozenset[str]:
+    """The compiler tiers nothing here can give a first run while code_scip_apply, which
+    applies an uploaded index for any tier, is off: one whose workers that can run it first
+    are all switched off on Loom Lite (`switched_off_tiers`; the clang delta only moves a
+    watermark code_scip_full set), or one whose worker is off on purpose
+    (`TierSpec.off_note`) and switched off. The status notes each of them; a readiness
+    check waits on such a tier only once it has a watermark."""
+    from server.code.domain.index.compiler_tiers import TIERS
+    from server.workers.registry import enabled_worker_names
+
+    enabled = set(enabled_worker_names())
+    if "code_scip_apply" in enabled:
+        return frozenset()
+    off = switched_off_tiers()
+    out = set()
+    for spec in TIERS:
+        seeds = {
+            tier
+            for tier, worker in RECORDED_BY.items()
+            if worker in spec.workers and tier not in _ADVANCES_ONLY
+        }
+        if (seeds and seeds <= off) or (
+            spec.off_note and RECORDED_BY[spec.producer] not in enabled
+        ):
+            out.add(spec.producer)
+    return frozenset(out)
+
+
 # The failing tiers of every entry, as this process last read them: the health probe
 # reads this snapshot and never ClickHouse. None until the first read.
 _FAILING: tuple[FailingTier, ...] | None = None
