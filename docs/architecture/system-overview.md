@@ -245,9 +245,10 @@ entry.
 | `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
-but notifications), `discovery_only` (only `tools/call`) or `open`. A refusal carries a
-`WWW-Authenticate` challenge pointing at the protected-resource metadata, so a native
-connector can find the OAuth server (`mcp_auth.py`).
+but the `notifications/…` ones, whether or not the message carries an `id`),
+`discovery_only` (only `tools/call`) or `open`. A refusal carries a `WWW-Authenticate`
+challenge pointing at the protected-resource metadata, so a native connector can find the
+OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
 (`server/operations/toolsets.py`). A roster is visibility only: every op stays callable by

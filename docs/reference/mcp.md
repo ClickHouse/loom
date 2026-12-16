@@ -189,7 +189,7 @@ instructions.
 
 | Mode                 | Bearer required on                                                                                                                                           |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `required` (default) | every method except notifications                                                                                                                            |
+| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                  |
 | `discovery_only`     | `tools/call` only; every other method is open                                                                                                                |
 | `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, which is refused |
 
@@ -729,10 +729,10 @@ arguments."` followed by each field error, every unknown key with the field
   collection (not someone else's personal one), the refusal says how to get access.
   A mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) takes no grant,
   so its refusal gives the reason HTTP gives and no way in. A `namespace` argument
-  that cannot be listed (the rule for a name under Transport errors) is refused
+  too long to be listed (past the bound of a name under Transport errors) is refused
   `NAMESPACE_NOT_ACCESSIBLE` on every tool, before any grant is read, as
   `namespace (name not shown) is not in your accessible list.` with no `namespace`
-  field: a namespace is named by its name, at most 128 characters.
+  field and no `next` step: a namespace is named by its name, at most 128 characters.
 - **Transport errors** stay JSON-RPC errors: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request or a
   batch outside 1 to 64 answers 200), method not found `-32601`, unsupported
@@ -766,8 +766,9 @@ Every refusal body with a `code` and every fault's `error.data` also carries `ca
 and `retryable`, as the HTTP envelope does. A tool's refusal text ends with the same class
 in words (`(auth: do not retry unchanged)`), for a host that shows the model only the text;
 `loom_op`'s own refusals carry the fields in their JSON text. A `NAMESPACE_NOT_ACCESSIBLE`
-refusal of a namespace that is not a collection, a mirror or a code store, from a tool that
-is not a code or tracker tool, on a toolset that reaches `loom_op`, also carries a `next` step
+refusal of a namespace whose name can be listed and that is not a collection, a mirror or a
+code store, from a tool that is not a code or tracker tool, on a toolset that reaches
+`loom_op`, also carries a `next` step
 ([errors reference](./errors.md#the-error-envelope-over-http)). Every code, with its
 cause and fix, is in the [errors reference](./errors.md).
 

@@ -6551,7 +6551,7 @@ full stop covers it.
      outside the rule therefore opens its implicit run on an N-1 replica only, and a
      client whose name is outside it writes as the default agent on N. Every id either
      build assigns is within the rule, so a session started on one build continues on
-     the other under the same run id. N refuses a `namespace` argument that cannot be
+     the other under the same run id. N refuses a `namespace` argument too long to be
      listed with `NAMESPACE_NOT_ACCESSIBLE` on every tool, as `(name not shown)` with
      no `namespace` field and before any grant is read; N-1 repeats the name, and on a
      code or tracker tool can answer `UNKNOWN_NAMESPACE` for it. A rollback leaves
