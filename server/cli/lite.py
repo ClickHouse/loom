@@ -442,7 +442,7 @@ def run(args: argparse.Namespace) -> int:
         # Redirected output from an SDK launch can have a legacy Windows encoding.
         for stream in (sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
-                stream.reconfigure(errors="backslashreplace")
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     settings = _settings(args)
     if settings is None:
         return 2

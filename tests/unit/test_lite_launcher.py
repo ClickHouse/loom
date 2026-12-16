@@ -863,3 +863,22 @@ def test_windows_serving_and_restore_share_utf8_migrations(
     env = lite._server_env(Settings(_env_file=None), tmp_path, 7777)
     assert env["PYTHONUTF8"] == "1"
     assert env["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_windows_supervisor_uses_server_encoding_for_redirected_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "lite.log"
+    monkeypatch.setattr(lite, "_WINDOWS", True)
+    monkeypatch.setattr(lite, "_settings", lambda _: None)
+    with (
+        log.open("a", encoding="cp1252") as out,
+        log.open("a", encoding="cp1252") as err,
+        monkeypatch.context() as patch,
+    ):
+        patch.setattr(lite.sys, "stdout", out)
+        patch.setattr(lite.sys, "stderr", err)
+        assert lite.run(argparse.Namespace()) == 2
+        print("✓", file=out, flush=True)
+        print("Stopping Loom Lite…", file=err)
+    assert log.read_text(encoding="utf-8").splitlines() == ["✓", "Stopping Loom Lite…"]
