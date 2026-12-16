@@ -1330,6 +1330,18 @@ class ProviderUnavailableError(LoomServerError):
     status_code = 503
 
 
+class ProviderRefusedError(LoomServerError):
+    """503 — a model or embedding provider refused the call as configured: 401 or 403 for
+    the deployment's credentials, 404 for a model it does not serve. Every later call fails
+    the same way until an operator fixes the key or the model name, so a resend changes
+    nothing. `provider` and `model` name the call, `provider_status` is what the provider answered
+    and `provider_code` the error code its body gave, left out when there is none; the
+    message never carries the provider's own text, which can quote part of the key."""
+
+    code = "PROVIDER_REFUSED"
+    status_code = 503
+
+
 class CodedWidthMismatchError(LoomServerError):
     """503 — a vector in the write is not the width its `Quantized` column was
     created at, so ClickHouse would refuse the insert. `memory.set`, `bulk_set`,
@@ -1516,6 +1528,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "TENANCY_REFUSED": ("configuration", False),
     "OVERRIDE_NOT_STORED": ("configuration", False),
     "CODED_WIDTH_MISMATCH": ("configuration", False),
+    "PROVIDER_REFUSED": ("configuration", False),
     "ANALYSIS_UNAVAILABLE": ("configuration", False),
     "ORG_REGISTRY_UNAVAILABLE": ("configuration", False),
     "CELL_FULL": ("configuration", False),

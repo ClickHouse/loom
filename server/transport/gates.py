@@ -52,7 +52,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   raises admits the call — and each failure is counted and logged once per
   interval, so a broken limiter is visible without logging every request.
 - `handler_refusal`: after the dispatch, a code handler's own refusal of a call that
-  names no namespace is told the code namespaces its caller reads, as the gate's is.
+  names no namespace is told the code namespaces its caller reads, as the gate's is, and
+  a provider's refused key or unknown model answers PROVIDER_REFUSED.
 - `code_names_rate_limit`: the budget of that lookup, for both refusals. A call that
   names no namespace draws no bucket, so the lookup draws code.repos' from a slot of
   the caller's own. Past it, or when the limiter fails, nothing is read and the refusal
@@ -68,6 +69,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import agents, org_host, tenancy
+from server.clients._http_errors import ConfigurationRefused, provider_refusal
 from server.code.app.common import (
     NoCodeNamespaceError,
     gate_default_refused,
@@ -78,7 +80,7 @@ from server.code.app.common import (
     plane_org_for,
 )
 from server.core import fail_open, request_work
-from server.core.errors import IdentityIncompleteError
+from server.core.errors import IdentityIncompleteError, ProviderRefusedError
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
 
@@ -509,12 +511,15 @@ async def _naming_readable(
 
 async def handler_refusal[E: BaseException](
     op: Operation, error: E, auth: AuthInfo | None
-) -> E | NoCodeNamespaceError:
-    """A handler's `error` as its caller is answered: itself, but for a code op's refusal
-    of a call that names no namespace (`NoCodeNamespaceError`), which names the code
-    namespaces the caller reads, as `authorize` answers a scoped token's. The handler
-    does not know them, and they are read only once it has refused, within the caller's
-    budget for the lookup."""
+) -> E | NoCodeNamespaceError | ProviderRefusedError:
+    """A handler's `error` as its caller is answered: itself, but for a provider's refused
+    key or unknown model (`ConfigurationRefused`), which answers PROVIDER_REFUSED, and a
+    code op's refusal of a call that names no namespace (`NoCodeNamespaceError`), which
+    names the code namespaces the caller reads, as `authorize` answers a scoped token's.
+    The handler does not know them, and they are read only once it has refused, within
+    the caller's budget for the lookup."""
+    if isinstance(error, ConfigurationRefused):
+        return provider_refusal(error)
     if not (op.name.startswith("code.") and isinstance(error, NoCodeNamespaceError)):
         return error
     return NoCodeNamespaceError(error.org, await _readable_code_namespaces(auth, error.org))

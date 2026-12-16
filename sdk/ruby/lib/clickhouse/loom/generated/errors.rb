@@ -930,6 +930,11 @@ module ClickHouse
       CODE = "PROJECTION_BEHIND"
     end
 
+    # `PROVIDER_REFUSED`: HTTP 503. 503 — a model or embedding provider refused the call as configured: 401 or 403 for the deployment's credentials, 404 for a model it does not serve.
+    class ProviderRefused < Error
+      CODE = "PROVIDER_REFUSED"
+    end
+
     # `PROVIDER_UNAVAILABLE`: HTTP 503. 503 — a model or embedding provider did not answer after the client's own retries.
     class ProviderUnavailable < Error
       CODE = "PROVIDER_UNAVAILABLE"
@@ -1522,6 +1527,7 @@ module ClickHouse
       "PROBE_UNREACHABLE" => ProbeUnreachable,
       "PROCESS_STOPPING" => ProcessStopping,
       "PROJECTION_BEHIND" => ProjectionBehind,
+      "PROVIDER_REFUSED" => ProviderRefused,
       "PROVIDER_UNAVAILABLE" => ProviderUnavailable,
       "PUBLICATION_PENDING" => PublicationPending,
       "QUESTION_ANSWERED" => QuestionAnswered,

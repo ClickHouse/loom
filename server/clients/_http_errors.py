@@ -23,6 +23,8 @@ from typing import Any
 
 import httpx
 
+from server.core.errors import ProviderRefusedError
+
 _MAX_DETAIL_CHARS = 160
 
 
@@ -144,3 +146,47 @@ def raise_for_status_with_detail(response: httpx.Response, provider: str) -> Non
         raise httpx.HTTPStatusError(
             f"{first}\n{exc}", request=exc.request, response=exc.response
         ) from None
+
+
+# The statuses that say the deployment's configuration is wrong: its key is refused (401,
+# 403) or the provider does not serve its model (404).
+CONFIGURATION_STATUS: frozenset[int] = frozenset({401, 403, 404})
+
+
+class ConfigurationRefused(httpx.HTTPStatusError):
+    """The provider's `httpx.HTTPStatusError` for a refused key or an unknown model, tagged
+    with the call that met it. Still the client's own error, with the same request and
+    response, so every reader of its status keeps working; the transports answer it as
+    PROVIDER_REFUSED (`provider_refusal`)."""
+
+    provider: str
+    model: str
+
+
+def configuration_refusal(
+    exc: httpx.HTTPStatusError, provider: str, model: str
+) -> ConfigurationRefused:
+    """`exc` as a `ConfigurationRefused` of `provider`'s `model`."""
+    tagged = ConfigurationRefused(str(exc), request=exc.request, response=exc.response)
+    tagged.provider, tagged.model = provider, model
+    return tagged
+
+
+def provider_refusal(exc: ConfigurationRefused) -> ProviderRefusedError:
+    """The coded error a handler's `exc` is answered as. Names the provider, the model, the
+    status and the body's error code, never the body's message, which can quote part of
+    the key."""
+    status = exc.response.status_code
+    code = provider_error_code(exc)
+    extra: dict[str, object] = {
+        "provider": exc.provider,
+        "model": exc.model,
+        "provider_status": status,
+    }
+    if code and code != str(status):
+        extra["provider_code"] = code
+    return ProviderRefusedError(
+        f"the {exc.provider} model {exc.model} refused the call ({status_text(exc)}); "
+        "an operator must fix the provider's key or the model name",
+        **extra,
+    )
