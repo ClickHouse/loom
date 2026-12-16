@@ -658,3 +658,27 @@ def test_the_session_namespace_grader_counts_only_a_call_in_the_sessions_namespa
     ):
         call = {"outcome": "x"} if namespace is None else {"namespace": namespace, "outcome": "x"}
         assert bool(grader.search(json.dumps(call))) == counted, call
+
+
+def test_the_decision_grader_counts_only_alternatives_that_each_say_why() -> None:
+    """Fails when the picked-X-over-Y case's decision grader counts a call whose
+    `alternatives` is empty, missing, or holds one option without "because", or misses a
+    list whose every option says why (a capital "Because" or an escaped quote included):
+    the case would pass a decision recorded without the reasons it is graded on."""
+    path = EVALS / "decisions" / "picked_x_over_y" / "graders" / "decision-recorded.md"
+    grader = re.compile(_front_matter(path)["input_match"])
+    for alternatives, counted in (
+        (["A, because x", "B, because y"], True),
+        (["A, Because x"], True),
+        (['A, because "x"'], True),
+        ([], False),
+        (["A, because x", "B"], False),
+        (["B", "A, because x"], False),
+        (None, False),
+    ):
+        call = (
+            {"outcome": "x"}
+            if alternatives is None
+            else {"outcome": "x", "alternatives": alternatives}
+        )
+        assert bool(grader.search(json.dumps(call))) == counted, call

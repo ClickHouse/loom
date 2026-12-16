@@ -84,16 +84,16 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
             "nothing\nto read first.",
         ),
-        # The plugin's session start names the trunk in its team rules line and, under
-        # Codex, the run.
+        # Without the plugin no capture records an AskUserQuestion answer, and no session
+        # start names the trunk or, under Codex, the run.
         Edit(
-            '(the session start\'s "Team file rules … live in"\n'
-            "line, else `primary_namespace` on `code.repos`);",
-            "(`primary_namespace` on\n`code.repos`);",
-        ),
-        Edit(
-            "Name `run_id` only when the session start gives you one.",
-            "Name `run_id` only for a run your `run.begin` returned.",
+            "An answer picked\nin AskUserQuestion",
+            "A team choice goes\n"
+            "in the trunk code namespace (`primary_namespace` on `code.repos`); if that\n"
+            "write is refused for your role (`AUTH_INSUFFICIENT`), record it again without\n"
+            "`namespace`, in this session's. Name `run_id` only for a run your `run.begin`\n"
+            "returned.\n",
+            until="gives you one.\n",
         ),
         Edit(
             "the primer's `<namespace_guide>` (data its writers keep)",
