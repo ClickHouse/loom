@@ -1482,3 +1482,64 @@ def test_delta_member_config_rebuild_is_not_a_full_pass(tmp_path: Path) -> None:
     log = _run(tmp_path, repo, base, head)
     assert _targets(_runs(log)) == ["packages/app"]
     assert "--full" not in _convert_args(log)
+
+
+def _hub_repo(tmp_path: Path) -> Path:
+    """A root referencing a member, a hub inside that member, and a sibling:
+    `packages/app/hub` is an umbrella whose references name members outside
+    `app`."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [
+                    {"path": "packages/app"},
+                    {"path": "packages/app/hub"},
+                    {"path": "packages/other"},
+                ],
+            }
+        ),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        "packages/app/hub/tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "../../lib"}]}
+        ),
+        "packages/other/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/other/src/c.ts": "export const c = 1;\n",
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/b.ts": "export const b = 1;\n",
+        "packages/extra/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/extra/src/d.ts": "export const d = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return repo
+
+
+def test_delta_hub_inside_a_member_reindexes_every_member(tmp_path: Path) -> None:
+    """The hub's reference swaps a member (discovery walked `[app, lib, other]`,
+    then `[app, extra, other]`). The hub sits below the member `packages/app`,
+    so a rule keyed on member scopes owns it for `app` alone and the window
+    selects only `app`: `lib` stays live and `extra` is never indexed. The
+    selector keeps the full set for any config but a member's own stop config,
+    so every member `discover` still finds is reindexed as a full pass and the
+    worker retires the departing member's rows."""
+    repo = _hub_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/hub/tsconfig.json").write_text(
+        json.dumps({"files": [], "references": [{"path": "../../extra"}]})
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "hub swaps member")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app", "packages/extra", "packages/other"]
+    convert_args = _convert_args(log)
+    assert "--full" in convert_args
+    assert "--changed-files" not in convert_args

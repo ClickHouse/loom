@@ -7,12 +7,14 @@ workspace: scip-typescript loads every referenced project at once and can
 exhaust the heap. This helper expands that root to its member project
 directories or explicit tsconfig files, and on a delta pass keeps only the
 members that contain a changed path. A change to a shared config or lockfile
-falls back to the full member set — as does a change to a tsconfig in a
-member's ancestor directory, a nested umbrella `discover` walked, since it
-adds or removes members — and so does a TypeScript path that no
-member owns when the window also selects a member or changes a manifest or
-lockfile. A window whose only changes are such paths selects none: the merge
-keeps a document only from a member that owns it.
+falls back to the full member set — as does a change to any tsconfig except a
+member's own stop config, the one config `discover` read and stopped at for
+that member: any other config may be one discovery expanded through, however
+it was reached, and its change adds or removes members. A TypeScript path
+that no member owns also keeps the full set when the window also selects a
+member or changes a manifest or lockfile. A window whose only changes are such
+paths selects none: the merge keeps a document only from a member that owns
+it.
 
 `plan` turns the selected members into indexer runs. scip-typescript indexes
 every project a target references, recursively, in the same process, so one
@@ -34,7 +36,7 @@ import re
 import sys
 import tempfile
 from collections.abc import Iterator
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, NamedTuple
 
 _HERE = Path(__file__).resolve().parent
@@ -519,30 +521,37 @@ def is_index_trigger(relpath: str) -> bool:
     return is_typescript_path(relpath) or is_project_config_change(relpath)
 
 
+def _member_stop_config(project: str) -> str:
+    """The config `discover` reads and stops at for a member: the explicit
+    file a member named by a config is, or the directory member's own
+    `tsconfig.json`."""
+    path = posix_path(project)
+    return path if path.endswith(".json") else f"{path.rstrip('/')}/tsconfig.json"
+
+
 def _walked_config_change(projects: list[str], relpath: str) -> bool:
     """A tsconfig `discover` may have walked, whose change adds or removes
-    members, so it counts as shared. Discovery walks every umbrella it
-    references, and a referenced member need not sit below the umbrella's
-    directory: a root config may reference `configs/tsconfig.json` whose own
-    references name sibling directories. So any config below no member's scope
-    is a walked one — a nested umbrella in a member's ancestor directory or a
-    sibling umbrella beside the members — and the selector cannot tell an
-    umbrella from a leaf without the tree, so it keeps the full set for both.
-    A config in a member's own or a deeper directory is not one: discovery
-    stopped at that member, so it walked nothing below it, and the config
-    selects only that member."""
+    members, so it counts as shared. Discovery reads every config a reference
+    names and expands each umbrella it finds, and a reference may name a config
+    beside or below a member: a root config may reference `configs/tsconfig.json`
+    whose own references name sibling directories, or `app/hub` inside the
+    member `app`, whose references name members outside `app`. Without the tree
+    the selector cannot tell an umbrella from a leaf, so any config below a
+    member's scope is a walked one unless it is exactly the config discovery
+    stopped at for some member — the member's own `tsconfig.json`, or the
+    explicit file a member named by a config is. A config below no member's
+    scope is a walked one too: a nested umbrella in a member's ancestor
+    directory or a sibling umbrella beside the members. A stop config selects
+    only its member: discovery stopped there, so it walked nothing below it."""
     path = posix_path(relpath)
     if "/" not in path:
         return False  # a root config is shared already
     name = Path(path).name
     if not (name.startswith("tsconfig") and name.endswith(".json")):
         return False
-    directory = posix_path(str(PurePosixPath(path).parent))
-    return not any(
-        (scope := project_scope(project)) not in ("", ".")
-        and (directory == scope or directory.startswith(scope + "/"))
-        for project in projects
-    )
+    if any(path == _member_stop_config(project) for project in projects):
+        return False
+    return True
 
 
 def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
