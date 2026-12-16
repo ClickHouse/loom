@@ -51,6 +51,8 @@ def test_marks_for_and_branch_rows_filter_on_the_sort_key_prefix_and_bind_every_
     # each key's revisions count from its head's created_at, before the GROUP BY and LIMIT
     cut = "updated_at >= {since:Array(DateTime64(3))}[indexOf({keys:Array(String)}, brief_key)]"
     assert cut in _flat(history.sql)
+    # a tombstone ends an earlier life even when it shares the re-create's millisecond
+    assert f"{cut} AND tombstoned_at IS NULL" in _flat(history.sql)
     # a page of keys is bounded however many branches each holds
     asyncio.run(repo.branch_rows(ch, "o", "ns", {f"work/k{i}": at for i in range(80)}))
     assert ch.statements("FROM loom.session_brief_revisions")[-1].params["lim"] == 3200

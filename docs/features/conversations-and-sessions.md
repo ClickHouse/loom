@@ -485,7 +485,9 @@ op answers 503 `OVERLOADED` with a 30 second retry. Every revision records the r
 and branch it was saved from: `brief_get` serves `branches` and `repos`, first reached
 first, since the brief was created, and for a workstream `closed_at`, `closed_by` and a
 first line naming the workstream, its state and its branches. A name deleted and saved
-again starts open, with no branches from before.
+again starts open, with no branches from before: its branches and state count only the
+saves and closes stamped at or after its first save, so a save or close of the deleted
+brief stamped in that same millisecond still counts.
 
 **A run's summary.** A save that names a `run_id` adds the done items and dead ends it
 added to the brief to that run's change summary, unless `run.complete` sent the summary

@@ -251,7 +251,7 @@ async def test_mcp_refuses_close(desk: _Desk, ch_client: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_deleted_and_recreated_name_reads_open(desk: _Desk) -> None:
+async def test_a_deleted_and_recreated_name_reads_open(desk: _Desk, ch_client: Any) -> None:
     name, key = _work("again")
     await desk.save(key, "feat/old", "first try")
     await desk.close(key)
@@ -259,6 +259,21 @@ async def test_a_deleted_and_recreated_name_reads_open(desk: _Desk) -> None:
     assert gone["deleted"], gone
 
     await desk.save(key, "feat/new", "second try")
+    # Restamp the tombstone, still below the new head, with the new head's created_at, as
+    # a delete and a re-create in one millisecond store it.
+    ch_client.command(
+        """
+        INSERT INTO loom.session_briefs
+        SELECT * REPLACE (
+            (SELECT created_at FROM loom.session_briefs FINAL
+             WHERE org = {org:String} AND namespace = {ns:String} AND brief_key = {key:String}
+            ) AS updated_at)
+        FROM loom.session_briefs
+        WHERE org = {org:String} AND namespace = {ns:String} AND brief_key = {key:String}
+          AND tombstoned_at IS NOT NULL
+        """,
+        parameters={"org": desk.org, "ns": NS, "key": key},
+    )
     got = await desk.get(key)
     assert got["closed_at"] is None and got["closed_by"] == "", got
     # The deleted brief's branches are not the new one's.

@@ -247,6 +247,8 @@ async def branch_rows(
     """(brief_key, repo, branch, first_at) per branch each key's revisions name since its
     head's `created_at` (`since`: key to that time), each key's first reached first. A
     deleted and re-created name starts fresh, and the LIMIT counts only its current life.
+    A tombstone always ends an earlier life, so it is left out even when the re-create
+    shares its millisecond; an earlier life's save in that millisecond still counts.
     A detached checkout's `HEAD` and a revision saved before the columns existed name none."""
     keys = list(since)
     params: dict[str, Any] = {
@@ -265,6 +267,7 @@ async def branch_rows(
               AND brief_key IN {{keys:Array(String)}}
               AND updated_at
                   >= {{since:Array(DateTime64(3))}}[indexOf({{keys:Array(String)}}, brief_key)]
+              AND tombstoned_at IS NULL
               AND branch NOT IN ('', 'HEAD')
             GROUP BY brief_key, repo, branch
             ORDER BY brief_key, first_at
