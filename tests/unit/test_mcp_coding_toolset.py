@@ -971,6 +971,7 @@ def test_the_primer_marks_each_unlisted_op_once_and_outside_parentheses(toolset:
 def test_the_primers_say_loom_search_reads_collections() -> None:
     full = mcp_primer._loom_rules("core", None)
     assert "and the collections you can read" in full
+    assert "also reads the collections you can read" in mcp_primer._initialize_rules("core", None)
     coding = mcp_primer._coding_instructions("coding", {"namespace": "project"})
     assert "also reads the collections you can read" in coding
 
@@ -983,6 +984,7 @@ def test_the_primers_drop_the_collections_clause_when_search_does_not_span_them(
     assert "and the collections you can read" not in full
     coding = mcp_primer._coding_instructions("coding")
     assert "collections you can read" not in coding
+    assert "collections you can read" not in mcp_primer._initialize_rules("core", None)
     # "" spans every kind.
     monkeypatch.setattr(settings, "knowledge_search_fanout_kinds", "")
     full = mcp_primer._loom_rules("core", None)

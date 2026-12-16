@@ -33,7 +33,7 @@ from server.memory.domain.request_repo import (
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
-from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED, shown_name
+from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED, quoted_name, shown_name
 from server.transport.mcp_config import (
     _LOOM_SEARCH_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -558,7 +558,9 @@ async def _screen_tool_call(
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
         msg = authz.unwielded_note(
-            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth), auth
+            f"token org {auth.org!r} != request org {quoted_name(req_org)}",
+            authz.wielding_admits(auth),
+            auth,
         )
         return _ok(
             req.get("id"),

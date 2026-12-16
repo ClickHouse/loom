@@ -1943,10 +1943,45 @@ settings:
   # [restart]
   # code_scip_go_private: ""
 
+  # JVM compiler-tier deltas: the repository's Maven build as one repository job
+  # (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for
+  # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a root
+  # pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
+  # scip-java (scripts/install-jvm-toolchain.sh; in the image). [restart]
+  # code_scip_jvm_delta_enabled: false
+
+  # Seconds between JVM delta passes. [restart]
+  # code_scip_jvm_delta_interval_seconds: 900
+
+  # The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or
+  # a path. [restart]
+  # code_scip_java_path: "scip-java"
+
+  # Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH
+  # only. [restart]
+  # code_scip_jvm_bin_dir: ""
+
+  # Seconds the JVM delta harness may run before it is killed; also the pass deadline.
+  # [restart]
+  # code_scip_jvm_delta_timeout_seconds: 7200
+
+  # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and
+  # scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each
+  # process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config
+  # sets. [restart]
+  # code_scip_jvm_heap_mb: 4096
+
+  # Root of the JVM tier's directories: one per entry beneath it
+  # (<root>/<org>/<namespace>), marked as the tier's and never shared between
+  # repositories. What a pass downloads and writes there is removed after the pass. Give
+  # it its own directory, not one that holds HOME, the Loom install or Loom's data, nor
+  # one that is, holds or sits in code_scip_go_modcache. [restart]
+  # code_scip_jvm_cache: "var/jvmcache"
+
   # --- PR history ---
 
-  # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
-  # cursor-resumable). [restart]
+  # Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an entry
+  # with `forge: git` the mirror's first-parent history; cursor-resumable). [restart]
   # code_pr_history_enabled: false
 
   # Seconds between PR-history sync passes. [restart]
@@ -2946,7 +2981,8 @@ settings:
   # empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
-  # At most this many hints per session, each code once. [live]
+  # At most this many hints per session, each code once, counted in each namespace the
+  # session calls and for each user it names there. [live]
   # mentor_max_hints_per_session: 6
 
   # ===== Erasure: saga recovery, reclaim, purge and the external backends it cascades to =====
@@ -4472,18 +4508,20 @@ settings:
   # search_scope_ceiling_rows: 1000000
 
   # Seconds each process keeps a namespace's vector row count for the
-  # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before
-  # counting again. [live]
+  # `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the
+  # `memory_search_bm25_codes_min_rows` read before counting again. [live]
   # namespace_scan_size_ttl_s: 300
 
   # Namespaces whose vector row count each process keeps for the
-  # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past
-  # it the count read least recently goes. [live]
+  # `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the
+  # `memory_search_bm25_codes_min_rows` read; past it the count read least recently
+  # goes. [live]
   # namespace_scan_size_max_namespaces: 4096
 
-  # Vector row counts for the `namespace_scan_ceiling_rows` flag and the
-  # `search_scope_ceiling_rows` bound running at once per process; a write or search
-  # that finds this many skips its refresh. [live]
+  # Vector row counts for the `namespace_scan_ceiling_rows` flag, the
+  # `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read
+  # running at once per process; a write or search that finds this many skips its
+  # refresh. [live]
   # namespace_scan_size_max_counts: 8
 
   # Label-propagation communities over the entity co-occurrence graph, per namespace,
@@ -4640,6 +4678,10 @@ settings:
   # Rows per page of memory writes to link or pending links to recheck (at least 1).
   # [restart]
   # memory_code_links_batch: 500
+
+  # Repositories one page of memory writes links at once, and whose leases it takes at
+  # once to insert their links, under the Postgres authority (at least 1). [restart]
+  # memory_code_links_repository_concurrency: 8
 
   # Seconds the memory code-link pass stays behind the newest queued memory write, so
   # inserts running at the same moment are visible before the cursor passes them (at
@@ -5565,6 +5607,11 @@ settings:
   # on a quarter of queries). [live]
   # memory_search_fact_codes_fetch_multiplier: 3.0
 
+  # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
+  # takes its fact rows codes first, where that table's fact reads are codes first; 0 =
+  # off. [live]
+  # memory_search_bm25_codes_min_rows: 1000000
+
   # `max_threads` of the main fact statement and, under the Postgres authority, of every
   # statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs
   # more CPU and peak memory per statement. [live]
@@ -6185,15 +6232,18 @@ settings:
   # runtime_dir: ""
 
   # Which processes run the WorkerSupervisor: auto = the one process of the deployment
-  # holding the `workers_supervisor` lease in ClickHouse (server/workers/leader.py), and
-  # none outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres
+  # holding the `workers_supervisor` lease (a KeeperMap key under ClickHouse-only, a
+  # loom.leases row under the Postgres authority; server/workers/leader.py), and none
+  # outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres
   # authority, only while the cell gate lets the process serve); off = never (a pure web
   # replica). [restart]
   # background_workers: "auto"
 
   # auto mode: seconds a lease holder that stops renewing keeps the workers before
-  # another process takes them over (failover time). At least 24: below that a renewal
-  # blocked for its 2 s timeout leaves no retry before the holder must give up
+  # another process takes them over (failover time). At least 24: below that a
+  # ClickHouse renewal blocked for its 2 s timeout leaves no retry before the holder
+  # must give up. Under the Postgres authority each call is cut at a twelfth of it, and
+  # a synchronous standby that lags more than that stops the workers
   # (server/workers/leader.py has the timings). [restart]
   # supervisor_lease_ttl_s: 30
 
@@ -6650,9 +6700,14 @@ settings:
   # pg_delivery_idle_interval_seconds: 10
 
   # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
-  # one delivery pass publishes, the rows one retention sweep batch deletes, and the
-  # revisions one payload clearing batch checks. [restart]
+  # one delivery pass publishes, the jobs of each publish kind one round of its publish
+  # loop claims, the rows one retention sweep batch deletes, and the revisions one
+  # payload clearing batch checks. [restart]
   # pg_delivery_batch_rows: 500
+
+  # Rows of a projection that one insert of the delivery worker's publish loop sends at
+  # most; a round's rows go in as few inserts as it allows. [live]
+  # pg_publish_insert_rows: 20000
 
   # Seconds between a retention sweep's walks from the head of its index, which find the
   # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
@@ -6687,7 +6742,8 @@ settings:
   # the outbox (a row an erasure moved there, or one a claim deferred because the holder
   # it replaced may still insert it) is parked the same way (`postgres.parked_audits`),
   # and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`). An
-  # unavailable ClickHouse counts no attempt. [restart]
+  # unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are
+  # never parked. [restart]
   # pg_delivery_max_attempts: 10
 
   # Hours an erased memory's id, or an erased knowledge document's `doc_id`, is kept as

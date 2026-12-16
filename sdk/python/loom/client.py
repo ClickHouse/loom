@@ -1185,6 +1185,15 @@ class DecisionOps:
             await self._agent.call("decision.outcome", body, **options),
         )
 
+    async def pr_block(
+        self, body: _ops.DecisionPrBlockBody | None = None, /, **options: Any
+    ) -> _ops.DecisionPrBlockOutput:
+        """`decision.pr_block`."""
+        return cast(
+            "_ops.DecisionPrBlockOutput",
+            await self._agent.call("decision.pr_block", body, **options),
+        )
+
     async def precedents(
         self, body: _ops.DecisionPrecedentsBody | None = None, /, **options: Any
     ) -> _ops.DecisionPrecedentsOutput:
@@ -1208,6 +1217,15 @@ class DecisionOps:
         """`decision.review`."""
         return cast(
             "_ops.DecisionReviewOutput", await self._agent.call("decision.review", body, **options)
+        )
+
+    async def review_queue(
+        self, body: _ops.DecisionReviewQueueBody | None = None, /, **options: Any
+    ) -> _ops.DecisionReviewQueueOutput:
+        """`decision.review_queue`."""
+        return cast(
+            "_ops.DecisionReviewQueueOutput",
+            await self._agent.call("decision.review_queue", body, **options),
         )
 
 
@@ -2204,6 +2222,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceRotateOutput",
             await self._agent.call("knowledge.source.rotate", body, **options),
+        )
+
+    async def source_set_retention(
+        self, body: _ops.KnowledgeSourceSetRetentionBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceSetRetentionOutput:
+        """`knowledge.source.set_retention`."""
+        return cast(
+            "_ops.KnowledgeSourceSetRetentionOutput",
+            await self._agent.call("knowledge.source.set_retention", body, **options),
         )
 
     async def source_sync_now(
@@ -4293,6 +4320,15 @@ class SessionOps:
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
+
+    async def brief_close(
+        self, body: _ops.SessionBriefCloseBody | None = None, /, **options: Any
+    ) -> _ops.SessionBriefCloseOutput:
+        """`session.brief_close`."""
+        return cast(
+            "_ops.SessionBriefCloseOutput",
+            await self._agent.call("session.brief_close", body, **options),
+        )
 
     async def brief_delete(
         self, body: _ops.SessionBriefDeleteBody | None = None, /, **options: Any

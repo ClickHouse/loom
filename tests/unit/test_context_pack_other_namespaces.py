@@ -39,6 +39,7 @@ def _row(namespace: str, key: str, text: str, *, day: int = 1, **fields: Any) ->
         user_id="-",
         session_id="-",
         memory_key=key,
+        memory_type="semantic",
         value=json.dumps(text),
         confidence=1.0,
         pinned=True,

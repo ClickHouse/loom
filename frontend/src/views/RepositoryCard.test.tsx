@@ -2091,12 +2091,13 @@ describe("RepositoryCard: a failing tier", () => {
     expect(screen.queryByTestId("repo-tier-failures")).toBeNull();
   });
 
-  it("lists a dependency the tier cannot fetch with its fix, without making the branch failing", () => {
+  it("lists a dependency the tier cannot fetch with its modules and fix, without making the branch failing", () => {
     const note = {
       ...failing,
       tier: "go",
       state: "unavailable" as const,
       kind: "dependency_unavailable",
+      error: "svc: go mod download failed: terminal prompts disabled",
       fix: "Go modules the error names require a module this host cannot fetch.",
       failed_passes: 0,
       lag_commits: -1,
@@ -2105,7 +2106,38 @@ describe("RepositoryCard: a failing tier", () => {
     expect(branchHealth(b).state).not.toBe("warning");
     mount([b], []);
     const list = screen.getByTestId("repo-tier-failures");
-    expect(list).toHaveTextContent("master: dependency unavailable, since 5h ago");
+    expect(list).toHaveTextContent(
+      "master: dependency unavailable: svc: go mod download failed: terminal prompts disabled, since 5h ago",
+    );
     expect(list).toHaveTextContent("Fix: Go modules the error names require a module this host cannot fetch.");
+  });
+
+  const notBuilt = {
+    ...failing,
+    tier: "jvm",
+    state: "unavailable" as const,
+    kind: "jvm_not_built",
+    error: "./ (gradle: not built by this Loom version)",
+    fix: "No build root of this repository built, so its Java and Scala files get no compiler rows.",
+    failed_passes: 0,
+    lag_commits: -1,
+  };
+
+  it("names a JVM tree no build root built with the roots and reasons the note gives", async () => {
+    const b = branch({ tier_health: [notBuilt] });
+    expect(branchHealth(b).state).not.toBe("warning");
+    const { container } = mount([b], []);
+    const list = screen.getByTestId("repo-tier-failures");
+    expect(within(list).getByText("JVM compiler tier")).toBeInTheDocument();
+    expect(list).toHaveTextContent(
+      "master: no build root built: ./ (gradle: not built by this Loom version), since 5h ago",
+    );
+    expect(list).toHaveTextContent("Fix: No build root of this repository built");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("reads a note without text as the kind alone", () => {
+    mount([branch({ tier_health: [{ ...notBuilt, error: "" }] })], []);
+    expect(screen.getByTestId("repo-tier-failures")).toHaveTextContent("master: no build root built, since 5h ago");
   });
 });

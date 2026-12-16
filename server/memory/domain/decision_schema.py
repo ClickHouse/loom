@@ -104,8 +104,8 @@ SCHEMA_FIELDS: list[dict[str, Any]] = [
         "type": "boolean",
         "description": "Whether the realized outcome matched the intent.",
     },
-    # Optional only from here on: `ensure_schema` adds these to a namespace's active schema,
-    # and a build that predates them writes records without them.
+    # Optional only from here on: `kind_records.ensure_kind_schema` adds these to a
+    # namespace's active schema, and a build that predates them writes records without them.
     {
         "name": "answered_via",
         "type": "string",

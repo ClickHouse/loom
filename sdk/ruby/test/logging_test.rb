@@ -152,9 +152,63 @@ class LoggingTest < LoomTest
       "X-Api-Key" => "Bearer #{KEY}",
     )
 
-    assert_equal({ "Cookie" => "…dark", "Set-Cookie" => "…Only", "X-Api-Key" => "…1234" },
+    assert_equal({ "Cookie" => "…dark", "Set-Cookie" => "…", "X-Api-Key" => "…1234" },
                  redacted)
     redacted.each_value { |v| refute_includes v, "session_secret" }
+  end
+
+  # A header, its value and the text a log line shows for it. The TypeScript and Python
+  # clients' suites hold the same rows (sdk/typescript/src/logging.test.ts,
+  # tests/unit/test_sdk_retry_logging.py).
+  HEADER_ROWS = [
+    ["Authorization", "Bearer made-up-token-0001", "Bearer …0001"],
+    ["Authorization", "Basic bWFkZTp1cC1wYXNzd29yZA==", "Basic …"],
+    ["Proxy-Authorization", "Basic bWFkZTp1cC1wYXNzd29yZA==", "Basic …"],
+    ["Proxy-Authorization", "basic bWFkZTp1cC1wYXNzd29yZA==", "basic …"],
+    ["AUTHORIZATION", "Bearer made-up-token-0001", "Bearer …0001"],
+    ["Authorization", "bearer made-up-token-0001", "bearer …0001"],
+    ["Authorization", "Token made-up-token-0001", "Token …0001"],
+    ["Authorization", "Digest made-up-digest-0001", "…0001"],
+    ["Authorization", "Bearer made up token", "Bearer …"],
+    ["Authorization", "Bearer made up tok", "Bearer …"],
+    ["Authorization", "Bearer\tmade-up-token-0001", "Bearer …0001"],
+    ["Authorization", "Bearer  made-up-token-0001", "Bearer …0001"],
+    ["Authorization", "Bearer made-up\ntoken-0001", "Bearer …0001"],
+    ["Authorization", "made-up-token-0001", "…0001"],
+    ["Authorization", "Bearer", "…"],
+    ["Proxy-Authorization", "made-up-token-0001", "…0001"],
+    ["Proxy-Authorization", "made-up-secret-0001 x", "…"],
+    ["Proxy-Authorization", "made-up-first made-up-second made-up-third", "…hird"],
+    ["X-Api-Key", "made-up-key-0001", "…0001"],
+    ["X-Api-Key ", "made-up-key-0001", "…0001"],
+    ["X-Api-Key", "  made-up-key-0001\n", "…0001"],
+    ["X-Api-Key", "12345678 ", "…"],
+    ["X-Api-Key", "", "…"],
+    ["X-Api-Key", "made-up-first made-up-second", "…cond"],
+    ["X-Api-Key", "made-up-first\nmade-up-second", "…cond"],
+    ["X-Api-Key", "made-up-first\tmade-up-second", "…cond"],
+    ["X-Api-Key", "made-up-first made-up-second made-up-third", "…hird"],
+    ["x-api-key", "made-up-first made-up-second", "…cond"],
+    ["X-API-KEY", "made-up-first made-up-second", "…cond"],
+    ["X-Api-Key", "a b", "…"],
+    ["X-Api-Key", "k1 abcd5678", "…"],
+    ["Cookie", "sid=made-up-1", "…up-1"],
+    ["Cookie", "sid=ab=cd=made-up-0001", "…0001"],
+    ["Cookie", "sid=made-up-1; t=made-up-2", "…up-2"],
+    ["Cookie", "sid=made-up-1; t=made-up-2; u=made-up-3", "…up-3"],
+    ["COOKIE", "sid=made-up-1; t=made-up-2", "…up-2"],
+    ["Cookie", "theme=dark; sid=wxyz", "…"],
+    ["Cookie", "sid=made-up-1; t=1", "…"],
+    ["Set-Cookie", "sid=made-up-1; HttpOnly", "…"],
+    ["Set-Cookie", "sid=made-up-1; Path=/; HttpOnly", "…"],
+    ["X-Loom-On-Behalf-Of", "made-up-subject", "made-up-subject"],
+    ["Idempotency-Key", "made-up-idem-0001", "made-up-idem-0001"],
+  ].freeze
+
+  HEADER_ROWS.each_with_index do |(name, value, shown), row|
+    define_method(format("test_a_log_line_shows_the_header_of_row_%02d_as_the_row_says", row + 1)) do
+      assert_equal shown, Loom::Logging.redact_header_value(name, value), "#{name}: #{value.inspect}"
+    end
   end
 
   # Neither a token nor a letters-only secret is repeated, from either source.
@@ -244,5 +298,12 @@ class LoggingTest < LoomTest
     leveled.warn("retrying with Authorization: Bearer #{KEY}")
 
     assert_equal ["retrying with Authorization: Bearer …1234"], @log.at(:warn)
+  end
+
+  def test_a_basic_credential_in_a_message_shows_no_character_of_its_value
+    leveled = Loom::Logging.logger_for(@log, :debug)
+    leveled.warn("retrying with Authorization: Basic bWFkZTp1cC1wYXNzd29yZA==")
+
+    assert_equal ["retrying with Authorization: Basic …"], @log.at(:warn)
   end
 end

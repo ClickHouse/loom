@@ -148,6 +148,14 @@ CodeSeries = dict[str, list[tuple[float, dict[str, str]]]]
 # (`loom.view`). Each row names the threshold an operator DROP step waits on.
 _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
     (
+        "loom.knowledge.slack_follow_lag_seconds",
+        "slack_follow_lag_s",
+        "Seconds since the oldest follow-the-store time of the active Slack sources, by "
+        "check (walk: slack_changes_reflected_at; recent_replies: "
+        "slack_reply_edits_reflected_at); nothing while source sync is off",
+        "s",
+    ),
+    (
         "loom.ch.table.rows_per_mark",
         "storage_rows_per_mark",
         "sum(rows) / sum(marks) over the active parts of a table ("
@@ -556,11 +564,32 @@ def _register_pg_pool_gauges(meter: Any) -> None:
         return _cb
 
     for key, desc in (
-        ("in_use", "Pooled Postgres connections in use by this process"),
+        (
+            "in_use",
+            "Pooled Postgres connections in use by this process, excluding the latch proof "
+            "connection",
+        ),
         ("idle", "Pooled Postgres connections open and idle in this process"),
-        ("size", "Pooled Postgres connections open in this process"),
-        ("max", "Most pooled Postgres connections this process opens"),
+        (
+            "size",
+            "Pooled Postgres connections open in this process, including the latch proof "
+            "connection",
+        ),
+        (
+            "max",
+            "Most pooled Postgres connections this process opens, excluding the latch proof "
+            "connection",
+        ),
         ("waiters", "Tasks waiting for a pooled Postgres connection in this process"),
+        (
+            "latch_proof_in_use",
+            "Pooled Postgres connections this process's mirror latch proofs hold",
+        ),
+        (
+            "latch_proof_max",
+            "Pooled Postgres connections a serving process opens beside loom.pg.pool.max "
+            "for its mirror latch proofs",
+        ),
     ):
         meter.create_observable_gauge(
             name=f"loom.pg.pool.{key}", callbacks=[_pool_cb(key)], description=desc, unit="1"

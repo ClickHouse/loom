@@ -532,25 +532,66 @@ def test_lite_status_and_as_of_leave_out_a_tier_it_switched_off(
 
 def test_each_compiler_tier_is_written_by_a_switched_worker() -> None:
     """`switched_off_tiers` hides a compiler tier's records by its writer's switch, so
-    each compiler tier's writer is one of the switches Lite and the chart turn off. The
-    jvm tier has no writer: `entry-lock --tier jvm` records the operator's run."""
+    each compiler tier's writer is one of the switches Lite and the chart turn off."""
     from server.observability.problems import COMPILER_TIER_SWITCHES
 
     tiers = (*tier_health.COMPILER_TIERS, "clang_full")
-    assert [tier for tier in tiers if tier not in recorder.RECORDED_BY] == ["jvm"]
-    switches = {f"{recorder.RECORDED_BY[tier]}_enabled" for tier in tiers if tier != "jvm"}
+    assert [tier for tier in tiers if tier not in recorder.RECORDED_BY] == []
+    assert recorder.RECORDED_BY["jvm"] == "code_scip_jvm_delta"
+    switches = {f"{recorder.RECORDED_BY[tier]}_enabled" for tier in tiers}
     assert switches == set(COMPILER_TIER_SWITCHES)
 
 
-def test_a_tier_no_worker_records_is_never_switched_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_every_compiler_tier_whose_worker_is_off_is_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """On Lite every compiler tier whose worker is off is switched off, and its records
-    are hidden; the jvm tier's record is the operator's harness run's, so it stays."""
+    are hidden, the jvm tier's with them; a server switches none off."""
     from server.workers import registry
 
-    monkeypatch.setattr(registry, "runs_nowhere_else", lambda: True)
     monkeypatch.setattr(registry, "enabled_worker_names", lambda: [])
+    monkeypatch.setattr(registry, "runs_nowhere_else", lambda: True)
     off = recorder.switched_off_tiers()
-    assert "jvm" not in off and {"clang", "go", "python", "typescript"} <= off
+    assert {"clang", "clang_full", "go", "python", "typescript", "jvm"} <= off
+    monkeypatch.setattr(registry, "enabled_worker_names", lambda: ["code_scip_jvm_delta"])
+    assert "jvm" not in recorder.switched_off_tiers()
+    monkeypatch.setattr(registry, "runs_nowhere_else", lambda: False)
+    assert recorder.switched_off_tiers() == frozenset()
+
+
+def test_a_jvm_note_is_unavailable_with_its_own_kind_reason_owner_and_fix() -> None:
+    error = "./ (gradle: not built by this Loom version)"
+    note = tier_health.unavailable(None, "jvm", error, T0, kind="jvm_not_built")
+    assert (note.state, note.kind, note.error) == ("unavailable", "jvm_not_built", error)
+    assert not note.failing and note.failed_passes == 0
+    assert tier_health.REASONS["jvm_not_built"] == "no build root built"
+    assert tier_health.OWNER_BY_KIND["jvm_not_built"] == "tenant"
+    assert note.fix.startswith("No build root of this repository built")
+    assert "Gradle and sbt roots are not built by this Loom version" in note.fix
+    assert note.fix.endswith("The note clears at the first pass that builds a root.")
+    assert tier_health.parse("jvm", note.to_json()) == note
+    # a note without a kind is still a dependency the tier cannot fetch
+    go = tier_health.unavailable(None, "go", "m: go mod download failed", T0)
+    assert go.kind == "dependency_unavailable"
+
+
+def test_a_note_keeps_its_since_until_its_kind_changes() -> None:
+    first = tier_health.unavailable(None, "jvm", "./ (x)", T0, kind="jvm_not_built")
+    later = T0 + timedelta(hours=1)
+    same = tier_health.unavailable(first, "jvm", "./ (y)", later, kind="jvm_not_built")
+    assert same.failing_since == first.failing_since
+    assert same.last_failed_at == later.isoformat(timespec="seconds")
+    other = tier_health.unavailable(same, "jvm", "m: download failed", later)
+    assert other.kind == "dependency_unavailable"
+    assert other.failing_since == later.isoformat(timespec="seconds")
+
+
+@pytest.mark.asyncio
+async def test_note_unavailable_writes_a_note_of_another_kind_with_the_same_text() -> None:
+    repo = _StateRepo()
+    await recorder.note_unavailable(repo, "o", "ns", "jvm", "./ (x)")
+    await recorder.note_unavailable(repo, "o", "ns", "jvm", "./ (x)", kind="jvm_not_built")
+    assert tier_health.parse("jvm", repo.state["tier_health:jvm"]).kind == "jvm_not_built"
 
 
 def test_a_fix_names_the_repository_url_over_a_bare_host() -> None:

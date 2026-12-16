@@ -183,9 +183,11 @@ _SKIP_OPS = {
     "policy.set",
     "policy.delete",
     # The session brief plane's writes (the seed saves one
-    # brief as tenant A; a delete would remove the canary).
+    # brief as tenant A; a delete would remove the canary). A close is probed by
+    # test_a_close_of_another_users_workstream_answers_as_for_a_missing_one.
     "session.brief_save",
     "session.brief_delete",
+    "session.brief_close",
     # The stewardship plane's writes, behind the admin and writer gates
     # test_stewardship covers.
     "stewardship.assign",
@@ -3052,6 +3054,83 @@ async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learn
     assert not [v for v in args.values() if "@" in str(v)], args
 
 
+async def test_the_review_queue_serves_another_namespaces_meeting_only_to_its_readers(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """decision.review_queue of a decision in Y mined from a meeting in X. A viewer of Y
+    alone gets the row with Y's own copy of the quote (words, speaker, time said) and
+    nothing of X: no title, topic, link, turn around the quote or attendee email; a
+    viewer of X and Y gets X's title, link and turns. A viewer of another namespace is
+    refused Y's queue, waiting or marked wrong, with AUTH_INSUFFICIENT."""
+    from dataclasses import replace
+
+    from server.core.ch import get_client
+    from server.knowledge.domain.discussion import Participant
+    from server.knowledge.store import documents
+    from tests.integration import _lineage as lineage
+
+    await get_client().connect()
+    org = unique_org("leak-queue")
+    ns_x, ns_y, ns_z = (f"{p}-{uuid.uuid4().hex[:6]}" for p in ("x", "y", "z"))
+    ana, dan = "ana@acme.com", "dan@acme.com"
+    topic = "Export launch, board only"
+    attendees = [Participant("Ana Ruiz", ana, "zoom-1"), Participant("Dan", dan, "zoom-2")]
+    uri = await lineage.add_meeting(org, ns_x, attendees, topic=topic)
+    (doc,) = await documents.get_many_by_uris(org, ns_x, [uri])
+    at = doc.content.index(lineage.MEETING_OUTCOME)
+    quote = replace(
+        lineage.MEETING_QUOTE, char_start=at, char_end=at + len(lineage.MEETING_OUTCOME)
+    )
+    section = "12:34–12:43: We ship the export on Friday."
+    key = await lineage.record_as_extractor(
+        org, ns_y, f"knowledge:{ns_x}/{uri}#{section}", "export ship date", lineage.MEETING_OUTCOME
+    )
+    transcript = {"ingested_format": "transcript"}
+    await lineage.record_mined(org, ns_y, key, ns_x, uri, section, quote, transcript)
+    of_x = (lineage.MEETING_TITLE, topic, lineage.RECORDING_LINK, "customer demo", dan)
+
+    def person(namespaces: list[str], who: str = ana) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=["viewer"], subject=who, is_service_account=False
+        )
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+
+        async def queue(token: str, **body: Any) -> httpx.Response:
+            return await c.post(
+                "/v1/decision.review_queue",
+                json={"org": org, "namespace": ns_y, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        alone = await queue(person([ns_y]))
+        assert alone.status_code == 200, alone.text
+        leaked = [fact for fact in of_x if fact in alone.text]
+        assert not leaked and ana not in alone.text, (leaked, alone.text[:500])
+        (row,) = alone.json()["rows"]
+        assert (row["origin"], row["memory_key"]) == ("meeting", key), row
+        assert (row["item"]["title"], row["item"]["topic"], row["item"]["link"]) == ("", "", "")
+        served = row["quote"]
+        assert (served["text"], served["speaker"]) == (lineage.MEETING_OUTCOME, "Ben"), served
+        assert served["said_at"] and served["link"] == ""
+        assert (served["turn_before"], served["turn_after"]) == ("", ""), served
+        assert served["low_confidence_spans"] == []
+        assert row["caller_participant"] is True and row["review_actions"] == ["confirm"], row
+
+        both = await queue(person([ns_x, ns_y]))
+        assert both.status_code == 200, both.text
+        (row,) = both.json()["rows"]
+        assert row["item"]["title"] == lineage.MEETING_TITLE, row["item"]
+        assert row["item"]["link"] == lineage.RECORDING_LINK, row["item"]
+        assert row["quote"]["turn_after"] == "Ana Ruiz: The customer demo is on Monday."
+
+        for body in ({}, {"marked_wrong": True}):
+            refused = await queue(person([ns_z], "cy@acme.com"), **body)
+            assert refused.status_code == 403, (body, refused.text)
+            assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT", refused.text
+            assert key not in refused.text and lineage.MEETING_OUTCOME not in refused.text
+
+
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     control_plane_url, seed, tokens
 ) -> None:
@@ -3090,6 +3169,65 @@ def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     )
     assert kept.status_code == 200 and kept.json()["found"] is True, kept.text
     assert kept.json()["msg_count"] >= 1
+
+
+def test_a_close_of_another_users_workstream_answers_as_for_a_missing_one(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A token bound to user B closing the workstream brief user A saved gets the 404 a
+    key no one saved gets, a writer of another namespace the 403 of an unknown key, and
+    no mark is written. A's own close then succeeds, so the refusals are not vacuous."""
+    org = unique_org("leak-brief-close")
+    ns, ns_b = f"a-{uuid.uuid4().hex[:6]}", f"b-{uuid.uuid4().hex[:6]}"
+    name = f"x-{uuid.uuid4().hex[:6]}"
+
+    def person(user: str, namespace: str = ns) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[namespace],
+            roles=["writer"],
+            subject=user,
+            is_service_account=False,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+
+    def call(token: str, user: str, op: str, namespace: str = ns, **body: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": namespace, "agent": "a", "user_id": user, **body}
+        return _post(control_plane_url, token, op, payload)
+
+    user_a, user_b = person("u-a"), person("u-b")
+    saved = call(
+        user_a,
+        "u-a",
+        "session.brief_save",
+        brief_key=f"work/{name}",
+        trigger="manual",
+        sections={"goal": "close me"},
+    )
+    assert saved.status_code == 200 and saved.json()["changed"], saved.text
+
+    def close(token: str, user: str, key: str, namespace: str = ns) -> httpx.Response:
+        return call(token, user, "session.brief_close", namespace, brief_key=key, state="closed")
+
+    for token, user, namespace, status in (
+        (user_b, "u-b", ns, 404),
+        (person("u-c", ns_b), "u-c", ns, 403),
+    ):
+        real = close(token, user, f"work/{name}", namespace)
+        absent = close(token, user, "work/never-saved", namespace)
+        assert (real.status_code, absent.status_code) == (status, status), (user, real.text)
+        assert real.json()["detail"] == absent.json()["detail"], (user, real.text, absent.text)
+    marks = ch_client.query(
+        "SELECT count() FROM loom.session_brief_marks WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows[0][0]
+    assert marks == 0
+
+    own = close(user_a, "u-a", f"work/{name}")
+    assert own.status_code == 200 and own.json()["state"] == "closed", own.text
+    got = call(user_a, "u-a", "session.brief_get", brief_key=f"work/{name}")
+    assert got.status_code == 200 and got.json()["closed_at"] is not None, got.text
 
 
 def test_apply_everywhere_other_org_reads_not_found(control_plane_url, seed, tokens) -> None:
@@ -6348,6 +6486,116 @@ def test_check_texts_answer_an_unreadable_repository_and_namespace_as_unknown_on
     ]
 
 
+def test_pr_block_answers_an_unreadable_repository_as_unindexed(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """`decision.pr_block` answers a caller who cannot read a repository's trunk what it
+    answers for a repository Loom does not index: the decisions of the runs that linked
+    themselves to the PR, in the namespaces the caller reads, and no trunk decision, shown
+    or counted. A `Loom-Run:` trailer that the repository's PR history recorded on another
+    PR moves no decision there and names no PR. A reference that names no repository is
+    a 404, alike for a reader of the trunk and for a caller who cannot read it, to whom the
+    indexed repository's `owner/name` names none. A reader of the trunk is served its
+    decision, and the trailer's PR (the positive controls)."""
+    from types import SimpleNamespace
+
+    from server.clients.github import MergedPR
+    from server.code.app import run_links
+    from server.code.app.index import repo_registry
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app.decision import handle_decision_record
+
+    r, base = anchored_repo, control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    ns = f"coding-{tag}"
+    reader = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns], roles=["writer"], subject="reader"
+    )
+    stranger = mint_test_token(org=r.org, namespaces=[ns], roles=["writer"], subject="stranger")
+    at = {"org": r.org, "namespace": ns}
+
+    def decided(namespace: str, run_id: str, scenario: str) -> str:
+        record = DecisionRecordInput(
+            org=r.org,
+            namespace=namespace,
+            agent="a",
+            run_id=run_id,
+            category="design",
+            scenario=f"{scenario} {tag}",
+            reasoning="Retries absorb a flaky store.",
+            outcome=f"{scenario}: settled {tag}",
+            files=["src/uploads/retry.py"],
+        )
+        return _in_process.run(lambda: handle_decision_record(record)).memory_key
+
+    def linked_run(remote: str, scenario: str) -> tuple[str, str]:
+        """A run of `remote` that linked itself to PR 41, with one decision in `ns`."""
+        begun = _post(base, reader, "run.begin", {**at, "agent": "a", "goal": "g", "repo": remote})
+        assert begun.status_code == 200, begun.text[:300]
+        run_id = begun.json()["run_id"]
+        linked = _post(base, reader, "run.progress", {**at, "run_id": run_id, "pr_number": 41})
+        assert linked.status_code == 200 and linked.json()["skipped"] == [], linked.text[:300]
+        return run_id, decided(ns, run_id, scenario)
+
+    def block(token: str, repo: str) -> httpx.Response:
+        """PR 41's block, its whole path list missing every decision's files: a decision
+        then belongs to another PR of its run, when the run has one."""
+        args = {**at, "repo": repo, "pr_number": 41, "pr_files": ["docs/uploads.md"]}
+        return _post(base, token, "decision.pr_block", args)
+
+    indexed, unindexed = repo_registry.remote_for(r.name), f"github.com/acme/none-{tag}"
+    run_x, key_x = linked_run(indexed, "Where uploads retry")
+    trunk_key = decided(r.code_ns, run_x, "Which store the trunk reads")
+    run_y, key_y = linked_run(unindexed, "How long a retry waits")
+
+    shown = block(reader, r.name)
+    assert shown.status_code == 200, shown.text[:300]
+    assert {(d["key"], d["namespace"]) for d in shown.json()["decisions"]} == {
+        (trunk_key, r.code_ns),
+        (key_x, ns),
+    }
+
+    # PR history records run X's trailer on merged PR 40, which a reader of the trunk then
+    # reads as run X's other PR: its decisions belong there.
+    merged = datetime.now(UTC)
+    trailer = MergedPR(
+        number=40,
+        title="Retry uploads",
+        author="eve",
+        labels=[],
+        merge_commit_sha=uuid.uuid4().hex + uuid.uuid4().hex[:8],
+        merged_at=merged,
+        updated_at=merged,
+        body=f"Retries uploads.\n\nLoom-Run: {run_x}\n",
+    )
+    cfg = SimpleNamespace(org=r.org, git_remote=indexed, repo=r.name)
+    assert _in_process.run(lambda: run_links.record_trailers(cfg, [trailer])) == (1, 0)
+    moved = block(reader, r.name).json()
+    assert moved["decisions"] == [] and moved["elsewhere"] == {"count": 2, "prs": [40]}
+
+    unreadable, unknown = block(stranger, indexed), block(stranger, unindexed)
+    for answer, run_id, key in ((unreadable, run_x, key_x), (unknown, run_y, key_y)):
+        assert answer.status_code == 200, answer.text[:300]
+        body = answer.json()
+        assert [(d["key"], d["namespace"]) for d in body["decisions"]] == [(key, ns)]
+        assert body["runs"] == [run_id] and not body.get("degraded"), body
+    assert trunk_key not in unreadable.text and r.code_ns not in unreadable.text
+    # `elsewhere` and `not_current` are compared whole: no PR number or count of the
+    # repository's history reaches the caller.
+    varying = {"block", "hash", "offer_hash", "preview", "decisions", "added", "runs"}
+    assert {k: v for k, v in unreadable.json().items() if k not in varying} == {
+        k: v for k, v in unknown.json().items() if k not in varying
+    }
+
+    nothing = [
+        block(token, ref)
+        for token, ref in ((reader, "acme/nothing"), (stranger, "acme/nothing"), (stranger, r.name))
+    ]
+    assert [n.status_code for n in nothing] == [404, 404, 404]
+    assert len({json.dumps(n.json()["detail"], sort_keys=True) for n in nothing}) == 1
+    assert r.name not in nothing[2].text
+
+
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
 
 _SCOPE_SETTING = "memory_search_default_namespace_scope"
@@ -6766,6 +7014,112 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
     after = _post(control_plane_url, reader, "knowledge.source.inspect", named)
     assert after.status_code == 200 and after.json()["managed_by"] == f"host-{nonce}"
     assert after.json()["sync"]["status"] == "ok"
+
+
+def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A source's pending retention change is shown to every reader of its namespace,
+    and its values, who confirmed it and the deletions holds defer to its admins alone.
+    A viewer, writer and admin of another namespace of the org and an admin of another
+    org get the gate's refusal for `list`, `inspect` and `set_retention` (a dry run and
+    a cancel) on it, none of the answers names the source, its id or the confirmer, an
+    admin naming the change from its own namespace is answered as for a missing source,
+    and the change stays pending."""
+    org, nonce = unique_org("leak-retention"), _canary()
+    home, other = f"calls-{nonce[-6:]}", f"other-{nonce[-6:]}"
+    name, source_id, confirmer = f"s{nonce[-12:]}", str(uuid.uuid4()), f"{nonce}@acme.com"
+    config = {"provider": "zoom", "ids": ["84512345678"]}
+    source = [org, home, name, source_id, "recording", json.dumps(config), "not-sealed", "ana"]
+    ch_client.insert(
+        "loom.knowledge_sources",
+        [[*source, True, "shared"]],
+        column_names=[
+            "org",
+            "namespace",
+            "name",
+            "source_id",
+            "kind",
+            "config_json",
+            "credential_enc",
+            "created_by",
+            "active",
+            "credential_mode",
+        ],
+    )
+    now = datetime.now(UTC).replace(tzinfo=None)
+    values = {"previous": 0, "next": 30}
+    change = {
+        "org": org,
+        "namespace": home,
+        "source_name": name,
+        "source_id": source_id,
+        "change_id": "pc_1",
+        "cause": "retention",
+        "state": "pending",
+        "deletes_at": now + timedelta(hours=1),
+        "documents": 2,
+        "by_type": json.dumps({"meeting_transcript": 2}),
+        **{
+            k: json.dumps({"retention_days": days, "retention_scope": "all"})
+            for k, days in values.items()
+        },
+        "confirmed_by": confirmer,
+        "created_at": now,
+        "changed_at": now,
+        "version": 1,
+    }
+    ch_client.insert(
+        "loom.knowledge_source_changes", [list(change.values())], column_names=list(change)
+    )
+    human = {"is_service_account": False}
+    admin = mint_test_token(org=org, namespaces=[home], roles=["admin"], subject="ana", **human)
+    reader = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject="rita", **human)
+    at = {"org": org, "namespace": home}
+    named = {**at, "name": name}
+
+    # Positive control: an admin of the namespace is shown the values and the confirmer.
+    for entry in _source_answers(control_plane_url, admin, at, name):
+        (pending,) = entry["pending_changes"]
+        assert (pending["id"], pending["confirmed_by"]) == ("pc_1", confirmer), entry
+        assert pending["next"] == {"retention_days": 30, "retention_scope": "all"}
+    # A viewer is shown the change, its count and time, and nothing an admin decides on.
+    for entry in _source_answers(control_plane_url, reader, at, name):
+        (pending,) = entry["pending_changes"]
+        assert (pending["id"], pending["documents"]) == ("pc_1", 2), entry
+        assert (pending["previous"], pending["next"], pending["confirmed_by"]) == (None,) * 3
+        assert entry.get("deferred_deletions") is None
+        assert confirmer not in json.dumps(entry)
+
+    secrets = (nonce, name, source_id)
+    principals = {
+        f"other_{role}": mint_test_token(
+            org=org, namespaces=[other], roles=[role], subject=f"{role}-b", **human
+        )
+        for role in ("viewer", "writer", "admin")
+    }
+    principals["other_org"] = mint_test_token(
+        org=unique_org("leak-retention-other"), namespaces=["*"], roles=["admin"], **human
+    )
+    for who, token in principals.items():
+        for op, body in (
+            ("knowledge.source.list", at),
+            ("knowledge.source.inspect", named),
+            ("knowledge.source.set_retention", {**named, "retention_days": 7, "dry_run": True}),
+            ("knowledge.source.set_retention", {**named, "cancel_pending": "pc_1"}),
+        ):
+            r = _post(control_plane_url, token, op, body)
+            assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
+            # The body echoes the namespace the caller named; nothing of the row.
+            assert not any(s in r.text.replace(home, "") for s in secrets), f"{who} {op}"
+    # The change named from the admin's own namespace: no source there, so a missing one.
+    mine = {"org": org, "namespace": other, "name": name, "cancel_pending": "pc_1"}
+    r = _post(control_plane_url, principals["other_admin"], "knowledge.source.set_retention", mine)
+    assert r.status_code == 404, r.text[:300]
+    assert not any(s in r.text.replace(name, "") for s in (nonce, source_id, confirmer))
+    # The refused calls changed nothing.
+    after = _post(control_plane_url, admin, "knowledge.source.inspect", named)
+    assert [c["id"] for c in after.json()["pending_changes"]] == ["pc_1"], after.text[:300]
 
 
 async def _registered_sources(*found: Any) -> None:
@@ -11872,6 +12226,40 @@ def test_a_token_scoped_to_namespaces_reads_only_their_audit_rows(
         assert nonce not in r.text
 
 
+def test_only_the_namespace_s_admin_checks_one_of_its_documents(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """`audit.list` with `document` answers a viewer of the namespace AUTH_INSUFFICIENT,
+    and an admin of another org no row of it: the admin check is on the caller's own org."""
+    from server.knowledge.app.removal_audit import REMOVED, RemovedRow, audit_removed
+
+    org, other, nonce = unique_org("leak-check-doc"), unique_org("leak-check-doc"), _canary()
+    ns, uri = f"legal-{nonce}", f"docs://{nonce}.pdf"
+    row = RemovedRow(org, ns, uri, "other_document", None, "retention", "")
+    _in_process.run(lambda: audit_removed([row], event_type=REMOVED, pass_id="p_1", actor="w:t"))
+    check = {"namespace": ns, "document": uri, "limit": 100}
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="ana")
+    wait_until(
+        lambda: (
+            _past_own_pace(control_plane_url, admin, "audit.list", {"org": org, **check})
+            .json()
+            .get("rows")
+        ),
+        description="the owner's admin to find the removal",
+    )
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="val")
+    r = _past_own_pace(control_plane_url, viewer, "audit.list", {"org": org, **check})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
+    stranger = mint_test_token(
+        org=other, namespaces=["*"], roles=["admin", "writer"], subject="eve"
+    )
+    r = _past_own_pace(control_plane_url, stranger, "audit.list", {"org": org, **check})
+    assert nonce not in r.text, f"another org's admin reads the check: {r.text[:300]}"
+    assert r.status_code in (200, 403), r.text[:300]
+    if r.status_code == 200:
+        assert r.json()["rows"] == []
+
+
 def test_a_token_scoped_to_namespaces_lists_only_their_erasures(
     control_plane_url: str, mint_test_token
 ) -> None:
@@ -12160,8 +12548,7 @@ def test_a_draft_is_decided_only_in_its_namespace_by_its_writers(
 
 
 def _seed_hold(ch_client: Any, org: str, ns: str, reason: str, uri: str) -> None:
-    """Hold H-1 of `ns` over one document, as the server writes a hold: this build places
-    none."""
+    """Hold H-1 of `ns` over one document, as the server writes a hold."""
     now = datetime.now(UTC).replace(tzinfo=None)
     ch_client.insert(
         "loom.legal_holds",
@@ -12214,9 +12601,15 @@ def _restricted(ch_client: Any, org: str, ns: str, admin_subject: str) -> None:
             "updated_at",
         ],
     )
+    _grant(ch_client, org, ns, admin_subject, "admin", by=admin_subject)
+
+
+def _grant(ch_client: Any, org: str, ns: str, subject: str, role: str, *, by: str) -> None:
+    """An active grant of `role` on `ns` to `subject`."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     ch_client.insert(
         "loom.namespace_grants",
-        [[org, ns, admin_subject, "admin", now, admin_subject, None, 1, "active"]],
+        [[org, ns, subject, role, now, by, None, 1, "active"]],
         column_names=[
             "org",
             "namespace",
@@ -12329,3 +12722,213 @@ def test_legal_holds_are_admin_only_and_namespace_bound(
     listed = call(vera, a, "knowledge.legal_hold.list", namespaces=["*"])
     assert listed.status_code == 200, listed.text[:300]
     assert {h["namespace"] for h in listed.json()["holds"]} == {a, vault}, listed.text[:500]
+
+
+def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """An erasure's hold fields (`held_skipped`, `waiting_on_holds`, `holds_partial`) count
+    the documents a legal hold kept from it. An org admin reads them (the positive
+    control). A viewer and a writer of the held namespace, and a writer and an admin of
+    another, read none of them on `erasure.status` or `erasure.list`, nor a count that
+    confirms a hold exists. An admin of one of the two held namespaces a list erasure
+    reached reads that namespace's count only, with `holds_partial` set."""
+    org = unique_org("leak-erasure-holds")
+    tag = uuid.uuid4().hex[:6]
+    a, b, c = f"a-{tag}", f"b-{tag}", f"c-{tag}"
+    held, free = f"doc://held-{tag}.md", f"doc://free-{tag}.md"
+    fields = ('"held_skipped"', '"waiting_on_holds"', '"holds_partial"')
+
+    def person(name: str, namespaces: list[str], roles: list[str]) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=roles,
+            subject=f"{name}-{tag}@example.com",
+            is_service_account=False,
+        )
+
+    def call(token: str, op: str, **body: Any) -> httpx.Response:
+        # An erasure runs to its end within the call.
+        with httpx.Client(base_url=control_plane_url, timeout=300.0) as client:
+            return client.post(
+                f"/v1/{op}",
+                json={"org": org, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+    boss = person("boss", ["*"], ["org_admin", "admin", "writer"])
+    for ns in (a, c):
+        for uri in (held, free):
+            r = call(boss, "knowledge.add", namespace=ns, source_uri=uri, content="Plan text.")
+            assert r.status_code == 200, r.text[:300]
+        r = call(
+            boss,
+            "knowledge.legal_hold.place",
+            namespace=ns,
+            reason="Matter 2026-14",
+            targets=[{"kind": "document", "value": held}],
+        )
+        assert r.status_code == 200 and r.json()["placed"] is True, r.text[:300]
+    erasures = {}
+    for name, scope_type, scope_value in (
+        ("one", "namespace", a),
+        ("both", "namespace_list", json.dumps([a, c])),
+    ):
+        r = call(
+            boss,
+            "erasure.request",
+            namespace=a,
+            scope_type=scope_type,
+            scope_value=scope_value,
+            requester="ops@example.com",
+        )
+        assert r.status_code == 200 and r.json()["status"] == "completed", r.text[:500]
+        erasures[name] = r.json()["erasure_id"]
+
+    def status(token: str, name: str) -> dict[str, Any]:
+        r = call(token, "erasure.status", erasure_id=erasures[name])
+        assert r.status_code == 200, r.text[:300]
+        return r.json()
+
+    waits_a = {"hold_id": "H-1", "namespace": a, "documents": 1, "turns": 0}
+    waits_c = {"hold_id": "H-1", "namespace": c, "documents": 1, "turns": 0}
+    one, both = status(boss, "one"), status(boss, "both")
+    assert (one["held_skipped"], one["waiting_on_holds"]) == (1, [waits_a]), one
+    assert (both["held_skipped"], both["waiting_on_holds"]) == (2, [waits_a, waits_c]), both
+    assert one["holds_partial"] is False and both["holds_partial"] is False
+
+    outsiders = {
+        "viewer_a": (person("vic", [a], ["viewer"]), True),
+        "writer_a": (person("wes", [a], ["writer"]), True),
+        "writer_b": (person("wanda", [b], ["writer"]), False),
+        "admin_b": (person("bob", [b], ["admin", "writer"]), False),
+    }
+    for who, (token, reads_a) in outsiders.items():
+        for name in ("one", "both"):
+            r = call(token, "erasure.status", erasure_id=erasures[name])
+            assert r.status_code == 200, f"{who} {name}: {r.text[:300]}"
+            # A namespace erasure is read by whom its namespace shows to; a list
+            # erasure by a flat member of the org.
+            assert r.json()["found"] is (reads_a or name == "both"), f"{who} {name}"
+            assert not any(f in r.text for f in fields), f"{who} {name}: {r.text[:500]}"
+        listed = call(token, "erasure.list")
+        assert listed.status_code == 200, f"{who}: {listed.text[:300]}"
+        shown = {row["erasure_id"] for row in listed.json()["rows"]}
+        assert (erasures["one"] in shown) is reads_a, f"{who}: {listed.text[:500]}"
+        assert not any(f in listed.text for f in fields), f"{who}: {listed.text[:500]}"
+
+    admin_a = person("ada", [a], ["admin", "writer"])
+    one, both = status(admin_a, "one"), status(admin_a, "both")
+    assert (one["held_skipped"], one["waiting_on_holds"], one["holds_partial"]) == (
+        1,
+        [waits_a],
+        False,
+    ), one
+    assert (both["held_skipped"], both["waiting_on_holds"], both["holds_partial"]) == (
+        1,
+        [waits_a],
+        True,
+    ), both
+    listed = call(admin_a, "erasure.list")
+    assert listed.status_code == 200, listed.text[:300]
+    (row,) = [r for r in listed.json()["rows"] if r["erasure_id"] == erasures["one"]]
+    assert (row["held_skipped"], row["waiting_on_holds"]) == (1, [waits_a]), row
+
+
+def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A user's erasure that waits on holds in restricted namespace R and in ordinary
+    namespace N, read by an org admin who holds no grant and claim for R: on
+    `erasure.status` and `erasure.list` alike, `waiting_on_holds` names N's hold only,
+    `held_skipped` counts N's rows only and `holds_partial` is set, and the fields read
+    the same as those of an erasure that waits in N alone, so they tell nothing of R. An
+    org admin with R's grant and claim reads both (the positive control)."""
+    org = unique_org("leak-erasure-restricted")
+    tag = uuid.uuid4().hex[:6]
+    n, r = f"n-{tag}", f"vault-{tag}"
+    vault_admin = f"vera-{tag}@example.com"
+    ulla, ugo = f"ulla-{tag}", f"ugo-{tag}"  # ulla writes in N and R, ugo in N only
+    docs = {
+        (ulla, n): f"doc://ulla-n-{tag}.md",
+        (ulla, r): f"doc://ulla-r-{tag}.md",
+        (ugo, n): f"doc://ugo-n-{tag}.md",
+    }
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(ch_client, org, r, vault_admin)
+    _grant(ch_client, org, r, f"{ulla}@example.com", "writer", by=vault_admin)
+
+    def token(subject: str, namespaces: list[str], roles: list[str], **kw: Any) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=roles,
+            subject=subject,
+            is_service_account=False,
+            **kw,
+        )
+
+    def call(tok: str, op: str, **body: Any) -> httpx.Response:
+        # An erasure runs to its end within the call.
+        with httpx.Client(base_url=control_plane_url, timeout=300.0) as client:
+            return client.post(
+                f"/v1/{op}",
+                json={"org": org, **body},
+                headers={"Authorization": f"Bearer {tok}"},
+            )
+
+    def ok(tok: str, op: str, **body: Any) -> dict[str, Any]:
+        got = call(tok, op, **body)
+        assert got.status_code == 200, f"{op}: {got.text[:500]}"
+        return got.json()
+
+    boss = token(f"boss-{tag}@example.com", ["*"], ["org_admin", "admin", "writer"])
+    vera = token(vault_admin, [n, r], ["org_admin"])
+    for user, namespaces in ((ulla, [n, r]), (ugo, [n])):
+        writer = token(f"{user}@example.com", namespaces, ["writer"], read_user_id=user)
+        for ns in namespaces:
+            ok(writer, "knowledge.add", namespace=ns, source_uri=docs[(user, ns)], content="Plan.")
+    for placer, ns in ((boss, n), (vera, r)):
+        targets = [{"kind": "document", "value": uri} for (_, at), uri in docs.items() if at == ns]
+        placed = ok(
+            placer,
+            "knowledge.legal_hold.place",
+            namespace=ns,
+            reason="Matter 2026-14",
+            targets=targets,
+        )
+        assert placed["placed"] is True, placed
+    erasures = {}
+    for user in (ulla, ugo):
+        out = ok(
+            boss,
+            "erasure.request",
+            namespace=n,
+            scope_type="user_id",
+            scope_value=user,
+            requester="ops@example.com",
+        )
+        assert out["status"] == "completed", out
+        erasures[user] = out["erasure_id"]
+
+    def hold_fields(body: dict[str, Any]) -> dict[str, Any]:
+        return {k: body.get(k) for k in ("held_skipped", "waiting_on_holds", "holds_partial")}
+
+    in_n = {"hold_id": "H-1", "namespace": n, "documents": 1, "turns": 0}
+    seen = {"held_skipped": 1, "waiting_on_holds": [in_n], "holds_partial": True}
+    listed = call(boss, "erasure.list")
+    assert listed.status_code == 200 and r not in listed.text, listed.text[:500]
+    rows = {row["erasure_id"]: row for row in listed.json()["rows"]}
+    for user in (ulla, ugo):
+        got = call(boss, "erasure.status", erasure_id=erasures[user])
+        assert got.status_code == 200 and r not in got.text, got.text[:500]
+        assert hold_fields(got.json()) == seen, (user, got.text[:500])
+        assert hold_fields(rows[erasures[user]]) == seen, (user, rows[erasures[user]])
+
+    both = ok(vera, "erasure.status", erasure_id=erasures[ulla])
+    assert hold_fields(both) == {
+        "held_skipped": 2,
+        "waiting_on_holds": [in_n, {**in_n, "namespace": r}],
+        "holds_partial": False,
+    }, both

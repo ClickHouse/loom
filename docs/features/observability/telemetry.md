@@ -227,7 +227,8 @@ builds and retries. Self-hosted reports measure activity after installation.
 `latency_ms`, `success`, `error_code`, the token counts, `upstream_cost_usd`, `model`,
 `llm_calls`, `consumer`, `traffic_class`, `subject`, `build_commit`, `instance`,
 `instance_label`, and an `args` map of bounded, redacted request and output fields. Worker
-passes write rows with `kind='worker'`. [Cost and usage](./cost-and-usage.md) is built on
+passes write rows with `kind='worker'`. The startup recall an MCP `initialize` runs writes
+none ([MCP](../../reference/mcp.md)). [Cost and usage](./cost-and-usage.md) is built on
 this table.
 
 A string in a row that UTF-8 cannot encode is stored with `?` in place of what cannot be
@@ -321,7 +322,17 @@ that tenant's: its SLIs, the cost rollup and `subject_last_seen` see it there, a
 history policy's counts and the namespace's cost cap. A call that names no namespace is
 admitted against `-`, or against the deployment's code namespace when it is a code op, and
 so is every call to an op whose input has no `namespace` field. The history policy and a
-namespace's cost cap read no row filed under namespace `-`. An `org` or a `namespace` in the
+namespace's cost cap read no row filed under namespace `-`. A call addressed by a row's id
+(`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by
+id, `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern,
+`erasure.status` of the erasure of a namespace or of a session, read with a token) is
+recorded under the namespace that holds the row once the handler has admitted the caller on
+it, and `memory.copy_to` and `memory.cross_promote` under the namespace they write to, so
+that namespace's counts and cost cap include them. A call the handler admitted on no
+namespace, one answered as for an id no namespace holds (a row outside the caller's read
+scope, past its retention or gone), one answered from a stored result, and the row of a call
+that ended with no answer (`REQUEST_INTERRUPTED`) are recorded where the gate admitted them:
+under `-` for an op whose input has no `namespace` field. An `org` or a `namespace` in the
 body of an op whose input has no such field names nothing on the row. A call that names no
 org and is refused before the gate is recorded under the token's org, or with no token under
 the install's own org on a single-user server, so `cost.summary`, the connected-agents view
@@ -338,6 +349,17 @@ op's input has no field for. A served call's row keeps its `memory_key` and its 
 beside such a field it does not take. The row of a call that did not succeed, when it does
 not take an identity field the call sent, holds no `memory_key` and no argument of the call
 ([after the handler](../../architecture/system-overview.md#http)).
+
+A caller-API route (`/v1/me/*`) files one row for a request it answers, named by the route:
+`operation` is `me.` and the route's path after `/v1/me/`
+(`POST /v1/me/service_accounts.create` is `me.service_accounts.create`). The row is under
+the org the route acted in for the verified caller, with that caller's subject, and under
+`-` without one. An org-wide token that acted in no single org is filed under org `-`, as
+its op call that names no org is. A method the route does not take is a row under the route
+(`HTTP_405`). A route that raises an error the server has no answer for is one too
+(`HTTP_500`): the server answers it 500, and that answer carries no `X-Request-Id`. A
+request refused before its route runs files no row, and neither does a request under
+`/v1/me/` that no route answers.
 
 What counts against the server:
 
@@ -605,6 +627,17 @@ pending-migration set a minute old makes it, and that statement may be a proof's
 `ensure`, `statements` also counts the latch write between its two sessions, which does
 wait for a pooled connection.
 
+Under the Postgres authority a proof opens no session, and the stages and attributes keep
+their names with these meanings: `gate_wait` is the wait for the process's one proof
+connection, which only proofs take, outside the deadline; `channel_open` is taking that
+pooled connection (idle, or a new one when none is) and, for `ensure`, its `BEGIN`;
+`statements` is an `enabled` proof's one read, or an `ensure` proof's write, logical
+message and commit with its wait for the synchronous standbys. `ensure` holds the
+connection once and enters no session. A high `gate_wait` is proofs slower than their
+rate, a high `channel_open` a Postgres slow to accept connections, and a high `statements`
+a busy Postgres or, for `ensure`, a slow synchronous standby; the migration-ledger read and
+the latch write between two sessions are the ClickHouse authority's alone.
+
 ### Retrieval quality
 
 These catch a search that is fast and wrong, which HTTP metrics cannot see.
@@ -721,7 +754,10 @@ A level is expected to be non-zero and to drain.
 | `loom.audit.checkpoint_lag_windows`                                                         | gauge     | hourly audit windows not yet sealed into the checkpoint chain ([audit log](./audit.md#checkpoint-lag))                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `loom.audit.verify_lag_seconds`                                                             | gauge     | seconds since the oldest audit window the verifier has yet to verify, from its progress row ([audit log](./audit.md#verify-lag))                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `loom.knowledge.purge.lag_s`                                                                | gauge     | seconds since the oldest document removed for privacy and not yet purged left every read, as the `knowledge_document_purge` pass last read it, aged since; 0 with none. Exported as `loom_knowledge_purge_lag_s_seconds`, which `LoomDocumentPurgeBehind` and `LoomDocumentPurgeStalled` read ([decision lineage](../../architecture/decision-lineage.md#purge))                                                                                                                                                                                  |
+| `loom.knowledge.slack_follow_lag_seconds`                                                   | gauge     | seconds since the oldest follow-the-store time of the active Slack sources, by `check` (`walk`: `slack_changes_reflected_at`; `recent_replies`: `slack_reply_edits_reflected_at`); storage probe on the workers-lease holder; nothing while source sync is off. `LoomSlackFollowBehind` reads it                                                                                                                                                                                                                                                  |
 | `loom.knowledge.purge`                                                                      | counter   | documents a `knowledge_document_purge` batch handled, by `outcome`: `purged` (their residue read clean) or `left` (rows remain, tried again next pass)                                                                                                                                                                                                                                                                                                                                                                                            |
+| `loom.knowledge.governance.removed`                                                         | counter   | documents the `knowledge_source_governance` pass removed for good because their source's retention passed, by `kind` (the source's kind) and `cause` (`retention`); the purge worker finishes them ([source governance](../../architecture/source-governance.md))                                                                                                                                                                                                                                                                                 |
+| `loom.knowledge.governance.deferred`                                                        | counter   | documents the `knowledge_source_governance` pass recorded as deferred by a legal hold instead of removing them, by `kind` and `cause`                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `loom.decision.cascade`                                                                     | counter   | mined decisions the `decision_cascade` pass acted on after their document left every read or came back, by `action`: `retired`, `deleted` (purged after a privacy removal), `kept` (a person stood behind it), `restored` ([the cascade](../../architecture/decision-lineage.md#the-cascade))                                                                                                                                                                                                                                                     |
 | `loom.decision.cascade.lag_s`                                                               | gauge     | seconds the decision cascade is behind: the oldest of a document that left every read while a decision mined from it is still served unjudged, a namespace left with work since, and a namespace no pass reached since its last visit; as the `decision_cascade` pass last read it, aged since; 0 with none                                                                                                                                                                                                                                       |
 | `loom.decision.purge.lag_s`                                                                 | gauge     | seconds the oldest mined decision removed for privacy has waited for its purge since it left every read, as the `decision_cascade` pass last read it, aged since; 0 with none                                                                                                                                                                                                                                                                                                                                                                     |

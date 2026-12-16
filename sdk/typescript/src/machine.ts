@@ -20,7 +20,7 @@
 
 import { checkBaseUrl } from "./address.js";
 import { AuthError, BackendUnavailable, busy, classed, LoomError, NETWORK_ERROR_CODE } from "./errors.js";
-import { envVar } from "./runtime.js";
+import { envVar, HEADER_TEXT } from "./runtime.js";
 import { trimTrailingSlashes } from "./slashes.js";
 
 /** A credential fetched per request, e.g. a bot's renewing token. */
@@ -274,12 +274,18 @@ export class MachineLogin implements TokenProvider {
     const path = envVar("LOOM_WORKLOAD_TOKEN_FILE")?.trim();
     if (path) return (await this.#readFile(path)).trim();
     const url = envVar("ACTIONS_ID_TOKEN_REQUEST_URL") ?? "";
-    const bearer = envVar("ACTIONS_ID_TOKEN_REQUEST_TOKEN") ?? "";
+    const bearer = envVar("ACTIONS_ID_TOKEN_REQUEST_TOKEN")?.trim() ?? "";
     if (!(url && bearer && this.#audience))
       throw new AuthError(
         "LOOM_CLIENT_ID is set but there is no key (LOOM_CLIENT_KEY_FILE, LOOM_CLIENT_KEY, LOOM_CLIENT_KEY_SECRET) " +
           "or workload token (LOOM_WORKLOAD_TOKEN, LOOM_WORKLOAD_TOKEN_FILE, or a GitHub Actions job with " +
           "LOOM_WORKLOAD_AUDIENCE)",
+      );
+    // Refused before the runner is asked: asking again cannot change the environment.
+    if (!HEADER_TEXT.test(bearer))
+      throw new AuthError(
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN must be printable ASCII: " +
+          "it holds a line break or another character outside printable ASCII",
       );
     // The runner's URL carries its own query (an API version): the audience joins it.
     const asked = new URL(url);

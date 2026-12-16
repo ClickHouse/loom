@@ -33,7 +33,7 @@ from loom._logging import logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
-from loom.credentials import StoredLogin
+from loom.credentials import StoredLogin, _header_text
 from loom.errors import (
     _NEVER_RETRIED,
     DEFAULT_RETRY_AFTER_S,
@@ -136,6 +136,16 @@ def token_from_file(path: Path | None = None) -> str | None:
         return None
     token = text.strip().splitlines()[0].strip() if text.strip() else ""
     return token or None
+
+
+def first_key(*sources: str | None) -> str | None:
+    """The first of `sources` that is not empty once stripped, stripped, or None: a key
+    source that is empty or only whitespace counts as absent, so the next one is read."""
+    for source in sources:
+        key = (source or "").strip()
+        if key:
+            return key
+    return None
 
 
 #: The server bounds the ledger's `consumer` column to this many characters.
@@ -346,8 +356,8 @@ class Transport:
         self.retry: RetryPolicy = coerce_policy(retry, DEFAULT_RETRY_POLICY)
         # A blank or whitespace credential is no credential (an exported but
         # empty LOOM_API_KEY must not send `Bearer ` and confuse the 401).
-        api_key = (api_key or "").strip() or None
-        if api_key and not (api_key.isascii() and api_key.isprintable()):
+        api_key = first_key(api_key)
+        if api_key and not _header_text(api_key):
             # Refused when built, so no request is built on it; the refusal holds no
             # part of the key.
             bad = LoomError(

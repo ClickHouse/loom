@@ -3,6 +3,7 @@ merged PR's pack and brief, and the dependents the change re-resolves."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING, Any
@@ -17,6 +18,12 @@ if TYPE_CHECKING:
     from server.code.app.index.dependents import DependentsResult
 
 logger = logging.getLogger("loom.workers.code_ingest")
+
+# not a setting: the bound of one merge's review brief in the commit step. A brief takes
+# seconds; one still running past it waits on a read that may not return before the pass
+# ends, and the commit's lane and `git_head` with it. A cut brief is built on its first
+# read.
+_BRIEF_SECONDS = 60.0
 
 
 async def _ingest_commit(
@@ -153,6 +160,7 @@ async def _ingest_commit(
             parent_sha=base_sha,
             changed_paths=changed_paths,
             result=result,
+            clock=clock,
         )
     return None
 
@@ -428,31 +436,37 @@ async def _brief_after_pack(
     parent_sha: str,
     changed_paths: list[str],
     result: CodeIngestResult,
+    clock: Any = None,
 ) -> None:
     """The review brief rides the pack's trigger and inputs.
     Never fatal to the commit — the pack and the index are durable, and a
-    brief the ingest did not write is built on its first read."""
+    brief the ingest did not write is built on its first read. It is cut at
+    `_BRIEF_SECONDS` or at the pass deadline `clock` names, whichever comes first."""
     if build_brief is None:
         return
+    left = _BRIEF_SECONDS if clock is None else min(_BRIEF_SECONDS, clock.seconds_left())
+    cut = asyncio.timeout(left)
     try:
-        await build_brief(
-            repo,
-            org,
-            ns,
-            git_dir=git_dir,
-            pr_number=pr_number,
-            title=title,
-            merge_sha=merge_sha,
-            parent_sha=parent_sha,
-            changed_paths=changed_paths,
-            # the rows of the PR's files are at the merge this step wrote; `git_head`
-            # moves after it
-            rows_at=merge_sha,
-        )
+        async with cut:
+            await build_brief(
+                repo,
+                org,
+                ns,
+                git_dir=git_dir,
+                pr_number=pr_number,
+                title=title,
+                merge_sha=merge_sha,
+                parent_sha=parent_sha,
+                changed_paths=changed_paths,
+                # the rows of the PR's files are at the merge this step wrote; `git_head`
+                # moves after it
+                rows_at=merge_sha,
+            )
         result.briefs_built += 1
     except Exception as e:  # noqa: BLE001 — a missing brief is a miss, built on read
         result.briefs_failed += 1
-        logger.warning("code_ingest: review brief for PR %s failed: %s", pr_number, e)
+        why = f"not done in {left:.0f} s" if cut.expired() else e
+        logger.warning("code_ingest: review brief for PR %s failed: %s", pr_number, why)
 
 
 async def resolve_dependents(

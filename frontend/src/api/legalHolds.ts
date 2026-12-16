@@ -50,6 +50,27 @@ export interface LegalHold {
   /** cause -> documents whose deletion waits on this hold; null when unread, or on a
    *  placement's dry run. */
   deferred_deletions?: Record<string, number> | null;
+  /** The erasures waiting on documents the hold keeps; null when unread, or on a
+   *  placement's dry run. */
+  waiting_erasures?: WaitingErasure[] | null;
+  /** What the hold keeps that would otherwise be deleted: documents past their source's
+   *  retention. Null when the count could not be read; absent from an older server. */
+  conflicts?: HoldConflicts | null;
+}
+
+/** An erasure waiting on documents a hold keeps: it finishes for them when the hold is
+ *  released. */
+export interface WaitingErasure {
+  erasure_id: string;
+  /** The reference its requester gave, '' for none. */
+  reference: string;
+  documents: number;
+  /** Turns of a speaker erasure the hold keeps. */
+  turns: number;
+}
+
+export interface HoldConflicts {
+  past_retention: number;
 }
 
 export interface StillHeld {
@@ -89,6 +110,8 @@ export interface HeldDocument {
   target: string;
   /** Why its deletion waits on the hold; null when nothing waits. */
   deferred_cause?: string | null;
+  /** The erasure waiting on it (its reference, else its id); null when none. */
+  waiting_erasure?: string | null;
   /** Other active holds that preserve it, lowest first: empty when releasing this hold
    *  lets it go. */
   also_held_by?: string[];

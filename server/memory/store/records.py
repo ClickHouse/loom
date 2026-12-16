@@ -1,4 +1,4 @@
-"""Active typed records of loom.memory_records: reads, and the supersede and decision
+"""Active typed records of loom.memory_records: reads, and the supersede and kind record
 tombstone copies; and the reads of a decision key's record history, of its rows inside a
 read scope and of the namespaces holding it."""
 
@@ -12,11 +12,13 @@ from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import late_send, start_guard, write_limit_s
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
+from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.sql import _SEQUENTIAL
 
@@ -27,23 +29,24 @@ _ACTIVE = """org = {org:String}
   AND status = 'active'
   AND tombstoned_at IS NULL"""
 
-# The FROM and WHERE both writer sets below share: each key's live decision rows.
-_LIVE_DECISION_ROWS = """
+# The FROM and WHERE both writer sets below share: each key's live rows of the kind whose
+# records are read, whose type is the schema's name.
+_LIVE_KIND_ROWS = """
     FROM loom.memory FINAL
     WHERE org = {org:String}
       AND namespace = {ns:String}
       AND memory_key IN {keys:Array(String)}
-      AND memory_type = 'decision'
+      AND memory_type = {schema:String}
       AND tombstoned_at IS NULL"""
 
-# Each key's identities with a live decision row under it.
+# Each key's identities with a live row of the kind under it.
 _LIVE_WRITERS = f"""
-    SELECT memory_key, agent, user_id, session_id{_LIVE_DECISION_ROWS}
+    SELECT memory_key, agent, user_id, session_id{_LIVE_KIND_ROWS}
   """
 
 # Each key's identities whose live decision row is tagged decision:proposed.
 _PROPOSED_WRITERS = f"""
-    SELECT memory_key, agent, user_id, session_id{_LIVE_DECISION_ROWS}
+    SELECT memory_key, agent, user_id, session_id{_LIVE_KIND_ROWS}
       AND has(tags, {{proposed:String}})
   """
 
@@ -68,8 +71,8 @@ WHERE {_ACTIVE}"""
 _CLOSE_ACTIVE_RECORD = f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key = {{key:String}}"""
 
-# Retires each key's record unless its writer still has a live decision row under the key.
-_TOMBSTONE_DECISION_RECORDS = f"""{_COPY_ACTIVE_RECORDS}
+# Retires each key's record unless its writer still has a live row of the kind under the key.
+_TOMBSTONE_KIND_RECORDS = f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key IN {{keys:Array(String)}}
   AND (memory_key, identity_agent, user_id, session_id) NOT IN ({_LIVE_WRITERS})
 {_SEQUENTIAL}"""
@@ -77,7 +80,7 @@ _TOMBSTONE_DECISION_RECORDS = f"""{_COPY_ACTIVE_RECORDS}
 # The same against the live writers the Postgres authority holds, read apart from the copy:
 # only records below a version drawn before that read, and starting by `start_by` (server
 # ms) like a carried insert, so it never lands after an erasure waited out its publisher.
-_TOMBSTONE_DECISION_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
+_TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key IN {{keys:Array(String)}}
   AND (memory_key, identity_agent, user_id, session_id)
       NOT IN {{live:Array(Tuple(String, String, String, String))}}
@@ -199,13 +202,12 @@ WHERE org = {org:String}
   AND memory_key IN {keys:Array(String)}
 GROUP BY memory_key"""
 
-# The decision rows of the keys inside a read scope, deleted ones included: who may know
-# of each key, who wrote each row's newest version, and whether the row is live now as
+# The tail both reads of the decision rows of keys inside a read scope share, after the
+# columns each selects: the rows, deleted ones included, and whether each is live now as
 # the upstream rule reads one (`server.memory.domain.upstream.alive`: standing, its stated
 # end not passed, its expiry not passed unless the expiry demotes it, and not the shell an
 # `anonymize` expiry leaves, which keeps its status and clears its expiry).
-_DECISION_ROWS_IN_SCOPE = f"""
-SELECT memory_key, user_id, session_id, actor, version,
+_SCOPED_DECISION_ROWS = f"""
   tombstoned_at IS NULL AND {served_status_sql()}
     AND (valid_to IS NULL OR valid_to > now())
     AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
@@ -216,6 +218,21 @@ WHERE org = {{org:String}}
   AND namespace = {{ns:String}}
   AND memory_key IN {{keys:Array(String)}}
   AND memory_type = {{schema:String}}/*scope*/"""
+
+# Who may know of each key, and who wrote each row's newest version.
+_DECISION_ROWS_IN_SCOPE = f"""
+SELECT memory_key, user_id, session_id, actor, version,{_SCOPED_DECISION_ROWS}"""
+
+# A slice's rows at most: a PR block reads its runs' keys (50 a run) and those its sent
+# block names, with a row for each identity that wrote one. A slice that reaches it is
+# refused whole (`RowsCutError`), so which rows the bound would keep does not matter.
+KEY_ROW_FACTS_LIMIT = 2_000  # not a setting: the scale bound of one slice's read
+
+# What keeps each row from a public text (its identity, scope tags and sensitivity), and
+# the files it names.
+_KEY_ROW_FACTS = f"""
+SELECT memory_key, agent, user_id, session_id, tags, sensitivity, files,{_SCOPED_DECISION_ROWS}
+LIMIT {KEY_ROW_FACTS_LIMIT}"""
 
 # The namespaces holding an active record at one key: the candidates of a bare key's
 # namespace hint. The org prefix of the sort key, then the `record_memory_bloom` index on
@@ -320,18 +337,20 @@ async def supersede_active_record(
     )
 
 
-async def tombstone_decision_records(
+async def tombstone_kind_records(
     org: str,
     namespace: str,
     keys: list[str],
     *,
+    schema: str,
     version: int,
     ch: _CHClient | None = None,
     live: list[tuple[str, str, str, str]] | None = None,
 ) -> None:
-    """Tombstone each key's active decision record unless its writer still has a live
-    decision row there, in one statement. Stamps `tombstoned_at` and the closed
-    `valid_to` with the current time.
+    """Tombstone each key's active record of `schema`, a kind's (`record_kinds.KINDS`),
+    unless its writer still has a live row of that kind there, in one statement. Stamps
+    `tombstoned_at` and the closed `valid_to` with the current time. Every record under the
+    schema's name is the kind's, whoever registered the schema and whoever deleted the row.
 
     Under Postgres the live writers are the heads the authority holds (`live` when the
     caller read them), and only records below `version` are copied."""
@@ -340,7 +359,7 @@ async def tombstone_decision_records(
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
-        "schema": SCHEMA_NAME,
+        "schema": schema,
         "keys": keys,
         "status": "tombstoned",
         "close": now,
@@ -349,25 +368,27 @@ async def tombstone_decision_records(
         "tombstoned_at": now,
     }
     if not pg.enabled():
-        await ch.execute(_TOMBSTONE_DECISION_RECORDS, params=params)
+        await ch.execute(_TOMBSTONE_KIND_RECORDS, params=params)
         return
     from server.core import rmt_carry
     from server.memory.store import pg_memory
 
     if live is None:
         # Read durably: a writer's absence retires its record.
-        live = await pg_memory.live_decision_writers(org, namespace, keys, durable=True)
+        live = await pg_memory.live_kind_writers(
+            org, namespace, keys, memory_type=schema, durable=True
+        )
     params["live"] = live
     params["start_by"] = round(await rmt_carry.measured_send_deadline(ch) * 1000)
     try:
         await ch.execute(
-            _TOMBSTONE_DECISION_RECORDS_EXCEPT_WRITERS,
+            _TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS,
             params=params,
             # Bounded as `pg.insert_bound_s` counts it, a zero write timeout included.
             settings={"max_execution_time": write_limit_s()},
         )
     except Exception as e:
-        late = late_send(e, "a decision record retirement")
+        late = late_send(e, "a kind record retirement")
         if late is None:
             raise
         raise late from None
@@ -488,20 +509,23 @@ async def decision_keys_for_runs(
     return _keys_by_run(fields, states, current=True, per_run=per_run)
 
 
-async def departed_decision_keys_for_runs(
+async def run_decision_keys(
     org: str,
     namespace: str,
     run_ids: Sequence[str],
     *,
     per_run: int,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str]]:
-    """`(run_id, memory_key)` of the decisions each of `run_ids` recorded in the namespace
-    that no active record of that run holds any more (retired, superseded, or revised
-    under another run), newest made first, at most `per_run` a run. Bound a slice at a
-    time, as `decision_keys_for_runs`."""
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """From one read, `decision_keys_for_runs`'s current keys, then the `(run_id,
+    memory_key)` of the decisions each of `run_ids` recorded in the namespace that no
+    active record of that run holds any more (retired, superseded, or revised under
+    another run); each newest made first, at most `per_run` a run."""
     fields, states = await _run_records(org, namespace, run_ids, ch or _default_client())
-    return _keys_by_run(fields, states, current=False, per_run=per_run)
+    return (
+        _keys_by_run(fields, states, current=True, per_run=per_run),
+        _keys_by_run(fields, states, current=False, per_run=per_run),
+    )
 
 
 async def _run_records(
@@ -573,7 +597,9 @@ async def live_writer_record(
     if pg.enabled():
         from server.memory.store import pg_memory
 
-        params["live"] = await pg_memory.live_decision_writers(org, namespace, [memory_key])
+        params["live"] = await pg_memory.live_kind_writers(
+            org, namespace, [memory_key], memory_type=SCHEMA_NAME
+        )
         if not params["live"]:
             return None
         sql = _LIVE_WRITER_RECORD_AMONG
@@ -621,15 +647,7 @@ async def decision_rows_in_scope(
     """key -> each decision row at it inside `scope`, deleted ones included, the keys
     bound a slice at a time. A withdrawn or superseded decision stays known to whoever
     could read its row; an erased one is gone. A key with no row in scope is absent."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "schema": SCHEMA_NAME,
-        "keys": keys,
-        "anon_sha": ANONYMIZED_SHA,
-        "anon_reason": ANONYMIZED_REASON,
-    }
-    sql = _DECISION_ROWS_IN_SCOPE.replace("/*scope*/", scope_and(scope, params))
+    sql, params = _in_scope(_DECISION_ROWS_IN_SCOPE, org, namespace, keys, scope)
     out: dict[str, list[ScopedRow]] = {}
     for r in await query_all_sliced(ch or _default_client(), sql, params, "keys"):
         out.setdefault(str(r["memory_key"]), []).append(
@@ -642,6 +660,63 @@ async def decision_rows_in_scope(
             )
         )
     return out
+
+
+class RowsCutError(Exception):
+    """A read reached its row bound, so its rows may miss some."""
+
+
+async def key_row_facts(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> list[KeyRowFacts]:
+    """Every decision row the namespace holds at `keys` inside the caller's read scope, of
+    every status, with its writer identity: what decides whether a decision is current and
+    whether a public text may show it (`pr_block_select.served_privacy`). `scope` is
+    required, as for every store reader of memory rows. ClickHouse's projection under
+    either authority. Raises `RowsCutError` when a slice of the keys reaches
+    `KEY_ROW_FACTS_LIMIT` rows: a missing writer row would withhold a public decision, and a
+    key with no row read would drop."""
+    sql, params = _in_scope(_KEY_ROW_FACTS, org, namespace, keys, scope)
+    client = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    for part in chunks(params["keys"]):
+        got = await client.query_all(sql, params | {"keys": part})
+        if len(got) >= KEY_ROW_FACTS_LIMIT:
+            raise RowsCutError(f"{len(part)} keys hold {KEY_ROW_FACTS_LIMIT} rows or more")
+        rows += got
+    return [
+        KeyRowFacts(
+            str(r["memory_key"]),
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            tuple(map(str, r["tags"])),
+            str(r["sensitivity"]),
+            tuple(map(str, r["files"])),
+            bool(r["live"]),
+        )
+        for r in rows
+    ]
+
+
+def _in_scope(
+    sql: str, org: str, namespace: str, keys: Sequence[str], scope: ReadFilters
+) -> tuple[str, dict[str, Any]]:
+    """A read of the decision rows at `keys` inside `scope`, and its parameters."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "schema": SCHEMA_NAME,
+        "keys": list(keys),
+        "anon_sha": ANONYMIZED_SHA,
+        "anon_reason": ANONYMIZED_REASON,
+    }
+    return sql.replace("/*scope*/", scope_and(scope, params)), params
 
 
 async def namespaces_holding(

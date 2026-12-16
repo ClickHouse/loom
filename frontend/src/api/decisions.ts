@@ -11,6 +11,8 @@ export interface DecisionRow {
   scenario: string;
   outcome: string;
   reasoning: string;
+  /** The rejected alternatives; absent from a server a release behind. */
+  alternatives?: string[];
   decision_maker: string;
   /** When the decision was made: its valid_at (a meeting or chat decision's said time), else
    *  when it was recorded; a server a release behind serves the recorded time. */

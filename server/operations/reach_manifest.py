@@ -403,6 +403,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "decision.pr_block": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "decision.precedents": (
         "sdk_method",
         "dashboard",
@@ -413,6 +417,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "decision.review": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "decision.review_queue": (
         "sdk_method",
         "dashboard",
     ),
@@ -821,6 +829,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.set_retention": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.sync_now": (
         "sdk_method",
         "dashboard",
@@ -1051,7 +1063,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
-    "memory.extraction_status_mine": ("sdk_method",),
+    "memory.extraction_status_mine": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "memory.for_file": (
         "sdk_method",
         "plugin_hook",
@@ -1521,6 +1536,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "run.active": (
         "sdk_method",
         "sdk_example",
+        "plugin_hook",
         "dashboard",
     ),
     "run.begin": (
@@ -1573,12 +1589,17 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "session.brief_close": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "session.brief_delete": (
         "sdk_method",
         "dashboard",
     ),
     "session.brief_get": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -1589,6 +1610,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "session.brief_save": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
     ),
     "skill.check": (
@@ -1690,6 +1712,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "task.list": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "task.progress": ("sdk_method",),

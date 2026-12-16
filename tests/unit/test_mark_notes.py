@@ -466,10 +466,14 @@ _CATALOGUE = frozenset(
         "mine_none",
         "repo_needs_stale",
         "stale_since_needs_stale",
+        "cause_needs_stale",
+        "rests_on_invalid",
+        "rests_on_needs_namespace",
         "actor.agent",
         "actor.person",
         "actor.worker",
         "cannot_check.code",
+        "cannot_check.decision",
         "cannot_check.source",
         "check.backfilling",
         "check.behind",
@@ -508,6 +512,7 @@ _CATALOGUE = frozenset(
         "hit.changed",
         "hit.changed_body",
         "hit.changed_part",
+        "hit.decision_unreadable",
         "hit.label",
         "hit.missing",
         "hit.moved",
@@ -558,6 +563,7 @@ _CATALOGUE = frozenset(
         "source.revised_unread",
         "source.several",
         "synth_stale",
+        "synth_stale_decision",
         "synth_stale_source",
         "synth_stale_unread",
         "warning.bad_loom_repo",
@@ -574,6 +580,78 @@ _CATALOGUE = frozenset(
         "warning.symbol_not_found",
         "warnings_note",
         "written_when",
+        "hit.decision_unread",
+        "synth_stale_decision_lead",
+        "cannot_check.decision_unread",
+        *(
+            f"decision.lead.{form}"
+            for form in (
+                "superseded",
+                "superseded_unread",
+                "superseded_none",
+                "revised",
+                "outcome_worked",
+                "outcome_failed",
+                "outcome_unknown",
+                "changed",
+                "retired",
+                "expired",
+            )
+        ),
+        *(
+            f"decision.tail.{form}"
+            for form in ("superseded", "revised", "outcome_worked", "outcome_failed", "removed")
+        ),
+        "decision.tail.several",
+        "decision.more",
+        *(
+            f"decision.fix.{form}"
+            for form in ("loom", "loom_delete", "repository", "source", "confirm", "ask")
+        ),
+        "decision.edit.swap",
+        "decision.edit.delete",
+        "decision.hint",
+        "decision.hint_any",
+        "history.decision_gone",
+        "history.decision_returned",
+        "history.decision_returned_unread",
+        "rests_on.current",
+        "rests_on.changed",
+        *(
+            f"rests_on.changed.{form}"
+            for form in (
+                "superseded",
+                "revised",
+                "outcome_worked",
+                "outcome_failed",
+                "outcome_unknown",
+                "retired",
+                "expired",
+            )
+        ),
+        *(f"rests_on.kept.{d}" for d in ("superseded", "retired", "expired")),
+        *(f"rests_on.not_live.{d}" for d in ("superseded", "retired", "expired")),
+        "rests_on.not_linked_yet",
+        "rests_on.unread",
+        "rests_on.unreadable",
+        "rests_on.unknown",
+        "rests_on.unverified",
+        "rests_on.own_namespace_only",
+        "rests_on.not_a_key",
+        "rests_on.limit_exceeded",
+        "decision_warning.unknown",
+        *(f"decision_warning.not_live.{d}" for d in ("superseded", "retired", "expired")),
+        *(
+            f"decision_warning.still_names.{d}"
+            for d in ("superseded", "retired", "expired", "unreadable")
+        ),
+        "decision_warning.name_instead",
+        "decision_warning.not_a_key",
+        "decision_warning.not_linked_yet",
+        "decision_warning.own_namespace_only",
+        "decision_warning.argument_adds",
+        "decision_warning.decision_key_in_supersedes",
+        "decision_warning.limit_exceeded",
         # REFUSALS
         "approved_sha256",
         "author_drafts_max",
@@ -587,6 +665,8 @@ _CATALOGUE = frozenset(
         "confirm_source_deleted",
         "confirm_source_moved_on",
         "confirm_source_section",
+        "confirm_section_not_document",
+        "decision_changed",
         "conflict",
         "conflict_create_only",
         "conflict_draft_decided",
@@ -751,3 +831,56 @@ def test_every_refusal_formats_and_names_no_person_tool() -> None:
         assert _filled(template).endswith("."), key
     with pytest.raises(KeyError):
         mark_notes.refusal_text("mirrored_from_repository", uri="u")
+
+
+def _decision_mark() -> Any:
+    """A decision mark as this build serves it: its parts as stored, none readable."""
+    p = unreadable(
+        part(
+            key="team-arch/decision:" + "a" * 16,
+            kind="decision",
+            channel="frontmatter",
+            declared="",
+            repo_id="",
+            state="revised",
+            change_kind="revised",
+        )
+    )
+    return mark(
+        p,
+        cause="decision",
+        section_key="",
+        section="",
+        section_path=(),
+        repo_ids=(),
+        code_namespaces=(),
+        repo_labels=(),
+        change_readable=False,
+        first_commit="",
+        latest_commit="",
+        latest_commit_author="",
+        demotes=True,
+    )
+
+
+def test_a_decision_mark_is_never_worded_as_code() -> None:
+    """Fails when a document resting on a changed decision is told its code changed, is
+    sent to a repository's reader to check it, or gets no note on its hit and its mark,
+    which this build serves to no one as readable."""
+    m = _decision_mark()
+    line = (
+        "may be stale: a decision this document rests on changed; treat it as unverified, "
+        "or ask someone who can read its decisions"
+    )
+    assert _note(m) == f" ({line})"
+    assert _note(mark(), m, checks=[check()]).endswith(f"and commit) ({line})")
+    mode = mark_notes.write_mode(REPO)
+    assert mark_notes.mark_note(m, None, owner=REPO, mode=mode, draft_clears=False) == line
+    assert mark_notes.trust_class(m) == "possibly_stale"
+    assert mark_notes.cannot_check_note(m) == (
+        "Only someone who can read the decisions this document names can check this; "
+        "ask a steward who can"
+    )
+    assert mark_notes.synth_stale_line(m) == (
+        "[Loom: this document may be stale: a decision it rests on changed]"
+    )

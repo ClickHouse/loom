@@ -92,9 +92,10 @@ async def test_keys_for_runs_match_the_json_read(ch: Any, space: dict[str, str])
     old = await ch.query_all(JSON_READ, params={**s, "rids": [r1, r2]})
     assert keys == [(str(r["rid"]), str(r["memory_key"])) for r in old]
     assert len(keys) == 5 and keys[0] == (r2, revised)
-    assert await records.departed_decision_keys_for_runs(
-        s["org"], s["ns"], [r1, r2], per_run=50
-    ) == [(r1, revised)]
+    assert await records.run_decision_keys(s["org"], s["ns"], [r1, r2], per_run=50) == (
+        keys,
+        [(r1, revised)],
+    )
 
 
 async def test_departed_keys_list_a_deleted_decision(ch: Any, space: dict[str, str]) -> None:
@@ -106,9 +107,10 @@ async def test_departed_keys_list_a_deleted_decision(ch: Any, space: dict[str, s
     await handle_memory_delete(
         MemoryDeleteInput(org=s["org"], namespace=s["ns"], agent="claude", memory_key=key)
     )
-    assert await records.departed_decision_keys_for_runs(s["org"], s["ns"], [r1], per_run=50) == [
-        (r1, key)
-    ]
+    assert await records.run_decision_keys(s["org"], s["ns"], [r1], per_run=50) == (
+        [],
+        [(r1, key)],
+    )
     assert await records.decision_keys_for_runs(s["org"], s["ns"], [r1], per_run=50) == []
 
 

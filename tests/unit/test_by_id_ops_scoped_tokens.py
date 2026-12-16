@@ -3,8 +3,8 @@ authorizes it on the row's own namespace, as do the ops whose named
 namespace only their handler can authorize (`extraction_policy.get`, and
 `memory.verify` by key) and the listings that read every namespace the caller
 reads (`audit.list`, `erasure.list`), whose handlers scope the statement, and
-`code.why`, whose `repo` names a repository whose code namespace its handler
-authorizes.
+`code.why` and `code.catch_up`, whose `repo` names a repository whose code
+namespace their handler authorizes.
 
 `memory.get_by_id`, `memory.update_by_id`, `memory.redact`, `erasure.status`
 and `blacklist.remove` carry no `namespace` field: the id names the row, and
@@ -47,6 +47,7 @@ _FOREIGN = "22222222-2222-2222-2222-222222222222"
 _ROW_SCOPED = [
     "audit.list",
     "blacklist.remove",
+    "code.catch_up",
     "code.why",
     "erasure.list",
     "erasure.status",
@@ -81,7 +82,7 @@ _LISTS_ACROSS_NAMESPACES = {"audit.list", "erasure.list"}
 # Row-scoped ops whose `repo` names a repository, or reads the `namespace` a transport may
 # fill: the handler authorizes the repository's code namespace, which the transport cannot
 # know, so the op skips its namespace check.
-_REPO_DECIDES = {"code.why"}
+_REPO_DECIDES = {"code.catch_up", "code.why"}
 
 
 def _op(name: str):  # type: ignore[no-untyped-def]
@@ -193,8 +194,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # `resolve_namespaces` admits at viewer.
     # `_list_scope` builds `erasure.list`'s scope from the namespaces the gate lets the
     # caller read.
-    # `readable_repository` answers a repository only when `row_in_scope` admits its code
-    # namespace at viewer.
+    # `requested_repository` answers the repository a request names by `repo` or code
+    # `namespace` only when `row_in_scope` admits its code namespace at viewer.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -204,7 +205,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "_sync_namespaces",
         "resolve_namespaces",
         "_list_scope",
-        "readable_repository",
+        "requested_repository",
     )
     # memory.apply_everywhere authorizes where it resolves the head it revises.
     from server.memory.app import apply_everywhere

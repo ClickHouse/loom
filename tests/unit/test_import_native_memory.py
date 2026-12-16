@@ -702,7 +702,7 @@ def test_apply_writes_imported_rows_with_tags(
     assert "Now served: 2 of 2 entries in acme." in out
     assert (
         f"Undo this import: loom import-native-memory --client claude-code --server-url "
-        f"http://x --namespace acme --agent claude-code --undo {batch} --apply"
+        f"http://x --org o --namespace acme --agent claude-code --undo {batch} --apply"
     ) in out
 
 
@@ -809,27 +809,30 @@ def test_interrupted_apply_names_its_undo(
     (tag,) = (t for t in env.loom.head(env.key("a"))["tags"] if t.startswith("import-batch:"))
     assert captured.err.splitlines()[-1] == (
         "Undo this import: loom import-native-memory --client claude-code --server-url "
-        f"http://x --namespace acme --agent claude-code --undo {tag[13:]} --apply"
+        f"http://x --org o --namespace acme --agent claude-code --undo {tag[13:]} --apply"
     )
 
 
-@pytest.mark.parametrize("case", ["defaults", "named", "profile"])
+@pytest.mark.parametrize("case", ["defaults", "no_org", "named", "profile"])
 def test_undo_command_names_where_the_rows_are(
     env: Env, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """Fails when the printed undo, run from another shell, could resolve another agent,
     org or server than the import wrote to, or sign there with another credential than
-    the `--profile` the import was given."""
-    argv: tuple[str, ...] = ("--server-url", DEFAULT_BASE_URL, "--token", TOKEN)
+    the `--profile` the import was given; or when it names an org for a `--token` that
+    names none."""
+    token = "t" if case == "no_org" else TOKEN
+    argv: tuple[str, ...] = ("--server-url", DEFAULT_BASE_URL, "--token", token)
     if case == "named":
         monkeypatch.setenv("LOOM_AGENT", "my agent")
         argv = ("--server-url", "https://loom.example.com/", "--org", "other", "--token", TOKEN)
     if case == "profile":
         argv = ("--server-url", "https://loom.example.com/", "--profile", "staging")
     args = _args(*argv, "--namespace", NS, "--client", "codex")
-    got = inm.undo_command(inm._target(args, TOKEN), "imp_0123456789abcdef")
+    got = inm.undo_command(inm._target(args, token), "imp_0123456789abcdef")
     where = {
-        "defaults": "--server-url http://localhost:7777 --namespace acme --agent codex",
+        "defaults": "--server-url http://localhost:7777 --org o --namespace acme --agent codex",
+        "no_org": "--server-url http://localhost:7777 --namespace acme --agent codex",
         "named": "--server-url https://loom.example.com --org other --namespace acme "
         "--agent 'my agent'",
         "profile": "--server-url https://loom.example.com --profile staging --namespace acme "

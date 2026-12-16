@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from server.memory.app import decisions as svc
+from server.memory.app import kind_records
 from server.memory.domain import decision_statement as stmt
 from server.memory.domain.decision_schema import SCHEMA_FIELDS
 from server.memory.domain.edge_relations import canonical_link_relation
@@ -192,7 +193,8 @@ class _CH:
             if key not in self.records:
                 return None
             return {"rid": "rec-1", "mid": None, "record_json": json.dumps(self.records[key])}
-        if "FROM loom.memory FINAL" in sql and "memory_type = 'decision'" in sql:
+        live_rows = "FROM loom.memory FINAL" in sql and "memory_type = {schema:String}" in sql
+        if live_rows and (params or {}).get("schema") == "decision":
             (key,) = (params or {})["keys"]
             rec = self.records.get(key)
             if rec is None:
@@ -281,6 +283,9 @@ def env(monkeypatch):
             last.session_id,
         )
         return SimpleNamespace(
+            org=identity.org,
+            namespace=identity.namespace,
+            memory_key=memory_key,
             value=last.value,
             status="superseded" if memory_key in ch.superseded else "active",
             pinned=False,
@@ -346,9 +351,9 @@ def env(monkeypatch):
 
     monkeypatch.setattr(blacklist, "find_match", fake_find_match)
     monkeypatch.setattr(blacklist, "note_hit", fake_note_hit)
-    monkeypatch.setattr(h, "tombstone_decision_records", fake_tombstone)
+    monkeypatch.setattr(h, "tombstone_kind_records", fake_tombstone)
     monkeypatch.setattr(h, "get_by_key", fake_get_by_key)
-    monkeypatch.setattr(h, "memory_rows_by_identity_keys", fake_rows_by_identity)
+    monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", fake_rows_by_identity)
     from server.memory.store import operator_edges
 
     # The watched edges out of the decision read before a record: none here.
@@ -548,7 +553,7 @@ def test_the_writer_read_and_the_tombstone_are_sequential() -> None:
 
     sequential = "SETTINGS select_sequential_consistency = 1"
     assert records._LIVE_WRITER_RECORD.rstrip().endswith(sequential)
-    assert records._TOMBSTONE_DECISION_RECORDS.rstrip().endswith(sequential)
+    assert records._TOMBSTONE_KIND_RECORDS.rstrip().endswith(sequential)
 
 
 def test_outcome_on_unknown_decision_is_not_found(env) -> None:
@@ -731,7 +736,7 @@ def test_a_failing_closing_check_still_records_the_decision(env, monkeypatch) ->
     async def _fails(*_a: Any, **_k: Any) -> None:
         raise RuntimeError("timeout")
 
-    monkeypatch.setattr(h, "tombstone_decision_records", _fails)
+    monkeypatch.setattr(h, "tombstone_kind_records", _fails)
     out = asyncio.run(h.handle_decision_record(record_input()))
     assert out.record_id == "rec-1" and len(calls["record"]) == 1 and len(calls["set"]) == 1
 
@@ -742,7 +747,13 @@ def test_decision_ops_do_not_honour_a_read_scope() -> None:
     # below the namespace for every op that does not honour a read scope.
     from server.identity.domain.read_scope import honours_read_scope
 
-    for name in ("decision.record", "decision.precedents", "decision.chain", "decision.outcome"):
+    for name in (
+        "decision.record",
+        "decision.precedents",
+        "decision.chain",
+        "decision.outcome",
+        "decision.pr_block",
+    ):
         assert not honours_read_scope(name), name
 
 
@@ -927,6 +938,9 @@ def test_outcome_keeps_an_empty_files_list_from_the_live_row(env, monkeypatch) -
 
     async def row_without_files(identity, memory_key, **kw):
         return SimpleNamespace(
+            org=identity.org,
+            namespace=identity.namespace,
+            memory_key=memory_key,
             value="",
             status="active",
             pinned=False,
@@ -1527,7 +1541,9 @@ def test_a_writer_row_outside_the_read_scope_is_not_named(env, monkeypatch) -> N
         h.handle_decision_record(record_input(user_id="u2", scenario="Pin the runner image?"))
     )
     ch.edges.append((seed.memory_key, theirs.memory_key, "caused"))
-    monkeypatch.setattr(h, "request_scope", lambda: ReadFilters("own_user", "u1", None))
+    scope = ReadFilters("own_user", "u1", None)
+    monkeypatch.setattr(h, "request_scope", lambda: scope)
+    monkeypatch.setattr(kind_records, "request_scope", lambda: scope)  # the writers' read
     out = asyncio.run(
         h.handle_decision_chain(
             DecisionChainInput(org="o", namespace="n", memory_key=seed.memory_key)

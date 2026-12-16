@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
-from loom.ops import CodeLink, DerivedFromOut, PartOut, TextOwner, UseGuidance
+from loom.ops import (
+    CodeLink,
+    DecisionChangeOut,
+    DerivedFromOut,
+    PartOut,
+    TextOwner,
+    UseGuidance,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -68,6 +75,10 @@ class SearchHit:
     # The live document that replaces this one, as you may know of it ({"readable",
     # "namespace", "source_uri", "title"}): read that one instead. None when none does.
     replaced_by: dict[str, Any] | None = None
+    # The decisions this document rests on that changed since it was written or confirmed
+    # ({"key", "kind", "successor", "readable"}); key, kind and successor '' for a
+    # decision you cannot read.
+    decision_changes: list[DecisionChangeOut] = field(default_factory=list)
     # Who said the cited text and when, for a chunk of a meeting or chat: its kind,
     # title, item time, time precision, the cited turns (speaker, offset, UTC time, link,
     # char range in `content`), `speakers` and `offset_text`. None for any other document.
@@ -129,6 +140,7 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         hidden=str(payload.get("hidden") or ""),
         derived_from_changes=list(payload.get("derived_from_changes") or []),
         replaced_by=payload.get("replaced_by") or None,
+        decision_changes=list(payload.get("decision_changes") or []),
         discussion=payload.get("discussion") or None,
     )
 
@@ -687,6 +699,8 @@ class KnowledgeClient:
         tags_none: list[str] | None = None,
         stale: bool = False,
         repo: str = "",
+        cause: Literal["code", "source", "decision"] | None = None,
+        rests_on: str = "",
         mine: bool = False,
         holds_hidden_text: bool = False,
         hidden_not_checked: bool = False,
@@ -720,12 +734,16 @@ class KnowledgeClient:
         does not combine with `order`, `stale`, `mine` or the hidden-text filters.
 
         `stale=True` keeps the documents with a section that may be stale (its code
-        changed, moved or went, or a document it was built from changed); with it,
-        `order="stale_since"` lists the oldest open mark first, and a page can then hold
-        fewer rows than `limit` while a cursor follows. `repo` (a repository's id,
-        owner/name or code namespace; only with `stale`) lists that repository's stale
-        sections in every namespace you can read, in place of `namespaces`. `mine=True`
-        keeps the documents you are responsible for under stewardship; when none is,
+        changed, moved or went, a document it was built from changed, or a decision it
+        rests on changed); with it, `cause` (`code`, `source` or `decision`) keeps only
+        those whose open mark has that cause, and `order="stale_since"` lists the oldest
+        open mark first, and a page can then hold fewer rows than `limit` while a cursor
+        follows. `repo` (a repository's id, owner/name or code namespace; only with
+        `stale`) lists that repository's stale sections in every namespace you can read,
+        in place of `namespaces`. `rests_on` keeps the documents that rest on one
+        decision: `decision:<16 hex>` in the list's one namespace, or
+        `<namespace>/decision:<16 hex>`. `mine=True` keeps the documents you are
+        responsible for under stewardship; when none is,
         `mine_note` says why. Every row carries its `text_owner` (where its text is
         changed) and open `marks`, and with `stale` or `mine` its `steward` and
         `responsible`. `checked` holds the check state of each repository the rows name
@@ -754,9 +772,9 @@ class KnowledgeClient:
         `knowledge.source.exclude` `remove`, not restored.
 
         Raises `NotAppliedError` when the server that answered does not know `delimiter`,
-        `stale`, `repo`, `mine`, `holds_hidden_text`, `hidden_not_checked`,
-        `exclude_replaced`, `has_open_draft`, `my_drafts`, `protected` or
-        `deleted_only`."""
+        `stale`, `repo`, `cause`, `rests_on`, `mine`, `holds_hidden_text`,
+        `hidden_not_checked`, `exclude_replaced`, `has_open_draft`, `my_drafts`,
+        `protected` or `deleted_only`."""
         payload = self._scope()
         payload.update(
             {
@@ -785,6 +803,10 @@ class KnowledgeClient:
             payload["stale"] = True
         if repo:
             payload["repo"] = repo
+        if cause is not None:
+            payload["cause"] = cause
+        if rests_on:
+            payload["rests_on"] = rests_on
         if mine:
             payload["mine"] = True
         if holds_hidden_text:

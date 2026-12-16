@@ -111,7 +111,7 @@ async def consolidated(
     from server.memory.app import consolidate
     from server.memory.app.pg_delivery import deliver_namespace
     from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
-    from server.memory.domain.memory_types import DEFINITION
+    from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 
     input = MemoryConsolidateInput(org=org, namespace=namespace, agent=AGENT, min_age_seconds=0)
 
@@ -132,7 +132,7 @@ async def consolidated(
                 "keys": [],
                 "limit": int(input.limit),
                 "model": get_embedder().model_name,
-                "definition": DEFINITION,
+                "unmerged": sorted(JUDGED_ALONE_TYPES),
                 "sent": sorted(SENTINEL_ENTITIES),
             },
         )

@@ -25,12 +25,11 @@ from server.core.naming import not_reserved_sql
 # reads, `ok` requests only, slow past their budget (a budget of 0 makes every
 # one slow); 0 when none. Rows outside it (`/v1/me/*`, a settle judgement, a
 # worker pass) carry no budget and count in neither.
-# A `/v1/me/*` row's operation is built from the request path, so it can hold
-# any string a caller sent: every `me.*` operation leaves as `me`. That happens
-# in the inner query, so the GROUP BY can only mean the collapsed operation,
-# whatever `prefer_column_name_to_alias` says. The `ts` bounds prune to the
-# day's monthly partition, which a daily batch reads once (the ledger is a plain
-# MergeTree: no FINAL).
+# The caller API's routes (`/v1/me/*`) leave as one operation: every `me.*`
+# operation leaves as `me`. That happens in the inner query, so the GROUP BY
+# can only mean the collapsed operation, whatever `prefer_column_name_to_alias`
+# says. The `ts` bounds prune to the day's monthly partition, which a daily
+# batch reads once (the ledger is a plain MergeTree: no FINAL).
 USAGE_KEY = "org, namespace, agent, operation, kind, transport, traffic_class"
 # The SLI rollup's rows (its WHERE) that succeeded.
 SLI_OK = "mirror_marked = 0 AND kind = 'request' AND slo_class != '' AND status_class = 'ok'"

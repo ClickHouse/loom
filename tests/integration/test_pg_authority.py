@@ -1802,6 +1802,112 @@ async def test_a_check_run_an_erasure_fenced_leaves_no_job_and_no_event(
     assert _tombstoned_events(ch_client, org, ns) == 0
 
 
+async def _carry(ch_client: Any, org: str, check: dict[str, Any]) -> None:
+    """The check as a build before this one left it, a row of loom.delete_version_checks
+    with no job, carried as the first boot under the Postgres authority carries it. The
+    org's rows are deleted once carried, so no other test's carry finds them."""
+    from server.core.ch import get_client
+    from server.memory.app import delete_checks_boot
+    from server.memory.store import delete_checks
+
+    await delete_checks.record_delete_check(check, done=False)
+    try:
+        await delete_checks_boot.carry(get_client())
+    finally:
+        ch_client.command(
+            "DELETE FROM loom.delete_version_checks WHERE org = {org:String}",
+            parameters={"org": org},
+        )
+
+
+async def _check_jobs(pg_conn: Any, org: str) -> set[Any]:
+    found = await pg_conn.fetch(
+        "SELECT id FROM loom.jobs WHERE org = $1 AND kind = 'delete_version_check'", org
+    )
+    return {r["id"] for r in found}
+
+
+@pytest.mark.usefixtures("replica")
+async def test_a_carried_check_whose_tombstone_never_landed_is_finished_with_no_second_job(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """The check recorded before a tombstone that never landed: the worker runs its carried
+    job, writes the tombstone again and finishes the delete, and the replacement tombstone
+    enqueues no second job."""
+    from server.memory.store import delete_checks, history, rows
+    from server.memory.workers import delete_version_check
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    written = await call("memory.set", _set(ns, "k", "the deploy window is friday"))
+    assert written.status_code == 200, written.text
+    version = written.json()["version"]
+
+    async def removed() -> Any:
+        found = await history.fetch_version_rows(org, ns, [("k", version)], sequential=True)
+        return found[0] if found else None
+
+    row = await eventually(removed, max_wait=30, description="the written version")
+    check = {
+        "org": org,
+        "namespace": ns,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "checked": version,
+        "tombstone": rows.version_over(row),
+        "checked_state_sha256": delete_checks.checked_state_sha256(row),
+    }
+    await _carry(ch_client, org, check)
+    ((job,),) = [await _open_check_jobs(pg_conn, org)]
+    assert (await _head(pg_conn, org, ns, "k"))["gone"] is None
+    assert await delete_version_check.run_pass() >= 1
+    assert (await _head(pg_conn, org, ns, "k"))["gone"] is not None
+    assert await _open_check_jobs(pg_conn, org) == []
+    # The retention worker may have deleted the finished job; nothing added one.
+    assert await _check_jobs(pg_conn, org) <= {job["id"]}
+
+
+@pytest.mark.usefixtures("replica")
+async def test_a_carried_check_is_finished_by_the_worker(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check of a delete whose tombstone landed, recorded before this build: the worker
+    runs its carried job, retiring the removed version's vectors and announcing the
+    tombstone once."""
+    from server.memory.store import pg_delete_checks
+    from server.memory.workers import delete_version_check
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    _announced_to(monkeypatch, org, ns)
+    await _deferred_delete(call, monkeypatch, org, ns)
+    ((job,),) = [await _open_check_jobs(pg_conn, org)]
+    payload = await pg_conn.fetchval("SELECT payload FROM loom.jobs WHERE id = $1", job["id"])
+    check = pg_delete_checks.check_of(org, ns, payload)
+    await pg_conn.execute("DELETE FROM loom.jobs WHERE id = $1", job["id"])
+
+    def live_vectors() -> int:
+        return int(
+            ch_client.query(
+                "SELECT countIf(tombstoned_at IS NULL) FROM loom.memory_embeddings FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = 'k'",
+                parameters={"org": org, "ns": ns},
+                settings=_SEQUENTIAL,
+            ).first_row[0]
+        )
+
+    async def published() -> bool:
+        return live_vectors() == 1
+
+    await eventually(published, max_wait=30, description="the removed version's vectors")
+    await _carry(ch_client, org, check)
+    assert len(await _open_check_jobs(pg_conn, org)) == 1
+    assert await delete_version_check.run_pass() >= 1
+    assert await _open_check_jobs(pg_conn, org) == []
+    assert _tombstoned_events(ch_client, org, ns) == 1
+    assert live_vectors() == 0
+
+
 async def test_concurrent_restatements_under_other_keys_see_each_other(
     call: Any, pg_conn: Any
 ) -> None:
@@ -7226,8 +7332,10 @@ async def test_an_erasure_pages_through_revisions_whose_head_is_gone(
     call: Any, pg_conn: Any, org: str, scope: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Memories of three revisions each whose heads are gone go one a page at 4 rows a
-    page, and only the last page marks. A user's scope also takes the user's revisions
-    under a pair whose head is another identity's, which stays."""
+    page. A user's last page marks the step; a namespace's step marks after its wait, with
+    its marker delete. A user's scope also takes the user's revisions under a pair whose
+    head is another identity's, which stays."""
+    from server.core import pg
     from server.erasure.store import pg_ledger, steps_pg
     from server.settings import settings
 
@@ -7253,14 +7361,23 @@ async def test_an_erasure_pages_through_revisions_whose_head_is_gone(
         async def after(_: int) -> None:
             marked.append("pg_memory.delete" in await pg_ledger.pg_steps(org, erasure_id))
 
+        async def wait_out(_leases: list[float]) -> None:
+            await after(0)
+
         pages = _spy_pages(monkeypatch, after)
         if scope == "user_id":
             removed, _ = await steps_pg._erase_once(org, None, user)
         else:
-            removed, _ = await steps_pg._erase_once(org, [ns], None)
+            monkeypatch.setattr(pg, "wait_out", wait_out)
+            removed = await steps_pg._erase(org, [ns], None)
+            await after(0)
     assert removed == 3 * len(keys)
     assert [n for n, *_ in pages] == [3] * len(keys)
-    assert marked == [False] * (len(keys) - 1) + [True]
+    if scope == "user_id":
+        assert marked == [False] * (len(keys) - 1) + [True]
+    else:
+        # Unmarked through every page and the wait, marked once the markers are deleted.
+        assert marked == [False] * (len(keys) + 1) + [True]
     assert not await _revisions_left(pg_conn, org)
     if scope == "user_id":
         assert await _memory_rows(pg_conn, org) == {f"{ns}/shared": 1}
@@ -8136,10 +8253,12 @@ async def test_a_records_retirement_copies_only_records_below_its_version(
     await ch.connect()
     try:
         # Written at the version the retirement drew: not older, so kept.
-        await records.tombstone_decision_records(org, ns, [key], version=version, ch=ch, live=[])
+        await records.tombstone_kind_records(
+            org, ns, [key], schema="decision", version=version, ch=ch, live=[]
+        )
         assert [s for s, _ in _record_rows(ch_client, org, ns, key)] == ["active"]
-        await records.tombstone_decision_records(
-            org, ns, [key], version=version + 1, ch=ch, live=[]
+        await records.tombstone_kind_records(
+            org, ns, [key], schema="decision", version=version + 1, ch=ch, live=[]
         )
         assert [s for s, _ in _record_rows(ch_client, org, ns, key)] == ["tombstoned"]
     finally:
@@ -8167,8 +8286,8 @@ async def test_a_records_retirement_past_its_start_deadline_copies_nothing(
     await ch.connect()
     try:
         with pytest.raises(BackendUnavailableError, match="too late"):
-            await records.tombstone_decision_records(
-                org, ns, [key], version=version + 1, ch=ch, live=[]
+            await records.tombstone_kind_records(
+                org, ns, [key], schema="decision", version=version + 1, ch=ch, live=[]
             )
     finally:
         await ch.disconnect()
@@ -9689,10 +9808,25 @@ async def test_user_erasure_covers_every_appended_occurrence(
 
 
 def _land_late(ch_client: Any, table: str, org: str, ns: str, user: str, text: str) -> None:
-    """A memory row (copied into `loom.memory_versions` by its view) or a search document
-    of the scope, as a delivery's send lands it."""
+    """A memory row (copied into `loom.memory_versions` by its view), a search document or a
+    session digest of the scope, as a delivery's send lands it."""
     identity = [org, ns, "a", user, "-", "late", "fact"]
     columns = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
+    if table == "loom.session_summaries":
+        ch_client.insert(
+            "loom.session_summaries",
+            [[*identity[:5], text, [0.0] * 3072, "m", 3072, [text], ["late"]]],
+            column_names=[
+                *columns[:5],
+                "summary_text",
+                "summary_embedding",
+                "embedding_model",
+                "embedding_dim",
+                "key_facts",
+                "derived_from",
+            ],
+        )
+        return
     if table == "loom.memory_versions":
         ch_client.insert(
             "loom.memory",
@@ -9718,15 +9852,18 @@ def _land_late(ch_client: Any, table: str, org: str, ns: str, user: str, text: s
 
 @pytest.mark.usefixtures("process_ch")
 @pytest.mark.parametrize("landed", ["before", "after"])
-@pytest.mark.parametrize("table", ["loom.memory_versions", "loom.memory_embeddings"])
+@pytest.mark.parametrize(
+    "table", ["loom.memory_versions", "loom.memory_embeddings", "loom.session_summaries"]
+)
 @pytest.mark.parametrize("kind", ["namespace", "user_id"])
 async def test_an_erasure_refuses_what_a_delivery_landed_after_its_refusal_step(
     call: Any, pg_conn: Any, org: str, ch_client: Any, kind: str, table: str, landed: str
 ) -> None:
-    """A memory row or search document of the scope, landed before or after the refusal
-    step, is refused once `pg_memory.delete` and `memory.refusals.delivered` have run, and
-    not before: the refusal step reads neither table under this authority. The unit order
-    test pins `memory.refusals.delivered` right after `pg_memory.delete`."""
+    """A memory row, search document or session digest of the scope, landed before or after
+    the refusal step, is refused once `pg_memory.delete` and `memory.refusals.delivered`
+    have run, and not before: the refusal step reads none of those tables under this
+    authority. The unit order test pins `memory.refusals.delivered` right after
+    `pg_memory.delete`."""
     from server.core import pg
     from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS, authority_steps
 
@@ -9854,6 +9991,132 @@ async def test_a_refusal_step_does_not_wait_for_a_delivery_send_and_the_next_cap
     )
     assert returned.status_code == 422, returned.text
     assert returned.json()["detail"]["reason"] == "forgotten"
+
+
+async def _quoted_digest(call: Any, pg_conn: Any, org: str, ns: str, user: str) -> Any:
+    """A verified session digest of two published memories of the user, quoting each."""
+    from server.memory.store import build_session_summary_row
+
+    facts = [f"a fact a digest quotes {uuid.uuid4().hex}" for _ in range(2)]
+    for n, fact in enumerate(facts):
+        made = await call("memory.set", _set(ns, f"k{n}", fact, user_id=user, classify=False))
+        assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    return build_session_summary_row(
+        org=org,
+        namespace=ns,
+        agent="a",
+        user_id=user,
+        session_id="-",
+        summary_text="\n".join(facts),
+        summary_embedding=[0.0] * 3072,
+        embedding_model="m",
+        embedding_dim=3072,
+        key_facts=facts,
+        derived_from=["k0", "k1"],
+    )
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_refusal_step_does_not_wait_for_a_digest_send_and_the_next_capture_records_it(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A verified session digest of the user's memories, held inside its insert, does not
+    hold up the refusal step: its checks committed a delivery row, and it takes no fence for
+    the step's drain to wait out. While it is held, the reads of the user's digest sends and
+    of its namespace's find its lease, and those of another user or namespace find none.
+    Once it has landed, `memory.refusals.delivered` pages it beside the user's memory rows
+    and search documents: its text and each of its two facts. Its text is refused."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.erasure.app.saga_steps import USER_STEPS, authority_steps
+    from server.erasure.store import steps_pg
+    from server.memory.store import summary_sources
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:8]}"
+    digest = await _quoted_digest(call, pg_conn, org, ns, user)
+    held = _HeldInsert(get_client(), "loom.session_summaries")
+    steps = dict(authority_steps(USER_STEPS))
+    sending = asyncio.create_task(summary_sources.insert_verified_summaries(held, [digest]))
+    try:
+        await asyncio.wait_for(held.entered.wait(), timeout=30)
+        assert (
+            await pg_conn.fetchval(
+                "SELECT count(*) FROM loom.summary_deliveries WHERE org = $1 AND namespace = $2",
+                org,
+                ns,
+            )
+            == 1
+        )
+        # A user's page reads by user, a namespace's page by namespace.
+        for names, user_id in (([], user), ([ns], None)):
+            [left_s] = await steps_pg._summary_sends(pg_conn, org, names, user_id)
+            assert 0 < left_s <= settings.pg_request_lease_seconds
+        assert await steps_pg._summary_sends(pg_conn, org, [], "someone-else") == []
+        assert await steps_pg._summary_sends(pg_conn, org, [f"{ns}-other"], None) == []
+        # Well inside the write limit a drain waits on a held fence.
+        await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20)
+        assert not sending.done()
+        held.release.set()
+        assert await asyncio.wait_for(sending, timeout=30) == 1
+        await steps["pg_memory.delete"](org, user)
+        recorded = await steps["memory.refusals.delivered"](org, user)
+    finally:
+        held.release.set()
+        await asyncio.gather(sending, return_exceptions=True)
+        await pg.close_pool()
+    assert (
+        await pg_conn.fetchval("SELECT count(*) FROM loom.summary_deliveries WHERE org = $1", org)
+        == 0
+    )
+    versions, documents = ch_client.query(
+        "SELECT (SELECT count() FROM loom.memory_versions WHERE org = {o:String} "
+        "AND user_id = {u:String}), "
+        "(SELECT count() FROM loom.memory_embeddings WHERE org = {o:String} "
+        "AND user_id = {u:String})",
+        parameters={"o": org, "u": user},
+        settings=_SEQUENTIAL,
+    ).result_rows[0]
+    assert recorded == versions + documents + 3
+    # The digest's text, which no memory row carries, is refused.
+    returned = await call(
+        "memory.set", _set("future", "again", digest["summary_text"], user_id=user, classify=False)
+    )
+    assert returned.status_code == 422, returned.text
+    assert returned.json()["detail"]["reason"] == "forgotten"
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_digest_send_deletes_its_namespaces_delivery_rows_that_bound_nothing(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A digest send that failed leaves its delivery row. The namespace's next send deletes
+    the rows whose lease and insert bound have passed, and keeps one still inside its lease
+    and another namespace's."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.store import summary_sources
+
+    ns, other, user = f"pg-{uuid.uuid4().hex[:8]}", f"pg-{uuid.uuid4().hex[:8]}", "u"
+    digest = await _quoted_digest(call, pg_conn, org, ns, user)
+    expired, live, elsewhere = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    await pg_conn.executemany(
+        "INSERT INTO loom.summary_deliveries (org, namespace, user_id, token, lease_until) "
+        "VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))",
+        [
+            (org, ns, user, expired, -86400.0),
+            (org, ns, user, live, 3600.0),
+            (org, other, user, elsewhere, -86400.0),
+        ],
+    )
+    try:
+        assert await summary_sources.insert_verified_summaries(get_client(), [digest]) == 1
+        left = await pg_conn.fetch("SELECT token FROM loom.summary_deliveries WHERE org = $1", org)
+        assert {r["token"] for r in left} == {live, elsewhere}
+    finally:
+        await pg_conn.execute("DELETE FROM loom.summary_deliveries WHERE org = $1", org)
+        await pg.close_pool()
 
 
 async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluster(

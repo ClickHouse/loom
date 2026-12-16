@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from server.core import llm_free, request_work
 from server.core.naming import present
 from server.observability import degradations, genai
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport._common import ledger_identity
 from server.transport.arg_check import _note, attach, search_ignored_block, served
 from server.transport.lean_results import keep_coverage, mcp_op_result, tool_text
@@ -376,16 +377,22 @@ def _mentor_hint(
         from server.insights.app import mentor as _mentor
         from server.observability.ledger import set_hint_context
 
-        # The tenant the call was admitted in, as its ledger row names it.
+        # The tenant the call's ledger row names. The mentor is handed that row's
+        # namespace, which the gate checked or, for a call addressed by a row's id, a
+        # handler's check noted: none for an op that skips the gate's namespace check
+        # (or a name no op has), which is then told nothing.
         tenant = ledger_identity(op_name, arguments)
+        op = OPERATIONS_BY_NAME.get(op_name)
+        checked = op is not None and not op.skip_namespace_authz
         hint = _mentor.call_hint(
             op_name,
             arguments,
             result,
             session_key=_mentor.session_key_for(mcp_session_id, {**arguments, **tenant}),
             org=present(tenant["org"]) or "",
-            namespace=present(tenant["namespace"]) or "",
+            namespace=(present(tenant["namespace"]) or "") if checked else "",
             agent=tenant["agent"] or "-",
+            user_id=tenant["user_id"] or "-",
         )
         set_hint_context("")
         if hint is None:

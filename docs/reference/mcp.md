@@ -145,6 +145,29 @@ argument, the instructions name the available namespaces. Authored profiles
 remain in the instructions, except on a plugin connection in code mode. Usage
 hints are available in tool results and through `mentor.brief`.
 
+On a toolset without `coding`, other than `assistant`, the `initialize` instructions carry
+a short form of the Loom-first rules: the routing paragraph, when to call
+`loom_context_pack` and `loom_search`, where each kind of write goes or the read-only
+line, and what to do with a listed skill. A client writes the instructions into the prompt
+of every session, and one that defers tool schemas reads no tool description, so they keep
+each rule that decides a call and leave the detail to the tool descriptions. The `loom`
+prompt, `loom://primer` and `loom_activate` carry the full rules.
+
+On the `core`, `atomic`, `readonly` and `all` toolsets, the `initialize` instructions of
+a verified caller with a default namespace end with up to five of that namespace's
+pinned and newest memories. They come from a `loom_context_pack` call made as the
+caller's own: it takes the caller's rate charge, tenant slot, read scope and history
+policy, and its read receipts record what it served. It is not a call the client made,
+so it writes no row to the request ledger, and nothing bills it, counts it toward a
+policy rule or grades it as the agent's use of Loom; it opens no session run either. The
+section is left out when the call is refused or fails, or has not finished 1.5 seconds
+after it started. It is also left out while the same server process holds a recall for
+the same token, client and default namespace from the last five minutes: one still
+running, or one that answered, with memories or without. So a client that opens a
+session for each tool call pays one pack. A coding plugin's connection (`X-Loom-Client:
+claude-code` or `codex`) gets no section, since the plugin's session-start hook prints
+its own; `server/discover` runs no recall.
+
 Methods served: `initialize`, `notifications/initialized`,
 `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `prompts/list`,
 `prompts/get` (the `loom` prompt: the session primer), `resources/list`,
@@ -295,7 +318,9 @@ What a client gets with and without a plugin is in
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
   own org, an org-wide (`*`) token or a token that wields `platform_admin`
   ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin))
-  in any org, the same rule as over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other
+  in any org, the same rule as over HTTP (`authz.may_act_in_org`). The refusal names the
+  org the call sent as an error names any name ([Errors](#errors)): whole when it can be
+  listed, else `(name not shown)`. A restricted namespace still refuses every other
   org, platform admins included. `loom_search` takes no `namespace` argument: it
   searches the caller's home namespace and its other memory-kind namespaces, up to the
   fan-out cap. Naming another org, it searches the caller's namespaces of that org, the
@@ -668,8 +693,16 @@ arguments."` followed by each field error, every unknown key with the field
   ```
 
   `structuredContent` carries the same parts: `errors`, `op`, `required`,
-  `optional`, `unknown` (key → suggestion) and `example`. The example is left
-  out when it cannot be written as UTF-8. An op that changes
+  `optional`, `unknown` (key → suggestion) and `example`. `errors` lists the
+  first 20 errors as the HTTP `detail.errors` does, none with `input`, and
+  `errors_more` counts the errors left out
+  ([the error envelope](./errors.md#the-error-envelope-over-http)). The text
+  shows the first four errors and then `(+N more errors)`, a count of every
+  other error, listed or not. Each error is one line of the text: a key of its
+  path or a message that holds a line break or another non-printing character
+  is written quoted with that character escaped, or as `(name not shown)` when
+  it cannot be listed (the rule for a name under Transport errors). The example
+  is left out when it cannot be written as UTF-8. An op that changes
   state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and
@@ -710,7 +743,7 @@ arguments."` followed by each field error, every unknown key with the field
   `id` is outside this rule runs nothing and answers invalid request `-32600` under the
   id `loom-transport`, the id a parse error also carries. A batch's answers keep request
   order, so a refusal under that id is paired with its request by its position. An error
-  names a method, tool, op, prompt, resource or protocol version the caller sent only
+  names a method, tool, op, org, prompt, resource or protocol version the caller sent only
   when the name is not empty, is valid UTF-8 and is at most 2,046 bytes (the bound of
   [unknown fields](./http-api.md#unknown-and-removed-fields)). A name that cannot be
   listed is given as `(name not shown)`, or its field is left out: an unknown tool's

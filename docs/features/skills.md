@@ -222,13 +222,15 @@ A built-in skill has an empty `namespace`, is always `published` and has no revi
 
 `total` counts the skills that match `kind`, `state`, `open_draft_only` and `query` over every page. A query that matches nothing answers an empty list and `total: 0`. A namespace's skills come first and the built-in ones last. `namespaces_skipped` names the caller's namespaces a listing over `all_mine` left unread; list each with `namespace_scope: "this"`.
 
-`loom skill list` takes `--kind`, `--query`, `--state` and `--open-drafts`, and `--namespace` for the namespace to call under. Without `--json` it prints one line a skill.
+`loom skill list` takes `--kind`, `--query`, `--state`, `--open-drafts` and `--scope`, and `--namespace` for the namespace to call under. `--scope this` lists the namespace addressed alone; without it, or with `--scope all`, the list also reads the caller's other namespaces. Without `--json` it prints one line a skill. The namespaces a list left unread are printed on a `Not read:` line, up to 20 by name (`--json` names them all), with the command that lists one: `loom skill list --namespace <namespace> --scope this`.
 
 The command reads every page: it asks pages of 200 and passes each `next_cursor` back as `cursor` until the list ends, then prints how many skills it listed (`450 skills`). `--limit N` stops after `N` skills, a whole number from 1, and the last line says how many remain: `100 of 450 skills; 350 more (raise --limit)`. The command asks for no row it does not print. `--json` prints one object in the shape `skill.list` answers: `skills` holds the rows of every page read, in order; `total`, `namespaces_skipped` and `namespaces_not_listed` are the last page's; `next_cursor` is the cursor after the last row read, empty when the list ended. When a page after the first fails, the command prints the rows it read, then `400 of 1,000 skills read before the failure` (with `--json`, the object of the pages read, whose `next_cursor` is the cursor that failed), then the error, and exits 1.
 
 Over the API, a caller reads the next page by passing `next_cursor` back as `cursor` with the same `kind`, `namespace_scope`, `state`, `open_draft_only` and `query`. The cursor names the last skill of the page, so a skill saved or deleted between two pages is answered at most once and no later skill is skipped.
 
 `namespaces_not_listed` names the namespaces read whose published skills no session of the caller is [listed](#what-a-session-is-listed): the caller may read them and has not taken them up. The command prints them with the command that takes one up, `loom namespace take-up <namespace>`, which carries the `--org`, `--server` and `--profile` the list was run with.
+
+`list`, `show` and `save` print on standard error the fields the server did not apply (`not applied by the server: <field>, …`) and the parts it could not read (`degraded: <entry>`). With `--json` both are in `ignored_args` and `degraded`, and `list --json` holds the entries of every page read.
 
 ## Read a skill
 
@@ -237,7 +239,7 @@ loom skill show loom-memory --builtin
 loom skill show loom-memory --builtin --files
 ```
 
-`show` prints the notice first, then a `source:` line that says [where the text lives](#where-a-skills-text-lives), then `SKILL.md`, then each other file's path, size and SHA-256. `--files` adds each file's text. A built-in skill is named alone with `--builtin`; a namespace's skill is named `<namespace>/<name>`. A skill that does not exist prints `no such skill` and exits 1.
+`show` prints the notice first, then a `source:` line that says [where the text lives](#where-a-skills-text-lives), then `SKILL.md`, then each other file's path, size and SHA-256. `--files` adds each file's text. `--path <file>` prints that one file alone under the notice; it goes with `--builtin`, `--revision` and `--json`, not with `--files`, `--history` or `--evidence` (exit 2), and exits 1 when the skill holds no such file, or when no revision is published and none is named. A built-in skill is named alone with `--builtin`; a namespace's skill is named `<namespace>/<name>`. A skill that does not exist prints `no such skill` and exits 1.
 
 For a revision that is a [fork](#fork-a-skill-to-another-namespace), `show` prints one line after the `source:` line: `forked from <namespace>/<name>, revision R` while the revision holds the text it was forked from, `changed since it was forked from <namespace>/<name>, revision R` once it does not, and `a fork (the original is in a namespace this token cannot read)` for a caller who may not read the original's namespace.
 
@@ -306,7 +308,7 @@ The kind is read first: a built-in answers a source too, its folder's path at th
 How each text changes:
 
 - A built-in skill changes with the server's version. It is read-only.
-- A repository-backed skill is saved from a folder: `loom skill save` with `--source-repo`, `--source-path` and `--source-commit`, or `source` on `skill.save`. Loom records the three values as declared and fetches nothing, so the text changes only when someone saves it. `loom skill diff <namespace>/<name> <dir>` shows how a folder differs from a revision the server holds, and [`loom skill status <dir>`](#compare-pulled-folders-with-the-server) shows the pulled folders that are behind the published revision.
+- A repository-backed skill is saved from a folder: `loom skill save` with `--source-repo`, `--source-path` and `--source-commit`, or `source` on `skill.save`. Loom records the three values as declared and fetches nothing, so the text changes only when someone saves it; `loom skill save` sends a URL with a scheme given with `--source-repo` without its user info (`user@` or `user:password@`); a `user@host:path` value is sent as given. `loom skill diff <namespace>/<name> <dir>` shows how a folder differs from a revision the server holds, and [`loom skill status <dir>`](#compare-pulled-folders-with-the-server) shows the pulled folders that are behind the published revision.
 - A Loom-managed skill changes only by a save in Loom: the dashboard's editor, an imported folder, or `loom skill save` without the source flags.
 
 Two edits made from one revision do not overwrite each other. The second [save](#save-a-draft) names an `expected_revision` the skill has moved past, so it is answered `conflict=true` with the current revision and stores nothing.
@@ -363,6 +365,8 @@ loom skill save skills/deploy-notes --namespace team --apply
 Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, prints each finding of the draft it saved, and says the saved draft waits for an administrator other than its author, signed in as a person. When the answer says the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), the command prints why, and what fixes it, in place of that line.
 
 A save names the revision it was made from. `--expected-revision N` is the latest revision you saw; without the flag it is 0, which is right only for a skill the namespace does not hold. The command never fills the number in from a read, so a save cannot replace a revision its author never saw. When the skill has moved past `N`, the save answers a conflict with the revision the namespace holds and stores nothing: read that revision with `loom skill show <namespace>/<name> --revision <n>`, merge, and save again with its number.
+
+`--source-class derived|external|imported` says the text is not the writer's own. The plan prints `source class: <class>`, and the command it prints carries the flag. With `--from-memory` the command refuses the flag, since a draft built from memories is saved as `derived`.
 
 | Field               | Meaning                                                                       |
 | ------------------- | ----------------------------------------------------------------------------- |

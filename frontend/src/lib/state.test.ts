@@ -64,6 +64,16 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a link to the Meetings and chat tab loses the meeting or the decision it is
+  // filtered to.
+  it("the Review queue keeps the Meetings and chat tab's meeting and decision", () => {
+    setLocation("/admin/review_queue?tab=meetings_chat&source_uri=x&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=meetings_chat&source_uri=x");
+    setLocation("/admin/review_queue?tab=meetings_chat&key=k&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=meetings_chat&key=k");
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails when a reload of an open report lands on the list (boot rebuilds the address from
   // the view's own keys), or the report rides into another page's address.
   it("keeps the report key on the review queue's address", () => {

@@ -91,6 +91,8 @@ Set `LOOM_BASE_URL` to the server URL and load the bearer token into `LOOM_API_K
 
 The SDK returns a redirect as `*loom.Error` when the HTTP client has no custom `CheckRedirect` policy. Use the server's final URL for a request carrying a token or memory body.
 
+The server address is an `http` or `https` URL with a host. With any other address, every call returns an error before a request is sent. The error is not a `*loom.Error`; its text names `Config.BaseURL` and `LOOM_BASE_URL` and holds no part of the address. On an address with user information, a client with no key and no session sends that user information as `Authorization: Basic` credentials.
+
 ## Use a CLI session
 
 Run `loom login` for the server, then select its profile:
@@ -113,6 +115,8 @@ Caller cancellation returns promptly. An exchange already started continues with
 ## Handle errors and deadlines
 
 The SDK automatically retries selected transient errors. For an HTTP error, use `errors.As` to read `*loom.Error` and match on `Code`. When present, `RequestID` identifies the request in server logs.
+
+An operation request that got no answer while the caller's context is live returns `*loom.Error` with `Status` 0 and `Code` `NETWORK`, and `errors.As` also reaches the HTTP client's `*url.Error`. Both name the request address by scheme, host, port, and path, without user information, query, or fragment. `<server-url>` stands for an address that cannot be shown that way. A call that fails because a session renewal got no answer returns `*loom.Error` with `Code` `AUTH_UNAVAILABLE`, and the `*url.Error` under it names the renewal endpoint the same way.
 
 The default policy permits three ordinary attempts, with jittered backoff starting at 100 ms and capped at 5 seconds. Ordinary retry waits and HTTP 429 waits have separate 15-second total budgets. A 429 does not consume an ordinary attempt. Each 429 wait is at most 5 seconds. These budgets exclude request execution time; a context deadline bounds the whole call.
 

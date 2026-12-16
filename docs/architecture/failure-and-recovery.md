@@ -483,37 +483,65 @@ every request's path to protect the database.
 ### Background workers
 
 One supervisor runs per deployment. In `auto` mode every process of the deployment
-(`LOOM_DEPLOYMENT=1`) contends for one lease in ClickHouse: key `workers_supervisor` in
-the Keeper lock table `loom._migration_lock` (strict KeeperMap). Outside the deployment
-(an iso or branch server on the same ClickHouse) `auto` runs no workers and the boot log
-says so; `on` runs them there, but only the deployment's holder does the leader's work
-(retention ALTERs, tracker namespace rows, the published configuration, the provider
-participant sweep).
-Expiry is judged on the ClickHouse server's clock. With T = `LOOM_SUPERVISOR_LEASE_TTL_S`
-(default 30 s, at least 24):
+(`LOOM_DEPLOYMENT=1`) contends for one lease, `workers_supervisor`: under ClickHouse-only a
+key of the Keeper lock table `loom._migration_lock` (strict KeeperMap), its expiry judged on
+the ClickHouse server's clock; under the Postgres authority a row of `loom.leases`, judged
+on the Postgres clock (below). Outside the deployment (an iso or branch server on the same
+store) `auto` runs no workers and the boot log says so; `on` runs them there, but only the
+deployment's holder does the leader's work (retention ALTERs, tracker namespace rows, the
+published configuration, the provider participant sweep). With T =
+`LOOM_SUPERVISOR_LEASE_TTL_S` (default 30 s, at least 24):
 
-| Step   | When                                                                         | Why                                                                                         |
-| ------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Renew  | every T/6; a failed renewal is retried every T/12                            | Several failures fit before the holder gives up                                             |
-| Lose   | T/2 after the last renewal that landed was sent                              | Measured from the send, so the server's stamp is never earlier                              |
-| Stop   | at that deadline, even while a renewal call is still blocked                 | A hung call cannot keep the workers running; each call is sent once, timeout max(1, T/24) s |
-| Drain  | up to T/6, so the workers are stopped by 2T/3                                | A workers child still running then is killed                                                |
-| Expiry | T after the server stamped the last renewal; then another process takes over | T/3 of margin after the drain                                                               |
+| Step   | When                                                                         | Why                                                                                                                  |
+| ------ | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Renew  | every T/6; a failed renewal is retried every T/12                            | Several failures fit before the holder gives up                                                                      |
+| Lose   | T/2 after the last renewal that landed was sent                              | Measured from the send, so the server's stamp is never earlier                                                       |
+| Stop   | at that deadline, even while a renewal call is still blocked                 | A hung call cannot keep the workers running; each call is sent once, cut at max(1, T/24) s (a Postgres call at T/12) |
+| Drain  | up to T/6, so the workers are stopped by 2T/3                                | A workers child still running then is killed                                                                         |
+| Expiry | T after the server stamped the last renewal; then another process takes over | T/3 of margin after the drain                                                                                        |
 
 A holder that missed its renewals starts no new pass until it renews (a paused process
-resuming does not run one beside the new holder), and one whose Keeper key still names it
+resuming does not run one beside the new holder), and one whose key or row still names it
 takes the lease back at once instead of waiting out the TTL. A holder that finds the lease
-taken stops its workers; when the holder dies, another process takes over after T. A
-process that becomes the holder after boot does the leader's boot work too (tracker
-namespace rows, published settings, `LOOM_RETENTION_*_DAYS`).
+taken stops its workers; when the holder dies, another process takes over after T. A process
+that becomes the holder after boot does the leader's boot work too (tracker namespace rows,
+published settings, `LOOM_RETENTION_*_DAYS`).
 
-Stopping the workers cancels each pass at its next `await`. Work the cancel cannot reach
-(a thread such as the PageRank or community computation, a pass that resumes after a
-pause before its lease loop runs) stops at the pass's next `pass_context.check_stop()`,
-which the long loops call between batches: the ingest legs, the SCIP delta rounds,
-`code_pr_history`, `code_graph_stats` and `entity_communities`. It raises once the pass
-was stopped or the lease is no longer fresh, so the pass sends no further write. There
-are no fencing tokens: a statement already sent still lands.
+Stopping the workers cancels each pass at its next `await`. Work the cancel cannot reach (a
+thread such as the PageRank or community computation, a pass that resumes after a pause
+before its lease loop runs) stops at the pass's next `pass_context.check_stop()`, which the
+long loops call between batches: the ingest legs, the SCIP delta rounds, `code_pr_history`,
+`code_graph_stats` and `entity_communities`. It raises once the pass was stopped or the
+lease is no longer fresh, so the pass sends no further write. A statement already sent still
+lands, as every ClickHouse write does: a KeeperMap key has no fencing token. Under the
+Postgres authority the leader-only Postgres writes (`LEADER_WRITES` in
+`server/workers/registry.py`: the retention sweeps, the ledger backfill, the reader sweep,
+the org_delete job's records and batches, among others) carry the token of the term their
+pass or duty started in, and match nothing once a later term has taken the row
+(`server/core/election_fence.py`); a take waits for those still running.
+
+Under the Postgres authority each take draws a token from `loom.lease_tokens`, larger for
+every later term, and the holder passes it to its workers child. Takes and every process's
+read of the holder use the pool; the holder renews and releases on a session of its own, one
+per deployment ([connection budget](../operations/postgres.md#connection-budget)), so a pool
+every request holds cannot cost it the lease. A renewal that finds no row (a `loom reconcile
+--restored postgres` emptied the table) ends the term, and the round that ends it takes no
+new one, so the workers stop before a later round takes a new term. Each call runs on the
+serving event loop and is cut at T/12, its wait for that loop included, so a holder that
+serves requests and whose loop stalls past T/12 at two renewals in a row loses the lease. A
+renewal stays a synchronous commit, so a synchronous standby whose flush lags more than T/12
+stops the workers in every process until it catches up: the holder's cut renewals still
+commit on the primary, so the row stays live and no other process can take it
+([durability](../operations/postgres.md#what-the-boot-checks)). One holder at a time holds
+under `LOOM_PG_DURABILITY=synchronous` with an HA manager that keeps the synchronous set
+([self-hosted Postgres](../operations/postgres.md#self-hosted-postgres)). Under `local`, or
+a manager that empties `synchronous_standby_names` when its standby drops, a failover can
+lose an acknowledged take with the token it drew, so the next take can draw the same token.
+Two processes then run the workers until the old holder's next renewal finds no row, at most
+2T/3 after its last acknowledged one, and the fenced writes of both terms land. `loom
+reconcile --restored postgres --allow-live` also lets two processes run the workers, for up
+to T/6 plus the drain, but the old holder's fenced writes match nothing: its row is gone,
+and the next take draws a token above every earlier one.
 
 A process stands aside (the holder stops its workers and gives the key up; a contender
 does not ask) while:
@@ -832,6 +860,24 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   and a Memories search with no agent filter read the whole namespace, so past the line
   the header search says to filter the Memories list by agent and the Memories list shows
   the refusal's message; an agent filter on the Memories list narrows its search.
+- **`bm25_hybrid` in a large namespace.** The fact read of `bm25_hybrid` keeps a row that
+  holds a query token or lies within 0.6 of the query. A distance in its WHERE is the
+  exact distance of every row, so that read takes nothing from the codes: the vector
+  column whole. Past `LOOM_MEMORY_SEARCH_BM25_CODES_MIN_ROWS` vector rows (default
+  1,000,000; 0 = off), on the flag's count, a `bm25_hybrid` search that reads the whole
+  namespace asks its distance test of the nearest rows its own filters keep, in a second
+  read inside the first, and both reads are codes first. It does so where the fact read
+  is codes first: the switch on, codes on the column, no patch part at the last reading.
+  With exact distances the read returns the rows the test in the WHERE returns; codes
+  first it returns the rows the codes keep, as the fact reads of the other vector modes
+  do. Under a few hundred thousand rows the two reads can cost more time than the one
+  exact read, so the bound is a size. At its default it equals the scope ceiling's, so
+  the searches that reach this read are the ones inside `memory.ask`, `context.pack` and
+  `search.query`. The read still tests every row for the query's tokens,
+  and the lexical pool of the same search still computes the distance of every row that
+  holds one. A narrowed search, a search at another time and an exact read keep the
+  distance in the WHERE, and so does a process that has not counted the namespace yet or
+  whose last count failed.
 
 ### Measuring
 

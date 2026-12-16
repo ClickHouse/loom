@@ -1,6 +1,6 @@
 """What the `loom docs` commands share: the one rule that decides which document a target
-names (read here through `cat`), the repository a `--repo` names, and the person at a
-terminal a write may need."""
+names (read here through `cat`), the repository a `--repo` names, the repository a
+checkout names, and the person at a terminal a write may need."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pytest
 from loom import cli_docs
 
 from tests.unit.docs_cli import (
+    NoRepository,
     ScriptedServer,
     Wire,
     checkout,
@@ -89,6 +90,115 @@ def test_with_repo_the_target_is_a_path_of_its_trunk(
     assert (body["namespace"], body["source_uri"]) == ("widgets", "repo-doc:r1:docs/auth.md")
 
 
+TYPED = "https://ci:made-up@github.com/acme/widgets.git"
+NAMED = "https://github.com/acme/widgets.git"
+
+
+@pytest.mark.parametrize(
+    "url", [TYPED, "https://ci@corp.example:made-up@github.com/acme/widgets.git"]
+)
+def test_a_typed_url_names_the_repository_of_the_same_url_without_its_user_info(
+    wired: Wire, capsys: pytest.CaptureFixture[str], url: str
+) -> None:
+    """Fails when the `repo` sent to `code.repos` holds the user info of the URL `--repo`
+    was given, or when a URL with user info, one whose user name holds an `@` among them,
+    does not name the repository the server lists for the URL without it."""
+    server = wired(
+        ScriptedServer(
+            code_repos=[{"repos": [_trunk()]}],
+            knowledge_get=[_found()],
+            knowledge_update_metadata=[{"outcome": "updated", "confirm_results": []}],
+        )
+    )
+    args = ["docs/auth.md", "--repo", url, "--document", "--seen", "a1b2c3d", "--note", "x"]
+    docs(capsys, "confirm", *args)
+    assert [b["repo"] for b in server.sent("code.repos")] == [NAMED]
+    (body,) = server.sent("knowledge.update_metadata")
+    assert (body["namespace"], body["source_uri"]) == ("widgets", "repo-doc:r1:docs/auth.md")
+    assert not holds_user_info(server)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("enable",),
+        ("check",),
+        ("confirm", "docs/auth.md", "--document", "--seen", "a1b2c3d", "--note", "x"),
+        ("protect", "docs/auth.md"),
+        ("unprotect", "docs/auth.md"),
+    ],
+    ids=lambda command: command[0],
+)
+def test_an_unknown_typed_repo_is_asked_for_and_named_without_the_user_info_of_its_url(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: tuple[str, ...],
+) -> None:
+    """Fails when the `repo` a command sends to `code.repos` for `--repo <url>`, or the
+    line it prints for a repository the server does not know, holds the user info of the
+    URL."""
+    terminal(monkeypatch)
+    server = wired(NoRepository())
+    code, out, err = docs(capsys, *command, "--repo", TYPED)
+    assert [b["repo"] for b in server.sent("code.repos")] == [NAMED]
+    unknown = f"loom docs {command[0]}: {NAMED}: unknown to this server, or you cannot read it\n"
+    assert (code, err) == (2, unknown)
+    assert not holds_user_info(server, out, err)
+
+
+# A `--repo` value that holds a `/` and names no owner and name, with what it is read as.
+NO_OWNER_AND_NAME = [
+    ("https://ci:made-up@", "https://"),
+    ("https://", "https://"),
+    ("/", "/"),
+    ("name/", "name/"),
+]
+
+
+@pytest.mark.parametrize(("typed", "read"), NO_OWNER_AND_NAME)
+def test_a_typed_repo_that_names_no_owner_and_name_names_no_repository(
+    wired: Wire, capsys: pytest.CaptureFixture[str], typed: str, read: str
+) -> None:
+    """Fails when `confirm <path> --repo` with a value that holds a `/` and names no owner
+    and name sends a request, or ends otherwise than with exit 2 and the line for a
+    repository the server does not know. The server here lists one readable repository."""
+    server = wired(
+        ScriptedServer(
+            code_repos=[{"repos": [_trunk()]}],
+            knowledge_get=[_found()],
+            knowledge_update_metadata=[{"outcome": "updated", "confirm_results": []}],
+        )
+    )
+    args = ["docs/auth.md", "--repo", typed, "--document", "--seen", "a1b2c3d", "--note", "x"]
+    unknown = f"loom docs confirm: {read}: unknown to this server, or you cannot read it\n"
+    assert docs(capsys, "confirm", *args) == (2, "", unknown)
+    assert server.bodies == {}
+
+
+def test_stale_refresh_of_a_typed_repo_that_names_no_owner_and_name_refreshes_nothing(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `stale --refresh --repo` with a value that holds a `/` and names no
+    owner and name asks `code.repos` for a repository or refreshes one, or ends otherwise
+    than with exit 2 and the server's note for a repository it does not know. The server
+    here lists one readable repository."""
+    note = "https://: not checked: unknown to this server, or you cannot read it"
+    check = {"repo": "https://", "state": "not_checked", "reason": "unknown", "note": note}
+    server = wired(
+        ScriptedServer(
+            code_repos=[{"repos": [_trunk()]}],
+            code_refresh=[{}],
+            knowledge_list=[{"rows": [], "checked": [check], "next_cursor": None}],
+        )
+    )
+    code, out, err = docs(capsys, "stale", "--refresh", "--repo", "https://ci:made-up@")
+    assert (code, out, err) == (2, note + "\n", "")
+    assert server.sent("code.repos") == [] and server.sent("code.refresh") == []
+    assert [b["repo"] for b in server.sent("knowledge.list")] == ["https://"]
+    assert not holds_user_info(server, out, err)
+
+
 def test_a_file_of_the_checkout_is_its_repositorys_document(
     wired: Wire,
     capsys: pytest.CaptureFixture[str],
@@ -135,6 +245,23 @@ def test_namespace_or_an_unknown_origin_keeps_the_target_a_source_uri(
     assert server.sent("code.repos") == []
     server = wired(ScriptedServer(code_repos=[{"repos": []}], knowledge_get=[_found()]))
     assert _read_as(capsys, server, "guide.md")[1] == "guide.md"
+
+
+def test_an_origin_that_names_no_owner_and_name_keeps_the_target_a_source_uri(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a file of a checkout whose origin holds a `/` and names no owner and
+    name is read as a repository's document, or `code.repos` is asked for that origin. The
+    server here lists one readable repository."""
+    root = tmp_path / "widgets"
+    checkout(root, "/widgets", {"guide.md": "# Guide\n"})
+    monkeypatch.chdir(root)
+    server = wired(ScriptedServer(code_repos=[{"repos": [_trunk()]}], knowledge_get=[_found()]))
+    assert _read_as(capsys, server, "guide.md") == ("local", "guide.md")
+    assert server.sent("code.repos") == []
 
 
 def test_a_checkout_whose_origin_is_not_utf8_reads_a_source_uri(
@@ -194,6 +321,40 @@ def test_a_checkout_of_a_repository_with_no_document_address_reads_a_source_uri(
     row = {**_trunk(), "documents": documents}
     server = wired(ScriptedServer(code_repos=[{"repos": [row]}], knowledge_get=[_found()]))
     assert _read_as(capsys, server, "guide.md") == ("local", "guide.md")
+
+
+@pytest.mark.parametrize(
+    ("documents", "listed"),
+    [
+        ({"repo_id": ""}, None),  # its remote names no host, owner and name
+        ({"enabled": False}, "widgets"),  # an older server's row, which serves no id
+    ],
+)
+def test_stale_in_a_checkout_lists_the_namespace_only_for_an_empty_repository_id(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    documents: dict[str, Any],
+    listed: str | None,
+) -> None:
+    """`stale --refresh` in a checkout whose repository the server lists. A row with an
+    empty id is a repository whose remote names no host, owner and name: `knowledge.list`
+    is sent no `repo` and no `code.refresh` is sent. A row with no id is one of a server
+    that serves none: its namespace is sent as `repo` and is refreshed, which fails when
+    an absent id is read as an empty one."""
+    root = tmp_path / "widgets"
+    checkout(root, ORIGIN, {"guide.md": "# Guide\n"})
+    monkeypatch.chdir(root)
+    row = {**_trunk(), "documents": documents}
+    empty = {"rows": [], "checked": [], "next_cursor": None}
+    server = wired(
+        ScriptedServer(code_repos=[{"repos": [row]}], code_refresh=[{}], knowledge_list=[empty])
+    )
+    assert docs(capsys, "stale", "--refresh") == (0, "", "")
+    assert [body.get("repo") for body in server.sent("knowledge.list")] == [listed]
+    refreshed = [body["namespace"] for body in server.sent("code.refresh")]
+    assert refreshed == ([listed] if listed else [])
 
 
 def test_a_file_of_the_checkout_is_its_repositorys_document_with_documents_off(

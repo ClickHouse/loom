@@ -240,7 +240,7 @@ P_KEPT: tuple[Kept, ...] = (
     *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent_by="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
     *_kept((*_DELETE, "memory.demote", *_REDACT), ["final:memory_embeddings"], _REWRITE),
-    *_kept(_REDACT, ["final:memory", "final:memory_chunks"], _REWRITE),
+    *_kept(_REDACT, ["final:memory_chunks"], _REWRITE),
     *_kept(_DELETE, _seq("memory.app.set_chunks._key_chunks", "memory_chunks"), _REWRITE),
     # A delete_version's check reads the key's history above the version it removed.
     *_kept(
@@ -368,6 +368,16 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.legal_holds.admin_held_sets", "legal_holds"),
         _CH_ROWS,
     ),
+    # A begin's reads of the run row its claim guards: `agent_runs` stays in ClickHouse in
+    # both modes, and only the claim is a Postgres row.
+    *_kept(
+        ("run.begin",),
+        [
+            *_seq("tasks.app.run._own_run", "agent_runs"),
+            *_seq("tasks.app.run._target_run", "agent_runs"),
+        ],
+        _CH_ROWS,
+    ),
     # A document's parse record and open marks, read under its source's claim.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
@@ -477,8 +487,7 @@ P_KEPT: tuple[Kept, ...] = (
         _BARRIER,
         sent_by="raced",
     ),
-    # The census, the refusal capture and the steps of a user erasure, the user's run
-    # claims, a KeeperMap table, among the rows it deletes.
+    # The census, the refusal capture and the steps of a user erasure.
     *_kept(
         (_USER_ERASURE,),
         [
@@ -495,7 +504,6 @@ P_KEPT: tuple[Kept, ...] = (
                     "memory_user_corrections",
                 )
             ],
-            "keeper:agent_run_claims",
             *_seq(
                 "core.vectors.index.state.fill_wait_seconds",
                 "chunk_vector_state",

@@ -101,16 +101,28 @@ async def record(
     return new
 
 
-async def note_unavailable(repo: CodeRepo, org: str, ns: str, tier: str, error: str) -> None:
-    """Note that the tier's run left out what it cannot fetch on this host (`error`
-    names it). Written, and logged, only when the note is new or says something else;
-    never fails the pass it describes. The next run that builds without such a
-    failure clears it (`record` with no error)."""
+async def note_unavailable(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tier: str,
+    error: str,
+    *,
+    kind: str = "dependency_unavailable",
+) -> None:
+    """Note that the tier's run left out what it could not build (`error` names it): a
+    note of `kind` (`tier_health.unavailable`). Written, and logged, only when the note
+    is new or says something else; never fails the pass it describes. The next run that
+    builds without such a failure clears it (`record` with no error)."""
     key = tier_health.state_key(tier)
     try:
         prev = tier_health.parse(tier, await repo.get_state(org, ns, key))
-        new = tier_health.unavailable(prev, tier, error, utc_now())
-        if prev is not None and prev.state == new.state and prev.error == new.error:
+        new = tier_health.unavailable(prev, tier, error, utc_now(), kind=kind)
+        if prev is not None and (prev.state, prev.kind, prev.error) == (
+            new.state,
+            new.kind,
+            new.error,
+        ):
             return
         await repo.set_state(org, ns, key, new.to_json(), detail=new.kind)
     except Exception as e:  # noqa: BLE001 — a health record never fails the pass it describes
@@ -172,8 +184,8 @@ class FailingTier:
     restricted: bool
 
 
-# The worker whose passes write each tier's records. The jvm tier has none: its records
-# come from `loom code entry-lock --tier jvm` around an operator's harness run.
+# The worker whose passes write each tier's records; `loom code entry-lock --tier` writes
+# them too, around an operator's harness run.
 RECORDED_BY: dict[str, str] = {
     "fetch": "code_ingest",
     "ingest": "code_ingest",
@@ -182,6 +194,7 @@ RECORDED_BY: dict[str, str] = {
     "typescript": "code_scip_ts_delta",
     "go": "code_scip_go_delta",
     "python": "code_scip_py_delta",
+    "jvm": "code_scip_jvm_delta",
 }
 
 
@@ -197,14 +210,12 @@ def enabled_tiers() -> frozenset[str]:
 
 def switched_off_tiers() -> frozenset[str]:
     """The compiler tiers whose worker runs nowhere (`registry.runs_nowhere_else`): the
-    record such a worker left is not a live failure. Empty on a server. A tier no worker
-    records (jvm) is never switched off: its record is the operator's run's."""
+    record such a worker left is not a live failure. Empty on a server."""
     from server.workers.registry import runs_nowhere_else
 
     if not runs_nowhere_else():
         return frozenset()
-    worked = {*tier_health.COMPILER_TIERS, "clang_full"} & RECORDED_BY.keys()
-    return frozenset(worked - enabled_tiers())
+    return frozenset({*tier_health.COMPILER_TIERS, "clang_full"} - enabled_tiers())
 
 
 # The failing tiers of every entry, as this process last read them: the health probe

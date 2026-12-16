@@ -308,10 +308,21 @@ def java_sql_units(pf: ParsedFile) -> CodeSqlUnits:
 _HERITAGE_KINDS = frozenset({"class", "interface"})
 # The children of a type declaration that list its bases
 _HERITAGE_LISTS = frozenset({"superclass", "super_interfaces", "extends_interfaces"})
-# an `OwnedSite`, the base's written chain (`Map.Entry`, or the base itself), and the
-# chain length of the innermost type enclosing the owner that has a base of its own, 0 for
-# none (`_tails`)
-HeritageSite = tuple[int, str, str, int, str, int]
+
+
+class HeritageSite(NamedTuple):
+    """One base a type lists: an `OwnedSite` (`site[:4]`), the base's written chain
+    (`Map.Entry`, or the base itself), and the chain length of the innermost type enclosing
+    the owner that has a base of its own, 0 for none (`_tails`)."""
+
+    line: int
+    base: str
+    kind: str
+    owner: int  # the index of the type in `pf.symbols`
+    chain: str
+    holder: int
+
+
 # The nodes on the path from the root to a member or top-level type. A type under any
 # other node (a block, a constructor body, a switch group, an anonymous class or enum
 # constant body, an error) is local: Java gives it a scope no heritage clause outside its
@@ -327,6 +338,16 @@ _MEMBER_PATH = frozenset(
         "annotation_type_body",
     }
 )
+
+
+class _Walk(NamedTuple):
+    """What `heritage_sites` carries down to a node: whether a node off `_MEMBER_PATH` is
+    above it, the named type declarations above it, and `holder` for a type declared at it
+    (-1 for no site)."""
+
+    local: bool
+    depth: int
+    holder: int
 
 
 # The nodes whose `class_body` child is an anonymous class: a `new` expression's and an
@@ -348,8 +369,13 @@ class _ChainRule(SiteRule):
     """`inherits` for a Java base, by member chain (the text after the first `::`, a further
     `::` read as `.`). In the site's own file (`file_scope`) it lands only on a type whose
     chain is in `tails`, the part of Java's scope for the heritage clause that `_tails`
-    keeps, and never on a local type (`local_types`). In another file it lands on a type
-    whose chain is the written chain or ends with `.` and it."""
+    keeps, and never on a local type (`local_types`). In another file, one F1 allows for the
+    chain's first segment, it lands only at the depth the import or the package names: on
+    the written chain itself in a file named after that segment (`Outer.Inner` in
+    `Outer.java`), and in any other on the chain under the type the file is named after
+    (`Types.Inner` in `Types.java`, the outer class an import names). Never on a type
+    nested deeper, which no import opens, nor on a top-level type of a file named after
+    another."""
 
     file_scope: str = ""
     chain: str = ""
@@ -363,7 +389,10 @@ class _ChainRule(SiteRule):
         tail = rest.replace("::", ".")
         if scope == self.file_scope:
             return tail in self.tails and (qualified_name, kind) not in self.local_types
-        return tail == self.chain or tail.endswith(f".{self.chain}")
+        top = scope.rpartition(".")[2]
+        return tail == (
+            self.chain if top == self.chain.partition(".")[0] else f"{top}.{self.chain}"
+        )
 
 
 def _tails(chain: str, owner_chain: str, holder: int) -> frozenset[str]:
@@ -406,14 +435,28 @@ def _base_types(clause: Any) -> list[Any]:
     return out
 
 
+def _clause_sites(clauses: list[Any], owner: int, holder: int, source: bytes) -> list[HeritageSite]:
+    """The sites of one type's heritage clauses: each base written as a type name whose
+    first segment starts upper-case."""
+    out: list[HeritageSite] = []
+    for clause in clauses:
+        for b in _base_types(clause):
+            chain = _written_chain(b, source)
+            if chain and chain[0][:1].isupper():
+                line = b.start_point[0] + 1
+                out.append(
+                    HeritageSite(line, chain[-1], SITE_HERITAGE, owner, ".".join(chain), holder)
+                )
+    return out
+
+
 def heritage_sites(pf: ParsedFile) -> Heritage:
-    """(line, base name, "heritage", index of the type in `pf.symbols`, written chain,
-    holder) for each type a class, interface, enum or record declaration extends or
-    implements, in source order, and the (qualified name, kind) pairs of the file's local
-    types (`_MEMBER_PATH`) that no member or top-level type also carries (two types of one
-    qualified name and kind are one symbol). A base is the last segment of its written
-    chain; one qualified by a lower-case segment (`org.lib.Base`) is no site, since no
-    import says which file it is. A local type's base whose first segment names a local
+    """A `HeritageSite` for each type a class, interface, enum or record declaration
+    extends or implements, in source order, and the (qualified name, kind) pairs of the
+    file's local types (`_MEMBER_PATH`) that no member or top-level type also carries (two
+    types of one qualified name and kind are one symbol). A base is the last segment of its
+    written chain; one qualified by a lower-case segment (`org.lib.Base`) is no site, since
+    no import says which file it is. A local type's base whose first segment names a local
     type of the file is no site: that local type may be the one in scope.
     `holder` is the chain length of the innermost type enclosing the owner that has a base
     of its own, 0 for none: the member types such a type inherits are in scope and unread,
@@ -435,20 +478,16 @@ def heritage_sites(pf: ParsedFile) -> Heritage:
     local_names: set[str] = set()
     local_types: set[tuple[str, str]] = set()
     member_types: set[tuple[str, str]] = set()
-    # each node with (whether a node off `_MEMBER_PATH` is above it, the named type
-    # declarations above it, `holder` for a type declared at it, -1 for no site), one tuple
-    # shared by siblings; pre-order, children in source order: the order `parse_java`
-    # declares in. Named children only: a type declaration is a named node, and an
-    # anonymous one is a token
-    stack: list[tuple[Any, tuple[bool, int, int]]] = [(pf.tree.root_node, (False, 0, 0))]
+    # pre-order over named nodes (a type declaration is one): the order parse_java declares in
+    stack: list[tuple[Any, _Walk]] = [(pf.tree.root_node, _Walk(False, 0, 0))]
     while stack:
         n, (local, depth, holder) = stack.pop()
         t = n.type
         kids = n.named_children[::-1]
         if t not in _TYPE_KINDS:
-            ctx = (local or t not in _MEMBER_PATH, depth, holder)
+            ctx = _Walk(local or t not in _MEMBER_PATH, depth, holder)
             if t in _ANONYMOUS_HOSTS:
-                body = (ctx[0], depth, -1)
+                body = _Walk(ctx.local, depth, -1)
                 stack.extend([(c, body if c.type == "class_body" else ctx) for c in kids])
             else:
                 stack.extend([(c, ctx) for c in kids])
@@ -459,7 +498,7 @@ def heritage_sites(pf: ParsedFile) -> Heritage:
         inner_holder = holder
         if clauses and holder >= 0:
             inner_holder = inner if name is not None else -1
-        ctx = (local, inner, inner_holder)
+        ctx = _Walk(local, inner, inner_holder)
         stack.extend([(c, ctx) for c in kids])
         if name is None:
             continue
@@ -474,15 +513,11 @@ def heritage_sites(pf: ParsedFile) -> Heritage:
             local_types.add((sym.qualified_name, sym.kind))
         else:
             member_types.add((sym.qualified_name, sym.kind))
-        if holder < 0:
-            continue
-        for clause in clauses:
-            for b in _base_types(clause):
-                chain = _written_chain(b, pf.source)
-                if chain and chain[0][:1].isupper():
-                    line = b.start_point[0] + 1
-                    out.append((line, chain[-1], SITE_HERITAGE, i, ".".join(chain), holder))
-    sites = [s for s in out if s[3] not in local_owners or s[4].split(".", 1)[0] not in local_names]
+        if holder >= 0:
+            out += _clause_sites(clauses, i, holder, pf.source)
+    sites = [
+        s for s in out if s.owner not in local_owners or s.chain.split(".", 1)[0] not in local_names
+    ]
     return Heritage(sites, frozenset(local_types - member_types))
 
 
@@ -515,10 +550,10 @@ def heritage_edges(
     # the whole call
     groups: dict[tuple[str, str, int], list[HeritageSite]] = {}
     for s in heritage.sites:
-        groups.setdefault((s[4], symbols[s[3]].qualified_name, s[5]), []).append(s)
+        groups.setdefault((s.chain, symbols[s.owner].qualified_name, s.holder), []).append(s)
     edges: list[Edge] = []
     for (chain, owner, holder), group in sorted(groups.items()):
-        base = group[0][1]
+        base = group[0].base
         file_scope, _, owner_chain = owner.partition("::")
         table = (
             {}

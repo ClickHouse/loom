@@ -110,8 +110,17 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.label.back": "[code back to anchored text]",
     "cli.label.back_source": "[source back to the revision it was built from]",
     "cli.stale_by": "by {author}",
+    # Who changed a decision a document rests on, and the day (UTC) when the server names it.
+    "cli.stale_by_decision": "{kind} by {who} on {date}",
+    "cli.stale_by_decision_undated": "{kind} by {who}",
     "cli.stale_confirm": '{cmd} --note "<why it still holds>"',
     "cli.stale_confirm_source": '{cmd} --note "<why it still holds>"',
+    "cli.stale_confirm_decision": '{cmd} --note "<why it still holds>"',
+    # A decision mark lists under the namespace of the document resting on the decision.
+    "cli.stale_decision_hint": (
+        "No decision marks on {repo}'s documents; for documents in another namespace: loom "
+        "docs stale --namespace <namespace> --cause decision."
+    ),
     "cli.stale_needs_writer": (
         "confirming this needs writer on {namespace}; ask a writer of it, or an admin of it "
         "to grant you writer"
@@ -148,11 +157,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.covering_none.one": "1 changed file has no covering section",
     "cli.covering_none.many": "{m} changed files have no covering section",
     "cli.row_missing": (
-        "loom docs confirm: no row {n} in a listing from this server and org; run loom docs "
-        "stale first"
+        "loom docs confirm: no row {n} in a listing from this server and org; run `{listing}` first"
     ),
     "cli.row_changed": (
-        "row {n}: the mark changed since the listing; run loom docs stale and read the change first"
+        "row {n}: the mark changed since the listing; run `{listing}` and read the change first"
     ),
     "cli.row_changed_note": "  now: {note}",
     "cli.confirm_usage": (
@@ -160,21 +168,25 @@ CLI_TEXT: Mapping[str, str] = {
         "--row <n>, or --commit <commit> with --moved, --body or --returned"
     ),
     "cli.confirm_seen_usage": (
-        "loom docs confirm: name what you read: --seen <commit> for a code mark, or "
+        "loom docs confirm: name what you read: --seen <commit> for a code mark, "
         "--document with --seen-revision <source>@<n> (and --mark <mark_id> for a source no "
-        "longer available) for a built-from mark"
+        "longer available) for a built-from mark, or --document with --seen-decision "
+        "<namespace>/decision:<hex>@<n> for a decision mark"
     ),
     "cli.confirm_bad_seen_revision": (
         "loom docs confirm: --seen-revision takes <source>@<revision>, or "
         "<source>@<revision>:deleted for a deleted source's last revision"
     ),
+    "cli.confirm_bad_seen_decision": (
+        "loom docs confirm: --seen-decision takes <namespace>/decision:<16 hex>@<version>"
+    ),
     "cli.confirm_done": "confirmed {location}",
     "cli.confirm_not_open": (
         "{location}: not confirmed; it has no open mark now (cleared, or its text changed "
-        "since the listing); run loom docs stale"
+        "since the listing); run `{listing}`"
     ),
     "cli.confirm_revision_moved": (
-        "{location}: not confirmed; the document changed since it was read; run loom docs stale"
+        "{location}: not confirmed; the document changed since it was read; run `{listing}`"
     ),
     "cli.confirm_prompt": "{location} is {why}; confirm it as you? [y/N] ",
     "cli.confirm_why.protected": "protected",
@@ -205,8 +217,8 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.decided_row": "{id} {uri}: {state}{by}{note}",
     "cli.review.usage": "loom docs {cmd}: name a draft id or --row <n>",
     "cli.review.row_missing": (
-        "loom docs {cmd}: no row {n} in a drafts listing from this server and org; run loom "
-        "docs drafts first"
+        "loom docs {cmd}: no row {n} in a drafts listing from this server and org; run "
+        "`{listing}` first"
     ),
     "cli.review.no_draft": (
         "loom docs {cmd}: {id}: no such draft of {address}, or you cannot read it"
@@ -446,6 +458,10 @@ CLI_TEXT: Mapping[str, str] = {
         "may delete this one"
     ),
     "cli.deleted.restore": "  restore: {command}",
+    "cli.deleted.past_retention": "  past {source}'s {days}-day retention",
+    "cli.deleted.not_restorable": (
+        "  not restorable: a restore would be deleted for good at {source}'s next retention pass"
+    ),
     "cli.deleted.let_in": "  let back in: {command}",
     "cli.deleted.more": "more: {command}",
 }
@@ -463,7 +479,7 @@ not run: no terminal, not an admin, an unknown repository, one whose remote name
 owner and name, or a server that does not support it."""
 
 Runner = Callable[[argparse.Namespace, "Agent"], Awaitable[int]]
-Done = Literal["listed", "printed", "searched", "changed", "checked"]
+Done = Literal["listed", "printed", "searched", "changed", "checked", "confirmed"]
 
 
 class Stop(Exception):
@@ -549,7 +565,7 @@ def _add_enable_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         "turn a repository's Markdown files into documents (a person, at a terminal)",
         description=ENABLE_DESCRIPTION,
     )
-    p.add_argument("--repo", required=True, help=REPO_HELP)
+    p.add_argument("--repo", required=True, type=_checkout.without_user_info, help=REPO_HELP)
     p.add_argument(
         "--paths",
         nargs="+",
@@ -773,8 +789,11 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     """The trunk rows of `code.repos` the caller reads that `ref` names. The server matches
     an owner/name, host/owner/name or remote URL by its owner/name, which may name one
     repository on each of several hosts, so the host a reference states is matched here,
-    as are a code namespace and an id."""
+    as are a code namespace and an id. A reference that holds a `/` and names no owner and
+    name names no repository, and nothing is sent for it."""
     named = "/" in ref
+    if named and not _checkout.owner_name(ref):
+        return []
     answer = await agent.call("code.repos", {"repo": ref} if named else {})
     rows = [
         r
@@ -844,15 +863,27 @@ def knowledge_address(target: str) -> tuple[str, str] | None:
     return None
 
 
+async def checkout_repository(agent: Agent, origin: str) -> dict[str, Any] | None:
+    """The trunk row of the repository a checkout's `origin` names, when it names one
+    repository this server indexes. None when it names none or several, or one the server
+    serves an empty id for: its remote names no host, owner and name, so no document is
+    its own, and a command acts as in a checkout of a repository this server does not
+    index. The row of a server that serves no id is returned as it is."""
+    row = await one_repository(agent, origin)
+    if row is None or (row.get("documents") or {}).get("repo_id") == "":
+        return None
+    return row
+
+
 async def _checkout_document(agent: Agent, target: str) -> tuple[str, str] | None:
     """The repository document of `target` when it is a file of the current checkout and
-    the checkout's origin names one repository this server indexes and gives its
-    documents an address; None otherwise."""
+    the checkout's origin names a repository (`checkout_repository`) whose documents have
+    an address; None otherwise."""
     found = _checkout.file_in_checkout(target)
     if found is None:
         return None
     path, origin = found
-    row = await one_repository(agent, origin)
+    row = await checkout_repository(agent, origin)
     if row is None or not _repo_id(row):
         return None
     return row["namespace"], _repo_document_uri(_repo_id(row), path)

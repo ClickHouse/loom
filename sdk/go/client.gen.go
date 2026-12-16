@@ -1157,6 +1157,9 @@ type CopyRuleRow = wire.CopyRuleRow
 // CopyRuleSchedule is a model used by Loom operations.
 type CopyRuleSchedule = wire.CopyRuleSchedule
 
+// CorrectFields is a model used by Loom operations.
+type CorrectFields = wire.CorrectFields
+
 // Correction is a model used by Loom operations.
 type Correction = wire.Correction
 
@@ -1376,11 +1379,23 @@ type DecisionChainInput = wire.DecisionChainInput
 // DecisionChainOutput is the response from decision.chain.
 type DecisionChainOutput = wire.DecisionChainOutput
 
+// DecisionChangeOut is a model used by Loom operations.
+type DecisionChangeOut = wire.DecisionChangeOut
+
 // DecisionOutcomeInput is the request to decision.outcome.
 type DecisionOutcomeInput = wire.DecisionOutcomeInput
 
 // DecisionOutcomeOutput is the response from decision.outcome.
 type DecisionOutcomeOutput = wire.DecisionOutcomeOutput
+
+// DecisionPartOut is a model used by Loom operations.
+type DecisionPartOut = wire.DecisionPartOut
+
+// DecisionPrBlockInput is the request to decision.pr_block.
+type DecisionPrBlockInput = wire.DecisionPrBlockInput
+
+// DecisionPrBlockOutput is the response from decision.pr_block.
+type DecisionPrBlockOutput = wire.DecisionPrBlockOutput
 
 // DecisionPrecedentsInput is the request to decision.precedents.
 type DecisionPrecedentsInput = wire.DecisionPrecedentsInput
@@ -1399,6 +1414,12 @@ type DecisionReviewInput = wire.DecisionReviewInput
 
 // DecisionReviewOutput is the response from decision.review.
 type DecisionReviewOutput = wire.DecisionReviewOutput
+
+// DecisionReviewQueueInput is the request to decision.review_queue.
+type DecisionReviewQueueInput = wire.DecisionReviewQueueInput
+
+// DecisionReviewQueueOutput is the response from decision.review_queue.
+type DecisionReviewQueueOutput = wire.DecisionReviewQueueOutput
 
 // DecisionRow is a model used by Loom operations.
 type DecisionRow = wire.DecisionRow
@@ -1510,6 +1531,9 @@ type DraftOut = wire.DraftOut
 
 // DraftReviewOut is a model used by Loom operations.
 type DraftReviewOut = wire.DraftReviewOut
+
+// EffectiveRetention is a model used by Loom operations.
+type EffectiveRetention = wire.EffectiveRetention
 
 // EntityDecideInput is the request to entity.decide.
 type EntityDecideInput = wire.EntityDecideInput
@@ -1796,6 +1820,9 @@ type HiddenTextTotals = wire.HiddenTextTotals
 // Hold is a model used by Loom operations.
 type Hold = wire.Hold
 
+// HoldConflicts is a model used by Loom operations.
+type HoldConflicts = wire.HoldConflicts
+
 // HoldTargetInput is a model used by Loom operations.
 type HoldTargetInput = wire.HoldTargetInput
 
@@ -2008,6 +2035,9 @@ type KeptOldEdge = wire.KeptOldEdge
 
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
+
+// KindState is a model used by Loom operations.
+type KindState = wire.KindState
 
 // KnowledgeAddInput is the request to knowledge.add.
 type KnowledgeAddInput = wire.KnowledgeAddInput
@@ -2491,6 +2521,12 @@ type KnowledgeSourceRotateInput = wire.KnowledgeSourceRotateInput
 
 // KnowledgeSourceRotateOutput is the response from knowledge.source.rotate.
 type KnowledgeSourceRotateOutput = wire.KnowledgeSourceRotateOutput
+
+// KnowledgeSourceSetRetentionInput is the request to knowledge.source.set_retention.
+type KnowledgeSourceSetRetentionInput = wire.KnowledgeSourceSetRetentionInput
+
+// KnowledgeSourceSetRetentionOutput is the response from knowledge.source.set_retention.
+type KnowledgeSourceSetRetentionOutput = wire.KnowledgeSourceSetRetentionOutput
 
 // KnowledgeSourceSync is a model used by Loom operations.
 type KnowledgeSourceSync = wire.KnowledgeSourceSync
@@ -4010,6 +4046,9 @@ type PartOut = wire.PartOut
 // PathEdge is a model used by Loom operations.
 type PathEdge = wire.PathEdge
 
+// PendingChange is a model used by Loom operations.
+type PendingChange = wire.PendingChange
+
 // PendingForMeEntry is a model used by Loom operations.
 type PendingForMeEntry = wire.PendingForMeEntry
 
@@ -4060,6 +4099,24 @@ type PolicySetOutput = wire.PolicySetOutput
 
 // PostingsState is a model used by Loom operations.
 type PostingsState = wire.PostingsState
+
+// PrBlockDecision is a model used by Loom operations.
+type PrBlockDecision = wire.PrBlockDecision
+
+// PrBlockElsewhere is a model used by Loom operations.
+type PrBlockElsewhere = wire.PrBlockElsewhere
+
+// PrBlockKey is a model used by Loom operations.
+type PrBlockKey = wire.PrBlockKey
+
+// PrBlockNotCurrent is a model used by Loom operations.
+type PrBlockNotCurrent = wire.PrBlockNotCurrent
+
+// PrBlockRemoved is a model used by Loom operations.
+type PrBlockRemoved = wire.PrBlockRemoved
+
+// PrBlockWithheld is a model used by Loom operations.
+type PrBlockWithheld = wire.PrBlockWithheld
 
 // Precision is a model used by Loom operations.
 type Precision = wire.Precision
@@ -4328,6 +4385,15 @@ type QuestionRef = wire.QuestionRef
 // QuestionSummary is a model used by Loom operations.
 type QuestionSummary = wire.QuestionSummary
 
+// QueueItem is a model used by Loom operations.
+type QueueItem = wire.QueueItem
+
+// QueueQuote is a model used by Loom operations.
+type QueueQuote = wire.QueueQuote
+
+// QueueRow is a model used by Loom operations.
+type QueueRow = wire.QueueRow
+
 // QuoteOut is a model used by Loom operations.
 type QuoteOut = wire.QuoteOut
 
@@ -4414,6 +4480,15 @@ type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
+
+// RestsOnOut is a model used by Loom operations.
+type RestsOnOut = wire.RestsOnOut
+
+// RetentionByType is a model used by Loom operations.
+type RetentionByType = wire.RetentionByType
+
+// RetentionValues is a model used by Loom operations.
+type RetentionValues = wire.RetentionValues
 
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry
@@ -4667,11 +4742,20 @@ type SearchTraceLogOutput = wire.SearchTraceLogOutput
 // SearchTraceLogRow is a model used by Loom operations.
 type SearchTraceLogRow = wire.SearchTraceLogRow
 
+// SeenDecision is a model used by Loom operations.
+type SeenDecision = wire.SeenDecision
+
 // SeenSource is a model used by Loom operations.
 type SeenSource = wire.SeenSource
 
 // ServedTo is a model used by Loom operations.
 type ServedTo = wire.ServedTo
+
+// SessionBriefCloseInput is the request to session.brief_close.
+type SessionBriefCloseInput = wire.SessionBriefCloseInput
+
+// SessionBriefCloseOutput is the response from session.brief_close.
+type SessionBriefCloseOutput = wire.SessionBriefCloseOutput
 
 // SessionBriefDeleteInput is the request to session.brief_delete.
 type SessionBriefDeleteInput = wire.SessionBriefDeleteInput
@@ -4708,6 +4792,9 @@ type SessionRow = wire.SessionRow
 
 // SessionTurn is a model used by Loom operations.
 type SessionTurn = wire.SessionTurn
+
+// SetAside is a model used by Loom operations.
+type SetAside = wire.SetAside
 
 // SettledNote is a model used by Loom operations.
 type SettledNote = wire.SettledNote
@@ -4840,6 +4927,9 @@ type SourceJobs = wire.SourceJobs
 
 // SourceRef is a model used by Loom operations.
 type SourceRef = wire.SourceRef
+
+// SourceRetentionInput is a model used by Loom operations.
+type SourceRetentionInput = wire.SourceRetentionInput
 
 // SourceWithoutReader is a model used by Loom operations.
 type SourceWithoutReader = wire.SourceWithoutReader
@@ -5363,6 +5453,12 @@ type VectorSearchStatusOutput = wire.VectorSearchStatusOutput
 // VisibleTo is a model used by Loom operations.
 type VisibleTo = wire.VisibleTo
 
+// WaitingErasure is a model used by Loom operations.
+type WaitingErasure = wire.WaitingErasure
+
+// WaitingOnHold is a model used by Loom operations.
+type WaitingOnHold = wire.WaitingOnHold
+
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
 
@@ -5530,6 +5626,9 @@ type WorklistKind = wire.WorklistKind
 
 // WorklistNotListed is a model used by Loom operations.
 type WorklistNotListed = wire.WorklistNotListed
+
+// WouldDelete is a model used by Loom operations.
+type WouldDelete = wire.WouldDelete
 
 // WouldRun is a model used by Loom operations.
 type WouldRun = wire.WouldRun
@@ -7571,6 +7670,19 @@ func (s DecisionService) Outcome(ctx context.Context, in DecisionOutcomeInput) (
 	return callOperation[DecisionOutcomeOutput](s.client, ctx, "decision.outcome", in)
 }
 
+// PrBlock calls decision.pr_block.
+// Use WithInput to supply additional request fields.
+func (s DecisionService) PrBlock(ctx context.Context, opts ...Option[DecisionPrBlockInput]) (*DecisionPrBlockOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DecisionPrBlockOutput](s.client, ctx, "decision.pr_block", in)
+}
+
 // Precedents calls decision.precedents.
 // Use WithInput to supply additional request fields.
 func (s DecisionService) Precedents(ctx context.Context, query string, opts ...Option[DecisionPrecedentsInput]) (*DecisionPrecedentsOutput, error) {
@@ -7611,6 +7723,19 @@ func (s DecisionService) Review(ctx context.Context, in DecisionReviewInput) (*D
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[DecisionReviewOutput](s.client, ctx, "decision.review", in)
+}
+
+// ReviewQueue calls decision.review_queue.
+// Use WithInput to supply additional request fields.
+func (s DecisionService) ReviewQueue(ctx context.Context, opts ...Option[DecisionReviewQueueInput]) (*DecisionReviewQueueOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DecisionReviewQueueOutput](s.client, ctx, "decision.review_queue", in)
 }
 
 // Decide calls entity.decide.
@@ -8932,6 +9057,20 @@ func (s KnowledgeService) SourceRotate(ctx context.Context, in KnowledgeSourceRo
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceRotateOutput](s.client, ctx, "knowledge.source.rotate", in)
+}
+
+// SourceSetRetention calls knowledge.source.set_retention.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceSetRetention(ctx context.Context, name string, opts ...Option[KnowledgeSourceSetRetentionInput]) (*KnowledgeSourceSetRetentionOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceSetRetentionOutput](s.client, ctx, "knowledge.source.set_retention", in)
 }
 
 // SourceSyncNow calls knowledge.source.sync_now.
@@ -11997,6 +12136,20 @@ func (s LoomSearchService) Query(ctx context.Context, query string, opts ...Opti
 	return callOperation[SearchQueryOutput](s.client, ctx, "search.query", in)
 }
 
+// BriefClose calls session.brief_close.
+func (s SessionService) BriefClose(ctx context.Context, in SessionBriefCloseInput) (*SessionBriefCloseOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SessionBriefCloseOutput](s.client, ctx, "session.brief_close", in)
+}
+
 // BriefDelete calls session.brief_delete.
 // Use WithInput to supply additional request fields.
 func (s SessionService) BriefDelete(ctx context.Context, briefKey string, opts ...Option[SessionBriefDeleteInput]) (*SessionBriefDeleteOutput, error) {
@@ -13075,9 +13228,11 @@ var operationPolicies = map[string]operationPolicy{
 	"curator.status":                         {idempotent: true, readOnly: false},
 	"decision.chain":                         {idempotent: true, readOnly: true},
 	"decision.outcome":                       {idempotent: false, readOnly: false},
+	"decision.pr_block":                      {idempotent: true, readOnly: true},
 	"decision.precedents":                    {idempotent: true, readOnly: true},
 	"decision.record":                        {idempotent: true, readOnly: false},
 	"decision.review":                        {idempotent: true, readOnly: false},
+	"decision.review_queue":                  {idempotent: true, readOnly: true},
 	"entity.decide":                          {idempotent: true, readOnly: false},
 	"entity.history":                         {idempotent: true, readOnly: true},
 	"erasure.export":                         {idempotent: true, readOnly: false},
@@ -13183,6 +13338,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.push_status":           {idempotent: false, readOnly: false},
 	"knowledge.source.remove":                {idempotent: false, readOnly: false},
 	"knowledge.source.rotate":                {idempotent: false, readOnly: false},
+	"knowledge.source.set_retention":         {idempotent: false, readOnly: false},
 	"knowledge.source.sync_now":              {idempotent: true, readOnly: false},
 	"knowledge.source.update":                {idempotent: false, readOnly: false},
 	"knowledge.source.worker.claim":          {idempotent: false, readOnly: false},
@@ -13414,6 +13570,7 @@ var operationPolicies = map[string]operationPolicy{
 	"run.retract_credit":                     {idempotent: true, readOnly: false},
 	"run.revision_runs":                      {idempotent: true, readOnly: true},
 	"search.query":                           {idempotent: true, readOnly: true},
+	"session.brief_close":                    {idempotent: true, readOnly: false},
 	"session.brief_delete":                   {idempotent: true, readOnly: false},
 	"session.brief_get":                      {idempotent: true, readOnly: true},
 	"session.brief_list":                     {idempotent: true, readOnly: true},

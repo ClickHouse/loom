@@ -1,7 +1,7 @@
-"""The dispatch readers learn the member spelling Java writes (`<scope>::Outer.Inner.run`):
-a Java seed's type is the text before its last `.`, read by qualified name in both tiers,
-a JVM base method is read under both member spellings, and a folded member's owner is
-named in its row's own spelling. Other paths read as before."""
+"""The dispatch readers learn the member spelling Java and Scala write
+(`<scope>::Outer.Inner.run`): such a seed's type is the text before its last `.`, read by
+qualified name in both tiers, a JVM base method is read under both member spellings, and a
+folded member's owner is named in its row's own spelling. Other paths read as before."""
 
 from __future__ import annotations
 
@@ -104,6 +104,9 @@ def test_type_and_member_split() -> None:
     assert split("m::Outer.Inner.run", "a/B.java") == ("m::Outer.Inner", "run")
     assert split("m::Impl", "a/Impl.java") is None  # a type, outside every type
     assert split("m::A::b", "a/b.kt") == ("m::A", "b")
+    assert split("m::Folio.blank", "a/Folio.scala") == ("m::Folio", "blank")
+    assert split("m::helper", "a/B.scala") is None  # a Scala 3 top-level definition
+    assert split("root.report::Q.run", "report.sc") == ("root.report::Q", "run")
     # a `.` in another language's member is never Java's spelling
     assert split("pkg.mod::test.table", "pkg/mod.py") == ("pkg.mod", "test.table")
     assert split("helper", "a/b.py") is None
@@ -151,6 +154,21 @@ def test_kotlin_override_of_a_java_base() -> None:
     assert asked == [("parser_definitions", ["j::Base.run", "j::Base::run"])]
 
 
+def test_scala_override_of_a_java_base() -> None:
+    java_run = _def("j::Base.run", "src/main/java/j/Base.java")
+    repo = _Repo(
+        ids={"s::Impl": ["ts-impl"]},
+        inherits={"ts-impl": [("j::Base", "ts-base")]},
+        definitions=[java_run],
+    )
+    seed = _seed("s::Impl.run", "src/main/scala/s/Impl.scala")
+    out = asyncio.run(dispatch._dispatch_seeds(repo, "o", "n", [seed]))  # type: ignore[arg-type]
+    assert out == [{**java_run, "via": "inherits"}]
+    assert ("symbol_ids_for_names", ["s::Impl"]) in repo.calls
+    assert ("parser_definitions", ["j::Base.run", "j::Base::run"]) in repo.calls
+    assert not [c for c in repo.calls if c[0] == "symbols_by_name"]
+
+
 def test_non_jvm_seed_reads_as_before() -> None:
     base = {"symbol_id": "py-base-run", "qualified_name": "app.models::Base::run", "path": "a.py"}
     repo = _Repo(
@@ -171,6 +189,8 @@ def test_non_jvm_seed_reads_as_before() -> None:
 def test_fold_members_names_the_dot_owner() -> None:
     assert dispatch._member_owner({"qualified_name": "m::A.run", "path": "a/A.java"}) == "m::A"
     assert dispatch._member_owner({"qualified_name": "m::A::run", "path": "a/A.kt"}) == "m::A"
+    assert dispatch._member_owner({"qualified_name": "m::A.run", "path": "a/A.scala"}) == "m::A"
+    assert dispatch._member_owner({"qualified_name": "r::A.run", "path": "r.sc"}) == "r::A"
     seed = _seed("m::A", "a/A.java", kind="class")
     via, ids, note = asyncio.run(
         dispatch._fold_members(_Repo(), "o", "n", [seed], [seed["symbol_id"]], "")  # type: ignore[arg-type]
@@ -218,28 +238,56 @@ _ANALYTICS = [
 ]
 
 
+def _one_file(path: str, rows: list[tuple[str, str, str, str]]) -> LocalCH:
+    """A ClickHouse holding the (tier, qualified name, kind, signature) rows of one file."""
+    values = ", ".join(
+        f"('o', 'ns', '{tier}', '{qn}', 'id:{tier}:{qn}', '{qn.rpartition('.')[2]}', "
+        f"'{kind}', '{sig}', '{path}', {line})"
+        for line, (tier, qn, kind, sig) in enumerate(rows, start=3)
+    )
+    return LocalCH(
+        ddl("code_symbols"),
+        "INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, name,"
+        f" kind, signature, path, start_line) VALUES {values}",
+    )
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 @pytest.mark.asyncio
 async def test_a_java_files_sql_is_no_member_of_its_class() -> None:
     """Fails when the `.` arm of `members_of` takes a table, a column or a SQL function the
     file's SQL creates for a member of the same-named class, or drops a Java type or
     method of either tier."""
-    path = "src/main/java/com/acme/Analytics.java"
-    values = ", ".join(
-        f"('o', 'ns', '{tier}', '{qn}', 'id:{tier}:{qn}', '{qn.rpartition('.')[2]}', "
-        f"'{kind}', '{sig}', '{path}', {line})"
-        for line, (tier, qn, kind, sig) in enumerate(_ANALYTICS, start=3)
-    )
-    ch = LocalCH(
-        ddl("code_symbols"),
-        "INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, name,"
-        f" kind, signature, path, start_line) VALUES {values}",
-    )
+    ch = _one_file("src/main/java/com/acme/Analytics.java", _ANALYTICS)
     rows = await CodeRepo(ch).members_of("o", "ns", ["m::Analytics"])  # type: ignore[arg-type]
     assert sorted(r["qualified_name"] for r in rows) == [
         "m::Analytics.Inner",
         "m::Analytics.main",
         "m::Analytics.run",
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_a_scala_method_is_a_member_whatever_its_parameter_lists() -> None:
+    """Fails when the `.` arm of `members_of` drops a Scala method whose signature does not
+    open with `(`: one with no parameter list, or with type parameters first."""
+    ch = _one_file(
+        "src/main/scala/com/acme/Folio.scala",
+        [
+            ("treesitter", "m::Folio", "class", "case class Folio"),
+            ("treesitter", "m::Folio.amountDue", "function", ""),
+            ("treesitter", "m::Folio.mapLines", "function", "[B](f: FolioLine => B)"),
+            ("treesitter", "m::Folio.postTo", "function", "(book: Daybook)"),
+            ("treesitter", "m::Folio.Status", "enum", "enum Status"),
+        ],
+    )
+    rows = await CodeRepo(ch).members_of("o", "ns", ["m::Folio"])  # type: ignore[arg-type]
+    assert sorted(r["qualified_name"] for r in rows) == [
+        "m::Folio.Status",
+        "m::Folio.amountDue",
+        "m::Folio.mapLines",
+        "m::Folio.postTo",
     ]
 
 

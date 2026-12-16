@@ -1030,6 +1030,56 @@ describe("logout and whoami", () => {
       org: "acme",
     });
   });
+
+  /** A whoami endpoint that keeps the `Authorization` value it is handed, as handed. */
+  function asked(applyHeaderRule = false) {
+    const handed: unknown[] = [];
+    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+      handed.push((init.headers as Record<string, unknown>).Authorization);
+      // The runtime's Request applies the header rule its fetch applies.
+      if (applyHeaderRule) new Request(url, init);
+      return Response.json({ subject: "ada", org: "acme" });
+    };
+    return { handed, fetch };
+  }
+  /** Whether `text` holds no part of the made-up token these cases store. */
+  const noPart = (text: string) => !text.includes("sk-made") && !text.includes("up-key");
+
+  it.each([
+    ["a line feed", "\n"],
+    ["a tab", "\t"],
+    ["U+00E9", "\u00e9"],
+    ["U+20AC", "\u20ac"],
+  ])("whoami refuses a profile's token with %s inside before any request", async (_, inside) => {
+    store("p", { access_token: `sk-made${inside}up-key` });
+    const srv = asked(true);
+    const err = (await whoami("p", { fetch: srv.fetch }).catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(AuthError);
+    expect([err.category, err.retryable]).toEqual(["auth", false]);
+    expect(err.message).toBe(
+      "the token from login:p must be printable ASCII: " +
+        "it holds a line break or another character outside printable ASCII",
+    );
+    expect(err.cause).toBeUndefined();
+    expect(noPart(inspect(err, { depth: 5, showHidden: true }))).toBe(true);
+    expect(noPart(String(err))).toBe(true);
+    expect(srv.handed).toEqual([]);
+  });
+
+  it("whoami sends a profile's token with its ends trimmed", async () => {
+    store("p", { access_token: " \tsk-madeup-key\r\n" });
+    const srv = asked();
+    await whoami("p", { fetch: srv.fetch });
+    expect(srv.handed).toEqual(["Bearer sk-madeup-key"]);
+  });
+
+  it("whoami sends a stored token that is not a string as its text", async () => {
+    // The credentials file is read unvalidated.
+    store("p", { access_token: 12345 as unknown as string });
+    const srv = asked();
+    await whoami("p", { fetch: srv.fetch });
+    expect(srv.handed).toEqual(["Bearer 12345"]);
+  });
 });
 
 describe("StoredLogin through the transport", () => {
@@ -1111,6 +1161,36 @@ describe("the credential a client picks", () => {
     expect(await sentAuth({ baseUrl: "https://other.example" })).toBe("Bearer file-token");
     await rm(join(home, ".loom", "token"));
     expect(await sentAuth({ baseUrl: "https://other.example" })).toBeNull();
+  });
+
+  /** A key that is empty once trimmed. */
+  const BLANKS = ["", "   ", "\t\n"];
+
+  it.each(BLANKS)("goes on from a blank LOOM_API_KEY (%j) to a bot, the login, then ~/.loom/token", async (blank) => {
+    store("default");
+    writeToken("file-token");
+    vi.stubEnv("LOOM_API_KEY", blank);
+    vi.stubEnv("LOOM_CLIENT_ID", "bot-1");
+    vi.stubEnv("LOOM_WORKLOAD_TOKEN", "wl");
+    expect(readEnv({ baseUrl: SERVER }).tokenProvider).toBeInstanceOf(MachineLogin);
+    vi.stubEnv("LOOM_CLIENT_ID", "");
+    expect(await sentAuth({ baseUrl: SERVER })).toBe("Bearer a0");
+    expect(await sentAuth({ baseUrl: "https://other.example" })).toBe("Bearer file-token");
+    await rm(join(home, ".loom", "token"));
+    expect(await sentAuth({ baseUrl: "https://other.example" })).toBeNull();
+  });
+
+  it.each(BLANKS)("goes on from a blank apiKey (%j) to LOOM_API_KEY, then the stored login", async (blank) => {
+    store("default");
+    vi.stubEnv("LOOM_API_KEY", "env-key");
+    expect(await sentAuth({ baseUrl: SERVER, apiKey: blank })).toBe("Bearer env-key");
+    vi.stubEnv("LOOM_API_KEY", "");
+    expect(await sentAuth({ baseUrl: SERVER, apiKey: blank })).toBe("Bearer a0");
+  });
+
+  it.each(BLANKS)("takes a blank apiKey (%j) beside `profile` as no second credential", (blank) => {
+    store("staging", { server: "https://staging.example", access_token: "stage-token" });
+    expect(readEnv({ profile: "staging", apiKey: blank }).tokenProvider).toBeInstanceOf(StoredLogin);
   });
 
   it("uses LOOM_PROFILE's stored login, matched to the server as a browser compares origins", async () => {

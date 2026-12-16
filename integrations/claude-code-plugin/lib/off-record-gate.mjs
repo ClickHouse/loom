@@ -3,7 +3,7 @@
 // a run.begin with its goal and checkout withheld and a run.complete with no
 // final response, both marked `metadata.off_record`, and the run's turn and
 // wait (a run.progress that carries nothing else). Everything else answers as
-// a request that got no response.
+// a request that never reached the server.
 //
 // `armSendGate` runs where a hook reads its payload and sets
 // LOOM_GATE_OFF in the process's environment, which the detached copies and
@@ -53,9 +53,10 @@ export function offAllows(op, body) {
   return false;
 }
 
-/** null when `url` may be sent; else the answer of a request that got no response. */
+/** null when `url` may be sent; else the answer of a request that never left
+ *  the machine (code OFF_RECORD). */
 export function sendBlocked(url, body, { env = process.env } = {}) {
   if (env.LOOM_GATE_OFF !== "1") return null;
   const op = /\/v1\/([^/?#]+)(?:[?#]|$)/.exec(String(url))?.[1] ?? "";
-  return op && offAllows(op, body) ? null : { status: 0, body: null, error: "off the record" };
+  return op && offAllows(op, body) ? null : { status: 0, body: null, error: "off the record", code: "OFF_RECORD" };
 }

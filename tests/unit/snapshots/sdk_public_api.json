@@ -171,7 +171,10 @@
           "since",
           "limit",
           "cursor",
-          "fields"
+          "fields",
+          "document",
+          "document_source",
+          "document_day"
         ]
       }
     },
@@ -802,6 +805,10 @@
               "body",
               "options"
             ],
+            "pr_block": [
+              "body",
+              "options"
+            ],
             "precedents": [
               "body",
               "options"
@@ -811,6 +818,10 @@
               "options"
             ],
             "review": [
+              "body",
+              "options"
+            ],
+            "review_queue": [
               "body",
               "options"
             ]
@@ -1281,6 +1292,10 @@
               "options"
             ],
             "source_rotate": [
+              "body",
+              "options"
+            ],
+            "source_set_retention": [
               "body",
               "options"
             ],
@@ -2288,6 +2303,10 @@
         "session": {
           "class": "SessionOps",
           "methods": {
+            "brief_close": [
+              "body",
+              "options"
+            ],
             "brief_delete": [
               "body",
               "options"
@@ -3105,7 +3124,25 @@
           "memory_id",
           "action",
           "if_match_sha256",
+          "outcome",
+          "reasoning",
+          "alternatives",
+          "reason",
           "note"
+        ],
+        "review_queue": [
+          "origin",
+          "source",
+          "has_check_flags",
+          "needs_evidence",
+          "participant_mine",
+          "window_days",
+          "source_uri",
+          "memory_key",
+          "marked_wrong",
+          "include_quotes",
+          "limit",
+          "cursor"
         ]
       }
     },
@@ -3533,6 +3570,8 @@
           "tags_none",
           "stale",
           "repo",
+          "cause",
+          "rests_on",
           "mine",
           "holds_hidden_text",
           "hidden_not_checked",
