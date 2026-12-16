@@ -56,7 +56,7 @@ CAUGHT = [
     ("openai.txt", _line("OPENAI_API_KEY", "sk-", "proj-", _BODY)),
     ("anthropic.txt", _line("ANTHROPIC_API_KEY", "sk-", "ant-api03-", _BODY[:28])),
     ("lf.txt", _line("LOOM_LANGFUSE_ADMIN_TOKEN", "pk-", "lf-", _HEX)),
-    ("chpw.txt", _line("LOOM_CH_PASSWORD", "Xk92mQ7v", "Lp3RtY8w")),
+    ("chpw.txt", _line("LOOM_CH_PASSWORD", _VALUE)),
     ("jwt.txt", _line("LOOM_JWT_SECRET", "9f2b7c4e1a8d6503", "bE7fA1c9D2e4F6a8")),
     ("aws.txt", "aws_access_key_id = " + "AKIA" + "IOSFODNN7ABCDEFG"),
     ("key.pem.txt", "-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBg\n"),

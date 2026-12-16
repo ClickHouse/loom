@@ -84,7 +84,8 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         # The name must end at the `:` or `=` (a path such as
         # `..._TOKEN_FILE=/run/secrets/x1` has a credential's alphabet). The lookahead
         # drops LOOM_CLIENT_KEY_SECRET (a secret store id) and LOOM_SESSION_BRIEF_KEY
-        # (a memory key).
+        # (a memory key). A webhook secret's NAME may hold lower-case letters
+        # (webhook_secret_ref_ok).
         re.compile(
             r"""(?x)
             \b(?!(?:LOOM_CLIENT_KEY_SECRET|LOOM_SESSION_BRIEF_KEY)\b)
