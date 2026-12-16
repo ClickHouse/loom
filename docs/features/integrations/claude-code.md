@@ -351,14 +351,15 @@ Type a switch as the first line of a prompt, alone or with the prompt after it, 
 line (`loom: off the record, fix the login bug`) or on the next. Plugin 1.2.274 and later
 read them, in Claude Code and in Codex:
 
-| Switch                    | What it does                                                                              |
-| ------------------------- | ----------------------------------------------------------------------------------------- |
-| `loom: off-record`        | keeps the rest of this session out of Loom, from this prompt on                           |
-| `loom: on-record`         | puts the session back on the record from this prompt                                      |
-| `loom: no-recall`         | answers this prompt, or the next one when typed alone, with no recall and no file context |
-| `loom: save`              | hands this session's recent turns to Loom now; the next prompt says what was kept         |
-| `loom: save "<sentence>"` | keeps that sentence as you wrote it, as a memory you said, and answers with its key       |
-| `loom: help`              | says what the switches do and where this session stands                                   |
+| Switch                    | What it does                                                                                   |
+| ------------------------- | ---------------------------------------------------------------------------------------------- |
+| `loom: off-record`        | keeps the rest of this session out of Loom, from this prompt on                                |
+| `loom: on-record`         | puts the session back on the record from this prompt                                           |
+| `loom: no-recall`         | answers this prompt, or the next one when typed alone, with no recall and no file context      |
+| `loom: save`              | hands this session's recent turns to Loom now; the next prompt says what was kept              |
+| `loom: save "<sentence>"` | keeps that sentence as you wrote it, as a memory you said, and answers with its key            |
+| `loom: work <name>`       | binds this session to a named workstream; `work new <name>` starts one, `work close` closes it |
+| `loom: help`              | says what the switches do and where this session stands                                        |
 
 `/clickhouse-loom:loom-switch <switch>` in Claude Code and `$loom-switch <switch>` in
 Codex do the same. Only the person sets a switch: no op and no tool sets it, and the agent
@@ -412,6 +413,15 @@ to carry them out: send them again without the save line. `LOOM_SESSION_MEMORY=o
 not stop this form, since you write the memory yourself; off the record, no token or the
 memory plane off do. It works on the generic wiring too; Cline answers that save is not
 available.
+
+`loom: work <name>` (plugin 1.2.524 and later, with the server release that serves
+`session.brief_close`) binds the session to the workstream `work/<name>`: its brief saves
+go there, across branches, and the agent gets the workstream's brief with the next prompt
+([workstreams](../plans-and-handoffs.md#workstreams)). `loom: work new <name>` starts one,
+and `loom: work close` closes the session's workstream and unbinds it. A `work` line that
+holds anything else, such as `loom: work in progress`, is refused with the forms and the
+name rule. Right after loom: save, a work switch can answer that Loom is still saving the
+brief; send it again once the save is reported.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory

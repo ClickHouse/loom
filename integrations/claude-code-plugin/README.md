@@ -1126,8 +1126,13 @@ A `loom:` switch typed as a prompt's first line steers one session:
 session's recent turns to Loom now (the next prompt says what was kept),
 `loom: save "<sentence>"` keeps one sentence as written, as a memory the person
 said, and answers with its key (the lines after it are not run: send them
-again), and `loom: help` says where the session stands. Only the person sets one; the plugin's prompt hook
-applies it ([off the record](../../docs/features/integrations/claude-code.md#off-the-record)).
+again), `loom: work <name>` binds the session to a named workstream
+(`work new <name>` starts one, `work close` closes it), and `loom: help` says
+where the session stands. Only the person sets one; the plugin's prompt hook
+applies it ([off the record](../../docs/features/integrations/claude-code.md#off-the-record),
+[workstreams](../../docs/features/plans-and-handoffs.md#workstreams)). Right after
+loom: save, a work switch can answer that Loom is still saving the brief; send it
+again once the save is reported.
 
 The memory skill complements ambient capture: the hooks record what happened
 (conversation turns included, by the Stop hook); the skill covers the facts

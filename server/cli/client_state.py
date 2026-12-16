@@ -57,7 +57,7 @@ _HELD_FORMS: Final = ("offrecord", "offtherecord")
 _ON_FORMS: Final = ("onrecord", "ontherecord")
 _SHORT_WORD = re.compile(r"[a-z]{2,5}")
 # The plugin's SHORT_FORMS: a single 3 to 5 letter word one edit from one is refused alone.
-_SHORT_FORMS: Final = ("save",)
+_SHORT_FORMS: Final = ("save", "work")
 _SAVE_SHORT = re.compile(r"[a-z]{3,5}")
 # The plugin's SAVE_ARG and BARE_TAIL: `save` not run into another word, then the rest of
 # its line, which a window save holds only punctuation in; as JavaScript reads `\w`, `.`
@@ -68,6 +68,13 @@ _BARE_TAIL = re.compile(r"[\s,:;.!?—–-]*")
 # the last, kept when it holds 1 to _VERBATIM_MAX code points once stripped.
 _VERBATIM = re.compile(r"save\s+[\"“](.*)[\"”]\s*", re.IGNORECASE)
 _VERBATIM_MAX: Final = 2_000
+# The plugin's WORK_ARG and WORK_TAIL: `work` not run into another word, then one word, or
+# `new` and one word.
+_WORK_ARG = re.compile(r"work(?![A-Za-z0-9_-])([^\r\u2028\u2029]*)", re.IGNORECASE | re.ASCII)
+_WORK_TAIL = re.compile(r"\s+(?:(new)\s+)?(\S+)\s*", re.IGNORECASE)
+# The plugin's WORK_NAME_RE (lib/session-lineage.mjs): a workstream name once its trailing
+# punctuation is stripped and it is lowercased.
+WORK_NAME_RE: Final = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,58}[a-z0-9])?")
 # The plugin's PUNCTUATION: a mistyped form is read only before the first of them.
 _PUNCTUATION = re.compile(r"[,:;.!?—–]")
 
@@ -390,12 +397,27 @@ def _fold(text: str) -> str:
     return re.sub(r"[-\s]+", " ", text.lower()).strip()
 
 
+def _work_form(tail: str) -> bool:
+    """Whether `tail`, what follows `work` on its line, makes a work form the plugin runs:
+    nothing (the list), `close`, a workstream name, or `new` and a name."""
+    if _BARE_TAIL.fullmatch(tail):
+        return True
+    m = _WORK_TAIL.fullmatch(tail)
+    if m is None:
+        return False
+    word = re.sub(r"[.,;:!?]+$", "", m.group(2)).lower()
+    if word == "close":
+        return m.group(1) is None
+    return WORK_NAME_RE.fullmatch(word) is not None and word != "new"
+
+
 def switch_word(text: str) -> tuple[str, str] | None:
     """The switch a prompt's first line types, and the rest of the prompt, as the plugin's
     `parseSwitch` reads them; None for a prompt with no switch. `save "<text>"` is `save`,
     its rest the lines after it, never the text. A line the plugin refuses is `refused`, its
     rest the lines after it: a near miss, a one-word form (`save` too) with text after it on
-    its line other than a quoted text of 1 to 2,000 characters, the skill with a word
+    its line other than a quoted text of 1 to 2,000 characters, a `work` line that is not a
+    work form, the skill with a word
     that names no switch, or, with text after it on its line, a mistyped off-record or
     no-recall or a one-edit typo of `off` in the words before any punctuation."""
     start = len(text) - len(text.lstrip())
@@ -418,6 +440,8 @@ def switch_word(text: str) -> tuple[str, str] | None:
         quoted = _VERBATIM.fullmatch(arg)
         chars = len(quoted.group(1).strip()) if quoted else 0
         return ("save" if 0 < chars <= _VERBATIM_MAX else "refused"), after
+    if work := _WORK_ARG.fullmatch(arg):
+        return ("work" if _work_form(work.group(1)) else "refused"), after
     if head := _SWITCH_HEAD.match(arg):
         form = _fold(head.group(1))
         rest = head.group(2).strip()

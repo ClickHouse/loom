@@ -143,7 +143,7 @@ test("loom-switch is user only, and its body carries the marker the capture filt
   assert.match(frontmatter, /^disable-model-invocation: true$/m);
   assert.match(
     frontmatter,
-    /^argument-hint: off-record \| on-record \| no-recall <prompt> \| save \["<sentence>"\] \| help$/m,
+    /^argument-hint: off-record \| on-record \| no-recall <prompt> \| save \["<sentence>"\] \| work \[new\] <name> \| work close \| help$/m,
   );
   assert.ok(text.split("\n---\n")[1].startsWith("<!-- loom-switch skill body -->\n"));
   assert.equal(

@@ -618,6 +618,69 @@ writes it with every other field kept.
   drop the binding with its own write. `setSessionWork` reads the record back and writes
   once more when the binding is missing; a second miss returns false.
 
+### The switch
+
+`loom: work <name>`, `loom: work new <name>` and `loom: work close` change the binding.
+`parseSwitch` reads `work` not run into another word, then one word, or `new` and one
+word, which `normalizeWorkName` must accept; any other `work` line is refused with the
+forms and the name rule, and `loom: work` alone answers the same way. `applyPromptSwitch`
+answers an off session itself, and a prompt hook that runs no action (Cline's,
+`runsActions: false`) with "not available in this client". Otherwise it returns
+`action: {kind: "work"}`, which `runSwitchAction` runs within `SWITCH_ACTION_MS`, as for
+a save ([the action](#the-action)). The twin in `server/cli/client_state.py` reads the
+same lines, so the transcript import drops them as switch rows.
+
+`workAction` in `lib/switch-actions.mjs` sends nothing when the memory plane is off or
+there is no token, and bounds each request by the request bound and the action's
+deadline:
+
+- **Leave first.** Before a create, a reopen, a close or a new binding, `leave` runs
+  `briefHandOff("save")` to the key the session saves to now, with `rollback: false`: the
+  brief cursor stays past the turns before the switch whatever the post answers, and a
+  window under the bar or with no events is passed over, so none of those turns reaches
+  the next workstream's brief. Its lease wait is at most 2 seconds and leaves one request
+  bound for the post after it. A lease still held then (a Stop's or a save's brief job)
+  changes nothing, and the answer says the brief is still being saved, since binding
+  anyway would send the turns from before the switch to the new brief. With
+  `LOOM_SESSION_BRIEF_KEY` set or briefs off, `leave` runs no hand-off: the key does not
+  change.
+- **New.** `session.brief_save` with `if_revision: 0`, empty sections and trigger
+  `manual` creates revision 1; the server checks the revision under the brief's claim, so
+  two sessions racing one name get one create and one 409. A 409 reads the brief and
+  answers who saved it last and from which repository, or that it is closed. The binding
+  is written only after the create.
+- **Continue.** `session.brief_get` with its sections. A missing name lists `work/` briefs
+  once (`session.brief_list`, which an older server answers unfiltered; the plugin filters
+  the keys itself) and answers with up to three names within two edits or sharing the
+  first four characters. The bound workstream, open, changes nothing. A closed one is
+  reopened with `session.brief_close` (`state: "open"`) before the binding. The answer and
+  the brief notice are built before any write.
+- **Close.** `session.brief_close` (`state: "closed"`), then the binding is cleared; a
+  coded 404 (the brief is gone) clears it too.
+- **Failures.** A refused request answers with the server's reason, and one that was not
+  answered says the server could not be reached; neither binds. An older server's 404
+  with a string detail (no `session.brief_close`), and the 503 `OVERLOADED` a fleet still
+  running a build without workstream marks answers, say workstreams need a newer server.
+  An older `session.brief_get` serves no `closed_at`, `branches` or `repos`, so a
+  workstream reads open and the answer names the brief's own branch. When
+  `setSessionWork` returns false, nothing is bound and no brief notice is queued; what
+  the server committed stays, and sending the switch again binds.
+
+**The brief to the agent.** A continue writes a `brief` event to the session's notices
+file (`lib/save-report.mjs`): a header naming the key, the revision and its age, then the
+goal, status, next steps and open questions inside a recalled-data block, since another
+member may have written them. `briefNotice` keeps it within 2,000 characters and, as a
+notices line, 4,000 UTF-8 bytes, so concurrent appends do not interleave: it drops open
+questions, then next steps, from the last, then cuts the status and the goal to the
+longest prefix that fits, never the header or the block's close tag. `withDueNotices`
+delivers the newest brief not yet told as agent context at the next prompt that reaches
+the model, and marks older ones told unshown; off the record it waits. The brief must
+reach the agent inline, and Claude Code shows a hook's text whole only up to 10,000
+characters (`PRIMER_TEXT_MAX`): on a prompt that carries a brief, `mergedAnswer` in
+`hooks/loom-record.mjs` drops whole script contexts from the last until the answer fits,
+never the switch line or the brief. Under Codex, `relayContext` puts it after the
+person's line.
+
 ## User corrections
 
 A coding plugin's session capture can declare that it counts the turns where the person

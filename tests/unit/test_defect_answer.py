@@ -222,6 +222,23 @@ SWITCH_MARKERS = (
     "Loom: a verbatim save holds at most",
     "Loom: that text looks like it holds a secret",
     "Loom: not kept: ",
+    "Loom: this session continues ",
+    "Loom: reopened ",
+    "Loom: this session moves from ",
+    "Loom: no workstream named ",
+    "Loom: started workstream ",
+    "Loom couldn't start ",
+    "Loom couldn't look up or change workstreams",
+    "can't look up or change workstreams",
+    "Loom: closed ",
+    "Loom: this session has no workstream",
+    "Loom: this session already continues ",
+    "Loom: workstreams need a newer",
+    "Loom: still saving ",
+    "Loom could not reach the server, so this session's workstream",
+    "Loom workstream brief",
+    "exists and is closed (last saved",
+    "For separate work, pick another name",
 )
 
 

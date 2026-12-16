@@ -164,10 +164,10 @@ const LEAD_LATE = "Tell the user this line, word for word: ";
  *  prompt, so the person's line goes through the agent: the agent's line,
  *  then the person's line with an instruction to reply with it word for word,
  *  and nothing else when the prompt was only the switch (`sw`) or must not
- *  run (`block`); "" for neither line. */
-export function relayContext({ sw, block, person, agent }, client) {
+ *  run (`block`), then any workstream `briefs` due; "" for none of them. */
+export function relayContext({ sw, block, person, agent, briefs = [] }, client) {
   const instruction = sw.kind && !sw.rest ? LEAD_ONLY : block ? LEAD_HELD : client === "cline" ? LEAD_LATE : LEAD_FIRST;
-  const lines = person ? [agent, instruction + person] : [agent];
+  const lines = person ? [agent, instruction + person, ...briefs] : [agent, ...briefs];
   return lines.filter(Boolean).join("\n");
 }
 

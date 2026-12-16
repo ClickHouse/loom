@@ -153,7 +153,7 @@ test("near miss is refused, never blocks text", (t) => {
   assert.equal(alone.block, true);
   assert.equal(
     alone.person,
-    'Loom: "offrecrd" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, help.',
+    'Loom: "offrecrd" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
   );
   assert.equal(alone.agent, "");
   const withText = b.apply("loom: offrecrd\nfix the bug");
@@ -221,7 +221,7 @@ test("a mistyped off-record or no-recall with text after it on its line is refus
   assert.equal(alone.block, true);
   assert.equal(
     alone.person,
-    'Loom: "of-record" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, help.',
+    'Loom: "of-record" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
   );
   const withText = b.apply("loom: of-record my salary is 1234\nfix the bug");
   assert.equal(withText.block, false);
@@ -247,7 +247,7 @@ test("a refusal quotes the mistyped words, never the text after them", (t) => {
   assert.equal(refused.block, true);
   assert.equal(
     refused.person,
-    'Loom: "off …" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, help.',
+    'Loom: "off …" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
   );
 });
 
@@ -372,6 +372,53 @@ test("a verbatim save blocks whatever follows it and adds the resend sentence", 
   // A refused unquoted save holds nothing back.
   b.apply("loom: on-record");
   assert.equal(b.apply("loom: save keep row ids\nfix the bug").block, false);
+});
+
+test("work forms parse", () => {
+  const forms = [
+    ["loom: work ledger-move", "continue", "ledger-move", "work …"],
+    ["loom: work Ledger-Move.", "continue", "ledger-move", "work …"],
+    ["loom: work new eng-123", "new", "eng-123", "work …"],
+    ["loom: work close", "close", undefined, "work close"],
+    ["$loom-switch work close", "close", undefined, "work close"],
+    ["loom: work", "list", undefined, "work"],
+  ];
+  for (const [line, op, name, typed] of forms) {
+    const sw = parseSwitch(`${line}\nfix the bug`);
+    assert.deepEqual([sw.kind, sw.op, sw.name, sw.typed, sw.rest], ["work", op, name, typed, "fix the bug"], line);
+  }
+  assert.equal(parseSwitch("$loom-switch work close").skill, true);
+  assert.equal(stripSwitch("loom: work ledger-move\nfix the bug"), "fix the bug");
+  assert.equal(isSwitchRow("loom: work new eng-123"), true, "the work line is dropped from every send");
+});
+
+test("work lines W.2 refuses", () => {
+  const lines = [
+    "loom: work in progress",
+    "loom: work on the login page",
+    "loom: work new",
+    "loom: work ledger move",
+    "loom: work new close",
+    "loom: work new _scratch",
+  ];
+  for (const line of lines) {
+    const sw = parseSwitch(`${line}\nmore`);
+    assert.deepEqual([sw.kind, sw.usage, sw.typed, sw.rest], ["refused", "work", "work …", "more"], line);
+  }
+});
+
+test("work lines that pass through", () => {
+  for (const line of ["loom: worked around it", "loom: work-in-progress notes"]) {
+    assert.equal(parseSwitch(line).kind, null, line);
+  }
+});
+
+test("a work near miss alone is refused", () => {
+  for (const word of ["wrok", "wok"]) {
+    const sw = parseSwitch(`loom: ${word}`);
+    assert.deepEqual([sw.kind, sw.typed, sw.usage], ["refused", word, undefined], word);
+  }
+  assert.equal(parseSwitch("loom: wrok on it").kind, null);
 });
 
 test("skill form without a word is help; with a word, that switch", () => {
@@ -585,13 +632,70 @@ test("save with text answers how to save; T-REFUSE and T-HELP list save", (t) =>
   );
   assert.equal(
     b.apply("loom: svae").person,
-    'Loom: "svae" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, help.',
+    'Loom: "svae" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
   );
   assert.equal(
     b.apply("loom: help").person,
     "Loom switches: `loom: off-record` keeps the rest of this session out of Loom; `loom: on-record` resumes; `loom: no-recall` answers one prompt without recall. " +
-      "Keep what was just agreed: loom: save. Switches: off-record, on-record, no-recall, save, help. " +
+      "Keep what was just agreed: loom: save. Switches: off-record, on-record, no-recall, save, work, help. " +
       "In Claude Code also /clickhouse-loom:loom-switch <switch>; in Codex $loom-switch <switch>. This session: on the record.",
+  );
+});
+
+test("applyPromptSwitch returns a work action and changes nothing in the record", (t) => {
+  const b = box(t);
+  for (const client of ["claude-code", "codex", "generic"]) {
+    const bare = b.apply("loom: work ledger-move", { client });
+    assert.deepEqual([bare.person, bare.agent, bare.block], ["", "", true], client);
+    assert.deepEqual(bare.action, { kind: "work", sw: bare.sw, client }, client);
+    const more = b.apply("loom: work close\nfix the bug", { client });
+    assert.deepEqual([more.block, more.stripped.prompt, more.action?.sw.op], [false, "fix the bug", "close"], client);
+  }
+  assert.equal(b.view().work, null, "the action binds, not the switch");
+});
+
+test("an off session's work answers T-STILL-WORK", (t) => {
+  const b = box(t);
+  b.apply("loom: off-record");
+  for (const line of ["loom: work ledger-move", "loom: work new x", "loom: work close", "loom: work"]) {
+    const r = b.apply(line);
+    assert.equal(
+      r.person,
+      "Loom: still off the record, so Loom can't look up or change workstreams; nothing changed. loom: on-record resumes.",
+      line,
+    );
+    assert.equal(r.agent, agentLine("T-STILL"));
+    assert.deepEqual([r.block, "action" in r], [true, false], line);
+  }
+});
+
+test("work alone and a refused work line answer how to use it; T-REFUSE and T-HELP list work", (t) => {
+  const b = box(t);
+  const usage =
+    'Loom: "work …" is not a switch; nothing changed. Use loom: work, loom: work <name>, loom: work new <name> or loom: work close. ' +
+    'Names are up to 60 letters, digits, ".", "_" and "-", start and end with a letter or digit, and are not new or close.';
+  for (const line of ["loom: work", "loom: work in progress", "loom: work new close"]) {
+    const r = b.apply(line);
+    assert.deepEqual([r.person, "action" in r], [usage, false], line);
+  }
+  assert.equal(
+    b.apply("loom: wrok").person,
+    'Loom: "wrok" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
+  );
+  assert.match(b.apply("loom: help").person, / Switches: off-record, on-record, no-recall, save, work, help\. /);
+});
+
+test("a prompt hook that runs no action answers that workstreams are not available", (t) => {
+  const b = box(t);
+  const r = b.run(() =>
+    applyPromptSwitch(
+      { session_id: "s1", prompt: "loom: work ledger-move" },
+      { client: "cline", runsActions: false, env: b.env, now: 1000 },
+    ),
+  );
+  assert.deepEqual(
+    [r.person, "action" in r],
+    ["Loom couldn't look up or change workstreams (not available in this client). Nothing changed.", false],
   );
 });
 

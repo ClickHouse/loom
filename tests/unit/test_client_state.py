@@ -429,6 +429,23 @@ SWITCH_CASES = [
     ('loom: save "' + "x" * 2000 + '"', ("save", "")),
     ('loom: save "' + "x" * 2001 + '"', ("refused", "")),
     ('loom: save "' + "\U0001f600" * 2000 + '"', ("save", "")),  # code points, not UTF-16 units
+    ("loom: work ledger-move", ("work", "")),
+    ("loom: work Ledger-Move.", ("work", "")),
+    ("loom: work new eng-123", ("work", "")),
+    ("loom: work close", ("work", "")),
+    ("$loom-switch work close", ("work", "")),
+    ("loom: work", ("work", "")),
+    ("loom: work ledger-move\nfix the bug", ("work", "fix the bug")),
+    ("loom: work in progress", ("refused", "")),
+    ("loom: work on the login page", ("refused", "")),
+    ("loom: work new", ("refused", "")),
+    ("loom: work ledger move", ("refused", "")),
+    ("loom: work new close", ("refused", "")),
+    ("loom: work new _scratch", ("refused", "")),
+    ("loom: worked around it", None),
+    ("loom: work-in-progress notes", None),
+    ("loom: wrok", ("refused", "")),
+    ("loom: wok", ("refused", "")),
     ("", None),
 ]
 
@@ -468,6 +485,14 @@ def test_near_miss_forms_match_the_plugin() -> None:
         body = re.search(rf"const {name} = \[(.*?)\];", src)
         assert body is not None, name
         assert tuple(re.findall(r'"([^"]+)"', body.group(1))) == forms, name
+
+
+def test_work_name_rule_matches_the_plugin() -> None:
+    """Fails when the plugin's `WORK_NAME_RE` literal and the Python pattern differ."""
+    src = (PLUGIN / "lib" / "session-lineage.mjs").read_text()
+    body = re.search(r"export const WORK_NAME_RE = /\^(.*)\$/;", src)
+    assert body is not None
+    assert body.group(1) == cs.WORK_NAME_RE.pattern
 
 
 def test_switch_forms_match_the_plugin() -> None:

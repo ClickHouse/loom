@@ -1,21 +1,47 @@
 // A switch's action: `loom: save` hands off the session's window and its
 // brief at once and answers the person's line, within the action's budget;
-// `loom: save "<text>"` writes the text as one memory and answers its key.
-// The hand-offs and the post are injected; lib/session-handoff.mjs has the
-// hand-offs' own tests.
+// `loom: save "<text>"` writes the text as one memory and answers its key;
+// `loom: work` binds, creates, reopens or closes a workstream. The hand-offs
+// and the server are injected; lib/session-handoff.mjs has their own tests.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
+import { releaseLease, takeLease } from "../lib/cursor-lease.mjs";
+import { runFlushJob } from "../lib/flush-job.mjs";
 import { resolveScope } from "../lib/loom-client.mjs";
+import { NOTICE_LINE_MAX, noticeBytes, readNotices, takeNotices } from "../lib/save-report.mjs";
+import { autoBriefKey } from "../lib/session-brief.mjs";
+import { briefCursorPath, briefHandOff } from "../lib/session-handoff.mjs";
+import { sessionView, setSessionWork } from "../lib/session-lineage.mjs";
 import {
+  BRIEF_NOTICE_MAX,
   SAVE_HEADERS,
   SAVE_LEASE_WAIT_MS,
   SAVE_TIMEOUT_MS,
+  briefNotice,
   runSwitchAction,
   verbatimKey,
 } from "../lib/switch-actions.mjs";
+import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
+
+// Every state file goes to this process's own temp directory, and the scope is fixed.
+const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-switch-actions-")));
+process.on("exit", () => fs.rmSync(TMP, { recursive: true, force: true }));
+Object.assign(process.env, {
+  TMPDIR: TMP,
+  TEMP: TMP,
+  TMP,
+  LOOM_BASE_URL: "http://127.0.0.1:9",
+  LOOM_ORG: "o",
+  LOOM_NAMESPACE: "coding",
+  LOOM_PROJECT_NAME: "x",
+  LOOM_HOOK_TIMEOUT_MS: "500",
+});
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -187,7 +213,7 @@ const verbatim = (text = TEXT, { rest = "", view = VIEW } = {}) => ({
   view,
   action: { kind: "save", sw: { kind: "save", mode: "verbatim", text, typed: 'save "…"', rest } },
 });
-const ok = (body = {}) => ({ status: 200, body: { status: "active", ...body } });
+const setOk = (body = {}) => ({ status: 200, body: { status: "active", ...body } });
 
 /** `runSwitchAction` for a verbatim save whose post answers `reply`; the calls it made. */
 async function saveText(reply, { text = TEXT, rest, view, env = ON, payload = VPAYLOAD, token = "tok" } = {}) {
@@ -202,7 +228,7 @@ test("a verbatim save posts one memory.set with the person-said tags, the sessio
   const scope = resolveScope("/w");
   const view = { ...VIEW, work: { name: "ledger-move", org: scope.org, namespace: scope.namespace, at_ms: 1 } };
   const key = verbatimKey(scope.org, scope.namespace, TEXT);
-  const a = await saveText(ok({ memory_key: key }), { view });
+  const a = await saveText(setOk({ memory_key: key }), { view });
   assert.deepEqual(
     a.calls.map(([kind, op]) => [kind, op]),
     [["post", "memory.set"]],
@@ -230,7 +256,7 @@ test("a verbatim save posts one memory.set with the person-said tags, the sessio
     [`Loom kept: "${TEXT}" (${key}). Not meant? Ask the agent to delete ${key}.`, "", ""],
   );
   // Without a session id neither id is sent: run_id would store "".
-  const none = await saveText(ok(), { payload: { cwd: "/w" } });
+  const none = await saveText(setOk(), { payload: { cwd: "/w" } });
   const [, , bare] = none.calls[0];
   assert.deepEqual(["session_id" in bare, "run_id" in bare], [false, false]);
 });
@@ -253,22 +279,22 @@ test("the key is deterministic per namespace and text", () => {
 
 test("a long text's answer shows its first 60 characters and an ellipsis", async () => {
   const text = "x".repeat(59) + "😀yz";
-  const a = await saveText(ok({ memory_key: "said_k" }), { text });
+  const a = await saveText(setOk({ memory_key: "said_k" }), { text });
   assert.equal(a.person, `Loom kept: "${"x".repeat(59)}😀…" (said_k). Not meant? Ask the agent to delete said_k.`);
 });
 
 test("a merged verbatim save names the existing key and offers no delete", async () => {
-  const merged = await saveText(ok({ status: "", noop: true, memory_key: "said_x", merged_into_key: "ledger_ids" }));
+  const merged = await saveText(setOk({ status: "", noop: true, memory_key: "said_x", merged_into_key: "ledger_ids" }));
   assert.equal(merged.person, "Loom already holds this as ledger_ids; nothing new was kept.");
   // A duplicate row is a write: it is the person's to delete.
-  const duplicate = await saveText(ok({ status: "duplicate", memory_key: "said_x", duplicate_of: "m1" }));
+  const duplicate = await saveText(setOk({ status: "duplicate", memory_key: "said_x", duplicate_of: "m1" }));
   assert.equal(duplicate.person, `Loom kept: "${TEXT}" (said_x). Not meant? Ask the agent to delete said_x.`);
 });
 
 test("a proposed reply says it waits for review", async () => {
   const review = `Loom kept: "${TEXT}" (said_x); it waits for review. Not meant? Ask the agent to delete said_x.`;
-  assert.equal((await saveText(ok({ status: "proposed", memory_key: "said_x" }))).person, review);
-  const advised = ok({ memory_key: "said_x", advisories: ["review_required: the namespace reviews writes"] });
+  assert.equal((await saveText(setOk({ status: "proposed", memory_key: "said_x" }))).person, review);
+  const advised = setOk({ memory_key: "said_x", advisories: ["review_required: the namespace reviews writes"] });
   assert.equal((await saveText(advised)).person, review);
 });
 
@@ -303,21 +329,21 @@ test("a secret is never sent", async () => {
     "password=hunter22 in the admin path",
     "tok is tok-12345678",
   ]) {
-    const a = await saveText(ok(), { text, token: "tok-12345678" });
+    const a = await saveText(setOk(), { text, token: "tok-12345678" });
     assert.equal(a.person, "Loom: that text looks like it holds a secret; nothing was kept.", text);
     assert.deepEqual(a.calls, [], text);
   }
 });
 
 test("session memory off does not block a verbatim save", async () => {
-  const a = await saveText(ok({ memory_key: "said_x" }), { env: { LOOM_SESSION_MEMORY: "off" } });
+  const a = await saveText(setOk({ memory_key: "said_x" }), { env: { LOOM_SESSION_MEMORY: "off" } });
   assert.match(a.person, /^Loom kept: "/);
   // The memory plane off, or no token, does.
   for (const [env, token] of [
     [{ LOOM_MODE: "code" }, "tok"],
     [ON, ""],
   ]) {
-    const off = await saveText(ok(), { env, token });
+    const off = await saveText(setOk(), { env, token });
     assert.equal(off.person, "Loom: session memory is off here, so nothing was saved.", JSON.stringify(env));
     assert.deepEqual(off.calls, []);
   }
@@ -325,7 +351,7 @@ test("session memory off does not block a verbatim save", async () => {
 
 test("a verbatim save with lines after it ends its line with the resend sentence", async () => {
   const held = " Your other lines were not run; send them again without the save line.";
-  const kept = await saveText(ok({ memory_key: "said_x" }), { rest: "fix the bug" });
+  const kept = await saveText(setOk({ memory_key: "said_x" }), { rest: "fix the bug" });
   assert.equal(kept.person, `Loom kept: "${TEXT}" (said_x). Not meant? Ask the agent to delete said_x.${held}`);
   const h = handOffs();
   h.deps.post = async () => {
@@ -333,4 +359,617 @@ test("a verbatim save with lines after it ends its line with the resend sentence
   };
   const thrown = await runSwitchAction(verbatim(TEXT, { rest: "fix the bug" }), VPAYLOAD, { env: ON, deps: h.deps });
   assert.equal(thrown.person, `Loom: not kept: plugin error.${held}`);
+});
+
+// --- loom: work ------------------------------------------------------------------
+
+const HOUR = 3600_000;
+const iso = (ms) => new Date(ms).toISOString().slice(0, 19);
+const ok = (body) => ({ status: 200, body });
+const refusal = (status, code, message) => ({ status, body: { detail: { code, message } } });
+const UNREACHED = { status: 0, body: null, code: "ECONNREFUSED" };
+const OLDER = { status: 404, body: { detail: "Not Found" } };
+const OVERLOADED = refusal(503, "OVERLOADED", "a replica runs a build without workstream marks");
+const bound = (name) => ({ name, org: "o", namespace: "coding", at_ms: 1 });
+const viewOf = (name) => ({ ...VIEW, work: name ? bound(name) : null });
+let sessionsMade = 0;
+
+/** A fresh session id and the hook payload naming it, its transcript empty. */
+function payload() {
+  const sid = `work-${++sessionsMade}`;
+  const transcript = path.join(TMP, `${sid}.jsonl`);
+  fs.writeFileSync(transcript, "");
+  return { session_id: sid, transcript_path: transcript, cwd: TMP };
+}
+
+/** A brief_get answer for `work/<name>`: open, saved 2 hours ago by alice. */
+const got = (name, extra = {}) => ({
+  found: true,
+  brief_key: `work/${name}`,
+  revision: 3,
+  project: "x",
+  branch: "fix/ledger-tests",
+  actor: "human:alice",
+  updated_at: iso(NOW - 2 * HOUR),
+  age_seconds: 7200,
+  closed_at: null,
+  closed_by: "",
+  branches: ["feat/ledger", "fix/ledger-tests"],
+  repos: ["github.com/acme/loom"],
+  sections: {
+    goal: "Move the ledger to the new store.",
+    status: "Writes go to both stores.",
+    next_steps: ["Switch the reads", "Drop the old table"],
+    open_questions: ["How long a backfill window?"],
+  },
+  ...extra,
+});
+const CLOSED = { closed_at: iso(NOW - 3 * 24 * HOUR), closed_by: "human:bob" };
+
+/** A server answering `routes` (op → answer, or a function of the body), a
+ *  leave answering `leave`, and a binding that records; every call in `log`. */
+function fake(routes = {}, { leave = () => result("sent"), binds = true } = {}) {
+  const log = [];
+  return {
+    log,
+    posts: () => log.filter(([kind]) => kind === "post").map(([, op, body]) => [op, body]),
+    deps: {
+      resolveToken: () => "tok",
+      post: async (op, body, opts) => {
+        log.push(["post", op, body, opts]);
+        const r = routes[op];
+        return typeof r === "function" ? r(body) : (r ?? UNREACHED);
+      },
+      setSessionWork: (p, work) => (log.push(["bind", work]), binds),
+      briefHandOff: async (trigger, p, opts) => (log.push(["leave", trigger, opts]), leave(opts)),
+    },
+  };
+}
+
+const workSwitch = (op, name, view = VIEW) => ({
+  view,
+  action: { kind: "work", sw: { kind: "work", op, ...(name && { name }) }, client: "claude-code" },
+});
+const work = (op, name, f, { view, env = {}, p = payload(), budgetMs } = {}) =>
+  runSwitchAction(workSwitch(op, name, view), p, { env, now: NOW, deps: f.deps, ...(budgetMs && { budgetMs }) });
+const kinds = (f) => f.log.map(([kind, op]) => (kind === "post" ? op : kind));
+
+test("work new saves revision 1 with no sections under trigger manual and binds after success", async () => {
+  const f = fake({ "session.brief_save": ok({ brief_key: "work/eng-123", revision: 1, changed: true }) });
+  const p = payload();
+  const a = await work("new", "eng-123", f, { p });
+  assert.deepEqual(a, {
+    person: "Loom: started workstream eng-123. Other sessions can continue it now with loom: work eng-123.",
+    agent: "",
+    startedId: "",
+  });
+  assert.deepEqual(kinds(f), ["leave", "session.brief_save", "bind"]);
+  const [, , body, opts] = f.log[1];
+  assert.deepEqual(
+    [body.org, body.namespace, body.session_id, body.brief_key, body.if_revision, body.sections, body.trigger],
+    ["o", "coding", p.session_id, "work/eng-123", 0, {}, "manual"],
+  );
+  assert.equal(body.project, "x");
+  assert.ok(opts.timeoutMs > 0 && opts.timeoutMs <= 500, "each request within the request bound");
+  assert.deepEqual(f.log[2][1], { name: "eng-123", org: "o", namespace: "coding", at_ms: NOW });
+  // Bound to another, the line names the one left.
+  const moving = fake({ "session.brief_save": ok({ brief_key: "work/eng-123", revision: 1, changed: true }) });
+  assert.equal(
+    (await work("new", "eng-123", moving, { view: viewOf("ledger-move") })).person,
+    "Loom: started workstream eng-123; this session leaves ledger-move, whose turns so far stay with ledger-move. Other sessions can continue it now with loom: work eng-123.",
+  );
+});
+
+test("work new on an existing name answers the exists line, closed or not", async () => {
+  const exists = (g) =>
+    fake({ "session.brief_save": refusal(409, "REVISION_CONFLICT", "stored revision is 3"), "session.brief_get": g });
+  const open = exists(ok(got("ledger-move")));
+  assert.equal(
+    (await work("new", "ledger-move", open)).person,
+    "Loom: ledger-move already exists (repository loom, last saved by alice 2 hours ago). To continue it, type: loom: work ledger-move. For separate work, pick another name.",
+  );
+  assert.deepEqual(kinds(open), ["leave", "session.brief_save", "session.brief_get"], "nothing bound");
+  assert.equal(
+    (await work("new", "ledger-move", exists(ok(got("ledger-move", CLOSED))))).person,
+    "Loom: ledger-move exists and is closed (last saved 2 hours ago). To reopen it, type: loom: work ledger-move. For new work, pick another name.",
+  );
+  assert.equal(
+    (await work("new", "ledger-move", exists(UNREACHED))).person,
+    "Loom couldn't start ledger-move (it already exists). Nothing changed.",
+  );
+});
+
+test("WS-EXISTS names the repository from repos", async () => {
+  const f = fake({
+    "session.brief_save": refusal(409, "REVISION_CONFLICT", "conflict"),
+    "session.brief_get": ok(got("ledger-move", { repos: ["github.com/acme/old-name", "github.com/acme/ledger"] })),
+  });
+  assert.match((await work("new", "ledger-move", f)).person, /\(repository ledger, last saved by alice 2 hours ago\)/);
+});
+
+test("a failed work new binds nothing", async () => {
+  const denied = fake({ "session.brief_save": refusal(403, "FORBIDDEN", "token lacks the writer role") });
+  assert.equal(
+    (await work("new", "eng-123", denied)).person,
+    "Loom couldn't start eng-123 (token lacks the writer role). Nothing changed.",
+  );
+  const unreached = fake({ "session.brief_save": UNREACHED });
+  assert.equal(
+    (await work("new", "eng-123", unreached)).person,
+    "Loom could not reach the server, so this session's workstream did not change. Try again.",
+  );
+  for (const f of [denied, unreached]) assert.equal(kinds(f).includes("bind"), false);
+});
+
+test("continue against an older server binds and reports WS-CONTINUE", async () => {
+  // An older brief_get serves no branches, repos or closed_at.
+  const { branches, repos, closed_at, closed_by, ...older } = got("ledger-move");
+  const f = fake({ "session.brief_get": ok(older) });
+  const p = payload();
+  const a = await work("continue", "ledger-move", f, { p });
+  assert.equal(
+    a.person,
+    "Loom: this session continues ledger-move (saved 2 hours ago from x; branches: fix/ledger-tests). The agent gets its brief with your next prompt.",
+  );
+  assert.deepEqual(kinds(f), ["session.brief_get", "leave", "bind"]);
+  assert.deepEqual(f.log[0][2].include_sections, true);
+  assert.equal(readNotices(p.session_id).filter((e) => e.e === "brief").length, 1);
+});
+
+test("continue reopens a closed workstream and says so", async () => {
+  const f = fake({
+    "session.brief_get": ok(got("ledger-move", CLOSED)),
+    "session.brief_close": ok({ brief_key: "work/ledger-move", state: "open" }),
+  });
+  const p = payload();
+  assert.equal(
+    (await work("continue", "ledger-move", f, { p })).person,
+    "Loom: reopened ledger-move (closed 3 days ago; branches: feat/ledger, fix/ledger-tests). The agent gets its brief with your next prompt; its next steps may be out of date.",
+  );
+  assert.deepEqual(kinds(f), ["session.brief_get", "leave", "session.brief_close", "bind"]);
+  assert.deepEqual([f.log[2][2].brief_key, f.log[2][2].state], ["work/ledger-move", "open"]);
+  const [brief] = readNotices(p.session_id).filter((e) => e.e === "brief");
+  assert.deepEqual([brief.id, brief.key, brief.at], [`brief:${NOW}`, "work/ledger-move", NOW]);
+});
+
+test("reopening a closed workstream while bound to another names the workstream left", async () => {
+  const f = fake({
+    "session.brief_get": ok(got("ledger-move", CLOSED)),
+    "session.brief_close": ok({ brief_key: "work/ledger-move", state: "open" }),
+  });
+  assert.equal(
+    (await work("continue", "ledger-move", f, { view: viewOf("eng-123") })).person,
+    "Loom: reopened ledger-move (closed 3 days ago; branches: feat/ledger, fix/ledger-tests); this session leaves eng-123, whose turns so far stay with eng-123. The agent gets its brief with your next prompt; its next steps may be out of date.",
+  );
+});
+
+test("continue of the bound workstream changes nothing", async () => {
+  const f = fake({ "session.brief_get": ok(got("ledger-move")) });
+  const p = payload();
+  assert.equal(
+    (await work("continue", "ledger-move", f, { view: viewOf("ledger-move"), p })).person,
+    "Loom: this session already continues ledger-move; nothing changed.",
+  );
+  assert.deepEqual(kinds(f), ["session.brief_get"]);
+  assert.deepEqual(readNotices(p.session_id), []);
+  // Still bound to it once closed, naming it reopens it: its turns stay where they are.
+  const closed = fake({
+    "session.brief_get": ok(got("ledger-move", CLOSED)),
+    "session.brief_close": ok({ brief_key: "work/ledger-move", state: "open" }),
+  });
+  assert.match(
+    (await work("continue", "ledger-move", closed, { view: viewOf("ledger-move") })).person,
+    /^Loom: reopened ledger-move /,
+  );
+  assert.deepEqual(kinds(closed), ["session.brief_get", "session.brief_close"]);
+});
+
+test("a workstream with no branch or repository renders no empty field", async () => {
+  const bare = { branches: [], repos: [], project: "", actor: "" };
+  for (const branch of ["HEAD", ""]) {
+    const g = got("ledger-move", { ...bare, branch });
+    assert.equal(
+      (await work("continue", "ledger-move", fake({ "session.brief_get": ok(g) }))).person,
+      "Loom: this session continues ledger-move (saved 2 hours ago). The agent gets its brief with your next prompt.",
+    );
+    const reopen = fake({
+      "session.brief_get": ok({ ...g, ...CLOSED }),
+      "session.brief_close": ok({ brief_key: "work/ledger-move", state: "open" }),
+    });
+    assert.equal(
+      (await work("continue", "ledger-move", reopen)).person,
+      "Loom: reopened ledger-move (closed 3 days ago). The agent gets its brief with your next prompt; its next steps may be out of date.",
+    );
+    const exists = fake({
+      "session.brief_save": refusal(409, "REVISION_CONFLICT", "conflict"),
+      "session.brief_get": ok(g),
+    });
+    assert.equal(
+      (await work("new", "ledger-move", exists)).person,
+      "Loom: ledger-move already exists (last saved 2 hours ago). To continue it, type: loom: work ledger-move. For separate work, pick another name.",
+    );
+  }
+});
+
+test("moving names the workstream left and saves its turns there first", async () => {
+  const f = fake({ "session.brief_get": ok(got("ledger-move")) });
+  assert.equal(
+    (await work("continue", "ledger-move", f, { view: viewOf("eng-123") })).person,
+    "Loom: this session moves from eng-123 to ledger-move; its turns so far stay with eng-123. The agent gets ledger-move's brief with your next prompt.",
+  );
+  assert.deepEqual(kinds(f), ["session.brief_get", "leave", "bind"]);
+  const [, trigger, opts] = f.log[1];
+  assert.deepEqual(
+    [trigger, opts.key, opts.headers, opts.rollback, opts.leaseWaitMs],
+    ["save", "work/eng-123", SAVE_HEADERS, false, SAVE_LEASE_WAIT_MS],
+  );
+});
+
+test("a 403 on reopen or close and a 401 on the get answer WS-REFUSED with the reason and bind nothing", async () => {
+  const viewer = refusal(403, "FORBIDDEN", "role viewer cannot write here");
+  const reopen = fake({ "session.brief_get": ok(got("ledger-move", CLOSED)), "session.brief_close": viewer });
+  assert.equal(
+    (await work("continue", "ledger-move", reopen)).person,
+    "Loom couldn't look up or change workstreams (role viewer cannot write here). Nothing changed.",
+  );
+  const close = fake({ "session.brief_close": viewer });
+  assert.equal(
+    (await work("close", undefined, close, { view: viewOf("ledger-move") })).person,
+    "Loom couldn't look up or change workstreams (role viewer cannot write here). Nothing changed.",
+  );
+  const get = fake({ "session.brief_get": refusal(401, "UNAUTHORIZED", "token expired") });
+  assert.equal(
+    (await work("continue", "ledger-move", get)).person,
+    "Loom couldn't look up or change workstreams (token expired). Nothing changed.",
+  );
+  for (const f of [reopen, close, get]) assert.equal(kinds(f).includes("bind"), false);
+});
+
+test("no token answers WS-NEW-FAILED for new and WS-REFUSED for continue and close, sending nothing", async () => {
+  for (const [env, token, reason] of [
+    [{}, "", "no Loom token"],
+    [{ LOOM_MODE: "code" }, "tok", "the memory plane is off here"],
+  ]) {
+    const run = async (op, name, view) => {
+      const f = fake();
+      f.deps.resolveToken = () => token;
+      const a = await work(op, name, f, { env, view });
+      assert.deepEqual(f.log, [], op);
+      return a.person;
+    };
+    assert.equal(await run("new", "eng-123"), `Loom couldn't start eng-123 (${reason}). Nothing changed.`);
+    const refused = `Loom couldn't look up or change workstreams (${reason}). Nothing changed.`;
+    assert.equal(await run("continue", "eng-123"), refused);
+    assert.equal(await run("close", undefined, viewOf("eng-123")), refused);
+  }
+});
+
+test("a missing name lists up to three close names and creates nothing", async () => {
+  const list = (keys) =>
+    fake({
+      "session.brief_get": ok({ found: false, brief_key: "work/ledger-mvoe" }),
+      // An older server ignores key_prefixes: other briefs come back too.
+      "session.brief_list": ok({ briefs: keys.map((brief_key) => ({ brief_key, revision: 1 })) }),
+    });
+  const f = list([
+    "work/ledger-move",
+    "work/ledger",
+    "work/ledger-moves",
+    "work/ledgers-x",
+    "auto/x/main",
+    "work/billing",
+  ]);
+  assert.equal(
+    (await work("continue", "ledger-mvoe", f)).person,
+    "Loom: no workstream named ledger-mvoe. Did you mean ledger-move, ledger-moves or ledger? To start a new one, type: loom: work new ledger-mvoe",
+  );
+  assert.deepEqual(kinds(f), ["session.brief_get", "session.brief_list"]);
+  assert.deepEqual([f.log[1][2].key_prefixes, f.log[1][2].limit], [["work/"], 50]);
+  assert.equal(
+    (await work("continue", "zzz", list(["work/ledger-move"]))).person,
+    "Loom: no workstream named zzz. To start a new one, type: loom: work new zzz",
+  );
+  assert.match(
+    (await work("continue", "ledger-mvoe", list(["work/ledger-move"]))).person,
+    /Did you mean ledger-move\?/,
+  );
+  const two = list(["work/ledger-move", "work/ledger-mov"]);
+  // Nearest first.
+  assert.match((await work("continue", "ledger-mvoe", two)).person, /Did you mean ledger-move or ledger-mov\?/);
+});
+
+test("close leaves the brief, writes closed and unbinds", async () => {
+  const f = fake({ "session.brief_close": ok({ brief_key: "work/ledger-move", state: "closed" }) });
+  assert.equal(
+    (await work("close", undefined, f, { view: viewOf("ledger-move") })).person,
+    "Loom: closed ledger-move. This session's brief goes back to the branch brief. Type loom: work ledger-move to reopen it.",
+  );
+  assert.deepEqual(kinds(f), ["leave", "session.brief_close", "bind"]);
+  assert.equal(f.log[0][2].key, "work/ledger-move");
+  assert.deepEqual([f.log[1][2].brief_key, f.log[1][2].state], ["work/ledger-move", "closed"]);
+  assert.equal(f.log[2][1], null);
+  // A brief that is gone unbinds too.
+  const gone = fake({ "session.brief_close": refusal(404, "RESOURCE_NOT_FOUND", "no workstream brief with this key") });
+  assert.match(
+    (await work("close", undefined, gone, { view: viewOf("ledger-move") })).person,
+    /^Loom: closed ledger-move\./,
+  );
+  assert.equal(gone.log.at(-1)[1], null);
+});
+
+test("close with none bound sends nothing", async () => {
+  const f = fake();
+  assert.equal((await work("close", undefined, f)).person, "Loom: this session has no workstream; nothing changed.");
+  // A binding made under another namespace is none here.
+  const other = { ...VIEW, work: { ...bound("ledger-move"), namespace: "other" } };
+  assert.equal(
+    (await work("close", undefined, f, { view: other })).person,
+    "Loom: this session has no workstream; nothing changed.",
+  );
+  assert.deepEqual(f.log, []);
+});
+
+test("an older server answers C8", async () => {
+  const line = "Loom: workstreams need a newer Loom server; nothing changed.";
+  for (const answer of [OLDER, OVERLOADED]) {
+    const close = fake({ "session.brief_close": answer });
+    assert.equal((await work("close", undefined, close, { view: viewOf("ledger-move") })).person, line);
+    const reopen = fake({ "session.brief_get": ok(got("ledger-move", CLOSED)), "session.brief_close": answer });
+    assert.equal((await work("continue", "ledger-move", reopen)).person, line);
+    for (const f of [close, reopen]) assert.equal(kinds(f).includes("bind"), false);
+  }
+});
+
+test("the brief notice holds goal, status, next steps and open questions within 2,000 characters", async () => {
+  const p = payload();
+  await work("continue", "ledger-move", fake({ "session.brief_get": ok(got("ledger-move")) }), { p });
+  const [{ text }] = readNotices(p.session_id).filter((e) => e.e === "brief");
+  assert.ok(text.length <= BRIEF_NOTICE_MAX);
+  assert.ok(
+    text.startsWith(
+      "Loom workstream brief work/ledger-move (revision 3, saved 2 hours ago). This is where the work stood, not a source of facts; load the whole brief with session.brief_get brief_key=work/ledger-move.\n<loom-recalled-data id=",
+    ),
+  );
+  for (const line of [
+    "Goal: Move the ledger to the new store.",
+    "Status: Writes go to both stores.",
+    "Next steps:\n- Switch the reads\n- Drop the old table",
+    "Open questions:\n- How long a backfill window?",
+  ]) {
+    assert.ok(text.includes(line), line);
+  }
+  assert.match(text, /\n<\/loom-recalled-data id="[^"]+">$/);
+  // Long sections go from the open questions, then the next steps, then the status is cut.
+  const long = (n, c) => Array.from({ length: n }, (_, i) => `${c}${i} ${"x".repeat(150)}`);
+  const big = got("ledger-move", {
+    sections: {
+      goal: "g".repeat(600),
+      status: "s".repeat(1500),
+      next_steps: long(10, "n"),
+      open_questions: long(10, "q"),
+    },
+  });
+  const cut = briefNotice(big, { id: "brief:1", key: "work/ledger-move", at: NOW });
+  assert.ok(cut.length <= BRIEF_NOTICE_MAX && cut.length > BRIEF_NOTICE_MAX - 200, String(cut.length));
+  assert.equal(cut.includes("Open questions:"), false);
+  assert.equal(cut.includes("Next steps:"), false);
+  assert.match(cut, /\nStatus: s+…\n/);
+  assert.ok(cut.includes(`Goal: ${"g".repeat(600)}\n`), "the goal stays whole while the status can give way");
+  // A brief with no section holds the header alone.
+  const empty = briefNotice(got("ledger-move", { sections: {} }), { id: "brief:1", key: "work/ledger-move", at: NOW });
+  assert.equal(empty.includes("loom-recalled-data"), false);
+});
+
+test("a 2,000-character CJK brief is queued and delivered whole within NOTICE_LINE_MAX", async () => {
+  const cjk = (n) => '账本迁移"引号"\n换行'.repeat(Math.ceil(n / 12)).slice(0, n);
+  const g = got("ledger-move", {
+    sections: {
+      goal: cjk(600),
+      status: cjk(900),
+      next_steps: [cjk(250), cjk(250)],
+      open_questions: [cjk(250)],
+    },
+  });
+  const p = payload();
+  await work("continue", "ledger-move", fake({ "session.brief_get": ok(g) }), { p });
+  const [event] = readNotices(p.session_id).filter((e) => e.e === "brief");
+  assert.ok(event, "the notice is cut, not dropped");
+  assert.ok(noticeBytes(event) <= NOTICE_LINE_MAX);
+  const { briefs } = takeNotices(p.session_id, NOW + 1000);
+  assert.equal(briefs.length, 1);
+  const [text] = briefs;
+  assert.ok(text.startsWith("Loom workstream brief work/ledger-move (revision 3, "));
+  assert.ok(text.includes("brief_key=work/ledger-move."));
+  assert.match(text, /\n<\/loom-recalled-data id="[^"]+">$/);
+  assert.match(text, /Goal: 账本迁移/);
+});
+
+/** The real brief hand-off, with its flusher captured in `jobs`. */
+function realLeave(jobs = []) {
+  return (trigger, p, opts) => briefHandOff(trigger, p, { ...opts, dispatch: (job) => (jobs.push(job), true) });
+}
+
+test("work switch with the brief lease held waits at most 2 s, then refuses without binding", async () => {
+  for (const [op, name, view] of [
+    ["continue", "ledger-move", viewOf("eng-123")],
+    ["close", undefined, viewOf("eng-123")],
+  ]) {
+    const p = payload();
+    const holder = takeLease("brief", p.session_id, { trigger: "Stop", holdMs: 25_000 });
+    const f = fake({ "session.brief_get": ok(got("ledger-move", CLOSED)) });
+    f.deps.briefHandOff = realLeave();
+    const t0 = Date.now();
+    const a = await work(op, name, f, { view, p });
+    const took = Date.now() - t0;
+    assert.equal(
+      a.person,
+      "Loom: still saving eng-123's brief; nothing changed. Send the switch again in a minute.",
+      op,
+    );
+    assert.ok(took >= 1500 && took < 2500, `${op} waited ${took} ms`);
+    assert.equal(kinds(f).includes("session.brief_close"), false, op);
+    assert.equal(kinds(f).includes("bind"), false, op);
+    assert.deepEqual(readNotices(p.session_id), [], op);
+    releaseLease(holder.path, holder.lease.id);
+  }
+});
+
+test("a work switch right after a save answers WS-BUSY within 2.5 s and binds nothing", async () => {
+  const p = payload();
+  fs.appendFileSync(
+    p.transcript_path,
+    `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: "Rename the parser's header field." } })}\n`,
+  );
+  // The save's brief job holds the lease until its flusher ends.
+  const saved = await runSwitchAction(SAVE, p, {
+    env: ON,
+    now: NOW,
+    deps: { ...handOffs(() => result("nothing")).deps, briefHandOff: realLeave() },
+  });
+  assert.equal(saved.person, "Loom: nothing to save yet; this session has fewer than 2 turns.");
+  const f = fake({ "session.brief_save": ok({ brief_key: "work/x", revision: 1, changed: true }) });
+  f.deps.briefHandOff = realLeave();
+  const t0 = Date.now();
+  const a = await work("new", "x", f, { p });
+  assert.ok(Date.now() - t0 < 2500);
+  assert.equal(a.person, "Loom: still saving this branch's brief; nothing changed. Send the switch again in a minute.");
+  assert.deepEqual(kinds(f), [], "nothing created or bound");
+});
+
+test("work new with a busy lease creates nothing", async () => {
+  const f = fake({}, { leave: () => result("busy", { busySince: NOW }) });
+  assert.equal(
+    (await work("new", "x", f)).person,
+    "Loom: still saving this branch's brief; nothing changed. Send the switch again in a minute.",
+  );
+  assert.deepEqual(kinds(f), ["leave"]);
+});
+
+test("leave runs no hand-off with LOOM_SESSION_BRIEF_KEY set or briefs off", async () => {
+  for (const env of [{ LOOM_SESSION_BRIEF_KEY: "team/plan" }, { LOOM_SESSION_BRIEF: "off" }]) {
+    const f = fake({ "session.brief_save": ok({ brief_key: "work/x", revision: 1, changed: true }) });
+    assert.match((await work("new", "x", f, { env })).person, /^Loom: started workstream x\./);
+    assert.deepEqual(kinds(f), ["session.brief_save", "bind"], JSON.stringify(env));
+  }
+});
+
+/** Append one ask and its reply to `p`'s transcript. */
+function ask(p, text) {
+  const at = new Date().toISOString();
+  fs.appendFileSync(
+    p.transcript_path,
+    `${JSON.stringify({ type: "user", timestamp: at, message: { role: "user", content: text } })}\n` +
+      `${JSON.stringify({ type: "assistant", timestamp: at, message: { role: "assistant", content: [{ type: "text", text: `Done: ${text}` }] } })}\n`,
+  );
+}
+
+const deliver = (job, res) =>
+  runFlushJob(job, { post: async () => res, cursor: { read: (f) => fs.readFileSync(f, "utf8"), write: writeCursor } });
+
+/** The real binding, the real leave, and a server that creates and finds workstreams. */
+function realWork(jobs) {
+  const f = fake({
+    "session.brief_save": ok({ brief_key: "work/x", revision: 1, changed: true }),
+    "session.brief_get": ok(got("b")),
+  });
+  f.deps.setSessionWork = setSessionWork;
+  f.deps.briefHandOff = realLeave(jobs);
+  return f;
+}
+
+test("a refused leave post does not roll the brief cursor back", async () => {
+  for (const answer of [refusal(403, "FORBIDDEN", "no"), UNREACHED]) {
+    for (const [op, name, from, key] of [
+      ["new", "x", "", "work/x"],
+      ["continue", "b", "a", "work/b"],
+    ]) {
+      const p = payload();
+      if (from) assert.ok(setSessionWork(p, bound(from)));
+      ask(p, "First: rename the parser's header field.");
+      const jobs = [];
+      const a = await work(op, name, realWork(jobs), { view: sessionView(p.session_id), p });
+      assert.doesNotMatch(a.person, /couldn't|could not|still saving/, a.person);
+      assert.equal(jobs.length, 1, "leave sent the turns before the switch");
+      const leftTo = jobs[0].posts[0].body.brief_key;
+      assert.equal(leftTo, from ? `work/${from}` : autoBriefKey("x", ""));
+      await deliver(jobs[0], answer);
+      const view = sessionView(p.session_id);
+      assert.equal(view.work.name, name, "the binding moved");
+      assert.equal(readCursor(briefCursorPath(p.session_id)), fs.statSync(p.transcript_path).size);
+      ask(p, "Second: add the header test.");
+      const next = [];
+      await realLeave(next)("PreCompact", p, { view });
+      const body = next[0].posts[0].body;
+      const events = JSON.stringify(body.events);
+      assert.deepEqual([body.brief_key, events.includes("First:"), events.includes("Second:")], [key, false, true]);
+    }
+  }
+});
+
+test("a leave window below the bar moves the brief cursor and the next hand-off sends only events after the switch, to the new key", async () => {
+  const p = payload();
+  for (let i = 0; i < 6; i++) ask(p, `Step ${i}: rename the parser's header field.`);
+  const first = [];
+  await realLeave(first)("PreCompact", p, { view: sessionView(p.session_id) });
+  await deliver(first[0], ok({ brief_key: "auto/x", revision: 1, changed: true }));
+  // Two replies alone are under a later save's bar.
+  for (const text of ["Renamed it.", "Also updated the docs."]) {
+    fs.appendFileSync(
+      p.transcript_path,
+      `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { role: "assistant", content: [{ type: "text", text }] } })}\n`,
+    );
+  }
+  const jobs = [];
+  const f = realWork(jobs);
+  const leaves = [];
+  const leave = f.deps.briefHandOff;
+  f.deps.briefHandOff = async (...args) => {
+    const r = await leave(...args);
+    leaves.push(r.status);
+    return r;
+  };
+  assert.match(
+    (await work("new", "x", f, { view: sessionView(p.session_id), p })).person,
+    /^Loom: started workstream x\./,
+  );
+  assert.deepEqual([leaves, jobs.length], [["nothing"], 0]);
+  assert.equal(readCursor(briefCursorPath(p.session_id)), fs.statSync(p.transcript_path).size);
+  ask(p, "Third: add the header test.");
+  const next = [];
+  await realLeave(next)("PreCompact", p, { view: sessionView(p.session_id) });
+  const body = next[0].posts[0].body;
+  const events = JSON.stringify(body.events);
+  assert.equal(body.brief_key, "work/x");
+  assert.deepEqual([events.includes("Renamed it."), events.includes("Third:")], [false, true]);
+});
+
+test("a binding that cannot be recorded answers WS-NEW-FAILED for new and WS-UNREACHABLE for continue and close, and queues no brief notice", async () => {
+  const routes = {
+    "session.brief_save": ok({ brief_key: "work/x", revision: 1, changed: true }),
+    "session.brief_get": ok(got("x")),
+    "session.brief_close": ok({ brief_key: "work/x", state: "closed" }),
+  };
+  const unreachable = "Loom could not reach the server, so this session's workstream did not change. Try again.";
+  for (const [op, name, view, line] of [
+    ["new", "x", VIEW, "Loom couldn't start x (could not record it on this machine). Nothing changed."],
+    ["continue", "x", VIEW, unreachable],
+    ["close", undefined, viewOf("x"), unreachable],
+  ]) {
+    const p = payload();
+    const f = fake(routes, { binds: false });
+    assert.equal((await work(op, name, f, { view, p })).person, line, op);
+    assert.deepEqual(readNotices(p.session_id), [], op);
+  }
+});
+
+test("a work action that throws answers WS-UNREACHABLE", async () => {
+  const f = fake({
+    "session.brief_get": () => {
+      throw new Error("boom");
+    },
+  });
+  assert.equal(
+    (await work("continue", "x", f)).person,
+    "Loom could not reach the server, so this session's workstream did not change. Try again.",
+  );
 });

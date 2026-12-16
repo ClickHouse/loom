@@ -11,6 +11,8 @@
 //   failed  {id, reason, denied?, at}       a save the server refused (denied: a 401
 //                                           or 403) or was never reached
 //   unknown {id, at}                        a save whose outcome could not be learned
+//   brief   {id, key, text, at}             a workstream the session now continues: its
+//                                           brief for the agent (lib/switch-actions.mjs)
 //   told    {id, what, at}                  a line was delivered: "pending" or "final"
 // Each line stays under NOTICE_LINE_MAX, so concurrent O_APPEND writes from a
 // hook and a flusher do not interleave. SessionEnd removes the file and the
@@ -227,12 +229,21 @@ const doneOf = (ev) => ({
  * One failed line per prompt: only the oldest due failed save is named, yet
  * every due failed save is told final, so a later refusal due at the same
  * prompt is never reported.
- * @returns {{person: string, agent: string, told: object[]}}
+ * `briefs` holds the text of the newest workstream brief not yet told, for the
+ * agent; an older one is told with it unshown, since the session has moved on
+ * from that workstream. Off the record (`agentKeys` false) the agent gets no
+ * keys and no brief, and a brief waits for a prompt on the record.
+ * @returns {{person: string, agent: string, briefs: string[], told: object[]}}
  */
 export function dueNotices(events, now, { agentKeys = true, skip = new Set() } = {}) {
   const saves = new Map();
   const sentAts = [];
+  const briefs = [];
   for (const ev of events) {
+    if (ev.e === "brief") {
+      briefs.push(ev);
+      continue;
+    }
     if (!saves.has(ev.id)) saves.set(ev.id, { sent: null, queued: false, outcome: null, told: new Set() });
     const s = saves.get(ev.id);
     if (ev.e === "sent") {
@@ -264,10 +275,13 @@ export function dueNotices(events, now, { agentKeys = true, skip = new Set() } =
   const person = sentences.join(" ");
   const agent = person && agentKeys ? person + (keys.length ? ` Memory keys: ${keys.join(", ")}.` : "") : "";
   const told = due.map((d) => ({ e: "told", id: d.id, what: d.kind === "pending" ? "pending" : "final", at: now }));
-  return { person, agent, told };
+  // A brief's `told` events are grouped under its id with the saves'.
+  const owed = agentKeys ? briefs.filter((b) => typeof b.text === "string" && !saves.get(b.id)?.told.size) : [];
+  for (const b of owed) told.push({ e: "told", id: b.id, what: "final", at: now });
+  return { person, agent, briefs: owed.slice(-1).map((b) => b.text), told };
 }
 
-/** dueNotices on this session's file, then a `told` event for each save told. */
+/** dueNotices on this session's file, then a `told` event for each save and brief told. */
 export function takeNotices(sid, now = Date.now(), { agentKeys = true, skip, tmp } = {}) {
   const due = dueNotices(readNotices(sid, { tmp }), now, { agentKeys, skip });
   const file = noticesPath(sid, { tmp });
@@ -280,7 +294,8 @@ const joined = (a, b) => [a, b].filter(Boolean).join(" ");
 /**
  * A prompt's answer `lines` ({person, agent, startedId?}) followed by what this
  * session's earlier saves kept that is due now, leaving out the save
- * `startedId` names, whose line comes at a later prompt. Where the agent never
+ * `startedId` names, whose line comes at a later prompt, and the workstream
+ * brief due for the agent (`briefs`). Where the agent never
  * reads the person's line (`personToAgent`: Claude Code shows it to the person
  * alone), the agent gets it for each part with no agent line of its own. Call
  * it only for a prompt that reaches the model: what it returns is told.
@@ -288,5 +303,9 @@ const joined = (a, b) => [a, b].filter(Boolean).join(" ");
 export function withDueNotices(sid, lines, { agentKeys = true, personToAgent = false, now = Date.now(), tmp } = {}) {
   const due = takeNotices(sid, now, { agentKeys, skip: new Set([lines.startedId].filter(Boolean)), tmp });
   const agentOf = (part) => part.agent || (personToAgent ? part.person : "");
-  return { person: joined(lines.person, due.person), agent: joined(agentOf(lines), agentOf(due)) };
+  return {
+    person: joined(lines.person, due.person),
+    agent: joined(agentOf(lines), agentOf(due)),
+    briefs: due.briefs,
+  };
 }
