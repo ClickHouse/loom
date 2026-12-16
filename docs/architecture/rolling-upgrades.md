@@ -6414,8 +6414,9 @@ full stop covers it.
      later commit goes back to the build's commit until the next move, and a Go batch at
      the target loses its batch id, so the next N pass reads it as a native one and does
      not run every module. In N's process that runs the workers, a native pass holds its
-     tier's compiler rows of the entry from its first apply, or its first write of a mark
-     when it applies nothing, to the end of its run, and a batch from its apply through its
+     tier's compiler rows of the entry from its first apply, or from before its first read
+     of the marks when it applies nothing, to the end of its run, and a batch from its
+     apply through its
      move: a batch that finds them held waits for a later pass, and a pass's apply waits for
      the batch. Under its claim, a pass reads the watermark again and applies, marks and
      moves nothing when a batch of any process moved it since the pass read it before it

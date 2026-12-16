@@ -2071,8 +2071,8 @@ the batch's watermark as it is. In such a full run a module this host cannot bui
 as one whose private dependency only the uploading producer can fetch, has every file with
 compiler rows marked stale until its next batch applies. A native pass and a batch of its
 tier never write the entry's compiler rows at once in the process that runs the workers:
-from its first apply, or its first write of a mark when it applies nothing, to the end of
-its run the pass holds them, so a batch waits for a later `code_scip_apply` pass, and
+from its first apply, or from before its first read of the marks when it applies nothing,
+to the end of its run the pass holds them, so a batch waits for a later `code_scip_apply` pass, and
 while a batch applies and moves the watermark the pass's first apply waits for it. A pass
 that takes them after a batch moved the watermark gives its run up and moves nothing. A
 batch applies while the pass builds, before its first apply; a

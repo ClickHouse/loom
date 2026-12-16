@@ -188,8 +188,10 @@ async def _apply_held(
     try:
         with batch_held(tier, org, ns):
             # the move reads the rows from this stamp, though a pass moves it before the
-            # move (`watermark_stamp`)
-            held_to = await watermark_stamp(repo, org, ns, tier)
+            # move (`watermark_stamp`); a tier dated by indexed_at reads none
+            held_to = (
+                None if tier in INDEXED_AT_TIERS else await watermark_stamp(repo, org, ns, tier)
+            )
             stats = await apply_delta(repo, org, ns, delta, tier=tier)
             if await _publish(repo, batch, delta, tier=tier, held_to=held_to, at=at):
                 return stats
@@ -215,20 +217,20 @@ async def _publish(
     batch's commit lacks are marked (`mark_uncovered`), and it is stamped `CLOCK_MARGIN`
     before the second it took the fence in, or at `at`, the delta's indexed_at
     (`watermark_time`), when that is earlier. A tier dated by indexed_at
-    (`INDEXED_AT_TIERS`) marks none: its stamp alone reads a row the fast tier wrote
-    for a later commit as stale. A Go batch marks those files and the ones it
-    does not hold (`_mark_unlisted`); then, inside the fence again, it marks both of the
-    rows stamped since it first took the fence, which the first read may not have seen,
-    and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in again.
-    A native pass that read the watermark before the batch moved it, to build or to
-    restamp it, writes one version past what it read (`read_watermark`,
-    `restamp_current`), and the move, through `set_state` with no `past`, lands one past
-    the key's next version, so at least two past that row: the batch's move stands. Its
-    reads take the rows from `held_to`, the stamp the batch read before its apply, when a
-    restamp moved the stamp past it since (`mark_uncovered`). False, the batch left
-    pending, when it cannot take the fence or its work in the fence runs past the fence's
-    deadline, before or after the watermark moved: each pass applies its delta again until
-    one records it applied."""
+    (`INDEXED_AT_TIERS`) marks none and takes no fence, as its move reads no row: its
+    stamp alone reads a row the fast tier wrote for a later commit as stale. A Go batch
+    marks those files and the ones it does not hold (`_mark_unlisted`); then, inside the
+    fence again, it marks both of the rows stamped since it first took the fence, which
+    the first read may not have seen, and stamps the watermark `CLOCK_MARGIN` before the
+    second it took the fence in again. A native pass that read the watermark before the
+    batch moved it, to build or to restamp it, writes one version past what it read
+    (`read_watermark`, `restamp_current`), and the move, through `set_state` with no
+    `past`, lands one past the key's next version, so at least two past that row: the
+    batch's move stands. Its reads take the rows from `held_to`, the stamp the batch
+    read before its apply, when a restamp moved the stamp past it since
+    (`mark_uncovered`). False, the batch left pending, when it cannot take the fence or
+    its work in the fence runs past the fence's deadline, before or after the watermark
+    moved: each pass applies its delta again until one records it applied."""
     from server.code.app.index.scip_delta import end_tied_marks, mark_uncovered
     from server.code.store.index.base import file_rows_fence
 
@@ -237,7 +239,11 @@ async def _publish(
     try:
         async with contextlib.AsyncExitStack() as stack:
             try:
-                async with file_rows_fence([(org, ns)]):
+                async with (
+                    contextlib.nullcontext()
+                    if tier in INDEXED_AT_TIERS
+                    else file_rows_fence([(org, ns)])
+                ):
                     settled = naive_utc_now_seconds() - CLOCK_MARGIN
                 if tier == "go":
                     await end_tied_marks(repo, org, ns, tier)

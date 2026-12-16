@@ -232,3 +232,37 @@ async def test_a_jvm_batch_moves_its_watermark_without_tying_rows(
     await w._run(result)
     assert (result.batches_applied, result.errors) == (1, [])
     assert marked == ties
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("producer", "version", "indexed_at", "applied"),
+    [("scip-clang", 1, 0, False), ("scip-jvm", 3, _REACHED, True)],
+)
+async def test_a_held_file_rows_fence_holds_only_a_batch_whose_move_reads_rows(
+    monkeypatch, producer: str, version: int, indexed_at: int, applied: bool
+) -> None:
+    """A C++ batch's move reads the rows its stamp reads current once every insert
+    stamped before it has landed (`file_rows_fence`), so a held fence leaves it pending.
+    A JVM batch's move reads no row, as its stamp reads them all (`INDEXED_AT_TIERS`): a
+    held fence does not hold it."""
+    import contextlib
+
+    from server.code.store.index import base as store_base
+    from server.core.lease_writes import FenceUnavailableError
+
+    @contextlib.asynccontextmanager
+    async def held(*_, **__):
+        raise FenceUnavailableError("an unanswered insert holds the fence", kind="busy")
+        yield
+
+    monkeypatch.setattr(store_base, "file_rows_fence", held)
+    batch = pending_batch("code-x", "b1")
+    batch["producer"] = producer
+    repo = FakeApplyRepo([batch], {"b1": _delta(version, "c" * 40, indexed_at=indexed_at)})
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    _applying(monkeypatch, [])
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert (result.batches_applied, result.batches_held) == ((1, 0) if applied else (0, 1))
+    assert bool(repo.states) == applied

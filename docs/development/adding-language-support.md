@@ -126,7 +126,7 @@ A compiler tier pays off when fast-tier edges are ambiguous (overloads, dynamic 
    `_INTERVAL_SECONDS` / `_TIMEOUT_SECONDS` settings
    ([adding a worker](adding-a-worker.md)). An external producer uploads through
    `code.scip_ingest` instead, and the `code_scip_apply` worker applies complete batches.
-3. A watermark key in `code_scip_apply`'s `watermark_key_for` and a `TierSpec` row, so
+3. A watermark key in `compiler_tiers.watermark_key_for` and a `TierSpec` row, so
    `code.index_status` and the dashboard report the tier.
 4. A `SUFFIXES` entry. Freshness (`scip_stale_paths`) reads each of those files against
    the tier's watermark, and a full run retires only those files. The harness's delta
