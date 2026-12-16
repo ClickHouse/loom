@@ -382,10 +382,11 @@ async def check_unmoved(repo: CodeRepo, org: str, namespace: str) -> None:
     of the tier that holds the entry's rows is done, holding their lease, waited for as the
     claim waits (`_wait_for_rows`), for the read only, without taking the claim: for a
     pass that resets its watermark before it builds (the Go tier's module failure, the JVM
-    tier's note whose inputs changed), which lets batches apply while it builds. `BuildSuperseded` when a batch moved it since the
-    pass read it. The reset lands one version past that row (`built_version`), so a batch
-    that publishes after this read keeps its row too, and the claim finds it. Nothing
-    outside a pass (`tier_rows`), for another entry, or once the claim is taken."""
+    tier's note whose inputs changed), which lets batches apply while it builds.
+    `BuildSuperseded` when a batch moved it since the pass read it. The reset lands one
+    version past that row (`built_version`), so a batch that publishes after this read
+    keeps its row too, and the claim finds it. Nothing outside a pass (`tier_rows`), for
+    another entry, or once the claim is taken."""
     claim = _claim.get()
     if claim is None or claim.lease is not None or claim.key[1:] != (org, namespace):
         return

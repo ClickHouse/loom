@@ -7171,12 +7171,12 @@ full stop covers it.
      from, a nested one included; a window N-1 runs keeps those rows, which then read as
      current on both builds, as they do on N-1 alone, until N's next full run, a window N
      runs that changes the file and runs the indexer, or one that rebuilds the file's
-     project for a config change (any such window, for a file no member owns). When N's one indexer process, with no member
-     list, skipped a project whose config does not load, N's harness lists each tracked
-     file the index lacks as failed instead, so it keeps its rows, marked stale
-     (`scip_stale:typescript:<path>`, the commit), where N-1 keeps them unmarked in a
-     window and retires them in a first run. A rollback leaves the marks, which read
-     stale as above.
+     project for a config change (any such window, for a file no member owns). When N's
+     one indexer process, with no member list, skipped a project whose config does not
+     load, N's harness lists each tracked file the index lacks as failed instead, so it
+     keeps its rows, marked stale (`scip_stale:typescript:<path>`, the commit), where
+     N-1 keeps them unmarked in a window and retires them in a first run. A rollback
+     leaves the marks, which read stale as above.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends of
      the marks, `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key, and
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
@@ -7226,11 +7226,12 @@ full stop covers it.
      `past`), and every other N write of the key lands one past the key's next version,
      two past its newest row when ClickHouse's clock is not past that row: a batch N
      publishes after that read takes a later version and keeps the watermark, its batch
-     id with it, so the next pass builds from it. An N-1 batch takes the key's next version, as before: past the pass's write
-     while ClickHouse's clock is past the row the pass read, and the same version when it
-     is not (a replica whose clock runs ahead wrote that row), and then whichever of the
-     two inserts lands last is the key's row. N-1's apply worker records a batch applied
-     before it moves the watermark, so a restamp between the two finds no batch waiting:
+     id with it, so the next pass builds from it. An N-1 batch takes the key's next
+     version, as before: past the pass's write while ClickHouse's clock is past the row
+     the pass read, and the same version when it is not (a replica whose clock runs
+     ahead wrote that row), and then whichever of the two inserts lands last is the
+     key's row. N-1's apply worker records a batch applied before it moves the
+     watermark, so a restamp between the two finds no batch waiting:
      the restamp writes only once no write that read the row can still land at the
      version past it, counted from before it reads the row: the deadline of the read that
      took that version, every attempt of the insert after it (its describe and its send,

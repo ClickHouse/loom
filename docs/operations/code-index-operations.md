@@ -2469,11 +2469,11 @@ the commit the tier built, and those files read current again; a newer row of an
 commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the
 tier builds again. The Go pass leaves a watermark a Go batch wrote as it is, and each pass
 leaves one an uploaded batch of the tier waits to move, which may have applied its edges
-already. That pass, every native pass's move after its build, and a pass's clear of the
-watermark (for a base it cannot diff, a Go module failure no retry key names or a JVM note
-whose inputs changed) write the watermark one version past the row it read, and every
-other write of the watermark lands at least two past that row: a batch that publishes
-meanwhile holds a later version and keeps its commit
+already. That pass, every native pass's move after its build, and a pass's clear of
+the watermark (for a base it cannot diff, a Go module failure no retry key names or
+a JVM note whose inputs changed) write the watermark one version past the row it
+read, and every other write of the watermark lands at least two past that row: a
+batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
