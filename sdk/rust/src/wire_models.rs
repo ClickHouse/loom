@@ -21128,6 +21128,21 @@ impl CodeRepoSetDocumentsInput {
 pub struct CodeRepoPrDecisionsEffects {
     #[serde(default = "default_code_repo_pr_decisions_effects_offers")]
     pub offers: String,
+    #[serde(default = "default_code_repo_pr_decisions_effects_read_back")]
+    pub read_back: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSetPrDecisionsOutputInactiveBecauseItem {
+    #[serde(rename = "forge_unsupported")]
+    ForgeUnsupported,
+    #[serde(rename = "pr_history_off")]
+    PrHistoryOff,
+    #[serde(rename = "awaiting_first_index")]
+    AwaitingFirstIndex,
+    #[serde(rename = "no_model")]
+    NoModel,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21137,7 +21152,15 @@ pub struct CodeRepoSetPrDecisionsOutput {
     pub namespace: String,
     pub offers: bool,
     pub previous_offers: bool,
+    pub read_back: bool,
+    pub previous_read_back: bool,
+    #[serde(default = "default_code_repo_set_pr_decisions_output_read_back_since")]
+    pub read_back_since: String,
     pub effects: CodeRepoPrDecisionsEffects,
+    #[serde(default = "default_code_repo_set_pr_decisions_output_inactive_because")]
+    pub inactive_because: Vec<CodeRepoSetPrDecisionsOutputInactiveBecauseItem>,
+    #[serde(default = "default_code_repo_set_pr_decisions_output_inactive_lines")]
+    pub inactive_lines: Vec<String>,
     #[serde(default = "default_code_repo_set_pr_decisions_output_set_at")]
     pub set_at: String,
 }
@@ -21163,6 +21186,12 @@ pub struct CodeRepoSetPrDecisionsInput {
         deserialize_with = "present_nullable"
     )]
     pub offers: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub read_back: Option<Option<bool>>,
 }
 impl Default for CodeRepoSetPrDecisionsInput {
     fn default() -> Self {
@@ -21175,6 +21204,7 @@ impl CodeRepoSetPrDecisionsInput {
             org: None,
             namespace: None,
             offers: None,
+            read_back: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -21191,6 +21221,14 @@ impl CodeRepoSetPrDecisionsInput {
     }
     pub fn offers_null(mut self) -> Self {
         self.offers = Some(None);
+        self
+    }
+    pub fn read_back(mut self, read_back: bool) -> Self {
+        self.read_back = Some(Some(read_back));
+        self
+    }
+    pub fn read_back_null(mut self) -> Self {
+        self.read_back = Some(None);
         self
     }
     pub async fn send(
@@ -21489,14 +21527,35 @@ pub struct CodeRepoDocuments {
     pub enable_effects: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoPrDecisionsInactiveBecauseItem {
+    #[serde(rename = "forge_unsupported")]
+    ForgeUnsupported,
+    #[serde(rename = "pr_history_off")]
+    PrHistoryOff,
+    #[serde(rename = "awaiting_first_index")]
+    AwaitingFirstIndex,
+    #[serde(rename = "no_model")]
+    NoModel,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeRepoPrDecisions {
     pub namespace: String,
     #[serde(default = "default_code_repo_pr_decisions_offers")]
     pub offers: bool,
+    #[serde(default = "default_code_repo_pr_decisions_read_back")]
+    pub read_back: bool,
+    #[serde(default = "default_code_repo_pr_decisions_read_back_since")]
+    pub read_back_since: String,
     #[serde(default = "default_code_repo_pr_decisions_effects")]
     pub effects: CodeRepoPrDecisionsEffects,
+    #[serde(default = "default_code_repo_pr_decisions_inactive_because")]
+    pub inactive_because: Vec<CodeRepoPrDecisionsInactiveBecauseItem>,
+    #[serde(default = "default_code_repo_pr_decisions_inactive_lines")]
+    pub inactive_lines: Vec<String>,
     #[serde(default = "default_code_repo_pr_decisions_undecided")]
     pub undecided: Option<Integer>,
     #[serde(default = "default_code_repo_pr_decisions_set_at")]
@@ -103293,8 +103352,21 @@ fn default_code_repo_set_documents_output_previous_body_marks(
 ) -> CodeRepoSetDocumentsOutputPreviousBodyMarks {
     serde_json::from_str("\"demote\"").expect("schema default")
 }
+fn default_code_repo_set_pr_decisions_output_read_back_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_repo_pr_decisions_effects_offers() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_pr_decisions_effects_read_back() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_pr_decisions_output_inactive_because(
+) -> Vec<CodeRepoSetPrDecisionsOutputInactiveBecauseItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_pr_decisions_output_inactive_lines() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_repo_set_pr_decisions_output_set_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -103383,8 +103455,21 @@ fn default_code_repo_documents_enable_effects() -> String {
 fn default_code_repo_pr_decisions_offers() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_code_repo_pr_decisions_read_back() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_pr_decisions_read_back_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_repo_pr_decisions_effects() -> CodeRepoPrDecisionsEffects {
-    serde_json::from_str("{\"offers\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"offers\":\"\",\"read_back\":\"\"}").expect("schema default")
+}
+fn default_code_repo_pr_decisions_inactive_because() -> Vec<CodeRepoPrDecisionsInactiveBecauseItem>
+{
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_pr_decisions_inactive_lines() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_repo_pr_decisions_undecided() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

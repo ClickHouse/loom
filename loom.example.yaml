@@ -1988,6 +1988,14 @@ settings:
   # [restart]
   # code_pr_decisions_min_chars: 280
 
+  # Merged PRs whose descriptions read-back reads per repository per UTC day; the rest
+  # wait for a later day, for at most 7 days after they were queued. [restart]
+  # code_pr_decisions_max_per_day: 200
+
+  # Seconds between passes of the code_pr_decisions worker, which reads the merged PR
+  # descriptions the PR history pass queued; it runs while PR history is on. [restart]
+  # code_pr_decisions_interval_seconds: 300
+
   # --- the set-wide backport report ---
 
   # Nightly pass: runs `code.backport_gap(exact, history)` for every trunk PR of the

@@ -1991,6 +1991,7 @@
 78c2ff2e9cbe	SELECT child, files, tokens, sum(files) OVER () AS scope_files, sum(tokens) OVER () AS scope_tokens, max(widest) OVER () AS widest_path, sum(unreadable) OVER () AS unreadable_files, count() OVER () AS
 78caa320ee42	SELECT * FROM loom.memory_embeddings FINAL PREWHERE org = {org:String} AND namespace = {ns:String} AND scope = ? AND memory_key = {k:String} WHERE tombstoned_at IS NULL SETTINGS select_sequential_cons
 78cfc350f4ab	SELECT countIf(location != ?) AS stored, countIf(location != ? AND NOT (startsWith(location, {root:String}) AND length(splitByChar(?, substring(location, length({root:String}) + ?))) = ?)) AS elsewher
+78da7ec0a32d	SELECT pr_number, body_sha256, requeue, queued_at FROM loom.code_pr_decision_reads FINAL WHERE org = {org:String} AND namespace = {ns:String} AND pr_number IN {prs:Array(UInt32)}
 78ea1be7fe36	ALTER TABLE loom.memory_webhook_outbox DELETE WHERE (org = {org:String} AND user_id = {uid:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 790996cc57e5	ALTER TABLE loom.memory_record_fields DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 7911925a5215	WITH candidates AS ( SELECT run_id FROM loom.agent_runs WHERE status = ? AND environment = ? -- Only the transport writes this shape (run.begin remaps it). AND match(run_id, ?) ), -- Calls by run and
@@ -3128,6 +3129,7 @@ bb1ec4207cff	SELECT target_kind, if(target_copy = ?, target_key, ?) AS shown_key
 bb3bb52ebb4c	SELECT source_uri, title, JSONExtractString(metadata, ?) AS document_id FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND starts
 bb4052d88cae	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 bb4566fa0eb8	SELECT namespace, toString(owner_email) AS owner, active, tags, password_hash = ? AS sso FROM loom.namespaces FINAL WHERE org = {org:String} AND contact_email = {ident:String}
+bb5e7778da61	SELECT org, namespace, pr_number, body_sha256, repo_id, title, body, block_claims, files, merged_at, author_association, forge, queued_at, agent, user_id, session_id, requeue, state, reason, attempts,
 bb6c38c538d7	SELECT count() AS n FROM loom.entity_edge_rows WHERE org = {org:String} AND (user_id = {uid:String} OR (namespace, memory_id) IN (SELECT toString(namespace), memory_id FROM (SELECT namespace, agent, u
 bb6e1659d625	WITH served AS ( SELECT item_key, run_id, max(ts) AS last_served, count() OVER (PARTITION BY item_key) AS runs FROM loom.read_receipts WHERE org = {org:String} AND namespace = {ns:String} AND kind = {
 bb6fa8c530e2	SELECT toString(candidate_id) AS cid, source_kind FROM loom.learnings_queue FINAL WHERE org = {org:String} AND namespace = {ns:String} AND candidate_id IN {ids:Array(UUID)} LIMIT {n:UInt32}
@@ -3936,6 +3938,7 @@ eb91431feb64	SELECT DISTINCT source_uri, dataset_id FROM loom.datasets WHERE org
 eb9914c91bda	SELECT namespace, countIf(status=?) AS pending, countIf(status=?) AS promoted, countIf(status=?) AS rejected, if(countIf(status IN (?,?)) > ?, countIf(status=?) / countIf(status IN (?,?)), ?) AS appro
 eba7ce7ea4e4	DELETE FROM loom.code_hook_events WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync =
 eba7dd6e1225	SELECT count() AS n FROM loom.run_intents WHERE org = {org:String} AND (user_id = {uid:String} OR actor IN {label_actors:Array(String)})
+ebb94779df7c	SELECT count() AS n FROM loom.code_pr_decision_reads FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state = ? AND read_at >= {since:DateTime64(?)}
 ebc736457f3d	SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory WHERE memory_id IN {ids:Array(UUID)} AND org = {org:String} AND namespace = {ns:String} SETTINGS select_sequential_consistency =
 ebcedff5f877	SELECT ? AS kept FROM loom.read_receipts WHERE org = {org:String} AND namespace = {ns:String} AND ts <= {start:DateTime} LIMIT ?
 ebda0f2e731d	SELECT number, title FROM loom.code_gh_items FINAL WHERE org = {org:String} AND namespace = {ns:String} AND number IN {nums:Array(UInt32)} AND tombstoned_at IS NULL

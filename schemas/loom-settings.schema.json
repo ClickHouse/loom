@@ -1802,6 +1802,18 @@
           "type": "number",
           "description": "Score at or above which a candidate is `related`."
         },
+        "code_pr_decisions_interval_seconds": {
+          "default": 300,
+          "minimum": 30,
+          "type": "integer",
+          "description": "Seconds between passes of the code_pr_decisions worker, which reads the merged PR descriptions the PR history pass queued; it runs while PR history is on."
+        },
+        "code_pr_decisions_max_per_day": {
+          "default": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Merged PRs whose descriptions read-back reads per repository per UTC day; the rest wait for a later day, for at most 7 days after they were queued."
+        },
         "code_pr_decisions_min_chars": {
           "default": 280,
           "minimum": 0,

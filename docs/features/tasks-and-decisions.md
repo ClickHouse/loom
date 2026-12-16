@@ -1276,7 +1276,38 @@ GitHub's author association. The queue holds one row per PR and stripped text, s
 read again with the same text (the next sync, a backfill or a re-index) queues nothing
 and counts in the worker's `prs_unchanged`, and a description edited after the merge is
 queued again, also when it returns to an earlier text (`pr_reads_queued`).
-`code.repo.set_pr_decisions` stores read-back off, and no call turns it on.
+
+A maintainer turns read-back on and off with `code.repo.set_pr_decisions` (`read_back`), or with **Read decisions from
+merged PR descriptions** in the repository card's **Settings**, which asks before it turns read-back on. Read-back is
+off until a maintainer turns it on, and only PRs merged after that are read. The answer and the `code.repos` row carry
+`read_back`, `read_back_since` (when it was last turned on, "" while off), `effects.read_back` (what read-back does for
+that repository and its limits), and `inactive_because`, the reasons read-back cannot take effect (in the answer, only
+while it is on), each with its line in `inactive_lines`:
+
+| Cause                  | Line                                                                                                                  |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `forge_unsupported`    | `Not reading: Loom reads no pull requests from <host>.` The repository's PRs are on neither GitHub nor a Forgejo host |
+| `pr_history_off`       | `Not reading: PR history is off on this server; an operator turns it on (LOOM_CODE_PR_HISTORY_ENABLED).`              |
+| `awaiting_first_index` | `Not reading: its first index has not finished.` A configured entry waits for `loom code backfill`                    |
+| `no_model`             | `Not reading: no model is configured; an operator configures one.`                                                    |
+
+A fake model an operator chose on purpose counts as configured, as it does for `loom decisions extract`.
+
+The `code_pr_decisions` worker reads the queue every `LOOM_CODE_PR_DECISIONS_INTERVAL_SECONDS` (default 300) while
+`LOOM_CODE_PR_HISTORY_ENABLED` is on, trunk by trunk under the trunk's lease, oldest merge first, with the extractor
+`loom decisions extract-pr` runs and the namespace's model. Per trunk it reads at most 20 PRs a pass and
+`LOOM_CODE_PR_DECISIONS_MAX_PER_DAY` (default 200) a UTC day. A PR it does not read stays queued, with the reason, while
+the day's reads are spent (`daily_cap`), the namespace's daily cost cap is reached or cannot be read (`cost_cap`), no
+model is configured (`no_model`) or read-back is off (`switch_off`), and is skipped with that reason 7 days after it was
+queued. A text too short to read is skipped (`too_short`) with no model call. A read that fails, or writes a decision
+whose lineage edge it could not write, is tried again after 5 minutes, then after a wait that doubles up to 6 hours,
+while the PRs after it are read; 7 days after it was queued it is skipped (`retries_over`). A PR whose description
+changed before it was read is read once, at its newest text, and its older texts are skipped (`replaced`). A row read or
+skipped keeps no title, description or block claims. `/v1/admin/workers.status` counts `prs_read`, each skip and wait
+reason (`prs_skipped_too_short`, `prs_skipped_daily_cap`, `prs_skipped_cost_cap`, `prs_skipped_no_model`,
+`prs_skipped_switch_off`, `prs_skipped_replaced`, `prs_retries_over`), `decisions_written`, `decisions_already_in_block`,
+`decisions_already_recorded`, `decisions_revised`, `decisions_retired` and `cost_micro_usd`; each PR's model calls are
+one cost event with the operation `worker.pr_decisions`.
 
 `loom decisions extract-pr` reads one PR, whether or not anything else reads PRs, with
 the same extractor as `loom decisions extract` and the same exit codes:

@@ -564,6 +564,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_PR_HISTORY_ENABLED` | `bool` | `False` |  | Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an entry with `forge: git` the mirror's first-parent history; cursor-resumable). |
 | `LOOM_CODE_PR_HISTORY_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between PR-history sync passes. |
 | `LOOM_CODE_PR_DECISIONS_MIN_CHARS` | `int` | `280` |  | Characters of a merged PR's title and description, stripped of the Loom block, HTML comments, checkbox lines and CI blocks, below which read-back calls no model. |
+| `LOOM_CODE_PR_DECISIONS_MAX_PER_DAY` | `int` | `200` |  | Merged PRs whose descriptions read-back reads per repository per UTC day; the rest wait for a later day, for at most 7 days after they were queued. |
+| `LOOM_CODE_PR_DECISIONS_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between passes of the code_pr_decisions worker, which reads the merged PR descriptions the PR history pass queued; it runs while PR history is on. |
 
 ### The set-wide backport report
 

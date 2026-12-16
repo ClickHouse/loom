@@ -1396,12 +1396,13 @@ async def handle_code_repo_set_documents(
 async def handle_code_repo_set_pr_decisions(
     input: CodeRepoSetPrDecisionsInput,
 ) -> CodeRepoSetPrDecisionsOutput:
-    """The maintainer turns the repository's decision offers on or off: the `pr_decisions`
-    state row of its trunk code namespace. Offers off makes `decision.pr_block` answer no
-    block. The same switch sent again writes nothing."""
+    """The maintainer turns the repository's decision offers or read-back on or off: the
+    `pr_decisions` state row of its trunk code namespace. Offers off makes
+    `decision.pr_block` answer no block; read-back on queues each PR merged from now on for
+    the read-back worker. The same switches sent again write nothing."""
     require_code_intel()
     _require_same_org(input.org)
-    if input.offers is None:
+    if input.offers is None and input.read_back is None:
         raise ValidationError(
             "Name a switch to set: an omitted switch keeps its stored value",
             code="NOTHING_TO_SET",
@@ -1418,18 +1419,29 @@ async def handle_code_repo_set_pr_decisions(
         )
     with own_write_reads():  # a switch set a moment ago on another replica is the previous one
         prev = await pr_decisions_state.read_state(input.org, trunk)
-    wanted = pd.switched(prev, input.offers, None, now=naive_utc_now())
+    wanted = pd.switched(prev, input.offers, input.read_back, now=naive_utc_now())
     if pd.same_switches(prev, wanted):
         wanted = prev  # nothing written: the stored times stay
     else:
         await pr_decisions_state.write_state(input.org, trunk, wanted)
-    shown = pr_decisions_state.view(cfg, trunk, wanted, undecided=None)
+    shown = await pr_decisions_state.view(
+        cfg,
+        trunk,
+        wanted,
+        has_head=await pr_decisions_state.head_indexed(input.org, trunk),
+        undecided=None,
+    )
     return CodeRepoSetPrDecisionsOutput(
         org=input.org,
         namespace=trunk,
         offers=wanted.offers,
         previous_offers=prev.offers,
+        read_back=wanted.read_back,
+        previous_read_back=prev.read_back,
+        read_back_since=shown.read_back_since,
         effects=shown.effects,
+        inactive_because=shown.inactive_because if wanted.read_back else [],
+        inactive_lines=shown.inactive_lines if wanted.read_back else [],
         set_at=shown.set_at,
     )
 

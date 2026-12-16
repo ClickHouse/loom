@@ -1,13 +1,16 @@
-"""`code.repo.set_pr_decisions`: a maintainer turns a repository's decision offers on or
-off on its trunk code namespace (`server.code.app.repo_admin`).
+"""`code.repo.set_pr_decisions`: a maintainer turns a repository's decision offers or
+read-back on or off on its trunk code namespace (`server.code.app.repo_admin`).
 
 The registry is two entries of one repository, its trunk and a branch, and the state rows
-are a dict behind a stand-in for the store's two calls the op makes."""
+are a dict behind a stand-in for the store's three calls the op makes. The trunk's first
+index finished, PR history is on, a model is configured, and the trunk has no daily cost
+cap."""
 
 from __future__ import annotations
 
 import json
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -57,6 +60,10 @@ class _States:
         self.writes.append((org, ns, key, value, detail))
         self.rows[(org, ns, key)] = {"value": value, "detail": detail}
 
+    async def get_state_or_none(self, org: str, ns: str, key: str) -> str | None:
+        row = self.rows.get((org, ns, key))
+        return row["value"] if row else None
+
 
 @pytest.fixture
 def states(monkeypatch: pytest.MonkeyPatch) -> _States:
@@ -66,11 +73,19 @@ def states(monkeypatch: pytest.MonkeyPatch) -> _States:
         return []
 
     monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "code_pr_history_enabled", True)
+    got.rows[(ORG, TRUNK, "git_head")] = {"value": "a" * 40, "detail": ""}
     monkeypatch.setattr(repo_registry, "refresh_db_repos", no_refresh)
     monkeypatch.setattr(
         repos, "configured_repos", lambda: [_entry(TRUNK, "main"), _entry(BRANCH, "1.2")]
     )
     monkeypatch.setattr(pr_decisions_state, "CodeRepo", lambda: got)
+    monkeypatch.setattr(pr_decisions_state, "model_ok", lambda: True)
+
+    async def uncapped(org: str, ns: str, **kw: Any) -> Any:
+        return SimpleNamespace(cap_source="uncapped")
+
+    monkeypatch.setattr(pr_decisions_state, "budget_snapshot", uncapped)
     return got
 
 
@@ -117,7 +132,7 @@ async def test_same_switch_writes_nothing(states: _States) -> None:
     assert (out.offers, out.previous_offers, out.namespace) == (True, True, TRUNK)
     assert out.set_at == "2026-03-01T12:00:00.000Z"
     # no row at all reads as on: turning it on writes nothing either
-    states.rows.clear()
+    del states.rows[(ORG, TRUNK, pr_decisions_state.STATE_KEY)]
     out = await _ask(offers=True)
     assert states.writes == [] and out.previous_offers is True and out.set_at == ""
 
@@ -142,3 +157,43 @@ async def test_offers_off_keeps_read_back_off(states: _States) -> None:
     out = await _ask(offers=True)
     assert (out.offers, out.previous_offers) == (True, False)
     assert [w[3] for w in states.writes] == ["off", "on"]
+
+
+async def test_nothing_to_set_needs_both_omitted(states: _States) -> None:
+    """Fails when read-back sent alone is refused as naming no switch."""
+    out = await _ask(read_back=False)
+    assert (out.read_back, out.previous_read_back, out.read_back_since) == (False, False, "")
+    assert states.writes == []  # read-back was already off
+
+
+async def test_read_back_alone_keeps_offers(states: _States) -> None:
+    """Fails when turning read-back on touches the stored offers switch, or the answer
+    misstates when read-back was turned on."""
+    await _ask(offers=False)
+    out = await _ask(read_back=True)
+    assert (out.offers, out.previous_offers) == (False, False)
+    assert (out.read_back, out.previous_read_back) == (True, False)
+    stored = await pr_decisions_state.read_state(ORG, TRUNK)
+    assert stored.offers is False and stored.read_back is True
+    assert stored.read_back_since is not None and out.read_back_since == out.set_at
+    assert out.effects.read_back == pd.read_back_sentence("acme/shop", per_day=200, capped=False)
+    assert out.inactive_because == [] and out.inactive_lines == []
+    # the same switch again keeps the time it was turned on
+    again = await _ask(read_back=True)
+    assert again.read_back_since == out.read_back_since and len(states.writes) == 2
+
+
+async def test_turn_on_answers_causes(states: _States, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when read-back turned on where it cannot take effect is refused, or the answer
+    leaves out why; or when the causes are answered while it is off."""
+    monkeypatch.setattr(settings, "code_pr_history_enabled", False)
+    out = await _ask(read_back=True)
+    assert out.read_back is True
+    assert out.inactive_because == ["pr_history_off"]
+    assert out.inactive_lines == [pd.cause_line("pr_history_off", "github.com")]
+    del states.rows[(ORG, TRUNK, "git_head")]
+    monkeypatch.setattr(pr_decisions_state, "model_ok", lambda: False)
+    again = await _ask(read_back=True)
+    assert again.inactive_because == ["pr_history_off", "awaiting_first_index", "no_model"]
+    off = await _ask(read_back=False)
+    assert (off.read_back, off.read_back_since, off.inactive_because) == (False, "", [])
