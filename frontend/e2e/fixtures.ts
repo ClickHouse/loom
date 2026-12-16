@@ -309,6 +309,7 @@ export function queueRow(key: string, over: Record<string, unknown> = {}): Recor
     memory_id: `m-${key}`,
     namespace: NAMESPACE,
     memory_key: key,
+    sensitivity: "",
     content_sha256: "a".repeat(64),
     version: 3,
     outcome: "Roll out payments in Rusk at 18%",

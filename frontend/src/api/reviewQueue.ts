@@ -37,6 +37,9 @@ export interface QueueRow {
   memory_id: string;
   namespace: string;
   memory_key: string;
+  /** '' | low | medium | high. A `high` decision's hash, outcome and scenario are '', and
+   *  each review naming the hash is refused (`sensitive`): its drawer serves them. */
+  sensitivity: string;
   /** What decision.review's Confirm names; '' for a `high` decision. */
   content_sha256: string;
   version: number;

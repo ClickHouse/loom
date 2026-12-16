@@ -10,6 +10,10 @@ evaluates again at each reference and so is referenced once.
 
 No statement aliases anything `AS memory_id`: the alias would shadow the UUID column in
 WHERE, ORDER BY and LIMIT BY. The id is served as `mid`.
+
+S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
+which the index never narrows, while checking each key of `n` against each granule's
+ngram filter cost seconds for tens of thousands of keys.
 """
 
 from __future__ import annotations
@@ -47,6 +51,8 @@ _AFTER: Final = (
     " AND (item_time < {ct:DateTime64(3, 'UTC')}"
     " OR (item_time = {ct:DateTime64(3, 'UTC')} AND memory_key > {ck:String}))"
 )
+# `m` is a primary-key read: the ngram filter skips nothing and costs a check per key.
+_SETTINGS: Final = "SETTINGS ignore_data_skipping_indices = 'memory_key_ngram'"
 _MARKED_AFTER: Final = (
     " AND (marked_at < {ct:DateTime64(3, 'UTC')}"
     " OR (marked_at = {ct:DateTime64(3, 'UTC')} AND mid > {ck:String}))"
@@ -151,7 +157,8 @@ SELECT memory_key, mid, doc_namespace, source_uri, origin, item_time, has_flags,
 FROM k
 QUALIFY 1{_AFTER if after else ""}
 ORDER BY item_time DESC, memory_key ASC
-LIMIT {{limit_plus_one:UInt32}}"""
+LIMIT {{limit_plus_one:UInt32}}
+{_SETTINGS}"""
 
 
 def queue_keys_params(

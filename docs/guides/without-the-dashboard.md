@@ -957,11 +957,12 @@ has confirmed, newest meeting or conversation first, from `decision.review_queue
 decision takes two lines. The first holds six fields separated by two spaces: the
 `memory_id`, the confirmation, the origin, the meeting's title and date, who said the quote
 and where in the recording, and the open check flags; an empty field prints `-`. The second
-is the outcome, indented four spaces.
+is the outcome, indented four spaces. A sensitive decision's outcome is left out of the
+list, and its second line is the `loom review show` command that reads it.
 
 ```console
 $ loom review list --namespace eng --mine
-6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 12:34 into the recording  check flags: 18(number)
+6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 12:34 into the recording  check flags: none
     Drop the Redis session cache
 Next page: loom review list --namespace eng --mine --cursor eyJ0Ijo
 ```

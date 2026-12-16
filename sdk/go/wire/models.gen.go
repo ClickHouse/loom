@@ -17959,6 +17959,7 @@ type QueueRow struct {
 	MemoryID          string               `json:"memory_id"`
 	Namespace         string               `json:"namespace"`
 	MemoryKey         string               `json:"memory_key"`
+	Sensitivity       *string              `json:"sensitivity,omitempty"`
 	ContentSHA256     string               `json:"content_sha256"`
 	Version           int64                `json:"version"`
 	Outcome           string               `json:"outcome"`

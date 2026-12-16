@@ -19,7 +19,8 @@ confirm, edit or mark it wrong, or withdraw your confirmation or mark.
 conversation first. The first line holds six fields separated by two spaces: the
 memory_id, the confirmation state, the origin, the item's title and date, the speaker
 with where in the recording, and the open check flags; an empty field prints `-`. The
-second, indented, holds the outcome. `--mine` keeps the meetings and Slack conversations
+second, indented, holds the outcome, or for a sensitive decision the `show` command that
+reads it. `--mine` keeps the meetings and Slack conversations
 you took part in; `--window-days D` (default 30) bounds the item's date and
 `--all-dates` lists every date; `--source-uri` keeps one meeting or conversation, `--key`
 one decision. `--marked-wrong` lists the decisions whose mark stands instead, newest mark
@@ -147,6 +148,8 @@ EMPTY_MINE: Mapping[str, str] = {
     "chat": "Nothing from Slack conversations you were in.",
 }
 NONE_MARKED = "No decision is marked wrong."
+# A sensitive decision's second line: the list leaves its text out, and `show` reads it.
+SENSITIVE_OUTCOME = "(sensitive: {command} reads it)"
 ACTIONS_UNREAD = (
     "Couldn't check which reviews you may make on some of these decisions; run it again."
 )
@@ -354,7 +357,7 @@ def render_list(
     out: list[str] = []
     for row in rows:
         out.append(_SEPARATOR.join(_marked_fields(row) if args.marked_wrong else _fields(row)))
-        out.append("    " + _one_line(str(row.get("outcome") or "")))
+        out.append("    " + _outcome_text(row, args, namespace))
     if not rows:
         out.append(_empty_line(answer, args, namespace=namespace, others=others))
     if any(str(n).startswith(_ACTIONS_UNREAD_NOTES) for n in answer.get("degraded") or ()):
@@ -362,6 +365,21 @@ def render_list(
     if cursor := answer.get("next_cursor"):
         out.append(f"Next page: {list_command(args, namespace, cursor=str(cursor))}")
     return out
+
+
+def _outcome_text(row: Mapping[str, Any], args: argparse.Namespace, namespace: str) -> str:
+    """A row's second line: its outcome, or for a sensitive decision the `show` command
+    that reads it, since the list leaves the text out."""
+    if row.get("sensitivity") != "high":
+        return _one_line(str(row.get("outcome") or ""))
+    words = [
+        "loom",
+        "review",
+        "show",
+        str(row.get("memory_id") or ""),
+        *option("--namespace", namespace),
+    ]
+    return SENSITIVE_OUTCOME.format(command=printed_command(words, session_words(args)))
 
 
 def _fields(row: Mapping[str, Any]) -> list[str]:

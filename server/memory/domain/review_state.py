@@ -28,6 +28,8 @@ from server.memory.domain.lineage import EXTRACTOR_ACTORS, LineageEdge
 # tests/unit/test_decision_review.py::test_the_gate_names_the_migration_that_creates_the_table.
 DECISION_REVIEW_MIGRATION = 251
 REVIEW_ACTIONS = ("confirm", "correct", "reject", "withdraw")
+# The actions taken only over the content the caller read (`if_match_sha256`).
+HASHED_ACTIONS = ("confirm", "correct", "reject")
 RECORD_ACTIONS = (*REVIEW_ACTIONS, "cleared", "process_checked", "needs_evidence")
 VIAS = ("decision.review", "memory.verify", "stewardship.review", "upgrade")
 DISCUSSION_ORIGINS = ("meeting", "chat")
@@ -51,6 +53,10 @@ USE_DECISION_REVIEW = "use_decision_review"
 # Also what memory.verify and stewardship.review answer for a decision past the record
 # limit.
 REVIEW_HISTORY_FULL = "review_history_full"
+# Not a decision.review answer: the refusal decision.review_queue serves for each action in
+# HASHED_ACTIONS on a decision whose sensitivity is high, since the list leaves its content
+# hash out. The decision's audited read by id serves the hash and the actions.
+SENSITIVE = "sensitive"
 # not a setting: the wire contract of decision.review's note
 MAX_NOTE_CHARS = 500
 # not a setting: the wire contract of a reject's reason
@@ -603,6 +609,7 @@ __all__ = [
     "DISCUSSION_ORIGINS",
     "FIELDS",
     "HASH",
+    "HASHED_ACTIONS",
     "KEY_CHANGE",
     "MARKED_WRONG",
     "MARKED_WRONG_REASON",
@@ -618,6 +625,7 @@ __all__ = [
     "RECORD_ACTIONS",
     "REVIEW_ACTIONS",
     "REVIEW_HISTORY_FULL",
+    "SENSITIVE",
     "USE_DECISION_REVIEW",
     "WRITER_REQUIRED",
     "Confirmation",

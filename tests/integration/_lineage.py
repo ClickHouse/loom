@@ -265,10 +265,16 @@ async def forget_edges(org: str) -> None:
 
 
 async def record_as_extractor(
-    org: str, namespace: str, citation: str, scenario: str, outcome: str
+    org: str,
+    namespace: str,
+    citation: str,
+    scenario: str,
+    outcome: str,
+    *,
+    valid_at: datetime | None = None,
 ) -> str:
     """A decision written under the extractor's identity with no edge, as a build without
-    lineage writes one; its key."""
+    lineage writes one, taking effect at `valid_at` (now when None); its key."""
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.memory.api.models_decision import DecisionRecordInput
     from server.memory.app.decision import handle_decision_record
@@ -287,6 +293,7 @@ async def record_as_extractor(
                 confidence=0.5,
                 source_class="derived",
                 source_resource_id=citation,
+                valid_at=valid_at,
             )
         )
     return str(out.memory_key)

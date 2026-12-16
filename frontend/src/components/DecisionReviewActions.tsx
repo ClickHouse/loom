@@ -52,10 +52,10 @@ export interface ReviewFields {
   degraded?: string[];
 }
 
-/** The link to the decision a person who can edit there opens: the Memories page of its
- *  namespace with the decision open. */
+/** The link to the decision a person who can edit there opens: the decision in the Review
+ *  queue's Meetings and chat tab of its namespace, at every date, with its review actions. */
 export function decisionLink(namespace: string, memoryKey: string): string {
-  const path = navigationHref("memories", { memory: memoryKey }, namespace);
+  const path = navigationHref("admin:review_queue", { tab: "meetings_chat", key: memoryKey }, namespace);
   return typeof window === "undefined" ? path : new URL(path, window.location.origin).toString();
 }
 

@@ -305,8 +305,11 @@ describe("DecisionReviewActions", () => {
     expect(screen.getByRole("button", { name: COPY_LINK })).toBeInTheDocument();
     await userEvent.hover(screen.getByRole("button", { name: "Mark as wrong…" }));
     expect(await screen.findByRole("tooltip")).toHaveTextContent(participant);
+    // The decision in the Review queue, where someone who can edit reviews it.
     const link = new URL(decisionLink("team", "decision:redis"));
-    expect(link.searchParams.get("memory")).toBe("decision:redis");
+    expect(link.pathname).toBe("/admin/review_queue");
+    expect(link.searchParams.get("tab")).toBe("meetings_chat");
+    expect(link.searchParams.get("key")).toBe("decision:redis");
     expect(link.searchParams.get("namespace")).toBe("team");
     cleanup();
     show({ ...fields, review_refusal_text: { correct: WRITER, reject: WRITER } }, "recorded");

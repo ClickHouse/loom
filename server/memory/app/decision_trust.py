@@ -22,7 +22,7 @@ import json
 import time
 from collections.abc import Awaitable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any, Final, NamedTuple, TypeGuard
+from typing import Any, Final, Literal, NamedTuple, TypeGuard
 
 from pydantic import BaseModel
 
@@ -171,6 +171,15 @@ def review_offer(
     return ReviewOffer(participant, actions, refusals)
 
 
+CallerReview = Literal["", "confirm", "correct", "reject"]
+# The action of a standing record, as `caller_review` serves it.
+_CALLER_REVIEWS: Final[dict[str, CallerReview]] = {
+    "confirm": "confirm",
+    "correct": "correct",
+    "reject": "reject",
+}
+
+
 class ReviewChoice(NamedTuple):
     """The review fields one decision serves one caller."""
 
@@ -178,7 +187,7 @@ class ReviewChoice(NamedTuple):
     refusals: dict[str, str]  # action -> reason
     refusal_text: dict[str, str]  # action -> its sentence
     participant: bool
-    caller_review: str  # the action of the caller's standing review, or ''
+    caller_review: CallerReview  # the action of the caller's standing review, or ''
 
 
 def review_choice(
@@ -216,7 +225,7 @@ def review_choice(
             for a, why in offer.refusals.items()
         },
         offer.participant,
-        mine.action if mine is not None else "",
+        _CALLER_REVIEWS.get(mine.action, "") if mine is not None else "",
     )
 
 
@@ -948,6 +957,7 @@ async def _row_trust(
 __all__ = [
     "ACTION_WIRE",
     "TRUST_WIRE",
+    "CallerReview",
     "CitedDocs",
     "ReviewChoice",
     "ReviewOffer",

@@ -14529,6 +14529,7 @@ class QueueRow(TypedDict, total=False):
     memory_id: Required[str]
     namespace: Required[str]
     memory_key: Required[str]
+    sensitivity: NotRequired[str]
     content_sha256: Required[str]
     version: Required[int]
     outcome: Required[str]

@@ -2,8 +2,9 @@
 (`server.memory.store.review_queue`). These tests fail when a page statement reads wide
 columns, aliases `memory_id`, filters the window on another time, or lets an edge with a
 privacy cause through; when a cursor replays under other filters, or a page reads
-another position than its cursor names; when a decision the review records read
-confirmed, a head gone or rejected, or a key pending its privacy purge is listed; when
+another position than its cursor names; when the keyed reads of a page are not one
+round before the turns; when a decision the review records read confirmed, a head gone
+or rejected, a page edge gone, or a key pending its privacy purge is listed; when
 `older_total` costs a statement on any page but an empty first one with a window; when
 the marked_wrong view takes a waiting filter or reads edges before it knows which marks
 stand; or when a failed read of the records or heads is served as a list, or a failed
@@ -14,6 +15,7 @@ analyzer do not evaluate it."""
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
@@ -163,7 +165,8 @@ def _record(mid: str, action: str, actor: str, sec: float, sha: str, **over: Any
 class _Queue:
     """The namespace's queue in memory: the page statements answer `keys` and `marks`;
     the keyed reads answer the heads, edges, records, decision records, item facts, turn
-    maps and texts; each read's call is logged in `calls`, in order."""
+    maps and texts; each read's call is logged in `calls`, in order, and in `events` its
+    start and, after a turn of the event loop, its end."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.fleet = True
@@ -184,13 +187,25 @@ class _Queue:
         self.fail: dict[str, Exception] = {}  # read name -> what it raises
         self.fail_facts: set[str] = set()  # namespaces whose item facts read raises
         self.calls: list[str] = []
+        self.events: list[str] = []
+        self.round: set[str] = set()  # reads that each wait for the others to start
         self.queue_calls: list[tuple[store.QueueFilters, Any, int]] = []
         q = self
 
         def raising(name: str) -> None:
             q.calls.append(name)
+            q.events.append(f"start {name}")
             if name in q.fail:
                 raise q.fail[name]
+
+        async def done(name: str) -> None:
+            # A read of `round` ends once every read of it started, waiting a bounded number
+            # of loop turns: reads made one after another never all start.
+            for _ in range(20):
+                if q.round <= {e.removeprefix("start ") for e in q.events}:
+                    break
+                await asyncio.sleep(0)
+            q.events.append(f"end {name}")
 
         async def fleet() -> bool:
             return q.fleet
@@ -231,10 +246,12 @@ class _Queue:
 
         async def heads_by_ids(org: str, ns: str, ids: Sequence[str], **kw: Any):
             raising("heads")
+            await done("heads")
             return {i: q.heads[i] for i in ids if i in q.heads}
 
         async def records_of(org: str, pairs: Any, **kw: Any) -> records_store.RecordsRead:
             raising("records")
+            await done("records")
             ids = {m for _ns, m in pairs}
             by_id: dict[str, list[ReviewRecord]] = {}
             for r in q.records:
@@ -244,10 +261,12 @@ class _Queue:
 
         async def edges_of_decisions(org: str, keys: Sequence[MemoryKey], **kw: Any):
             raising("edges")
+            await done("edges")
             return {k: q.edges[k] for k in keys if k in q.edges}
 
         async def active_decision_records(org: str, ns: str, keys: list[str], **kw: Any):
             raising("decision_records")
+            await done("decision_records")
             return [d for d in q.decisions if d.memory_key in keys]
 
         async def viewer_reach(org: str, ns: str, role: Any) -> bool | None:
@@ -256,20 +275,24 @@ class _Queue:
 
         async def writer_reach(org: str, ns: str, role: Any) -> bool | None:
             raising("writer")
+            await done("writer")
             return q.admin if role == Role.ADMIN else q.writer
 
         async def item_facts(org: str, ns: str, uris: Sequence[str]) -> dict[str, ItemFacts]:
-            q.calls.append(f"facts {ns}")
+            raising(f"facts {ns}")
             if ns in q.fail_facts:
                 raise RuntimeError("item facts unread")
+            await done(f"facts {ns}")
             return {u: f for (n, u), f in q.facts.items() if n == ns and u in uris}
 
         async def turn_maps(org: str, ns: str, pairs: Sequence[tuple[str, int]]):
             raising(f"turn_maps {ns}")
+            await done(f"turn_maps {ns}")
             return {(u, r): q.maps[(ns, u, r)] for u, r in pairs if (ns, u, r) in q.maps}
 
         async def turn_texts(org: str, ns: str, pairs: Sequence[tuple[str, int]]):
             raising(f"turn_texts {ns}")
+            await done(f"turn_texts {ns}")
             return {(u, r): q.texts[(ns, u, r)] for u, r in pairs if (ns, u, r) in q.texts}
 
         async def caller_aliases(org: str, actor: str) -> list[str]:
@@ -379,6 +402,7 @@ def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
     assert "QUALIFY 1\n" in sql  # no cursor condition on a first page
     assert "count() OVER () AS total" in outer
     assert "countIf(caller_item) OVER () AS participant_items" in outer
+    assert sql.endswith("\nSETTINGS ignore_data_skipping_indices = 'memory_key_ngram'")
 
 
 def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
@@ -490,6 +514,28 @@ async def test_a_row_the_records_read_confirmed_is_dropped(queue: _Queue) -> Non
     out = await _list()
     assert _ids(out) == [str(waiting.memory_id)]
     assert out.total == 2  # the statement's count: an upper bound
+
+
+async def test_the_wide_reads_go_in_one_round_before_the_turns(queue: _Queue) -> None:
+    """The budget rests on it: the six keyed reads of a page side by side, then the turns
+    around its quotes."""
+    wide = ("edges", "heads", "decision_records", "records", f"facts {NS}", "writer")
+    queue.add(1)
+    queue.round = set(wide)
+    await _list()
+    ev = queue.events
+    first_end = next(i for i, e in enumerate(ev) if e.startswith("end "))
+    assert {f"start {r}" for r in wide} <= set(ev[:first_end]), ev
+    last_wide_end = max(i for i, e in enumerate(ev) if e in {f"end {r}" for r in wide})
+    turns = [i for i, e in enumerate(ev) if e.startswith(("start turn_maps", "start turn_texts"))]
+    assert turns and min(turns) > last_wide_end, ev
+
+
+async def test_a_row_whose_page_edge_is_gone_since_is_dropped(queue: _Queue) -> None:
+    retired, waiting = queue.add(1), queue.add(2)
+    queue.edges[_key(retired)] = [replace(queue.edges[_key(retired)][0], state="retired")]
+    out = await _list()
+    assert _ids(out) == [str(waiting.memory_id)]
 
 
 async def test_a_head_gone_or_rejected_since_the_page_is_dropped(queue: _Queue) -> None:

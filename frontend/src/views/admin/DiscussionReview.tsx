@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import type { DecisionCheckFlag, DecisionQuote } from "../../api";
@@ -10,10 +10,10 @@ import { MarkedPieces, SpanMark } from "../../components/SpanMark";
 import { Chip } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { codePointSlice, spanPieces } from "../../lib/discussion";
-import { listTimeTitle, utcDate } from "../../lib/format";
+import { listTimeTitle, SENSITIVE_LABEL, utcDate } from "../../lib/format";
 import { actorName } from "../../lib/grantSubject";
 import { useAbortableEffect } from "../../lib/hooks";
-import { setViewParam, useIdentity } from "../../lib/state";
+import { setViewParam, useIdentity, useStore } from "../../lib/state";
 import { useUrlParam } from "../../lib/useUrlParam";
 
 // The Review queue's Meetings and chat tab: the meeting and Slack decisions that wait for a
@@ -76,8 +76,14 @@ interface Listed {
 
 /** The Meetings and chat tab. `probe` is the tab's count (`limit: 1`, default filters): its
  *  participant count turns the participant filter on, and "N others wait" is its total
- *  less that count. */
-export function DiscussionReviewPanel({ probe }: { probe: { total: number; participant_items: number } }) {
+ *  less that count. `onReviewed` follows each review made here, so the count is read again. */
+export function DiscussionReviewPanel({
+  probe,
+  onReviewed,
+}: {
+  probe: { total: number; participant_items: number };
+  onReviewed?: () => void;
+}) {
   const identity = useIdentity();
   const sourceUri = useUrlParam("source_uri") ?? "";
   const memoryKey = useUrlParam("key") ?? "";
@@ -91,9 +97,18 @@ export function DiscussionReviewPanel({ probe }: { probe: { total: number; parti
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [more, setMore] = useState(false);
+  // Bumped by each list read: a later page read for an earlier list is dropped.
+  const generation = useRef(0);
   const marked = view === "marked";
   // One item or one decision, from a link: every date, so it is there whatever its date.
   const pinned = sourceUri !== "" || memoryKey !== "";
+  // A pin is the address, rewritten in place, which draws nothing: its change draws the tab.
+  const [, setPins] = useState(0);
+  const pin = (uri: string | null, key: string | null) => {
+    setViewParam("source_uri", uri);
+    setViewParam("key", key);
+    setPins((n) => n + 1);
+  };
 
   const filters = useCallback(
     (): ReviewQueueFilters => ({
@@ -116,8 +131,10 @@ export function DiscussionReviewPanel({ probe }: { probe: { total: number; parti
 
   useAbortableEffect(
     (signal, live) => {
+      generation.current += 1;
       setListed(null);
       setError(null);
+      setMore(false);
       listReviewQueue(identity, filters(), { signal })
         .then((p) => {
           if (!live()) return;
@@ -138,9 +155,12 @@ export function DiscussionReviewPanel({ probe }: { probe: { total: number; parti
 
   const loadMore = () => {
     if (!listed?.cursor || more) return;
+    const asked = generation.current;
+    const current = () => asked === generation.current;
     setMore(true);
     listReviewQueue(identity, { ...filters(), cursor: listed.cursor })
-      .then((p) =>
+      .then((p) => {
+        if (!current()) return;
         setListed((held) =>
           held
             ? {
@@ -150,11 +170,22 @@ export function DiscussionReviewPanel({ probe }: { probe: { total: number; parti
                 degraded: [...new Set([...held.degraded, ...(p.degraded ?? [])])],
               }
             : held,
-        ),
-      )
-      .catch((e) => setError(e))
-      .finally(() => setMore(false));
+        );
+      })
+      .catch((e) => {
+        if (current()) setError(e);
+      })
+      .finally(() => {
+        if (current()) setMore(false);
+      });
   };
+  const reviewed = () => {
+    setReload((n) => n + 1);
+    onReviewed?.();
+  };
+  // A row opened by its key offers every decision of its meeting or conversation, at every
+  // date.
+  const showAll = memoryKey && !sourceUri && !marked ? (uri: string) => pin(uri, null) : null;
 
   const words = WORDS[origin];
   const others = probe.total - probe.participant_items;
@@ -165,7 +196,11 @@ export function DiscussionReviewPanel({ probe }: { probe: { total: number; parti
           aria-label="View"
           options={VIEWS}
           selected={view}
-          onClick={(v) => setView(v === "marked" ? "marked" : "waiting")}
+          onClick={(v) => {
+            // Marked wrong lists by the mark, every meeting at once: a meeting's filter goes.
+            if (v === "marked") setViewParam("source_uri", null);
+            setView(v === "marked" ? "marked" : "waiting");
+          }}
         />
         <ButtonGroup
           aria-label="Origin"
@@ -178,10 +213,7 @@ export function DiscussionReviewPanel({ probe }: { probe: { total: number; parti
         <div className="flex flex-wrap items-center gap-2">
           <Chip
             label={pinLabel(sourceUri, listed?.rows[0])}
-            onRemove={() => {
-              setViewParam("source_uri", null);
-              setViewParam("key", null);
-            }}
+            onRemove={() => pin(null, null)}
             removeLabel="Show every decision"
           />
         </div>
@@ -248,7 +280,8 @@ export function DiscussionReviewPanel({ probe }: { probe: { total: number; parti
                   row={row}
                   marked={marked}
                   degraded={listed.degraded}
-                  onReviewed={() => setReload((n) => n + 1)}
+                  onReviewed={reviewed}
+                  onShowAll={showAll}
                 />
               ))}
             </ul>
@@ -262,6 +295,13 @@ export function DiscussionReviewPanel({ probe }: { probe: { total: number; parti
       )}
     </div>
   );
+}
+
+/** "Show all from Weekly planning": the row's meeting or conversation by its title, or by
+ *  what it is when its title cannot be read. */
+export function showAllLabel(row: QueueRow): string {
+  const item = row.item.title || (row.origin === "chat" ? "this Slack conversation" : "this meeting");
+  return `Show all from ${item}`;
 }
 
 function pinLabel(sourceUri: string, first: QueueRow | undefined): string {
@@ -296,15 +336,19 @@ function QueueRowView({
   marked,
   degraded,
   onReviewed,
+  onShowAll,
 }: {
   row: QueueRow;
   marked: boolean;
   degraded: string[];
   onReviewed: () => void;
+  onShowAll: ((sourceUri: string) => void) | null;
 }) {
   const identity = useIdentity();
+  const inspect = useStore((s) => s.inspect);
   const mark = row.confirmation.marked_wrong;
   const when = marked ? (mark?.at ?? null) : row.item.item_time;
+  const uri = row.item.source_uri;
   return (
     <li className="rounded border border-border p-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
@@ -318,9 +362,27 @@ function QueueRowView({
           </time>
         )}
       </div>
-      <p className="m-0 mt-2 text-sm font-medium [overflow-wrap:anywhere]">{row.outcome}</p>
+      {row.sensitivity === "high" ? (
+        // The list leaves a sensitive decision's text out; its drawer reads it, audited,
+        // with the review actions that name its content.
+        <Button
+          type="empty"
+          htmlType="button"
+          className="mt-2"
+          onClick={() => inspect(row.memory_key, { namespace: row.namespace })}
+        >
+          {SENSITIVE_LABEL}
+        </Button>
+      ) : (
+        <p className="m-0 mt-2 text-sm font-medium [overflow-wrap:anywhere]">{row.outcome}</p>
+      )}
       {row.quote && <QuoteView row={row} quote={row.quote} />}
       <MoreQuotes row={row} marked={marked} />
+      {onShowAll && uri && (
+        <Button type="secondary" htmlType="button" className="mt-2" onClick={() => onShowAll(uri)}>
+          {showAllLabel(row)}
+        </Button>
+      )}
       <div className="mt-2 flex flex-wrap gap-1">
         {/* A marked row's head line names its marker: its head is rejected. */}
         <ConfirmationLabel

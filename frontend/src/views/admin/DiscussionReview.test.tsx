@@ -2,9 +2,12 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCheckFlag } from "../../api";
-import { listReviewQueue, type QueueRow, type ReviewQueuePage } from "../../api/reviewQueue";
+import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
+import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { ApiError } from "../../lib/errors";
-import { useStore } from "../../lib/state";
+import { SENSITIVE_LABEL } from "../../lib/format";
+import { urlParam, useStore } from "../../lib/state";
+import { queueRow } from "../../test/reviewQueue";
 import { COPY_LINK, REOPEN } from "../../components/DecisionReviewActions";
 import { ACTIONS_UNREAD, DiscussionReviewPanel, MARKED_CAPTION } from "./DiscussionReview";
 
@@ -19,6 +22,11 @@ vi.mock("../../api/reviewQueue", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/reviewQueue")>()),
   listReviewQueue: vi.fn(),
 }));
+vi.mock("../../api/decisionReview", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/decisionReview")>()),
+  reviewDecision: vi.fn(),
+}));
+vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn() }));
 
 const WAIT = { timeout: 5000 };
 const PAGE: ReviewQueuePage = { rows: [], total: 0, participant_items: 0, older_total: 0, next_cursor: "" };
@@ -37,64 +45,7 @@ const flag = (over: Partial<DecisionCheckFlag> = {}): DecisionCheckFlag => ({
   ...over,
 });
 
-function row(over: Partial<QueueRow> = {}): QueueRow {
-  return {
-    memory_id: "m-1",
-    namespace: "ns-a",
-    memory_key: "decision:1",
-    content_sha256: "a".repeat(64),
-    version: 3,
-    outcome: "Roll out payments in Rusk at 18%",
-    category: "release",
-    scenario: "payments",
-    origin: "meeting",
-    confirmation: {
-      state: "unconfirmed",
-      by: [],
-      process_checked: false,
-      stale_review: false,
-      needs_evidence: false,
-      marked_wrong: null,
-    },
-    check_flags: [],
-    item: {
-      title: "Weekly planning",
-      topic: "",
-      item_time: "2026-11-03T14:00:00Z",
-      source_uri: "zoom://weekly",
-      source_name: "zoom",
-      link: "https://zoom.us/rec/share/x",
-    },
-    quote: {
-      text: "Ben: we roll out in Russia at 18% next week",
-      turn_id: 2,
-      speaker: "Ben",
-      offset_start_ms: 5000,
-      offset_end_ms: 9000,
-      said_at: "2026-11-03T14:20:00Z",
-      permalink: "",
-      recording_file: 2,
-      recording_files: 2,
-      offset_text: "0:05 into recording 2 of 2",
-      link: "https://zoom.us/rec/share/x",
-      link_kind: "recording",
-      time_precision: "turn",
-      section_window: "",
-      check_spans: [],
-      low_confidence_spans: [],
-      turn_before: "Ana Ruiz: Where do we start?",
-      turn_after: "Cy: Agreed.",
-    },
-    more_quotes_count: 0,
-    more_quotes: [],
-    review_actions: ["confirm"],
-    review_refusals: {},
-    review_refusal_text: {},
-    caller_participant: true,
-    caller_review: "",
-    ...over,
-  };
-}
+const row = queueRow;
 
 const answered = (page: Partial<ReviewQueuePage>) => vi.mocked(listReviewQueue).mockResolvedValue({ ...PAGE, ...page });
 const sent = (n = -1) => {
@@ -102,8 +53,17 @@ const sent = (n = -1) => {
   return calls[n < 0 ? calls.length + n : n][1];
 };
 
-function show(probe = { total: 0, participant_items: 0 }) {
-  render(<DiscussionReviewPanel probe={probe} />);
+function show(probe = { total: 0, participant_items: 0 }, onReviewed?: () => void) {
+  render(<DiscussionReviewPanel probe={probe} onReviewed={onReviewed} />);
+}
+
+/** A promise and the function that settles it. */
+function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
+  let resolve: (v: T) => void = () => {};
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
 }
 
 describe("DiscussionReviewPanel", () => {
@@ -125,6 +85,25 @@ describe("DiscussionReviewPanel", () => {
     expect(sent()).toMatchObject({ memoryKey: "decision:1", windowDays: 0 });
     expect(sent().participantMine).toBeFalsy();
     expect(screen.getByText("One decision")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show every decision" }));
+    await waitFor(() => expect(sent().memoryKey).toBeUndefined(), WAIT);
+    expect(urlParam("key")).toBeNull();
+  });
+
+  it("a decision opened by its key offers every decision of its meeting, at every date", async () => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat&key=decision%3A1");
+    answered({ rows: [row()] });
+    show();
+    const all = await screen.findByRole("button", { name: "Show all from Weekly planning" }, WAIT);
+    answered({ rows: [row(), row({ memory_id: "m-2", outcome: "Ship on Friday" })] });
+    await userEvent.click(all);
+    await screen.findByText("Ship on Friday", {}, WAIT);
+    expect(sent()).toMatchObject({ sourceUri: "zoom://weekly", windowDays: 0 });
+    expect(sent().memoryKey).toBeUndefined();
+    expect(urlParam("key")).toBeNull();
+    expect(screen.getByText("One meeting: Weekly planning")).toBeInTheDocument();
+    // A list of the meeting offers it no more.
+    expect(screen.queryByRole("button", { name: /Show all from/ })).toBeNull();
   });
 
   it("a meeting's uri from the address is sent as source_uri at every date", async () => {
@@ -199,6 +178,75 @@ describe("DiscussionReviewPanel", () => {
     expect(within(item).getByText(/0:05 into recording 2 of 2/)).toBeInTheDocument();
     expect(within(item).getByRole("button", { name: "Open recording" })).toBeInTheDocument();
     expect(within(item).getByText("(Nov 3, 2026, 14:00 UTC)", { exact: false })).toHaveClass("sr-only");
+  });
+
+  it("a sensitive decision opens in its drawer, and offers no review that names its text", async () => {
+    const open = "This decision is sensitive, so the list leaves out its text. Open the decision to review it.";
+    answered({
+      rows: [
+        row({
+          sensitivity: "high",
+          outcome: "",
+          scenario: "",
+          content_sha256: "",
+          review_actions: [],
+          review_refusals: { confirm: "sensitive" },
+          review_refusal_text: { confirm: open },
+        }),
+      ],
+    });
+    const inspect = vi.fn();
+    act(() => useStore.setState({ inspect }));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: SENSITIVE_LABEL }, WAIT));
+    expect(inspect).toHaveBeenCalledWith("decision:1", { namespace: "ns-a" });
+    expect(screen.getByText(open)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  });
+
+  it("a review made in the list reads it again, and tells the tab to count again", async () => {
+    vi.mocked(reviewDecision).mockResolvedValue({ changed: true, actor: "human:ana@acme.com" } as ReviewResult);
+    answered({ rows: [row()] });
+    const onReviewed = vi.fn();
+    show({ total: 1, participant_items: 1 }, onReviewed);
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm" }, WAIT));
+    await waitFor(() => expect(onReviewed).toHaveBeenCalledTimes(1), WAIT);
+    expect(vi.mocked(reviewDecision).mock.calls[0][3]).toMatchObject({ ifMatch: "a".repeat(64) });
+    await waitFor(() => expect(vi.mocked(listReviewQueue)).toHaveBeenCalledTimes(2), WAIT);
+  });
+
+  it("a later page read for the list before a filter changed is dropped", async () => {
+    answered({ rows: [row()], next_cursor: "c1" });
+    show();
+    await screen.findByText("Roll out payments in Rusk at 18%", {}, WAIT);
+    const stale = deferred<ReviewQueuePage>();
+    vi.mocked(listReviewQueue).mockReturnValueOnce(stale.promise);
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    answered({ rows: [row({ memory_id: "m-3", outcome: "Hire two engineers" })], next_cursor: "c9" });
+    await userEvent.click(screen.getByRole("button", { name: "With check flags" }));
+    await screen.findByText("Hire two engineers", {}, WAIT);
+    await act(async () => {
+      stale.resolve({ ...PAGE, rows: [row({ memory_id: "m-2", outcome: "Ship on Friday" })], next_cursor: "c2" });
+    });
+    expect(screen.queryByText("Ship on Friday")).toBeNull();
+    // The next page is the new list's, read with its own cursor.
+    answered({ rows: [] });
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(sent()).toMatchObject({ cursor: "c9", hasCheckFlags: true }), WAIT);
+  });
+
+  it("Marked wrong lists every meeting, so a meeting's filter goes with it", async () => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat&source_uri=zoom%3A%2F%2Fweekly");
+    answered({ rows: [row()] });
+    show();
+    await screen.findByText("One meeting: Weekly planning", {}, WAIT);
+    answered({});
+    await userEvent.click(screen.getByRole("button", { name: "Marked wrong" }));
+    await screen.findByText("No decision is marked wrong.", {}, WAIT);
+    expect(sent()).toMatchObject({ markedWrong: true });
+    expect(sent().sourceUri).toBeUndefined();
+    expect(urlParam("source_uri")).toBeNull();
+    expect(screen.queryByText(/One meeting/)).toBeNull();
   });
 
   it("refusals are one line of the server's sentences, never a disabled button each", async () => {

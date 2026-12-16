@@ -17,7 +17,9 @@ import { useStore } from "../../lib/state";
 import { invalidateShared } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
+import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
+import { queueRow } from "../../test/reviewQueue";
 import { MEETINGS_UNAVAILABLE, ReviewQueue } from "./ReviewQueue";
 import { useFactResolves } from "./CuratorDraftReview";
 import { ApiError } from "../../lib/errors";
@@ -64,6 +66,11 @@ const EMPTY_QUEUE: ReviewQueuePage = { rows: [], total: 0, participant_items: 0,
 vi.mock("../../api/reviewQueue", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/reviewQueue")>()),
   listReviewQueue: vi.fn(async () => EMPTY_QUEUE),
+}));
+// A review made on the Meetings and chat tab.
+vi.mock("../../api/decisionReview", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/decisionReview")>()),
+  reviewDecision: vi.fn(),
 }));
 // The page's yes/no probe is shared with the sidebar and lives in api/audit.
 vi.mock("../../api/audit", async (importOriginal) => ({
@@ -796,6 +803,32 @@ describe("ReviewQueue", () => {
       await screen.findByText("About 14 decisions wait for review, 3 from conversations you were in.", {}, WAIT),
     ).toBeInTheDocument();
   });
+
+  // Fails when the count stays as it was before a review on the tab, or its new count moves
+  // the page off the tab.
+  it("counts the tab again after a review on it, and stays there", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    const waiting = { ...EMPTY_QUEUE, rows: [queueRow()], total: 1 };
+    let probe = { ...EMPTY_QUEUE, total: 4, participant_items: 3 };
+    vi.mocked(listReviewQueue).mockImplementation(async (_id, f) => (f.limit === 1 ? probe : waiting));
+    vi.mocked(reviewDecision).mockResolvedValue({ changed: true, actor: "human:ana@acme.com" } as ReviewResult);
+    onTestFinished(() => {
+      vi.mocked(listReviewQueue).mockImplementation(async () => EMPTY_QUEUE);
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const tab = () => screen.getByRole("tab", { name: /Meetings and chat/ });
+    await waitFor(() => expect(tab().textContent).toBe("Meetings and chat3"), WAIT);
+    probe = { ...EMPTY_QUEUE, total: 2, participant_items: 0 };
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm" }, WAIT));
+    await waitFor(() => expect(tab().textContent).toBe("Meetings and chat2"), WAIT);
+    await waitFor(
+      () => expect(vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.limit === 1)).toHaveLength(2),
+      WAIT,
+    );
+    expect(tab()).toHaveAttribute("aria-selected", "true");
+  }, 20_000);
 
   it("counts every waiting decision when none is from the caller's conversations, and stays on Conflicts", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });

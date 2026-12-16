@@ -4871,6 +4871,7 @@ export interface QueueRow {
   memory_id: string;
   namespace: string;
   memory_key: string;
+  sensitivity?: string;
   content_sha256: string;
   version: number;
   outcome: string;

@@ -289,6 +289,9 @@ export function ReviewQueue() {
   // The Meetings and chat tab's count, read for every role: its op is a viewer's read.
   const [probedMeetings, setProbedMeetings] = useState<MeetingsProbe | null>(null);
   const meetings = probedMeetings?.scope === scopeKey ? probedMeetings : null;
+  // Bumped by each review made in the tab: the count is read again, and the tab keeps
+  // showing the one it had meanwhile.
+  const [meetingsReviews, setMeetingsReviews] = useState(0);
   const showUpstream = (probedUpstream?.scope === scopeKey && probedUpstream.shown) || upstreamAsked;
   // The duplicate lists are ADMIN; the tab is there whether or not a pair waits, since its
   // repairs run over the whole namespace. Shown to every role: one below admin sees what it
@@ -341,16 +344,21 @@ export function ReviewQueue() {
       // Decisions from the caller's own meetings and conversations come before skill drafts:
       // the count is waited for, and a tab picked meanwhile stays.
       if (!meetings) return;
+      // Each move ends the first count's turn: a count read again after a review in the
+      // tab moves no tab.
       if (!meetings.unavailable && meetings.participant_items > 0) {
         if (picks.current === quiet.picks) setTab("meetings_chat");
+        setQuiet(null);
         return;
       }
       if (!decidesSkills) return;
       // The number the sidebar's badge reads, so the page and the sidebar share one read.
       sharedSkillDraftCount({ org: identity.org, namespace: identity.namespace })
         .then((waiting) => {
+          if (!live()) return;
           // A tab picked while the count was out stays.
-          if (live() && waiting && picks.current === quiet.picks) setTab("skills");
+          if (waiting && picks.current === quiet.picks) setTab("skills");
+          setQuiet(null);
         })
         .catch(() => {});
     },
@@ -517,7 +525,7 @@ export function ReviewQueue() {
 
   useAbortableEffect(
     (signal, live) => {
-      setProbedMeetings(null);
+      // Another namespace's count is not shown meanwhile: `meetings` reads it by scope.
       listReviewQueue({ org: identity.org, namespace: identity.namespace }, { limit: 1 }, { signal })
         .then((p) => {
           if (live())
@@ -534,7 +542,7 @@ export function ReviewQueue() {
           if (live()) setProbedMeetings({ scope: scopeKey, total: 0, participant_items: 0, unavailable });
         });
     },
-    [identity.org, identity.namespace],
+    [identity.org, identity.namespace, meetingsReviews],
   );
 
   return (
@@ -651,7 +659,11 @@ export function ReviewQueue() {
             <TableSkeleton label="Loading decisions" />
           ) : (
             <Suspense fallback={<TableSkeleton label="Loading decisions" />}>
-              <DiscussionReviewPanel key={scopeKey} probe={meetings} />
+              <DiscussionReviewPanel
+                key={scopeKey}
+                probe={meetings}
+                onReviewed={() => setMeetingsReviews((n) => n + 1)}
+              />
             </Suspense>
           )}
         </Tabs.Content>

@@ -1,10 +1,11 @@
 """The rows decision.review_queue serves (`server.memory.app.review_queue`). These tests
-fail when a quote's spans are not counted from its first character, when the turns
-around it come from another revision's text or from a namespace the caller cannot read,
-when more than five other quotes are served or their count is off, when a participant
-viewer is not offered confirm or is refused in words that name another's email, when a
-marked-wrong row is kept after its mark is withdrawn or its head reopened, or offers no
-reopen to its marker or a namespace admin, when a
+fail when a quote's spans are not counted in its stored text, when a quote with no turn
+loses its section window, when the turns around a quote come from another revision's
+text or from a namespace the caller cannot read, when more than five other quotes are
+served or their count is off, when a participant viewer is not offered confirm or is
+refused in words that name another's email, when a sensitive decision offers a review
+its row has no hash for, when a marked-wrong row is kept after its mark is withdrawn or
+its head reopened, or offers no reopen to its marker or a namespace admin, when a
 recorded decision is given an item, when another meeting's title or link reaches a
 caller who cannot read it, or when a decision past the record limit takes its page with
 it."""
@@ -21,6 +22,8 @@ from server.core.paths import REPO_ROOT
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.memory.app import review_queue as rq
 from server.memory.domain.lineage import CheckFlag, Quote
+from server.memory.domain.review_copy import OPEN_TO_REVIEW
+from server.memory.domain.review_state import SENSITIVE
 from server.memory.store import review_queue as store
 from server.memory.store.records import DecisionRecord
 from tests.unit.test_review_queue import (
@@ -127,6 +130,40 @@ async def test_a_quote_without_a_turn_map_serves_no_context(queue: _Queue) -> No
     assert (quote.turn_before, quote.turn_after, quote.low_confidence_spans) == ("", "", [])
 
 
+async def test_a_quote_without_a_turn_is_placed_by_its_section_window(queue: _Queue) -> None:
+    unturned = _quote(turn_id=None, offset_start_ms=None, offset_end_ms=None, said_at=None)
+    queue.add(1, section="10:00–15:00: Export launch", quotes=(unturned,))
+    quote = (await _list()).rows[0].quote
+    assert quote is not None
+    assert (quote.time_precision, quote.section_window) == ("section", "10:00–15:00")
+    assert (quote.offset_text, quote.turn_before, quote.turn_after) == ("", "", "")
+
+
+async def test_spans_count_in_the_stored_quote_across_a_collapsed_blank_line(
+    queue: _Queue,
+) -> None:
+    """A stored quote collapses each whitespace run of its document range to one space
+    (`lineage.cut_quote`), so a span after a blank line sits that many characters earlier
+    in its text than in the document."""
+    start, end = 0, TEXT.index(" The customer")
+    stored = " ".join(TEXT[start:end].split())  # "Ben: ... Friday. Ana Ruiz:"
+    queue.add(1, quotes=(_quote(stored, char_start=start, char_end=end),))
+    friday = TEXT.index("Friday")
+    ana = TEXT.index("Ana Ruiz")
+    low = ((friday, friday + 6, 0.3, 1), (ana, ana + 3, 0.4, 2))
+    queue.maps[(NS, "zoom://m1", 2)] = _map(low)
+    queue.texts[(NS, "zoom://m1", 2)] = TEXT
+    quote = (await _list()).rows[0].quote
+    assert quote is not None and quote.text == stored
+    spans = [(s.char_start, s.char_end) for s in quote.low_confidence_spans]
+    assert [stored[a:b] for a, b in spans] == ["Friday", "Ana"]
+    # Revised past the map's revision: the range cannot be read again, so no span is
+    # placed rather than one placed on other words.
+    del queue.texts[(NS, "zoom://m1", 2)]
+    quote = (await _list()).rows[0].quote
+    assert quote is not None and quote.low_confidence_spans == []
+
+
 async def test_a_long_turn_is_cut_to_the_context_length(queue: _Queue) -> None:
     long = "Ana Ruiz: " + "word " * 100
     text = f"{BEN_LINE}\n\n{long}\n"
@@ -207,7 +244,22 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(queue: 
     queue.heads[str(row.memory_id)] = high
     (served,) = (await _list()).rows
     assert (served.outcome, served.scenario, served.content_sha256) == ("", "", "")
-    assert served.category == "release"
+    assert (served.category, served.sensitivity) == ("release", "high")
+
+
+async def test_a_sensitive_decision_offers_no_review_that_needs_its_hash(queue: _Queue) -> None:
+    row = queue.add(1, caller_item=True)
+    queue.writer = True
+    sha = served_content_sha256(row.value)
+    queue.records.append(_record(str(row.memory_id), "confirm", f"human:{ANA}", 1, "0" * 64))
+    queue.heads[str(row.memory_id)] = row.model_copy(update={"sensitivity": "high"})
+    (served,) = (await _list()).rows
+    assert served.content_sha256 == "" and sha not in served.model_dump_json()
+    # The withdraw names no hash; every review that does is sent to the decision's own read.
+    assert served.review_actions == ["withdraw"]
+    held = dict.fromkeys(("confirm", "correct", "reject"), SENSITIVE)
+    assert served.review_refusals == held
+    assert served.review_refusal_text == dict.fromkeys(held, OPEN_TO_REVIEW)
 
 
 def _marked(queue: _Queue, n: int, *, sec: float = 1, **edge: object) -> tuple[str, str]:

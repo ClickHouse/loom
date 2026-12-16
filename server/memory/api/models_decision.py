@@ -403,7 +403,11 @@ class QueueRow(DecisionTrustOut):
     memory_id: str
     namespace: str
     memory_key: str
-    # '' for a decision whose sensitivity is high: read it by id to review it.
+    # '' | low | medium | high. A high decision's content_sha256, outcome and scenario
+    # are '', and the reviews naming the hash are refused with reason `sensitive`: its
+    # read by id (memory.get_by_id, audited) serves them.
+    sensitivity: str = ""
+    # '' for a decision whose sensitivity is high.
     content_sha256: str
     version: int
     # What was decided; '' for a decision whose sensitivity is high.
@@ -421,7 +425,7 @@ class QueueRow(DecisionTrustOut):
     more_quotes: list[QuoteOut] = Field(default_factory=list)
     # The review actions you may take on the decision (decision.review), in order.
     review_actions: list[str] = Field(default_factory=list)
-    # For each action shown refused: why (writer_required, not_participant, ...).
+    # For each action shown refused: why (writer_required, not_participant, sensitive, ...).
     review_refusals: dict[str, str] = Field(default_factory=dict)
     # For each action in review_refusals: the sentence to show beside it, written for you
     # and for where the decision came from. Names your own verified email when the refusal

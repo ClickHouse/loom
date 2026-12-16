@@ -726,6 +726,18 @@ def test_list_prints_a_two_line_block_per_row_and_the_next_page(
     assert body["window_days"] == 30 and "cursor" not in body
 
 
+def test_list_sends_a_sensitive_decisions_reader_to_show(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    high = _queue_row(sensitivity="high", outcome="", scenario="", content_sha256="")
+    server.queue.append(_page(high))
+    assert _list_cmd() == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert (
+        lines[1] == f"    (sensitive: loom review show {MID} --namespace eng --org acme reads it)"
+    )
+
+
 def test_list_sends_its_filters(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
     server.queue.append(_page())
     assert (

@@ -565,11 +565,11 @@ Every read serves the decision's `confirmation`
 reason in `review_refusals` and its sentence in `review_refusal_text`. In the memory drawer the decision shows
 **Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** on a meeting or Slack decision,
 **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed action shows
-its sentence, and a participant who may not edit gets **Copy link to this decision**. **Confirm** takes the place of
-**Verify** on every decision that offers review actions, recorded ones included. A meeting or Slack decision with review
-actions is edited only through **Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay
-off it. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these in its drawer. From the command
-line:
+its sentence, and a participant who may not edit gets **Copy link to this decision**, the decision's address in the
+Review queue. **Confirm** takes the place of **Verify** on every decision that offers review actions, recorded ones
+included. A meeting or Slack decision with review actions is edited only through **Edit and confirm…**: the drawer's
+**Edit**, **Delete** and **Report a problem…** stay off it. A [repository's trunk](./dashboard.md#a-repositorys-trunk)
+offers none of these in its drawer. From the command line:
 
 ```bash
 loom review show <memory_id> --namespace eng --save d.json
@@ -611,16 +611,21 @@ up to five other quotes of each decision.
 A decision leaves the list once a person confirms it or marks it wrong, and once an erasure
 or a removal of its meeting reaches it. A row from a meeting in a namespace the caller
 cannot read keeps the quote's text, speaker and time, and leaves out the meeting's title,
-its link and the turns around the quote. A read that could not decide the actions offers
-none and names `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+its link and the turns around the quote. A sensitive decision (`sensitivity` `high`) is
+listed without its outcome, scenario and `content_sha256`, and each review that names the
+hash is refused with reason `sensitive`: its read by id, which is audited, serves them. A
+read that could not decide the actions offers none and names
+`decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
 In the dashboard the Review queue's **Meetings and chat** tab holds the list, with its
 count ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked
 wrong** switch the view, **All**, **Meetings** and **Slack** the origin, and the chips the
 filters; **Include older than 30 days** lifts the window. The memory drawer's
-**Unconfirmed** label opens the tab on that decision
-(`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), and `source_uri` in the address
-opens the decisions of one meeting. From the command line
+**Unconfirmed** label and **Copy link to this decision** open the tab on that decision
+(`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), whose row offers **Show all
+from** its meeting, the decisions of that meeting at every date (`source_uri` in the
+address). A sensitive decision's row shows **Sensitive: open it to read**, which opens it
+in the memory drawer. From the command line
 ([without the dashboard](../guides/without-the-dashboard.md#list-the-decisions-that-wait-for-review)):
 
 ```bash

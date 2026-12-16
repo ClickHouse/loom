@@ -31009,6 +31009,8 @@ pub struct QueueRow {
     pub memory_id: String,
     pub namespace: String,
     pub memory_key: String,
+    #[serde(default = "default_queue_row_sensitivity")]
+    pub sensitivity: String,
     pub content_sha256: String,
     pub version: Integer,
     pub outcome: String,
@@ -102363,6 +102365,9 @@ fn default_queue_row_confirmation() -> Confirmation {
 }
 fn default_queue_row_check_flags() -> Vec<CheckFlagOut> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_queue_row_sensitivity() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_queue_item_topic() -> String {
     serde_json::from_str("\"\"").expect("schema default")

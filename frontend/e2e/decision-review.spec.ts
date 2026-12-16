@@ -6,7 +6,8 @@ import { decisionReviewed, installApi, meetingDecision, posted, queuePage, queue
 // drawer a participant confirms it: Confirm takes Verify's place, sends the hash of the text
 // the drawer shows, and the toast's Undo withdraws the confirmation. A writer edits and
 // confirms it, or marks it wrong and undoes the mark. On the review queue's Meetings and
-// chat tab a confirmed decision leaves the list.
+// chat tab a confirmed decision leaves the list, and one marked wrong moves to the Marked
+// wrong view, where Reopen takes it back.
 
 const KEY = "decision:redis";
 const OPEN = `/memories?memory=${encodeURIComponent(KEY)}`;
@@ -200,4 +201,61 @@ test("the Meetings and chat tab lists a waiting decision with its marks, and Con
     if_match_sha256: row.content_sha256,
   });
   await expect(page.getByText("Nothing from conversations you were in.")).toBeVisible();
+});
+
+test("a writer marks a waiting decision wrong, finds it under Marked wrong, and Reopen takes it back", async ({
+  page,
+}) => {
+  await installApi(page);
+  const reviews: Record<string, unknown>[] = [];
+  let markedWrong = false;
+  const waiting = queueRow("decision-rollout", { review_actions: ["confirm", "correct", "reject"] });
+  const marked = queueRow("decision-rollout", {
+    confirmation: {
+      state: "unconfirmed",
+      by: [],
+      process_checked: false,
+      stale_review: false,
+      needs_evidence: false,
+      marked_wrong: { actor: "human:e2e@example.com", at: "2026-12-14T08:00:00Z" },
+    },
+    review_actions: ["withdraw"],
+    caller_review: "reject",
+  });
+  await page.route("**/v1/decision.review_queue", (r) => {
+    const read = posted(r);
+    const rows = read.marked_wrong ? (markedWrong ? [marked] : []) : markedWrong ? [] : [waiting];
+    return r.fulfill({ json: queuePage(rows) });
+  });
+  await page.route("**/v1/decision.review", (r) => {
+    const call = posted(r);
+    reviews.push(call);
+    markedWrong = call.action === "reject";
+    const answer = {
+      ...decisionReviewed(waiting, { action: "withdraw" }),
+      status: markedWrong ? "rejected" : "active",
+      reopened: !markedWrong,
+    };
+    return r.fulfill({ json: answer });
+  });
+  const toast = (text: string) => page.locator("[data-toast-viewport] [data-toast-kind]").filter({ hasText: text });
+  const row = () => page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });
+  await page.goto("/admin/review_queue?tab=meetings_chat");
+  await row().getByRole("button", { name: "Mark as wrong…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Mark as wrong" });
+  await dialog.getByRole("button", { name: "Mark as wrong", exact: true }).click();
+  await expect(toast("Marked as wrong.")).toBeVisible();
+  expect(reviews[0]).toMatchObject({
+    memory_id: "m-decision-rollout",
+    action: "reject",
+    if_match_sha256: waiting.content_sha256,
+  });
+  await expect(row()).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Marked wrong", exact: true }).click();
+  await expect(row().getByText(/Marked wrong by e2e@example\.com/)).toBeVisible();
+  await row().getByRole("button", { name: "Reopen" }).click();
+  await expect(toast("Decision reopened.")).toBeVisible();
+  expect(reviews[1]).toMatchObject({ memory_id: "m-decision-rollout", action: "withdraw" });
+  await expect(page.getByText("No decision is marked wrong.")).toBeVisible();
 });

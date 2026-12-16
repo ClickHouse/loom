@@ -48,6 +48,7 @@ from server.memory.api.models_trust import Origin, QuoteOut
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
     CitedDocs,
+    ReviewChoice,
     caller_aliases,
     check_flags_out,
     cited_documents,
@@ -68,8 +69,11 @@ from server.memory.domain.lineage import (
     Quote,
     parse_citation,
 )
+from server.memory.domain.review_copy import OPEN_TO_REVIEW
 from server.memory.domain.review_state import (
     DISCUSSION_ORIGINS,
+    HASHED_ACTIONS,
+    SENSITIVE,
     Confirmation,
     ReviewRecord,
     RowFacts,
@@ -274,13 +278,9 @@ async def _waiting_rows(
         key_edges = edges.get(_mined_key(ns, k.memory_key), [])
         if head is None or head.status != "active" or _purge_pending(key_edges):
             continue
-        row = _fold(head, read)
-        if row is None or row.confirmation.state in _CHECKED:
-            continue
-        if input.needs_evidence not in (None, row.confirmation.needs_evidence):
-            continue
-        row.origin, row.page_time = k.origin, k.item_time
-        row.edge = next(
+        # The edge the page row names, gone since (a cascade pass retired it): the row
+        # would be judged on an item it no longer has, so it waits for the next read.
+        edge = next(
             (
                 e
                 for e in key_edges
@@ -288,6 +288,12 @@ async def _waiting_rows(
             ),
             None,
         )
+        row = _fold(head, read) if edge is not None else None
+        if row is None or row.confirmation.state in _CHECKED:
+            continue
+        if input.needs_evidence not in (None, row.confirmation.needs_evidence):
+            continue
+        row.origin, row.page_time, row.edge = k.origin, k.item_time, edge
         kept.append(row)
     return await _served(input, caller, aliases, kept, docs, parts, grants)
 
@@ -485,6 +491,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         memory_id=str(head.memory_id),
         namespace=head.namespace,
         memory_key=head.memory_key,
+        sensitivity=head.sensitivity or "",
         content_sha256="" if high else r.facts.current_sha256,
         version=int(head.version or 0),
         outcome="" if high else parts.outcome,
@@ -509,10 +516,26 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         row=r.facts,
         records=r.records,
     )
+    if high:
+        choice = _without_hash(choice)
     row.review_actions, row.review_refusals = choice.actions, choice.refusals
     row.review_refusal_text, row.caller_participant = choice.refusal_text, choice.participant
-    row.caller_review = cast(Any, choice.caller_review)  # an action of the caller's own record
+    row.caller_review = choice.caller_review
     return row
+
+
+def _without_hash(choice: ReviewChoice) -> ReviewChoice:
+    """`choice` on a row served without its content hash (a high decision): each action
+    naming the hash is refused, and its sentence sends the reader to the decision, whose
+    audited read by id serves the hash and the actions."""
+    held = [a for a in choice.actions if a in HASHED_ACTIONS]
+    if not held:
+        return choice
+    return choice._replace(
+        actions=[a for a in choice.actions if a not in held],
+        refusals={**choice.refusals, **dict.fromkeys(held, SENSITIVE)},
+        refusal_text={**choice.refusal_text, **dict.fromkeys(held, OPEN_TO_REVIEW)},
+    )
 
 
 def _statement(value: Any) -> str:
@@ -548,8 +571,8 @@ def _quotes(
         return None, []
     first, *others = edge.quotes
     at = (edge.doc_namespace, edge.source_uri, edge.doc_revision)
-    tmap = ctx.maps.get(at) if readable else None
-    before, after = _around(first, tmap, ctx.texts.get(at) if readable else None)
+    tmap, text = (ctx.maps.get(at), ctx.texts.get(at)) if readable else (None, None)
+    before, after = _around(first, tmap, text)
     base = quote_out(edge.origin, edge.section, first, facts, doc_readable=readable)
     quote = QueueQuote(
         **base.model_dump(),
@@ -558,7 +581,7 @@ def _quotes(
             for f in edge.check_flags
             if f.field == "quote" and f.quote_index == 0
         ],
-        low_confidence_spans=_low_confidence(first, tmap),
+        low_confidence_spans=_low_confidence(first, tmap, text),
         turn_before=before,
         turn_after=after,
     )
@@ -569,22 +592,50 @@ def _quotes(
     return quote, more
 
 
-def _low_confidence(q: Quote, tmap: TurnMap | None) -> list[LowConfidenceSpan]:
-    """The turn map's low-confidence spans inside the quote, counted from its first
-    character."""
+def _low_confidence(q: Quote, tmap: TurnMap | None, text: str | None) -> list[LowConfidenceSpan]:
+    """The turn map's low-confidence spans inside the quote, counted in `q.text`; none
+    when the quote's document range cannot be mapped onto its text."""
     if tmap is None or q.char_start is None or q.char_end is None:
         return []
-    start, end = q.char_start, min(q.char_end, q.char_start + len(q.text))
-    return [
-        LowConfidenceSpan(
-            char_start=max(s, start) - start,
-            char_end=min(e, end) - start,
-            asr_confidence=score,
-            offset_ms=offset,
-        )
-        for s, e, score, offset in tmap.low_confidence
-        if s < end and e > start
-    ]
+    start, end = q.char_start, q.char_end
+    at = _quote_offsets(q, start, end, text)
+    if at is None:
+        return []
+    spans = []
+    for s, e, score, offset in tmap.low_confidence:
+        if s < end and e > start:
+            lo, hi = at[max(s, start) - start], min(at[min(e, end) - start], len(q.text))
+            if lo < hi:
+                spans.append(
+                    LowConfidenceSpan(
+                        char_start=lo, char_end=hi, asr_confidence=score, offset_ms=offset
+                    )
+                )
+    return spans
+
+
+def _quote_offsets(q: Quote, start: int, end: int, text: str | None) -> Sequence[int] | None:
+    """For each offset of the document range `[start, end]`, the offset in `q.text`,
+    which `lineage.cut_quote` cut from that range with each whitespace run collapsed to one
+    space. A range as long as the text was neither collapsed nor cut; another needs the
+    document's text at the quote's revision, and None when that is not at hand or does
+    not read as the quote."""
+    if end - start == len(q.text):
+        return range(end - start + 1)
+    if text is None:
+        return None
+    piece = text[start:end]
+    if not " ".join(piece.split()).startswith(q.text):
+        return None
+    offsets, at, space = [], 0, False
+    for ch in piece:
+        offsets.append(at)
+        if not ch.isspace():
+            at, space = at + 1, False
+        elif at and not space:  # the one space a run collapses to
+            at, space = at + 1, True
+    offsets.append(at)
+    return offsets
 
 
 def _around(q: Quote, tmap: TurnMap | None, text: str | None) -> tuple[str, str]:
