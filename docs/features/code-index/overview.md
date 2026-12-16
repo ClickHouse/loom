@@ -267,12 +267,13 @@ wildcard. A name a library import, a library wildcard or Scala's implicit import
 file's own package, a wildcard not known to be a repository package leaves every type name
 the file neither declares nor imports by name without an edge, its own package's included. A
 type name declared both in a package the file imports with a wildcard and in its own
-package, or in its own package and an enclosing one (`package a.b` then `package c`), binds
-to neither: imports and packaging blocks count for the whole file, so the index does not
-tell which one is in force at a site. A type name that a directory outside the file's source
-roots also declares, when that directory is named like one of those packages (another sbt
-subproject's `core/src/main/scala/com/acme/model`), binds to nothing, since that type may be
-the one in force. A file with code both inside and outside packaging blocks leaves every
+package, in its own package and an enclosing one (`package a.b` then `package c`), or in two
+packages it imports with wildcards, binds to none of them: imports and packaging blocks count
+for the whole file, so the index does not tell which one is in force at a site. A type name
+that a Java, Kotlin or Scala file outside the file's source roots also declares, in a
+directory named like one of those packages (another sbt subproject's
+`core/src/main/scala/com/acme/model`), binds to nothing, since that type may be the one in
+force. A file with code both inside and outside packaging blocks leaves every
 type name it neither declares nor imports by name without an edge. A
 type name imported by name has no edge, and a wildcard is known to be a repository package
 only when its directory declares one of the file's type names, so a repository object's

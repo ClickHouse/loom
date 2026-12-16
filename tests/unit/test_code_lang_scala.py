@@ -322,6 +322,41 @@ def test_f1_another_subprojects_copy_of_a_wildcards_package_binds_nothing() -> N
     }
 
 
+def test_f1_two_wildcards_are_two_origins() -> None:
+    v1 = ("v1", "src.main.scala.com.acme.v1.Request::Request", "class")
+    v2 = ("v2", "src.main.scala.com.acme.v2.Request::Request", "interface")
+    own = ("own", "src.main.scala.com.acme.billing.Request::Request", "class")
+    present = {
+        "src/main/scala/com/acme/v1/Request.scala",
+        "src/main/scala/com/acme/v2/Request.scala",
+        f"{PKG}/Request.scala",
+    }
+    v2_body = "object V2 { import com.acme.v2._; val t = new Request {} }"
+    # each wildcard is read file-wide: V2's trait must not lose to V1's class
+    pf = _use(f"object V1 {{ import com.acme.v1._; val r = Request(1) }}\n{v2_body}")
+    assert _bound(pf, {"Request": [v1, v2]}, present) == set()
+    # the own package imported with a wildcard beside V2's: two origins as well
+    beside = _use(v2_body, head="import com.acme.billing._")
+    assert _bound(beside, {"Request": [own, v2]}, present) == set()
+
+
+def test_f1_another_languages_file_in_a_package_directory_gives_nothing_up() -> None:
+    users = "app/controllers/Users.scala"
+    user = ("user", "app.models.User::User", "class")
+    pf = parse_scala(
+        users, b"package controllers\nimport models._\nobject Users { val u = User(1) }\n"
+    )
+    edge = {("calls", _qn("Users", users), user[1], 0.6)}
+    # a TypeScript class in a directory named like the wildcard's package
+    ts = ("ts", "frontend.src.models.User::User", "class")
+    present = {"app/models/User.scala", "frontend/src/models/User.ts"}
+    assert _bound(pf, {"User": [user, ts]}, present) == edge
+    # a Kotlin copy there may be the one in force
+    kt = ("kt", "lib.src.main.kotlin.models.User::User", "class")
+    copy = {*present, "lib/src/main/kotlin/models/User.kt"}
+    assert _bound(pf, {"User": [user, ts, kt]}, copy) == set()
+
+
 def test_f1_packaging_blocks_put_only_their_packages_in_force() -> None:
     wiring = "src/main/scala/app/Wiring.scala"
     table = {

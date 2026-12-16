@@ -18,11 +18,12 @@ on-demand import, and a public top-level type lives in a file of its name, so a 
 on-demand import never makes a repository class of another package the answer. Scala ranks
 a wildcard import above the file's own package, so a Scala file with a wildcard not known
 to open a repository package allows no file for a name it neither declares nor imports. A
-name declared both in a wildcard's package and in a package in force, or in two packages in
-force, binds to neither: imports and packaging blocks count for the whole file, so the
-index does not tell which one is in force at a site. Nor does a name that a file outside
-the file's roots also declares in a directory named like one of those packages (another
-sbt subproject's copy of the package). A file whose tree has a syntax error allows no file:
+name declared both in a wildcard's package and in a package in force, in two packages in
+force, or in two packages it imports with wildcards, binds to neither: imports and
+packaging blocks count for the whole file, so the index does not tell which one is in force
+at a site. Nor does a name that a JVM file outside the file's roots also declares in a
+directory named like one of those packages (another sbt subproject's copy of the package).
+A file whose tree has a syntax error allows no file:
 each rule proves that no import says otherwise, and error recovery can leave an import's
 tokens outside every `import_declaration`.
 """
@@ -297,7 +298,7 @@ class TypeOrigins:
         self._opened = [self._package, *(i.dotted for i in imports if not i.name and i.specs)]
         self._allowed: dict[str, frozenset[str]] = {}
         self._origins: tuple[frozenset[str], ...] = ()
-        self._object_scopes: frozenset[str] = frozenset()
+        self._object_scopes: dict[str, int] = {}
         self._elsewhere: tuple[str, ...] = ()
         self._foreign = False
         if lang == "scala":
@@ -324,8 +325,8 @@ class TypeOrigins:
         file's type names lies directly in its directory, or (once Scala imports resolve) a
         file of its name resolved; with any other wildcard the file is `foreign`, since a
         wildcard shadows its own package, and so it is when no package in force is known.
-        Otherwise a name comes from a file directly in a directory of one origin: the
-        wildcards (with the object files they open), or a package in force."""
+        Otherwise a name comes from a file directly in a directory of one origin: a
+        wildcard (with the object files it opens), or a package in force."""
         if not packages:
             self._foreign = True
             return
@@ -342,36 +343,37 @@ class TypeOrigins:
                 self._foreign = True
                 return
         self._origins = (
-            frozenset(d for ds in opened.values() for d in ds),
+            *(frozenset(ds) for ds in opened.values()),
             *(frozenset(self._package_dirs(p)) for p in packages),
         )
-        self._object_scopes = frozenset(
-            dotted_scope(c)
-            for sts in stems.values()
-            for st in sts
-            for c in candidates(self._from, st, "scala")
-            if c in self._present
-        )
+        # the object files the wildcards open, each by the first wildcard's origin
+        for i, sts in enumerate(stems.values()):
+            for st in sts:
+                for c in candidates(self._from, st, "scala"):
+                    if c in self._present:
+                        self._object_scopes.setdefault(dotted_scope(c), i)
         # the packages a directory outside every origin may hold a copy of, `.`-led
         self._elsewhere = tuple(
             f".{p}" for p in dict.fromkeys([*(w.dotted for w in wildcards), *packages]) if p
         )
 
     def _origin(self, scope: str) -> int | None:
-        """The index in `_origins` of the first that holds a present file of scope `scope`
-        (0, the wildcards, also by an object file they open); None for none."""
-        if scope in self._object_scopes:
-            return 0
+        """The index in `_origins` of the first wildcard that opens the object file of scope
+        `scope`, else of the first origin that holds a present file of that scope; None for
+        none."""
+        if (i := self._object_scopes.get(scope)) is not None:
+            return i
         return next((i for i, ds in enumerate(self._origins) if self._directly_in(scope, ds)), None)
 
     def _scala_candidates(self, cands: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
         """Rule 4: the candidates in a file of one origin; none when two origins hold one.
-        Scala ranks a wildcard above the file's own package and an inner package above an
-        outer one, but imports and packaging blocks are read file-wide: outside a definition
-        that holds a wildcard, or outside a block, another origin's type is in force. A file
-        outside every origin whose directory is dotted like a wildcard's package or a
-        package in force, as another sbt subproject's copy of it is, counts as an origin of
-        its own: its type may be the one in force."""
+        Scala ranks a wildcard above the file's own package, and an inner wildcard or
+        package above an outer one, but imports and packaging blocks are read file-wide:
+        outside a definition that holds a wildcard, or outside a block, another origin's
+        type is in force. A JVM file outside every origin whose directory is dotted like a
+        wildcard's package or a package in force, as another sbt subproject's copy of it
+        is, counts as an origin of its own: its type may be the one in force. Another
+        language's file there declares no type a Scala site names."""
         out: list[tuple[str, str, str]] = []
         origins: set[int] = set()
         for c in cands:
@@ -380,7 +382,9 @@ class TypeOrigins:
             if origin is not None:
                 origins.add(origin)
                 out.append(c)
-            elif f".{scope.rpartition('.')[0]}".endswith(self._elsewhere):
+            elif f".{scope.rpartition('.')[0]}".endswith(self._elsewhere) and self._jvm_file(
+                scope.replace(".", "/")
+            ):
                 origins.add(_ELSEWHERE)
         return out if len(origins) == 1 else []
 
@@ -390,11 +394,13 @@ class TypeOrigins:
         for d in dirs:
             prefix = f"{d.replace('/', '.')}." if d else "root."
             stem = scope[len(prefix) :] if scope.startswith(prefix) else ""
-            if stem and "." not in stem:
-                base = f"{d}/{stem}" if d else stem
-                if any(f"{base}{ext}" in self._present for ext in EXTENSIONS["scala"]):
-                    return True
+            if stem and "." not in stem and self._jvm_file(f"{d}/{stem}" if d else stem):
+                return True
         return False
+
+    def _jvm_file(self, base: str) -> bool:
+        """Whether `base` with a Java, Kotlin or Scala extension is a present file."""
+        return any(f"{base}{ext}" in self._present for ext in EXTENSIONS["scala"])
 
     def _files(self, name: str) -> list[str]:
         """The files `name` can come from: those its single-type imports resolved to; for a
