@@ -114,7 +114,7 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                 final_hits, extra_hints = keep_one_hint(final_hits)
                 if extra_hints:
                     dropped = ctx.actual_work.setdefault("quality_dropped", {})
-                    dropped["hint"] = dropped.get("hint", 0) + extra_hints
+                    dropped["hint"] = dropped.get("hint", 0) + len(extra_hints)
             final_hits.sort(key=hit_sort_key)
             ctx.final_hits = final_hits[: input.top_k]
         except VectorInputTooLargeError:

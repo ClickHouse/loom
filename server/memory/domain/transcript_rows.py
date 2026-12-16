@@ -15,6 +15,10 @@ RECORD_TAG = "observation"  # server.memory.app.observe.OBSERVATION_TAG
 HINT_KEY_PREFIX = "hint:"
 
 
+def is_hint_key(memory_key: Any) -> bool:
+    return str(memory_key or "").startswith(HINT_KEY_PREFIX)
+
+
 def is_transcript_row(tags: Any, source_trace: Any) -> bool:
     """A raw trajectory row: an `observe.record` slice (one tool call) or an
     event of server.memory.app.trajectory_notes ("Step 12/40 · After Bash `command=…`: … revealed

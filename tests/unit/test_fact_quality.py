@@ -222,7 +222,8 @@ _OTHER_HINT = "Checkout notes\n- Run tests with the 3.10 pytest."
 def _keep_one_hint(hits):
     from server.memory.app.search.evidence import keep_one_hint
 
-    return keep_one_hint(hits)
+    kept, extra = keep_one_hint(hits)
+    return kept, len(extra)
 
 
 def test_the_hint_kept_is_the_closest():
@@ -703,3 +704,43 @@ async def test_the_lift_count_leaves_out_the_hints_the_cap_took(monkeypatch):
     await assemble._drop_excluded_and_duplicates(ctx)
     assert [h.memory_key for h in ctx.all_hits] == ["hint:aa", "chunk:1"]
     assert ctx.actual_work["quality_dropped"] == {"fact_first_lift": 1, "hint": 1}
+
+
+def test_a_hint_line_that_does_not_fit_leaves_the_shorter_lines_after_it():
+    from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
+
+    def line(key, chars, **kw):
+        return EvidenceItem(citation=f"memory:n/{key}", text="x" * chars, group=key, **kw)
+
+    items = [
+        line("a", 400, score=0.9),
+        line("b", 400, score=0.8),
+        line("hint:aa", 1250, score=0.7, skip_if_unfit=True),
+        line("c", 300, score=0.6),
+    ]
+    packed = pack_evidence(items, char_budget=2000)
+    assert packed.citations == ["memory:n/a", "memory:n/b", "memory:n/c"] and packed.truncated
+    # without the mark the long line ends the list, as for any other row
+    items[2] = line("hint:aa", 1250, score=0.7)
+    assert pack_evidence(items, char_budget=2000).citations == ["memory:n/a", "memory:n/b"]
+
+
+def test_a_recalled_hint_line_is_skipped_when_it_does_not_fit():
+    from server.memory.app.context_pack import _hit_evidence
+
+    def wire(key):
+        from server.memory.api.models_search import _MemorySearchHit
+
+        return _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=_ENV_HINT,
+            distance=0.3,
+            similarity=0.7,
+            namespace="n",
+        )
+
+    def item(key):
+        return _hit_evidence(wire(key), "n", group="fact", score=0.5, author="")
+
+    assert item("hint:aa").skip_if_unfit and not item("user_coffee_type").skip_if_unfit

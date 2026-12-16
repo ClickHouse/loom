@@ -8,7 +8,7 @@ from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.scoring import _score_explanation
-from server.memory.domain.transcript_rows import HINT_KEY_PREFIX
+from server.memory.domain.transcript_rows import is_hint_key
 
 log = logging.getLogger(__name__)
 
@@ -257,9 +257,10 @@ def _floor_exempt(h: Any) -> bool:
     return bool(comps.get("compound_match")) or float(comps.get("identifier_match") or 0.0) >= 1.0
 
 
-def keep_one_hint(hits: list[Any]) -> tuple[list[Any], int]:
-    """`hits` with one session hint note (`hint:<session>`) from the vector legs, and (kept,
-    hints dropped). Sessions in one place write hints that restate each other in other words.
+def keep_one_hint(hits: list[Any]) -> tuple[list[Any], list[Any]]:
+    """The hits without the vector legs' session hint notes (`hint:<session>`) but one, and
+    the hints dropped. Sessions in one place write hints that restate each other in other
+    words.
     The kept one is a hint the noise floor does not judge (`_floor_exempt`), else the
     closest: the floor reads similarity, while rank score carries the entity boost a hint
     gets from its paths. A hint with `source="anchor"` (the anchor and key-match pools) is
@@ -269,10 +270,10 @@ def keep_one_hint(hits: list[Any]) -> tuple[list[Any], int]:
         h
         for h in hits
         if str(getattr(h, "source", "") or "") == "fact"
-        and str(getattr(h, "memory_key", "") or "").startswith(HINT_KEY_PREFIX)
+        and is_hint_key(getattr(h, "memory_key", ""))
     ]
     if len(hints) < 2:
-        return hits, 0
+        return hits, []
     best = max(
         hints,
         key=lambda h: (
@@ -281,8 +282,9 @@ def keep_one_hint(hits: list[Any]) -> tuple[list[Any], int]:
             float(getattr(h, "rank_score", 0.0) or 0.0),
         ),
     )
-    extra = {id(h) for h in hints if h is not best}
-    return [h for h in hits if id(h) not in extra], len(extra)
+    extra = [h for h in hints if h is not best]
+    gone = {id(h) for h in extra}
+    return [h for h in hits if id(h) not in gone], extra
 
 
 def _apply_min_similarity_floor(

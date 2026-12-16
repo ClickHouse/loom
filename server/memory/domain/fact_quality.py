@@ -38,7 +38,7 @@ from functools import lru_cache
 from typing import Any, NamedTuple
 
 from server.memory.domain.activity_facts import is_activity_narration
-from server.memory.domain.transcript_rows import HINT_KEY_PREFIX, is_transcript_row
+from server.memory.domain.transcript_rows import is_hint_key, is_transcript_row
 from server.settings import settings
 
 _PROBE_KEY_RE = re.compile(
@@ -181,7 +181,7 @@ def junk_class(
 ) -> str | None:
     """The junk class of a stored row, or None when it may be returned."""
     key = str(memory_key or "")
-    if key.startswith(HINT_KEY_PREFIX):
+    if is_hint_key(key):
         return None
     trace = str(source_trace or "")
     text = _text(value)
@@ -331,8 +331,11 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
             else:
                 kept.append(h)
             continue
-        text = _hit_text(h)
         key = str(getattr(h, "memory_key", "") or "")
+        if is_hint_key(key):
+            kept.append(h)
+            continue
+        text = _hit_text(h)
         cls = junk_class(
             key,
             text,
@@ -341,9 +344,6 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
         )
         if cls:
             dropped[cls] = dropped.get(cls, 0) + 1
-            continue
-        if key.startswith(HINT_KEY_PREFIX):
-            kept.append(h)
             continue
         words = content_words(text)
         if words and any(words <= prev or prev <= words for prev in seen if prev):
@@ -369,7 +369,7 @@ def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[A
     facts: list[frozenset[str]] = []
     for h in hits:
         src = str(getattr(h, "source", "fact") or "fact")
-        if str(getattr(h, "memory_key", "") or "").startswith(HINT_KEY_PREFIX):
+        if is_hint_key(getattr(h, "memory_key", "")):
             out.append(h)
             continue
         words = content_words(_hit_text(h))

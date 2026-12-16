@@ -115,6 +115,7 @@ from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.request_repo import current_request_repo
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
+from server.memory.domain.transcript_rows import is_hint_key
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.use_guidance import UseGuidance
 from server.observability import degradations
@@ -1444,6 +1445,7 @@ def _hit_evidence(
         discussion_labels=_gone_label(getattr(h, "use_guidance", None)),
         # A meeting decision's words to check, which the item drops with rather than lose.
         after=tuple(check_lines(getattr(h, "check_flags", None) or ())),
+        skip_if_unfit=is_hint_key(getattr(h, "memory_key", "")),
     )
 
 
