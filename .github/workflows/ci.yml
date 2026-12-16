@@ -1112,7 +1112,7 @@ jobs:
           done
           curl -fsS http://127.0.0.1:7778/v1/health >/dev/null || { tail -100 server-complete.log; exit 1; }
           LOOM_MEMORY_CONTENT_HASH_MODE=complete LOOM_BASE_URL=http://127.0.0.1:7778 \
-            pytest tests/integration/test_full_object_value.py -q
+            pytest tests/integration/test_full_object_value.py tests/integration/test_content_token_consistency.py -q
       - name: Mastra native memory against the control plane
         if: matrix.part == '1'
         run: |

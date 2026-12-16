@@ -579,7 +579,7 @@ def check_update_precondition(input: Any, existing: MemoryRow) -> None:
 
 
 def _revision_entities(
-    sent: Sequence[str] | None, existing: MemoryRow, new_value: Any, new_sha: str, high: bool
+    sent: Sequence[str] | None, existing: MemoryRow, new_value: Any, high: bool
 ) -> list[str] | None:
     """`revision_entities` for a revision of `existing` that sent the entities `sent`
     and leaves the row 'high' or not."""
@@ -1295,9 +1295,7 @@ async def _write_revision(
     sensitivity, new_tags = await update_sensitivity(existing, serialized_value, new_tags)
     # The list the revision declares, or the row's entities its new value still names.
     declared = input.entities is not None
-    entities = _revision_entities(
-        input.entities, existing, new_value, new_sha, sensitivity == "high"
-    )
+    entities = _revision_entities(input.entities, existing, new_value, sensitivity == "high")
     searchable = is_embedded(existing.memory_type, sensitivity)
     embedder = get_embedder() if searchable else None
     if embedder is not None:
