@@ -500,13 +500,14 @@ class _Run:
     completed: set[str]
     # What the census counts: the scope, a `namespace_list`'s names once parsed.
     scope_value: str | Sequence[str]
+    # The id its start and receipt name (`audit_started`): the request's for the run that
+    # follows `begin_erasure`, a fresh one for a run again. Never empty: a receipt naming
+    # none is an older build's or an apply's (`restore_carry._SESSIONS_OPEN`).
+    run_id: str
     # A run again of a saga the recovery worker abandoned (`run_saga`).
     resumes_abandoned: bool = False
     # Its `erasure.started` row is written (`run_saga`).
     started: bool = False
-    # The id its start and receipt name (`audit_started`): the request's for the run that
-    # follows `begin_erasure`, a fresh one for a run again.
-    run_id: str = ""
     # The session saga's latest row, the checkpoint `complete_session_carried` wrote or a
     # completed row of an apply: the run runs no step (`_run_steps`).
     carried: erasure_ledger.CarriedHead | None = None

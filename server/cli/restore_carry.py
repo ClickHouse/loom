@@ -101,7 +101,7 @@ _DELETES = (
 # one replaces the value the refusal's hash names, and keeps the empty hash: it is read
 # as a delete whatever its value, unless `memory.move` wrote it, which names the row it
 # moved the value to (`duplicate_of`, on a row that is no duplicate): that row still
-# serves it. An apply's tombstone is read by `_DELETES`.
+# serves it. An apply's tombstone and a sweep's are read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
@@ -109,6 +109,7 @@ _UNHASHED = (
     "FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
     "AND NOT startsWith(source_trace, {{carried:String}}) "
+    "AND NOT startsWith(expire_reason, {{sweep:String}}) "
     "AND (namespace, agent, user_id, session_id) IN (SELECT scope_value, agent, user_id, "
     "session_id FROM loom.memory_refusals WHERE org = {{org:String}} "
     "AND scope_kind = 'identity' AND kind = 'value') "
@@ -369,6 +370,8 @@ _SESSIONS_OPEN = (
     "'session' AND ts >= {since:DateTime64(3)}) AS s "
     f"LEFT JOIN (SELECT org, {_SESSION_OF}, max(ts) AS done_at {_SESSION_RECEIPTS} "
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
+    # Each receipt of the saga as (the run it names, the census it names or its own time,
+    # the census it names or 1970): `x.1`, `x.2` and `x.3` above.
     "LEFT JOIN (SELECT org, JSONExtractString(subject, 'erasure_id') AS id, "
     "groupArray((JSONExtractString(subject, 'run'), ifNull(census, toDateTime64(ts, 6, "
     "'UTC')), ifNull(census, toDateTime64(0, 6, 'UTC')))) AS runs FROM (SELECT *, "
@@ -660,10 +663,10 @@ async def _entries(
         # A version and its copies on the key are entries of their own: one read a key.
         records: dict[tuple[str, ...], list[str]] = {}
         for entry, key in serving:
-            at = (entry["namespace"], *key)
-            if at not in records:
-                records[at] = await _head_records(ch, org, entry["namespace"], key)
-            yield entry | {"head_records": records[at]}
+            record_key = (entry["namespace"], *key)
+            if record_key not in records:
+                records[record_key] = await _head_records(ch, org, entry["namespace"], key)
+            yield entry | {"head_records": records[record_key]}
     async for r in stream_rows(ch, _BLACKLIST, {}):
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
@@ -766,6 +769,7 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     time, each page's refusals read once the page is read."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
+    from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
     from server.memory.store.sql import SERVED_VALUE
 
     def key(r: dict[str, Any], served: str) -> tuple[str, ...]:
@@ -779,6 +783,7 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
             "after": after,
             "page": _UNHASHED_PAGE,
             "carried": RESTORE_CARRY_TRACE,
+            "sweep": SWEEP_REASON_PREFIX,
         }
         page = []
         for r in await ch.query_all(sql, params=params):

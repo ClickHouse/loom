@@ -296,6 +296,9 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     (unhashed,) = ch.statements("content_sha256 IN ('', '0')")
     assert unhashed.params["carried"] == "restore-carry:"
     assert "NOT startsWith(source_trace, {carried:String})" in unhashed.sql
+    # And a sweep's, whatever its hash.
+    assert unhashed.params["sweep"] == "blacklist.sweep:"
+    assert "NOT startsWith(expire_reason, {sweep:String})" in unhashed.sql
     assert pattern["pattern_id"] == "p-1" and pattern["created_by"] == "human:bob"
     assert erasure["id"] == "e-1" and erasure["purge"] is True
     assert erasure["requested_at"] == "1999-12-31T23:59:00+00:00"
@@ -4053,7 +4056,8 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     another value, and a's refusal is not its identity's. A redaction of a's deleted k5
     replaced the value its refusal's hash names and kept the empty hash, and so did one of
     a's deleted duplicate k7; a's k6 was moved, and its redacted tombstone names the row
-    that serves the value."""
+    that serves the value; a's k8 was swept, which the delete read reads whatever its
+    hash."""
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
@@ -4076,6 +4080,7 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         version("a", "k5", marker, "", **scrubbed),
         version("a", "k6", marker, "", **scrubbed, duplicate_of=str(uuid.uuid4())),
         version("a", "k7", marker, "", **scrubbed, duplicate_of="d", status="duplicate"),
+        version("a", "k8", marker, "", **scrubbed, expire_reason="blacklist.sweep:pid-1"),
     ]
     setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals")]
     setup += [_insert("memory_versions", r) for r in rows]
