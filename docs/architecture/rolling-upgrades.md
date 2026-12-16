@@ -7349,6 +7349,14 @@ full stop covers it.
      `tests/unit/test_schema_checks_pg.py` and `tests/integration/test_schema_checks_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
+381. **The rationale of `code.review_brief` reads no row for a narrowed request** (no
+     migration, no stored form): on N `code.review_brief` reads no decision or constraint
+     row for a request narrowed to one user or session and answers
+     `rationale.verdict: unknown` with the cause `read_scope_narrowed`. A process answers
+     by its own build, so this holds for every such brief once every process runs N.
+     `tests/unit/test_review_brief_rationale.py` checks N's side, and the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

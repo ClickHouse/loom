@@ -791,6 +791,7 @@ async def _rationale_section(
         paths_full=read.rows.paths_full,
         links_skipped=read.rows.links_skipped,
         refused=read.rows.refused,
+        narrowed=read.rows.narrowed,
         # the stored rows are the first `PATHS_ROWS` of `rows_total`; a brief of payload
         # version 1 stored impact's list, which may stop at its seed files
         paths_maybe_cut=len(rows) < int(paths_sec.get("rows_total") or 0)

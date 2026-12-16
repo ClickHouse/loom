@@ -4,7 +4,7 @@ The rationale cites their decisions as `run_rows`, deduplicated against its path
 among themselves, and neither its verdict nor a token budget reads them; the reading
 order's steps carry path rows only. The runs are read beside the rationale and the reading
 order; a narrowed token, an unreadable run, an unread repository registry and a failed
-read add nothing."""
+read add nothing. A narrowed token's rationale reads no decision row either."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ from server.code.app import run_links
 from server.code.app.index import review_brief as rb
 from server.code.domain.index import repos
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
+from server.memory.api.models_for_file import MemoryForFileOutput, _MemoryForFileHit
+from server.memory.app import code_plane_reads
 from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -28,6 +30,7 @@ from server.tasks.app import linked_runs
 from server.transport.arg_check import response_body
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_linked_runs import Reads, _head, _link
+from tests.unit.test_review_brief_rationale import DECISION, DIFF, _listing
 
 ORG, NS = "acme", "code-widgets"
 REPO_ID = "0a1b2c3d4e"
@@ -92,9 +95,9 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A stored brief of PR 7 in a namespace whose trunk is itself, one decision on its
     file (`design/a`), and runs `r1` (in `team`) and `r2` (in `ops`) linked to the PR."""
     from server.code.app import memory_links
-    from server.memory.app import code_plane_reads
 
     state: dict[str, Any] = {"repo": _Repo(_payload()), "path_rows": [_path_row("design/a")]}
+    state["decisions_for_paths"] = code_plane_reads.decisions_for_paths  # the real reader
     monkeypatch.setattr(h, "require_code_intel", lambda: None)
     monkeypatch.setattr(h, "resolve_code_identity", lambda o, n: (ORG, NS))
     monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
@@ -314,6 +317,69 @@ async def test_a_narrowed_token_gets_no_runs_and_no_run_rows(wired: dict[str, An
 
 
 @pytest.mark.asyncio
+async def test_a_narrowed_token_gets_no_rationale_rows(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the real reader over a trunk whose one decision the diff goes against: a token
+    that reads the whole namespace gets the row and a brief with that gap. A narrowed
+    token's brief makes neither the grant read nor the per-path read, has no row, says the
+    rationale is `unknown` for that cause and notes no failed read, so the brief is
+    `unsettled` on the rationale alone; its reading order has no decisions."""
+    from server.memory.app import code_link_reads, for_file
+
+    made: list[str] = []
+
+    async def _readable(org: str, nss: set[str]) -> set[str]:
+        made.append("grant")
+        return nss
+
+    async def _for_file(inp: Any) -> MemoryForFileOutput:
+        made.append(inp.path)
+        hit = _MemoryForFileHit(
+            memory_key="design/spill",
+            memory_type="decision",
+            value=json.dumps(DECISION),
+            tags=["decision"],
+            namespace=NS,
+        )
+        return MemoryForFileOutput(path=inp.path, total=1, hits=[hit])
+
+    async def _diff(*a: Any, **kw: Any) -> tuple[str, bool]:
+        return DIFF, False
+
+    monkeypatch.setattr(code_plane_reads, "decisions_for_paths", wired["decisions_for_paths"])
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", _readable)
+    monkeypatch.setattr(for_file, "listing_rows", _listing(_for_file))
+    monkeypatch.setattr(h, "_pr_diff", _diff)
+    # every stored check settled, so the rationale alone decides the brief's verdict
+    settled = {"tests": "covered", "history": "clean", "settings": "none"}
+    payload = _payload()
+    payload["sections"] |= {
+        n: rb.section(rb.SERVED, verdict=v, rows=[]) for n, v in settled.items()
+    }
+    wired["repo"] = _Repo(payload)
+    auth = principal("viewer", org=ORG, namespaces=(NS, "team", "ops"))
+    with acting_as(auth):
+        wide, _ = await _brief()
+    assert [r["memory_key"] for r in wide.sections["rationale"]["rows"]] == ["design/spill"]
+    assert (wide.verdict, wide.verdict_causes) == ("gaps", ["rationale_check"])
+    assert made == ["grant", "src/a.py"]
+
+    made.clear()
+    degradations.begin()
+    with acting_as(auth), read_filters_bound(auth, ReadFilters("own_user", "u1", None)):
+        out, _ = await _brief()
+        ordered, _ = await _brief(order="reading")
+    rationale = out.sections["rationale"]
+    assert made == []
+    assert rationale["rows"] == [] and rationale["rows_total"] == 0
+    assert rationale["verdict"] == "unknown" and rationale["causes"] == ["read_scope_narrowed"]
+    assert not any("rationale_unread" in note for note in degradations.current())
+    assert (out.verdict, out.verdict_causes) == ("unsettled", ["rationale:unknown"])
+    assert "decisions_unread" in ordered.sections["symbols"]["reading_causes"]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_link_read_serves_the_brief_without_runs(wired: dict[str, Any]) -> None:
     wired["fail"] = {"links"}
     out, body = await _brief()
@@ -355,8 +421,6 @@ async def test_the_runs_are_read_beside_the_rationale(
 ) -> None:
     """The link read waits for the rationale read to start and the rationale read for the
     link read: read one after the other, neither would finish."""
-    from server.memory.app import code_plane_reads
-
     started = {"links": asyncio.Event(), "rationale": asyncio.Event()}
     for_prs, paths = run_links.for_prs, code_plane_reads.decisions_for_paths
 
