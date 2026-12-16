@@ -26,7 +26,6 @@ final class TimedBody<T> implements HttpResponse.BodySubscriber<T> {
   private final HttpResponse.BodySubscriber<T> reader;
   private final AtomicBoolean late;
   private final CompletableFuture<T> body = new CompletableFuture<>();
-  private final CompletableFuture<Void> clock = new CompletableFuture<>();
   private volatile Flow.Subscription subscription;
 
   /**
@@ -36,6 +35,14 @@ final class TimedBody<T> implements HttpResponse.BodySubscriber<T> {
    *     read as cancelled instead of as timed out
    */
   TimedBody(HttpResponse.BodySubscriber<T> reader, long nanosLeft, AtomicBoolean late) {
+    this(reader, nanosLeft, late, new CompletableFuture<>());
+  }
+
+  TimedBody(
+      HttpResponse.BodySubscriber<T> reader,
+      long nanosLeft,
+      AtomicBoolean late,
+      CompletableFuture<Void> clock) {
     this.reader = reader;
     this.late = late;
     reader

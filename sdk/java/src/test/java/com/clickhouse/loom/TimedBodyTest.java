@@ -20,6 +20,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -117,23 +118,24 @@ class TimedBodyTest {
   void aReadThatFinishedIsNotCancelledByItsTimer() throws Exception {
     AtomicBoolean late = new AtomicBoolean();
     Recording subscription = new Recording();
-    TimedBody<byte[]> body = timed(50, late);
-    // Holds the thread that ends the body until the read's time has passed, before that thread
-    // drops the timer: the timer runs on a body that has ended.
-    body.getBody()
-        .thenRun(
-            () -> {
-              try {
-                subscription.cancelled.await(200, TimeUnit.MILLISECONDS);
-              } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-              }
-            });
+    CompletableFuture<Void> clock = new CompletableFuture<>();
+    TimedBody<byte[]> body =
+        new TimedBody<>(
+            HttpResponse.BodySubscribers.ofByteArray(),
+            TimeUnit.HOURS.toNanos(1),
+            late,
+            clock);
+    // Fire from the body's completion action before the reader disarms the timer.
+    CompletableFuture<Boolean> timerFired =
+        body.getBody()
+            .thenApply(ignored -> clock.completeExceptionally(new TimeoutException()))
+            .toCompletableFuture();
 
     body.onSubscribe(subscription);
     body.onNext(List.of(ByteBuffer.wrap(ANSWER)));
     body.onComplete();
 
+    assertTrue(timerFired.get(5, TimeUnit.SECONDS));
     assertArrayEquals(ANSWER, body.getBody().toCompletableFuture().get(5, TimeUnit.SECONDS));
     assertEquals(0, subscription.cancels.get());
     assertFalse(late.get());
