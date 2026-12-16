@@ -1096,6 +1096,16 @@ them with `undecided_only` and the tag `source-kind:pr_description`, beside any 
 by hand, which the count leaves out.
 
 Read-back records the decisions a merged pull request's description states.
+In a repository whose read-back is on, the `code_pr_history` worker queues each PR
+merged into the trunk since read-back was turned on, as it reads the PR on GitHub or a
+Forgejo host: its title and description stripped as `loom decisions extract-pr` reads
+them, the outcome and Why lines of its Loom block when nobody edited the block, its changed files and
+GitHub's author association. The queue holds one row per PR and stripped text, so a PR
+read again with the same text (the next sync, a backfill or a re-index) queues nothing
+and counts in the worker's `prs_unchanged`, and a description edited after the merge is
+queued again, also when it returns to an earlier text (`pr_reads_queued`).
+`code.repo.set_pr_decisions` stores read-back off, and no call turns it on.
+
 `loom decisions extract-pr` reads one PR, whether or not anything else reads PRs, with
 the same extractor as `loom decisions extract` and the same exit codes:
 
