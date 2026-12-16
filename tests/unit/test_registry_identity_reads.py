@@ -41,6 +41,7 @@ from server.identity.app import (
 )
 from server.identity.store import namespaces, retention
 from server.memory.app import served_reads
+from tests.unit._registry_seams import Seams, install
 
 ORG = "acme"
 # The sharing summary's read of the caller's grants: it holds one, whose visibility the
@@ -48,48 +49,11 @@ ORG = "acme"
 _MY_GRANTS = "SELECT namespace, role, granted_at"
 
 
-class Seams:
-    """The statements each store was sent, and the head rows a Postgres read answers."""
-
-    def __init__(self) -> None:
-        self.ch: list[str] = []
-        self.pg: list[str] = []
-        self.rows: list[dict[str, Any]] = []
-
-    def registry_reads(self) -> list[str]:
-        return [sql for sql in self.ch if "loom.namespaces" in sql]
-
-    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        self.pg.append(sql)
-        return list(self.rows)
-
-    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
-        self.pg.append(sql)
-        return self.rows[0] if self.rows else None
-
-    async def fetchval(self, sql: str, *args: Any) -> Any:
-        self.pg.append(sql)
-        return len(self.rows) if "count(*)" in sql else bool(self.rows)
-
-
 @pytest.fixture
 def seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[Seams]:
-    out = Seams()
-
-    async def query_one(client: Any, sql: str, *args: Any, **kwargs: Any) -> None:
-        out.ch.append(sql)
-
-    async def query_all(client: Any, sql: str, *args: Any, **kwargs: Any) -> list[Any]:
-        out.ch.append(sql)
-        if _MY_GRANTS in sql:
-            return [{"namespace": "ns", "role": "viewer", "granted_at": None}]
-        return []
-
-    monkeypatch.setattr(ch.CHClient, "query_one", query_one)
-    monkeypatch.setattr(ch.CHClient, "query_all", query_all)
+    out = install(monkeypatch)
+    out.answers = {_MY_GRANTS: [{"namespace": "ns", "role": "viewer", "granted_at": None}]}
     monkeypatch.setattr(ch.get_client(), "_client", object())  # connected
-    for name in ("fetch", "fetchrow", "fetchval"):
-        monkeypatch.setattr(pg, name, getattr(out, name))
     namespace_kinds.reset_cache()
     namespace_visibility.reset()
     yield out

@@ -1,7 +1,8 @@
-"""The knowledge, code, tracker, password-link and cost-cap reads of the namespace
-registry under the Postgres authority, on a database of the test's own (LOOM_PG_DSN) and
-no ClickHouse: each answers from the registry's Postgres head as its ClickHouse statement
-answers from the mirror. The cost caps' spend, a ClickHouse statement, is a stub."""
+"""The knowledge, code, tracker, password-link, namespace.get and cost-cap reads of the
+namespace registry under the Postgres authority, on a database of the test's own
+(LOOM_PG_DSN) and no ClickHouse: each answers from the registry's Postgres head as its
+ClickHouse statement answers from the mirror. What they read from ClickHouse beside the head
+(the cost caps' spend, the org's default retention days) is a stub."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from server.code.app import repos
 from server.code.app.index import ingest_pass
 from server.code.domain.index import repos as configured
 from server.core import pg, pg_mirrors, pg_registry
-from server.identity.app import password_link
+from server.identity.app import namespace, password_link
 from server.knowledge.store import conversations, legal_holds, sources
 from server.knowledge.store.sources import DirectoryRow
 from server.observability import budget
@@ -61,7 +62,13 @@ ROWS: list[dict[str, Any]] = [
         "password_hash": "stored-hash",
     },
     {"org": OTHER, "namespace": "sso", "contact_email": "pat@example.com"},
+    # Named as an active row of ORG: a read of keys pairs org and name by position.
+    {"org": OTHER, "namespace": "home", "active": False},
 ]
+
+
+async def _unsent(org: str, seqs: list[int]) -> None:
+    return None
 
 
 @pytest.fixture
@@ -70,8 +77,10 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_mirrors, "_mirrors", {pg_registry.TABLE: pg_registry.MIRROR})
+        # The database has no sender: a write owes its delivery and does not wait for it.
+        monkeypatch.setattr(pg_mirrors, "landed", _unsent)
         try:
-            await pg_registry.write(ROWS, wait=False)
+            await pg_registry.write(ROWS)
             yield target
         finally:
             await pg.close_pool()
@@ -103,33 +112,40 @@ async def test_the_knowledge_reads_answer_from_the_head(dsn: str) -> None:
     assert not await sources.trust_made(ORG, "nobody", **claim)
 
 
-def _picked(row: dict[str, Any], columns: tuple[str, ...]) -> dict[str, Any]:
-    """The `columns` of `row`: a head row also carries its list columns, as empty lists."""
-    return {c: row[c] for c in columns}
-
-
 async def test_the_code_and_tracker_reads_answer_from_the_head(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entries = [SimpleNamespace(org=ORG, namespace=ns) for ns in ("home", "retired", "nobody")]
+    entries.append(SimpleNamespace(org=OTHER, namespace="retired"))
     monkeypatch.setattr(configured, "configured_repos", lambda: entries)
     assert await ingest_pass._inactive_namespaces() == {(ORG, "retired")}
 
-    keys = [(ORG, "home"), (ORG, "retired"), (ORG, "nobody")]
-    (row,) = await repos._policy_rows(None, keys)
-    assert _picked(row, repos._POLICY_COLUMNS) == {
-        "org": ORG,
-        "namespace": "home",
-        "visibility": "public",
-        "requires_approval": True,
-        "kind": "tracker",
-        "join_policy": "approval",
-        "classification": "restricted",
-    }
+    keys = [(ORG, "home"), (ORG, "retired"), (ORG, "nobody"), (OTHER, "sso")]
+    rows = await repos._policy_rows(None, keys)
+    assert sorted(rows, key=lambda r: r["org"]) == [
+        {
+            "org": ORG,
+            "namespace": "home",
+            "visibility": "public",
+            "requires_approval": True,
+            "kind": "tracker",
+            "join_policy": "approval",
+            "classification": "restricted",
+        },
+        {
+            "org": OTHER,
+            "namespace": "sso",
+            "visibility": "private",
+            "requires_approval": False,
+            "kind": "memory",
+            "join_policy": "inherit",
+            "classification": "standard",
+        },
+    ]
 
     rows = await tracker_sources._directory_rows(ORG, ["home", "retired", "nobody"])
     assert sorted(rows) == ["home", "retired"]
-    assert _picked(rows["home"], tracker_sources._DIRECTORY_COLUMNS) == {
+    assert rows["home"] == {
         "namespace": "home",
         "visibility": "public",
         "join_policy": "approval",
@@ -148,6 +164,50 @@ async def test_the_sso_accounts_are_the_passwordless_active_ones(dsn: str) -> No
     assert await accounts("Pat@example.com") == [(ORG, "sso"), (OTHER, "sso")]
     assert await accounts("pat@example.com", ORG) == [(ORG, "sso")]
     assert await accounts("nobody@example.com") == []
+
+
+class _OrgDays:
+    """ClickHouse's read of the org's default retention days."""
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        assert "FROM loom.org_retention FINAL" in sql and params == {"org": ORG}
+        return {"days": 90}
+
+
+async def test_the_reads_beside_org_retention_take_the_rows_from_the_head(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = await conversations.session_reach_rows(ORG, ["home", "retired", "nobody"], ch=_OrgDays())
+    assert sorted(rows, key=lambda r: r["namespace"]) == [
+        {
+            "namespace": "home",
+            "owner_email": "agent-1",
+            "conversation_logging_enabled": True,
+            "retention_days": 30,
+            "org_retention_days": 90,
+        },
+        {
+            "namespace": "retired",
+            "owner_email": "agent-2",
+            "conversation_logging_enabled": False,
+            "retention_days": 0,
+            "org_retention_days": 90,
+        },
+    ]
+
+    monkeypatch.setattr(namespace, "get_client", _OrgDays)
+    row = await namespace._registry_row(ORG, "home")
+    assert row is not None
+    assert sorted(row) == sorted([*namespace._GET_COLUMNS, "org_retention_days"])
+    assert {c: row[c] for c in ("tags", "visibility", "join_policy", "classification")} == {
+        "tags": ["agent:one", "trust:claim"],
+        "visibility": "public",
+        "join_policy": "approval",
+        "classification": "restricted",
+    }
+    assert (row["retention_days"], row["org_retention_days"], row["kind"]) == (30, 90, "tracker")
+    assert row["created_at"].tzinfo is None
+    assert await namespace._registry_row(ORG, "nobody") is None
 
 
 class _Spend:

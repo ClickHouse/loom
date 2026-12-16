@@ -71,28 +71,42 @@ def spend_sql(*, with_users: bool) -> str:
     't'). With `with_users`, the 'u' rows and the users of 't' rows are read where
     `_USERS_READ` holds, and `users_read` says whether it held; without, never. A
     namespace with no row and no spend returns nothing."""
-    read_users = _USERS_READ if with_users else "0"
-    return f"""
-        WITH ({SPEND_MARK_SQL}) AS mark,
-             toStartOfHour(now() - INTERVAL 1 DAY) AS since
-        SELECT org, namespace, scope, operation, user_id, toFloat64(sum(cost)) AS spent,
-               any(cap) AS cap, any(user_cap) AS user_cap, any(inbox) AS inbox,
-               any(users_read) AS users_read
-        FROM (
+    return _spend(_USERS_READ if with_users else "0", registry=True)
+
+
+def _spend(read_users: str, *, registry: bool) -> str:
+    """`spend_sql`, its named users read where `read_users` holds. Without `registry`, the
+    spend alone, with no 'p' rows and no policy columns: the Postgres authority reads the
+    caps from the registry's head."""
+    policy = first = pad = ""
+    cost = "cost_usd AS cost"
+    if registry:
+        policy = (
+            ", any(cap) AS cap, any(user_cap) AS user_cap, any(inbox) AS inbox, "
+            "any(users_read) AS users_read"
+        )
+        first = f"""
             SELECT org, namespace, 'p' AS scope, '' AS operation, '' AS user_id,
                    toDecimal128(0, 6) AS cost, toFloat64(daily_cost_cap_usd) AS cap,
                    daily_user_cost_cap_usd AS user_cap, budget_alert_inbox AS inbox,
                    {read_users} AS users_read
             FROM loom.namespaces FINAL
             WHERE {_PAIRS}
-            UNION ALL
-            SELECT org, namespace, scope, operation, user_id, cost_usd, 0, 0, '', 0
+            UNION ALL"""
+        # The 'p' leg names the columns; the spend legs leave its policy columns empty.
+        cost, pad = "cost_usd", ", 0, 0, '', 0"
+    return f"""
+        WITH ({SPEND_MARK_SQL}) AS mark,
+             toStartOfHour(now() - INTERVAL 1 DAY) AS since
+        SELECT org, namespace, scope, operation, user_id, toFloat64(sum(cost)) AS spent{policy}
+        FROM ({first}
+            SELECT org, namespace, scope, operation, user_id, {cost}{pad}
             FROM loom.agent_spend_hourly
             WHERE {_PAIRS} AND hour >= since
               AND (scope = 'n' OR (scope = 'u' AND {read_users}))
             UNION ALL
             SELECT org, namespace, 't', operation,
-                   if({read_users} AND {_NAMED}, user_id, ''), upstream_cost_usd, 0, 0, '', 0
+                   if({read_users} AND {_NAMED}, user_id, ''), upstream_cost_usd{pad}
             FROM {ALL_EVENTS}
             WHERE {_PAIRS} AND ingested_at > mark AND upstream_cost_usd > 0 AND ts >= since
         )
@@ -100,26 +114,8 @@ def spend_sql(*, with_users: bool) -> str:
     """
 
 
-# `spend_sql`'s spend without the registry's rows, under the Postgres authority: the named
-# users are read for the pairs in `{read}`.
-_READ_USERS = "(org, namespace) IN {read:Array(Tuple(String, String))}"
-_SPEND_SQL = f"""
-    WITH ({SPEND_MARK_SQL}) AS mark,
-         toStartOfHour(now() - INTERVAL 1 DAY) AS since
-    SELECT org, namespace, scope, operation, user_id, toFloat64(sum(cost)) AS spent
-    FROM (
-        SELECT org, namespace, scope, operation, user_id, cost_usd AS cost
-        FROM loom.agent_spend_hourly
-        WHERE {_PAIRS} AND hour >= since
-          AND (scope = 'n' OR (scope = 'u' AND {_READ_USERS}))
-        UNION ALL
-        SELECT org, namespace, 't', operation,
-               if({_READ_USERS} AND {_NAMED}, user_id, ''), upstream_cost_usd
-        FROM {ALL_EVENTS}
-        WHERE {_PAIRS} AND ingested_at > mark AND upstream_cost_usd > 0 AND ts >= since
-    )
-    GROUP BY org, namespace, scope, operation, user_id
-"""
+# The Postgres authority's spend: the named users are read for the pairs in `{read}`.
+_SPEND_SQL = _spend("(org, namespace) IN {read:Array(Tuple(String, String))}", registry=False)
 # The registry columns a check reads.
 _POLICY = ("daily_cost_cap_usd", "daily_user_cost_cap_usd", "budget_alert_inbox")
 
@@ -129,7 +125,7 @@ type _Key = tuple[str, str]
 
 @dataclass(frozen=True)
 class _Entry:
-    """One namespace's policy and spend as one statement read them; never changed."""
+    """One namespace's policy and spend as `_read` read them; never changed."""
 
     read_at: float  # time.monotonic() before the read
     policy: dict[str, Any]  # its loom.namespaces caps and inbox; {} without a row
