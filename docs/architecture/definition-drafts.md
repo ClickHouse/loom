@@ -15,7 +15,12 @@ consent refuses the draft. A threshold change or a user erasure during work inva
 the evidence and removes that attempt's candidate versions.
 
 `knowledge.query_history.add`, `.list` and `.remove` need namespace admin access. In the
-Library, **Query history** opens the source list and connection form. A registration has
+Library, **Query history** opens the source list and connection form. From a terminal,
+`loom knowledge query-history list`,
+`add <name> --host <host> --user <user> --database <name>` and `remove <name>`, each with
+`--namespace <ns>`, do the same: `add` reads the password from standard input or from
+the variable `--password-env` names, never from an argument, and `remove` is a dry run
+until `--apply`. A registration has
 a name, host, port, TLS choice, read-only account, database allowlist and optional cluster.
 Its password is sealed at rest and never returned. The connection reuses the tracker's
 host checks, pinned address and read-only grant review.

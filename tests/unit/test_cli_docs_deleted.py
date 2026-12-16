@@ -1,22 +1,29 @@
 """`loom docs deleted` over a scripted server: the body it sends, each reason's line, the
 note of a source that may delete a restored copy again, what a restore brings back of the
 retired decisions, the restore and let-back-in commands that a shell and `loom call` read
-back as the op and fields they name, the line that lists the next page, and exits 0, 1 and
-2."""
+back as the op and fields they name, the line that lists the next page, the `--org`,
+`--server` and `--profile` of the run on each printed command, and exits 0, 1 and 2."""
 
 from __future__ import annotations
 
+import json
 import shlex
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import cli
 from loom.cli_docs import CLI_TEXT
 
 from tests.unit.cli_commands import parsed
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
 URI = "drive://Plans/Q3 plan's draft.md"
+SERVER = "https://other.example"
+# Where each command is printed for a page of a deleted document, an excluded one and a
+# cursor: the line's number and what stands before the command.
+PRINTED = ((1, "  restore: "), (3, "  let back in: "), (4, "more: "))
 
 
 @pytest.fixture
@@ -194,6 +201,111 @@ def test_the_next_page_line_runs_as_the_same_listing_from_the_cursor(
     code, out, _ = docs(capsys, *shlex.split(more)[2:])
     assert code == 0 and "more:" not in out
     assert server.sent("knowledge.list")[1]["cursor"] == "n; x=1"
+
+
+def _commands(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    *given: str,
+    address: str = URI,
+    source: str = "drive",
+    cursor: str = "n; x=1",
+) -> list[str]:
+    """The restore, let-back-in and next-page commands `loom docs deleted drive://
+    --namespace team <given>` prints for a page of a deleted document at `address`, the
+    same document excluded from `source`, and `cursor`."""
+    excluded = _row("excluded", source_uri=address, deleted_source=source)
+    wired(ScriptedServer(knowledge_list=[_page(_row(source_uri=address), excluded, cursor=cursor)]))
+    assert cli.main(["docs", "deleted", "drive://", "--namespace", "team", *given]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 5 and all(lines[at].startswith(head) for at, head in PRINTED)
+    return [lines[at].removeprefix(head) for at, head in PRINTED]
+
+
+def test_each_printed_command_names_the_server_profile_and_org_of_its_run(
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Fails when a printed command leaves out the `--server`, `--profile` or `--org` the
+    listing was given: run as printed, it restores at the default session's server."""
+    login = {"server": SERVER, "access_token": "t", "expires_at": int(time.time()) + 3600}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"work": login}}))
+    session = ["--org", "acme", "--server", SERVER, "--profile", "work"]
+    for command in _commands(wired, capsys, *session):
+        assert shlex.split(command)[-8:] == ["--namespace", "team", *session]
+        again = parsed(command)
+        assert (again.namespace, again.org, again.server, again.profile) == (
+            "team",
+            "acme",
+            SERVER,
+            "work",
+        )
+
+
+@pytest.mark.parametrize(
+    "given,tail", [((), ""), (("--org", "acme"), " --org acme")], ids=["no option", "an org"]
+)
+def test_a_run_given_no_server_or_profile_prints_the_commands_written_here(
+    wired: Wire, capsys: pytest.CaptureFixture[str], given: tuple[str, ...], tail: str
+) -> None:
+    """Fails when a command of a run given no session option changes by one character, or
+    when the org of a run given one is printed twice or not at all."""
+    quoted = "drive://Plans/Q3 plan'\"'\"'s draft.md"
+    assert _commands(wired, capsys, *given) == [
+        f"loom call knowledge.restore 'source_uri={quoted}' --namespace team{tail}",
+        "loom call knowledge.source.exclude name=drive "
+        f"'remove:=[\"{quoted}\"]' --namespace team{tail}",
+        f"loom docs deleted drive:// --cursor 'n; x=1' --namespace team{tail}",
+    ]
+
+
+def test_a_character_that_is_not_printable_is_printed_as_its_escape(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a tab or an escape character of a stored address, source name or cursor
+    is printed as sent: a copied command then holds a terminal's control sequence. Fails
+    too when the restore command, run as printed, names another address than the stored
+    one."""
+    printed = _commands(
+        wired, capsys, address="drive://a\tb\x1b[2J.md", source="dr\x1bive", cursor="n\x1b1"
+    )
+    # The address is sent as JSON, which writes both characters in its own form.
+    assert printed == [
+        "loom call knowledge.restore 'source_uri:=\"drive://a\\tb\\u001b[2J.md\"' --namespace team",
+        "loom call knowledge.source.exclude 'name=dr\\x1bive' "
+        "'remove:=[\"drive://a\\tb\\u001b[2J.md\"]' --namespace team",
+        "loom docs deleted drive:// --cursor 'n\\x1b1' --namespace team",
+    ]
+    assert parsed(printed[0]).body == {"source_uri": "drive://a\tb\x1b[2J.md"}
+
+
+def test_the_next_page_line_names_the_prefix_as_typed(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a character of the typed prefix that is not printable is printed as its
+    escape: a shell passes the escape as its own characters, so the next page lists under
+    another prefix."""
+    prefix = "drive://Q3\xa0plans/"
+    _, code, lines, _ = _deleted(wired, capsys, _page(_row(), cursor="c2"), args=(prefix,))
+    assert code == 0
+    assert parsed(lines[-1].removeprefix("more: ")).prefix == prefix
+
+
+def test_a_cursor_that_starts_with_a_dash_is_not_read_as_an_option(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the cursor is printed as a word of its own: the parser reads a word
+    that starts with `-` as an option and refuses the printed command."""
+    more = _commands(wired, capsys, cursor="-Zk3")[2]
+    assert parsed(more).cursor == "-Zk3"
+
+
+def test_json_prints_the_answer_and_no_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = _page(_row(), cursor="c2")
+    _, code, lines, _ = _deleted(wired, capsys, answer, args=("--json",))
+    assert code == 0
+    assert json.loads("\n".join(lines)) == answer
 
 
 def test_no_deleted_document_exits_1(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:

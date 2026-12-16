@@ -200,7 +200,7 @@ leaves the run. A `namespace` erasure deletes both
 
 | Capability                                                                   | Needs                                                                                                                                                                                                                                                 | Without it                                                                                                                                                                                                                                                                                                  |
 | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Live state of a run                                                          | A Loom token and a client that calls `run.progress`: the Claude Code and Codex plugins, the Python SDK's `run.scope`, or your own calls                                                                                                               | A run that reports none reads `unknown` (`no_live_signal`) whatever its age                                                                                                                                                                                                                                 |
+| Live state of a run                                                          | A Loom token and a client that calls `run.progress`: the Claude Code and Codex plugins, Cline's hooks, the Python SDK's `run.scope`, or your own calls                                                                                                | A run that reports none reads `unknown` (`no_live_signal`) whatever its age                                                                                                                                                                                                                                 |
 | Radius overlaps and `changed_on_trunk`                                       | The repository in the code index, and a token that reads its code namespace                                                                                                                                                                           | `run.intent` answers same-path and same-symbol overlaps in namespaces you read, none placed by the code index, with `cause: repo_not_indexed`; `run.get` lists no intent the code index placed                                                                                                              |
 | Commits and PRs linked to merged pull requests                               | A client that reports `commits` or `pr_number` (the Claude Code and Codex plugins, the Python SDK, a CI job or your own calls) for a run with a repository, and the `code_pr_history` worker (`LOOM_CODE_PR_HISTORY_ENABLED`) syncing that repository | The commits stay `pending` in `run.get`'s `code`, with the cause                                                                                                                                                                                                                                            |
 | Runs of a PR by number                                                       | A run that reported the pull request itself, or links the `code_pr_history` worker resolved in a repository whose code index you read                                                                                                                 | `run.active` with `pr_number` does not list the run                                                                                                                                                                                                                                                         |
@@ -340,7 +340,23 @@ reports a state; it never stops, reassigns or messages a run.
   question asked in the session: Codex has no event for it. An interrupted turn needs
   Codex 0.150 or later. Codex tells its hooks no exit status, so its checks come from
   summary lines alone, and it reads HEAD back after every `git commit`.
-- Cline's hooks begin no run.
+- Cline's hooks ([`integrations/cline`](../../integrations/cline/README.md)) begin the
+  task's run (`cc-<task id>`, client `cline`) at its first prompt with the checkout's
+  repository, branch, `HEAD` and merge base, report each prompt, and before a file's
+  first edit send its path while `run_intent_hook` is on
+  ([before an edit](#before-an-edit)). Cline has no event for a turn's end, so its runs
+  read `working` while active and only `repeated_failure` makes one `stuck`; nor for an
+  edit's result, so a file whose call before the edit was not made or not answered stays
+  unrecorded; nor for a task's end, so the run
+  [closes when idle](#a-run-its-client-never-completes). A task off the record sends
+  only its run's mark, as in the Claude Code plugin, but the agent learns of a switch
+  with its next tool call that goes on; a held Loom tool call ends its turn, and its
+  line, led by the switch's answer, reaches the person and never the model; and an
+  `off-record` kept nowhere because the temp directory cannot be written does not stop
+  its prompt
+  ([off the record under Cline](../../integrations/cline/README.md#off-the-record)).
+  The primer runs at the task's first tool call, after its first prompt began the run,
+  so the task whose primer first shows the presence notice keeps its own presence off.
 - GitHub Copilot, Cursor and the other clients that reach Loom only through MCP tools or
   the code hook begin no run of their own, and `run.active` does not list their MCP
   sessions' `mcp-` runs. An agent in one that begins a run with `run.begin` reads
@@ -1525,6 +1541,10 @@ loom call run.revision_runs namespace=team-metrics key=metric/active-users \
 loom call run.revision_runs namespace=team-kb report_id=<report id>
 ```
 
+From a terminal, `loom history revisions <key> --namespace <ns>` prints one line a
+revision (`--kind`, `--since`, `--until`, `--limit`, `--run-namespace`, and
+`--report <id>` in place of the key).
+
 ```python
 answer = await agent.run.revision_runs("deploy_window")
 print(answer["statement"])
@@ -1721,6 +1741,10 @@ loom call run.compare_revisions namespace=team-metrics key=metric/active-users \
 loom call run.compare_revisions namespace=team-kb kind=document key=handbook/leave.md \
   baseline=3 compared=4 task_set:='{"model":["m-large"]}'
 ```
+
+From a terminal, `loom history compare <key> <baseline> <compared> --namespace <ns>`
+prints one line a side; a field of `task_set` is a `task_set.<field>=<value>` token after
+the versions.
 
 ```python
 answer = await agent.run.compare_revisions(

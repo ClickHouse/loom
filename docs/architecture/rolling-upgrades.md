@@ -163,20 +163,21 @@ full stop covers it.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
-6. **Workers:** one leader runs them, elected by a ClickHouse lease. Workers stay
-   idempotent under one overlapping in-flight statement, since there are no fencing
-   tokens. An older build leaves the lease to a newer one only when their schema
-   versions differ (each build's last migration number): a code-only release never
-   hands over, and the old leader keeps the workers until it stops. Either way the
-   order replicas are replaced in does not matter. Under the Postgres authority every
-   workers pod also runs the code workers that read an entry's mirror over the entries it
-   owns ([entry shards](../operations/code-index-operations.md#entry-shards)), and those
-   never hand over: a pod of the older build runs its entries beside the newer schema until
-   it is replaced. That is safe for the same reason an older leader may keep its workers:
-   each run holds its entry's or repository's lease or writes what a second run repeats
-   harmlessly, as a `code.refresh` on a web pod of either build already runs one entry's
-   ingest, link recheck and anchor follow, and rule 4 covers the code index rows and cursors
-   two builds write.
+6. **Workers:** one leader runs them, elected by a lease: a KeeperMap key under
+   ClickHouse-only, a `loom.leases` row under the Postgres authority. Workers stay
+   idempotent under one overlapping in-flight statement, since no write checks a fencing
+   token. An older build leaves the lease to a newer one only when their schema versions
+   differ (each build's last migration number): a code-only release never hands over, and
+   the old leader keeps the workers until it stops. Either way the order replicas are
+   replaced in does not matter. Under the Postgres authority every workers pod also runs the
+   code workers that read an entry's mirror over the entries it owns
+   ([entry shards](../operations/code-index-operations.md#entry-shards)), and those never
+   hand over: a pod of the older build runs its entries beside the newer schema until it is
+   replaced. That is safe for the same reason an older leader may keep its workers: each run
+   holds its entry's or repository's lease or writes what a second run repeats harmlessly,
+   as a `code.refresh` on a web pod of either build already runs one entry's ingest, link
+   recheck and anchor follow, and rule 4 covers the code index rows and cursors two builds
+   write.
 7. **Settings:** a removed setting warns at boot rather than refusing to start. A new
    setting's default accepts what N-1 is configured with.
 8. **Retiring a column or table:** stop using it in N, drop it in N+1 or later.
@@ -6306,7 +6307,13 @@ full stop covers it.
      2 naming the op the server does not serve. **Rollback** leaves the records; N-1
      folds them as above. The mixed-version gate does not check this rule.
 
-326. **A validation refusal's error list is bounded by N only** (no migration, no stored
+326. **`decision.pr_block` is served by N only** (no migration): N-1 answers the op 404,
+     as for any op it does not know, and a caller reads that as a server older than the
+     op. The op reads existing tables and columns and writes nothing, so both builds
+     answer every other read alike, a rollback leaves nothing behind and no erasure is
+     affected. The mixed-version gate does not check this rule.
+
+327. **A validation refusal's error list is bounded by N only** (no migration, no stored
      form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
      of the MCP tool error of the same call in `structuredContent.errors` and of a
      route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
