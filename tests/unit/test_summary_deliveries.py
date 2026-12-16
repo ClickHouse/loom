@@ -162,7 +162,7 @@ async def test_a_digest_commits_its_delivery_with_its_checks_and_then_sends_unfe
     assert (org, namespace, lease_s, users) == (
         "o",
         "n",
-        settings.pg_request_lease_seconds,
+        settings.pg_publish_lease_seconds,
         ["u", "v"],
     )
     assert isinstance(token, uuid.UUID) and bound_s == pg.insert_bound_s()
