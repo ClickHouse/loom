@@ -698,6 +698,119 @@ async def test_a_restart_without_a_recorded_verdict_still_retires_the_crashed_fi
     assert retired == [("src/empty.rb", True)]
 
 
+async def test_payload_verdicts_outlive_a_rewind_and_leave_with_the_settle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A degraded-only batch records its per-file verdict and retires nothing; the verdict
+    survives the rewind `advance` keeps `_STABLE` facts across, and the settle drops it
+    with the copy mark so the next build starts with no inherited verdict."""
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    ingest = importlib.import_module("server.code.app.index.ingest")
+    embedder = importlib.import_module("server.embedding.embedder")
+
+    retired: list[tuple[str, bool]] = []
+
+    async def owe(repo_: Any, cfg: Any, owed_: Any, paths: Any) -> None:
+        return None
+
+    async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **_kw: Any) -> Any:
+        stats = [
+            type(
+                "S",
+                (),
+                {
+                    "path": "src/mixed.rb",
+                    "error": "edges: boom",
+                    "chunks_new": 1,
+                    "chunks_kept": 1,
+                    "chunks_moved": 0,
+                    "symbols_new": 0,
+                    "symbols_moved": 0,
+                },
+            )()
+        ]
+        return reconcile.HealResult(attempted=len(paths), file_stats=stats)
+
+    async def tombstone_file(
+        repo_: Any, org: str, ns: str, *, path: str, keep_row: bool = False, **_kw: Any
+    ) -> None:
+        retired.append((path, keep_row))
+
+    async def resolved(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolved)
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+
+    _hold(seed.HEAL, base="code-main", copy_mark=100)
+    await seed._heal_batch(
+        _HealRepo(["src/mixed.rb"]),
+        _cfg(),
+        "c" * 40,
+        (["src/mixed.rb"], {}, []),
+        {},
+        None,
+        None,
+    )
+    assert retired == [], "a degraded file keeps its payload"
+    assert _doc()["payload_empty"] == {"src/mixed.rb": 0}
+
+    await seed_state.advance(_ORG, "code-feat", seed.HEAL, expect=(seed.HEAL,), head="d" * 40)
+    assert _doc()["payload_empty"] == {"src/mixed.rb": 0}, "the verdict outlives the head"
+
+    await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
+    assert "payload_empty" not in _doc(), "the settle drops the verdict with the copy mark"
+
+    await seed_state.advance(
+        _ORG,
+        "code-feat",
+        seed.HEAL,
+        expect=("done",),
+        head="e" * 40,
+        base="code-main",
+        copy_mark=100,
+    )
+
+    class _RestartRepo(_Repo):
+        async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
+            return ["src/mixed.rb"]
+
+    await seed._retire_error_payloads(_RestartRepo({}), _cfg(), {})
+    assert retired == [("src/mixed.rb", True)], "the next build retires an unrecorded verdict"
+
+
+async def test_a_finish_rewound_before_its_publication_starts_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rewind that lands between the `finish` reservation and the publication's first
+    ownership recheck stops the finish before `finish_first_index` writes anything: no
+    extractor stamps, no stage, no watermark."""
+    h1, h2 = "c" * 40, "d" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _FinishRepo({"code-feat": {}})
+
+    real_read = seed_state.read
+    state = {"reads": 0}
+
+    async def reading_read(org: str, ns: str) -> Any:
+        state["reads"] += 1
+        if state["reads"] == 3:
+            # the rewind moves the document between the reservation and the publication
+            await seed_state.advance(org, ns, seed.HEAL, expect=(seed.FINISH,), head=h2)
+        return await real_read(org, ns)
+
+    monkeypatch.setattr(seed_state, "read", reading_read)
+    with pytest.raises(seed_state.SeedMoved, match="rewound before it published"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    assert _doc()["phase"] == seed.HEAL
+    assert repo.state.get("code-feat", {}) == {}, "the publication wrote nothing"
+
+
 async def test_a_resumed_step_binds_the_seed_another_process_chose(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
