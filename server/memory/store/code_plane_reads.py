@@ -191,8 +191,8 @@ async def undecided_pr_decisions(
 ) -> dict[tuple[str, str], int]:
     """Per (org, namespace) with any, the live undecided decisions the extractor wrote for
     merged PRs: its team rows (`EXTRACTOR_AGENT`, user and session `-`, the whole sort-key
-    prefix) tagged `PR_SOURCE_TAG`, in the statuses `memory.list` serves, so the count and
-    that list of the tag's undecided rows agree. Reads no row text."""
+    prefix) tagged `PR_SOURCE_TAG`, in the statuses `memory.list` serves, so that list of
+    the tag's undecided rows shows every row counted. Reads no row text."""
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""

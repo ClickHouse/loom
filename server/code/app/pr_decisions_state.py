@@ -4,7 +4,8 @@ and written by `code.repo.set_pr_decisions`."""
 
 from __future__ import annotations
 
-from typing import Final
+from collections.abc import Mapping
+from typing import Any, Final
 
 from server.code.api.models_repos import CodeRepoPrDecisions, CodeRepoPrDecisionsEffects
 from server.code.domain import pr_decisions as pd
@@ -14,12 +15,17 @@ from server.code.store.index import CodeRepo
 STATE_KEY: Final = "pr_decisions"
 
 
+def switches_of(entry: Mapping[str, Any] | None) -> pd.PrDecisionsState:
+    """The switches a `pr_decisions` state entry holds, as the store or a listing's status
+    reads it; DEFAULT for no entry."""
+    return pd.parse(entry.get("value"), entry.get("detail")) if entry else pd.DEFAULT
+
+
 async def read_state(org: str, trunk: str) -> pd.PrDecisionsState:
     """The trunk's switches (DEFAULT with no row). Raises when the read fails: each caller
     chooses how a failed read degrades."""
-    rows, _ = await CodeRepo().state_rows_for_keys([STATE_KEY], [(org, trunk)])
-    got = rows[STATE_KEY].get((org, trunk))
-    return pd.parse(got.get("value"), got.get("detail")) if got else pd.DEFAULT
+    got = await CodeRepo().state_entries([(org, trunk)], STATE_KEY)
+    return switches_of(got.get((org, trunk)))
 
 
 async def write_state(org: str, trunk: str, state: pd.PrDecisionsState) -> None:

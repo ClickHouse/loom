@@ -1,15 +1,17 @@
 /**
  * A repository's PR decision switches, in its card's Settings: the group **Decisions and
- * pull requests**. The server sends `pr_decisions` only on the rows of a trunk the caller
- * maintains, so only a maintainer sees it.
+ * pull requests**. The server sends `pr_decisions` only to a caller that
+ * `code.repo.set_pr_decisions` admits on the trunk, and that answer alone opens Settings
+ * for it, so only a maintainer sees the group.
  *
  * The offers switch saves at once (`code.repo.set_pr_decisions`), with its effect sentence
  * under it as its description. The repositories listing serves the switch from a cached
  * status, so a row that says the previous value may be an older answer: after a save the
  * group shows the stored value while the card stays open, as the card does for its
  * documents option. A refusal is shown under the group and the switch shows the stored
- * value again; either way the switch keeps the focus. The Review line counts the undecided decisions read back
- * from merged PRs and links them on the trunk's Memories page.
+ * value again; either way the switch keeps the focus. The Review line counts the
+ * undecided decisions read back from merged PRs and links them on the trunk's Memories
+ * page.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "@clickhouse/click-ui/Link";

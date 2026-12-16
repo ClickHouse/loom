@@ -140,6 +140,9 @@ async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlock
     org, degraded, ignored = inp.org, list[str](), list[str]()
     ref_text, ref, readable, offers_off = await _repository(org, inp, degraded)
     if offers_off:
+        log.info(
+            "decision.pr_block repo=%s pr=%d offers_off", log_value(ref.repo_id), inp.pr_number
+        )
         return DecisionPrBlockOutput(
             forge=_forge(readable, ref_text), inactive_because=["offers_off"], degraded=degraded
         )

@@ -705,7 +705,7 @@ function Settings({
   adminOpsPresent: boolean;
 }) {
   const access = card.code && code.onSetAccess && card.code.branches.some((b) => b.my_role === "admin");
-  // Sent only to the trunk's maintainers.
+  // Sent only to a caller the op admits on the trunk.
   const prDecisions = card.code?.branches.find((b) => b.pr_decisions)?.pr_decisions;
   const [open, setOpen] = useState(false);
   const bodyId = useId();
@@ -985,7 +985,12 @@ export const RepositoryCard = memo(function RepositoryCard({
     if (stored && row && !old && !sameOption(row, stored.answer)) setStored(null);
   }, [stored, row, old]);
   const documents = row && stored && old ? { ...row, ...stored.answer } : row;
-  const settings = card.maintained || (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin"));
+  // `pr_decisions` follows the server's own admin check, which also admits an admin role
+  // the token claims: that answer opens Settings too.
+  const settings =
+    card.maintained ||
+    (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin")) ||
+    !!card.code?.branches.some((b) => b.pr_decisions);
 
   return (
     <section aria-label={card.repo}>

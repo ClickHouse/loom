@@ -48,17 +48,10 @@ class _States:
         self.rows: dict[tuple[str, str, str], dict[str, str]] = {}
         self.writes: list[tuple[str, str, str, str, str]] = []
 
-    async def state_rows_for_keys(
-        self, keys: list[str], pairs: list[tuple[str, str]] | None = None
-    ) -> tuple[dict[str, dict[tuple[str, str], dict[str, str]]], int]:
-        return {
-            k: {
-                (o, n): row
-                for (o, n, key), row in self.rows.items()
-                if key == k and (pairs is None or (o, n) in pairs)
-            }
-            for k in keys
-        }, 0
+    async def state_entries(
+        self, pairs: list[tuple[str, str]], key: str
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        return {(o, n): row for (o, n, k), row in self.rows.items() if k == key and (o, n) in pairs}
 
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         self.writes.append((org, ns, key, value, detail))

@@ -23,7 +23,7 @@ class PrDecisionsState:
     """The stored switches, and when they were last set."""
 
     offers: bool = True
-    read_back: bool = False  # no call sets it yet: stored off
+    read_back: bool = False  # stored off; no op sets it
     read_back_since: datetime | None = None  # naive UTC; set when read_back turns on
     set_at: datetime | None = None  # naive UTC
 

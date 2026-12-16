@@ -5,6 +5,7 @@ read back from merged PRs."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,6 +16,7 @@ import server.identity.app.namespace_classification as nc
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.api.models_repos import CodeReposInput
+from server.code.api.models_status import CodeIndexStatusOutput
 from server.code.app import index_status, pr_decisions_state
 from server.code.app import repos as repos_mod
 from server.code.domain import pr_decisions as pd
@@ -176,3 +178,40 @@ async def test_count_failure_leaves_undecided_null(world: World) -> None:
         assert row.pr_decisions is not None and row.pr_decisions.undecided is None
     assert world.counted == [[(ORG, "code-shop"), (ORG, "code-site")]]
     assert any("pr_decisions_undecided_unread" in n for n in notes), notes
+
+
+async def test_a_published_status_keeps_the_switch(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the slim status one process publishes for the others drops the switch
+    row: a listing another process serves from it would show offers on."""
+    row = {
+        "value": "off",
+        "detail": pd.detail_of(pd.PrDecisionsState(offers=False)),
+        "updated_at": "2026-09-19 00:00:00",
+    }
+    st = CodeIndexStatusOutput(
+        org=ORG,
+        namespace="code-site",
+        repo="acme/site",
+        branch="main",
+        state={
+            pr_decisions_state.STATE_KEY: row,
+            "coverage": {"value": "{}", "detail": "", "updated_at": ""},
+        },
+    )
+    raw = index_status.slim_status_snapshot_json(st)
+    published = index_status.published_status_snapshot(
+        {index_status.STATUS_SNAPSHOT_KEY: {"value": raw, "updated_at": datetime.now(UTC)}}
+    )
+    assert published is not None
+    assert published.state == {pr_decisions_state.STATE_KEY: row}
+
+    async def _published(cfg: Any) -> CodeIndexStatusOutput:
+        return published
+
+    monkeypatch.setattr(index_status, "_repo_status", _published)
+    world.admin_of = {"code-site"}
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, repo="acme/site"))
+    (listed,) = out.repos
+    assert listed.pr_decisions is not None and listed.pr_decisions.offers is False

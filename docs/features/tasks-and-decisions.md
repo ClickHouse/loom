@@ -1089,8 +1089,10 @@ The switch is a row of the trunk's index state that names no person; the op's au
 value sent again writes nothing, a call that names no switch is refused with `NOTHING_TO_SET`, and a branch index is
 refused with the name of its trunk. On `code.repos`, each row of a trunk the caller maintains carries `pr_decisions`:
 `offers`, the sentence that says what the switch changes for that repository (`effects.offers`), and `undecided`, the
-number of the trunk's undecided decisions read back from merged PRs, which the Memories page lists with
-`undecided_only` and the tag `source-kind:pr_description` (null when the count could not be read).
+number of the trunk's undecided decisions read back from merged PRs (null when the count could not be read). The count
+holds the rows read-back writes, under the agent `loom-decisions` with user and session `-`. The Memories page lists
+them with `undecided_only` and the tag `source-kind:pr_description`, beside any decision another writer tagged that way
+by hand, which the count leaves out.
 
 Read-back records the decisions a merged pull request's description states.
 `loom decisions extract-pr` reads one PR, whether or not anything else reads PRs, with

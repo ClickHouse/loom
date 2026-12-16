@@ -22,7 +22,6 @@ from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
-from server.code.domain import pr_decisions as pd
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
@@ -326,8 +325,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
 def _pr_decisions(trunk_cfg: Any, trunk: str, state: Mapping[str, Any]) -> CodeRepoPrDecisions:
     """The trunk's PR decision switches as the listing read its state rows; `undecided`
     stays None until `_count_undecided` reads it."""
-    got = state.get(pr_decisions_state.STATE_KEY)
-    switch = pd.parse(_s(got.get("value")), _s(got.get("detail"))) if got else pd.DEFAULT
+    switch = pr_decisions_state.switches_of(state.get(pr_decisions_state.STATE_KEY))
     return pr_decisions_state.view(trunk_cfg, trunk, switch, undecided=None)
 
 

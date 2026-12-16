@@ -1131,14 +1131,15 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     expect(screen.queryByText(/8443/)).toBeNull();
   });
 
+  const switches = {
+    namespace: "code-clickhouse",
+    offers: true,
+    effects: { offers: "loom pr decisions prints a decisions block to paste into PR descriptions." },
+    undecided: 2,
+  };
+
   it("settings shows decisions group only with pr_decisions", async () => {
     const user = userEvent.setup();
-    const switches = {
-      namespace: "code-clickhouse",
-      offers: true,
-      effects: { offers: "loom pr decisions prints a decisions block to paste into PR descriptions." },
-      undecided: 2,
-    };
     // The server sends `pr_decisions` only on the rows of a trunk the caller maintains.
     const { code, rerender, record } = mount([branch({ my_status: "member", my_role: "admin" })], []);
     await user.click(screen.getByRole("button", { name: "Settings" }));
@@ -1149,6 +1150,15 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     const group = screen.getByRole("group", { name: "Decisions and pull requests" });
     expect(within(group).getByRole("switch", { name: "Decisions blocks in PR descriptions" })).toBeChecked();
     expect(within(group).getByRole("link", { name: "Review" })).toBeInTheDocument();
+  });
+
+  it("pr_decisions alone opens Settings: an admin by its token's claim holds no grant", async () => {
+    const user = userEvent.setup();
+    mount([branch({ my_role: "", pr_decisions: switches })], []);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const group = screen.getByRole("group", { name: "Decisions and pull requests" });
+    expect(within(group).getByRole("switch", { name: "Decisions blocks in PR descriptions" })).toBeChecked();
+    expect(screen.queryByRole("button", { name: "Access" })).toBeNull();
   });
 
   it("a failing schema reads as such, and its admin gets a link to the Trackers list", async () => {
