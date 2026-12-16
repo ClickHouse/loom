@@ -1,5 +1,5 @@
 """The tasks store's statements against Postgres, on a database of the test's own
-(LOOM_PG_DSN; server/tasks/store/pg_tasks.py, migration 065_tasks.sql): a stamp's
+(LOOM_PG_DSN; server/tasks/store/pg_tasks.py, migration 068_tasks.sql): a stamp's
 catch-up holds its lock only while it runs, concurrent pulls take each task once with
 distinct stamps, a claim, a heartbeat and the expiry sweep race on the fence and the
 lease, a heartbeat is a HOT update, text no task can hold matches nothing, a key holds
