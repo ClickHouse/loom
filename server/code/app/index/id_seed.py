@@ -88,7 +88,9 @@ async def refresh(repo: Any) -> None:
     document left in another running phase while the namespace already has a head was
     finished by a build that is not the seed's (an N-1 replica's full build): the refresh
     settles its copied residue and inherited seed (`seed_state.settle`), at the generation
-    it read.
+    it read. A `heal` document whose recorded head differs from the namespace's `git_head`
+    is a live rewind (the document advanced to `heal` at the moved head before the
+    watermark is cleared): it stays unpublished and is not settled.
 
     The map is built aside and swapped in, with the loaded flag, as the last step, after
     every awaited write has finished. A read or a write that fails logs a warning and
@@ -125,10 +127,17 @@ async def refresh(repo: Any) -> None:
                                 built_from=str(body.get("base") or ""),
                             )
                     elif phase in seed_state.RUNNING and phase != seed_state.FINISH and head:
+                        moved_head = str(body.get("head") or "")
+                        rewinding = (
+                            phase == seed_state.HEAL and bool(moved_head) and moved_head != head
+                        )
                         # A seed document left in a running phase while the namespace has a
                         # head was finished by a build that is not the seed's (an N-1
-                        # replica's full build): its copy residue and inherited seed go.
-                        if await seed_state.settle(
+                        # replica's full build): its copy residue and inherited seed go. A
+                        # live rewind is not that: its heal document names the moved head
+                        # while the old watermark is still there until the rewind clears it,
+                        # and settling it would drop the seed and publish copied rows.
+                        if not rewinding and await seed_state.settle(
                             org, ns, expect_generation=seed_state.generation(doc)
                         ):
                             settled.add((org, ns))
