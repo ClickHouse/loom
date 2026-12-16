@@ -6506,14 +6506,15 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names four steps:
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names five steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
-     (rule 356), and `learnings_copied`, which copies the learnings queue (rule 370). A
-     step may be added only by a release whose upgrade is a full stop: a process of the
-     build before it would run sagas while the step copies. N is the first release after
-     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
+     (rule 356), `learnings_copied`, which copies the learnings queue (rule 370), and
+     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380). A step
+     may be added only by a release whose upgrade is a full stop: a process of the build
+     before it would run sagas while the step copies. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7330,6 +7331,23 @@ full stop covers it.
      next pass of N on, each file has one document. A rollback leaves the `repo_id` key,
      which N-1 ignores, and the documents as they are. The mixed-version gate does not
      check this rule.
+
+380. **Schema check definitions live in Postgres under the Postgres authority**
+     (`loom.knowledge_schema_checks`, Postgres migration
+     `070_knowledge_schema_checks.sql`): N's `knowledge.schema_checks.set` keeps one
+     Postgres row per attached target, its definition, decided and written in one
+     transaction under the namespace's lock and deleted on a detach, and `get`, `list`
+     and `run` read the definitions there; each run's result is still appended to the
+     ClickHouse table. N's first boot runs the step `heads_copied:knowledge_schema_checks`,
+     which copies each attached target's newest ClickHouse definition into Postgres and
+     leaves the ClickHouse rows in place, read by no request and still reached by the
+     ClickHouse erasure steps. N-1 writes definitions to ClickHouse alone, where N does
+     not read them: N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process runs beside N. Under the ClickHouse authority N writes and reads the
+     ClickHouse table with the statements N-1 runs. A rollback is the full stop's
+     restore; N-1 ignores the Postgres table, and a check set on N is not seen by N-1.
+     `tests/unit/test_schema_checks_pg.py` and `tests/integration/test_schema_checks_pg.py`
+     check the paths; the mixed-version gate does not check this rule.
 
 ## What checks them
 

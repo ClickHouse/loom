@@ -347,6 +347,12 @@ async def _step_scrub_schema_checks_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.scrub_schema_checks_by_user(org, await folded_spellings(org, user_id))
 
 
+async def _step_scrub_pg_schema_checks_by_user(org: str, user_id: str) -> int:
+    """The schema-check definitions the user wrote, in Postgres, under every spelling the
+    directory ties to them. The rows stay."""
+    return await pg_steps.scrub_pg_schema_checks_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_scrub_entity_decisions_by_user(org: str, user_id: str) -> int:
     """The user as the principal that made or revoked an identity decision, under every
     spelling the directory ties to them. The decisions stay, in force or revoked as they
@@ -919,6 +925,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_suites.delete",
         "pg_learnings.delete",
         "pg_run_claims.delete",
+        "pg_schema_checks.erase",
     }
 )
 
@@ -1043,8 +1050,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row, and a resumed saga runs the step again.
     ("decision_reviews.scrub", _step_scrub_decision_reviews_by_user),
     # A definition written after the step can name the user again: the census counts
-    # that row, and a resumed saga runs the step again.
+    # that row, and a resumed saga runs the step again. Then the definitions Postgres
+    # holds, as for a namespace.
     ("schema_checks.scrub", _step_scrub_schema_checks_by_user),
+    ("pg_schema_checks.erase", _step_scrub_pg_schema_checks_by_user),
     # An identity decision made after the step can name the user again: the census counts
     # that row, and a resumed saga runs the step again.
     ("entity_decisions.scrub", _step_scrub_entity_decisions_by_user),
@@ -1128,6 +1137,10 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("legal_holds.release_erased", _step_release_erased),
     ("discussion_turns.delete", _step_delete_discussion_turns_by_ns),
     *_LATE_STEPS_NS,
+    # The schema-check definitions Postgres holds. `schema_checks.delete` above deleted the
+    # namespace's ClickHouse rows: its results, and the definitions the first
+    # Postgres-mode boot copied and left there.
+    ("pg_schema_checks.erase", pg_steps.delete_pg_schema_checks_by_namespace),
     # The suites' Postgres rows, after `knowledge_suites.delete` deleted their ClickHouse
     # rows: a page of the boot's copy that read one of those has committed its copy by the
     # time this step holds the suite locks.
