@@ -380,6 +380,31 @@ async def test_a_narrowed_token_gets_no_rationale_rows(
 
 
 @pytest.mark.asyncio
+async def test_a_narrowed_rationale_names_no_cause_of_a_read_that_was_not_made(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A brief that stores more changed paths than the rationale reads, of a list that may
+    be cut: a request that reads the whole namespace is told both. A narrowed request, for
+    which no path was read, is told `read_scope_narrowed` alone."""
+    monkeypatch.setattr(settings, "code_review_brief_rationale_paths", 1)
+    payload = _payload()
+    stored = [{"path": f"src/{name}.py"} for name in "abc"]
+    payload["sections"]["paths"] = rb.section(rb.SERVED, verdict="src", rows=stored)
+    payload["sections"]["paths"]["rows_total"] = 5
+    wired["repo"] = _Repo(payload)
+    wide, _ = await _brief()
+    assert wide.sections["rationale"]["causes"] == ["paths_maybe_cut", "paths_not_read:2"]
+
+    async def _not_read(*a: Any, **kw: Any) -> Any:
+        return code_plane_reads.DecisionRows([], [], narrowed=True)
+
+    monkeypatch.setattr(code_plane_reads, "decisions_for_paths", _not_read)
+    out, _ = await _brief()
+    rationale = out.sections["rationale"]
+    assert rationale["verdict"] == "unknown" and rationale["causes"] == ["read_scope_narrowed"]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_link_read_serves_the_brief_without_runs(wired: dict[str, Any]) -> None:
     wired["fail"] = {"links"}
     out, body = await _brief()

@@ -774,6 +774,9 @@ async def _rationale_section(
         return rb.failed_section("decisions_for_paths", read.error)
     if read.rows is None:
         return rb.rationale_section([], None, no_repo=True, budget_tokens=0)
+    if read.rows.narrowed:
+        # no path was read, so the counts of what a read left out say nothing here
+        return rb.rationale_section([], "", narrowed=True, budget_tokens=0)
     most = settings.code_review_brief_rationale_paths
     paths_sec = (payload.get("sections") or {}).get("paths") or {}
     rows = paths_sec.get("rows") or []
@@ -791,7 +794,6 @@ async def _rationale_section(
         paths_full=read.rows.paths_full,
         links_skipped=read.rows.links_skipped,
         refused=read.rows.refused,
-        narrowed=read.rows.narrowed,
         # the stored rows are the first `PATHS_ROWS` of `rows_total`; a brief of payload
         # version 1 stored impact's list, which may stop at its seed files
         paths_maybe_cut=len(rows) < int(paths_sec.get("rows_total") or 0)
