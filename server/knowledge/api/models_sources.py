@@ -1203,6 +1203,17 @@ class KnowledgeSourceDocument(BaseModel):
     # only.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
+    item_time: str = Field(
+        default="",
+        description="The document's item time, ISO UTC: a meeting's start, a Meet export's "
+        "last change; '' when it has none.",
+    )
+    time_precision: str = Field(
+        default="",
+        description="How precisely its turn map places each turn: turn, marker or section; "
+        "'' for a document with no turn map, which includes every document that is no "
+        "meeting or chat.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1358,6 +1369,13 @@ class KnowledgeSourceInspectOutput(BaseModel):
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
+    time_precision_counts: dict[str, int] = Field(
+        default_factory=dict,
+        description="Meeting and chat documents of the source by the time precision of their "
+        "turn map: turn, marker, section, and pending for those an older build wrote and the "
+        "backfill has not reached; {} for a source with none, for a caller not shown its "
+        "details, and for a mirrored source, whose documents are counted for nobody.",
+    )
     # Decisions mined from this source's documents that the cascade retired, deleted for
     # good or kept after their document was removed.
     cascade: CascadeCounts = Field(default_factory=CascadeCounts)

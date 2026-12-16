@@ -5833,15 +5833,19 @@ full stop covers it.
      document it publishes (a Zoom transcript, a recognized Meet export), under the
      source's claim, after the document's row; N-1 writes none and reads none. A document
      N-1 wrote has no map for its revision: N's reads answer `time_precision: "section"`
-     and no turns. It stays so until its item changes in the store and a sync writes it
-     again, which may be never: a sync writes nothing for an unchanged item (a stored
-     Zoom transcript is not fetched again, and a Drive export is written again only when
-     its `modifiedTime` changes). N's `knowledge.get` takes `include_turns` and
+     and no turns, and `knowledge.source.inspect` counts it `pending`. N's
+     `discussion_turn_backfill` worker, which runs only on an N leader, maps it: a Zoom
+     transcript by one read of the store, when the render equals the stored text (else
+     `section`, as for one the store no longer has), a Meet export from its stored text.
+     It writes only `loom.discussion_turns`, which N-1 does not read, and its
+     `discussion_turn_backfill:` rows in `loom.code_index_state`, which the code index's
+     namespace-wide reads pass over as they do the sync's `knowledge_source:` rows; never
+     the document, its chunks or its title. N's `knowledge.get` takes `include_turns` and
      `turns_cursor`, which N-1 ignores and names in `ignored_args` (`APPLIED_FIELDS`
      names both, so the SDKs raise `NotAppliedError`); its answer's `discussion` is
      absent from N-1's. A same-text rewrite N-1 runs (a reindex, `loom rechunk`) writes
      a new revision without the map, and N's later same-text rewrites of it carry none,
-     so it too reads `section` until its item changes and is written again. N-1's
+     so it too reads `section` until the backfill maps its new revision. N-1's
      erasure has no step for the table:
      `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the rows
      in its scope written before the census. N-1's retired-version purge leaves the maps

@@ -1977,7 +1977,10 @@ the public fallback. No reranking provider receives the provisional pools.
   failure counters, including when invoked from the CLI. Its retry history cannot
   advance a later ordinary pass's diagnostic streak. Ordinary work keeps its own cost
   accumulator; private spend is written directly under the mirror, without entering
-  the shared event queue or its statistics.
+  the shared event queue or its statistics. The turn backfill maps a mirrored source's
+  Meet exports inside its private scope and files its state under the mirror; its pass
+  counts (`turn`, `marker`, `section`, `pending`) and logs carry no mirror's figure, and
+  source details and `knowledge.source.inspect` answer no counts for a mirrored source.
 - **No scope reaches a mirror.** Every statement a request runs that reads a table
   holding mirror rows other than by a namespace the caller names leaves out the
   `acl-[0-9a-f]{24}` form; the workers named here are the exception, since they must
@@ -1986,8 +1989,9 @@ the public fallback. No reranking provider receives the provisional pools.
   leave it out for a request's caller; the sync, the erasure saga, the mirror-erase
   command (which finds mirrors by the `acl-` form in every store, not only by their
   registry rows, so a restore that loses a `loom.knowledge_mirrors` row orphans nothing)
-  and the maintenance workers (reindex and embedding-model rebuilds, tier and retention
-  moves, the blob and originals sweeps, which keep a mirror's rows referenced) reach a
+  the maintenance workers (reindex and embedding-model rebuilds, tier and retention
+  moves, the blob and originals sweeps, which keep a mirror's rows referenced), and
+  `discussion_turn_backfill`, which maps a mirrored Meet export from its stored text, reach a
   mirror through the stores, never the gate, under the rule of the bullet "the sync and
   the workers write nothing outside the mirror". Every `sql_v1_` view (each replaced by
   a migration), the analytics export's statements and the org-wide reads of

@@ -691,3 +691,40 @@ def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
     assert not any(line.startswith("recording_links") for line in drive)
     on = _shown(monkeypatch, capsys, _plain(kind="recording", recording_links=True))
     assert "recording_links: yes" in on
+
+
+def test_a_meeting_source_prints_its_turn_times_and_each_document_s(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the counts by time precision print as one JSON object or print a line
+    for 0, sit after the mined decisions, or when a document's row drops its precision and
+    item time."""
+    document = KnowledgeSourceDocument(
+        source_uri="zoom:85746065432/abc",
+        title="Planner sync",
+        ingested_at="2026-02-01T00:00:00+00:00",
+        time_precision="turn",
+        item_time="2026-01-30T15:00:00+00:00",
+    )
+    answer = _plain(
+        kind="recording",
+        documents=[document],
+        time_precision_counts={"turn": 1012, "marker": 0, "section": 6, "pending": 12},
+        cascade={"retired": 3, "deleted": 0, "kept": 0},
+    )
+    lines = _shown(monkeypatch, capsys, answer)
+    at = lines.index("time_precision_counts:")
+    assert lines[at : at + 6] == [
+        "time_precision_counts:",
+        "  turn: 1012",
+        "  section: 6",
+        "  pending: 12",
+        "cascade:",
+        "  retired: 3",
+    ]
+    assert lines[lines.index("documents: 1") + 1] == (
+        "  zoom:85746065432/abc\tPlanner sync\t2026-02-01T00:00:00+00:00\tturn"
+        "\t2026-01-30T15:00:00+00:00"
+    )
+    # A source with no meeting or chat answers {} and prints no block.
+    assert "time_precision_counts:" not in _shown(monkeypatch, capsys, _plain())

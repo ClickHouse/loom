@@ -46234,6 +46234,10 @@ pub struct KnowledgeSourceDocument {
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_source_document_hold_ids")]
     pub hold_ids: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_document_item_time")]
+    pub item_time: String,
+    #[serde(default = "default_knowledge_source_document_time_precision")]
+    pub time_precision: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46466,6 +46470,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub participants: KnowledgeSourceInspectOutputParticipants,
     #[serde(default = "default_knowledge_source_inspect_output_missing_scope")]
     pub missing_scope: String,
+    #[serde(default = "default_knowledge_source_inspect_output_time_precision_counts")]
+    pub time_precision_counts: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_cascade")]
     pub cascade: CascadeCounts,
     #[serde(default = "default_knowledge_source_inspect_output_decisions")]
@@ -105693,6 +105699,12 @@ fn default_knowledge_source_document_on_hold() -> Option<bool> {
 fn default_knowledge_source_document_hold_ids() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_document_item_time() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_document_time_precision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_documents() -> Vec<KnowledgeSourceDocument> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -105850,6 +105862,10 @@ fn default_knowledge_source_inspect_output_participants() -> KnowledgeSourceInsp
 }
 fn default_knowledge_source_inspect_output_missing_scope() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_time_precision_counts(
+) -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_cascade() -> CascadeCounts {
     serde_json::from_str("{\"retired\":0,\"deleted\":0,\"kept\":0}").expect("schema default")

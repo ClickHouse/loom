@@ -23,6 +23,7 @@ from server.knowledge.app import (
     source_titles,
 )
 from server.knowledge.app import sources as app
+from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import connected_accounts as account_store
 from server.memory.app.decision_lineage import CascadeTally, SourceTally
@@ -87,6 +88,7 @@ def world(monkeypatch):
                 0,
                 NOW,
                 SimpleNamespace(mirrored=True, check=AsyncMock(), fresh=lambda: True),
+                (MIRROR, "gdrive:file#native"),
             )
         ]
 
@@ -107,6 +109,23 @@ def world(monkeypatch):
         ),
     )
     monkeypatch.setattr(source_titles, "collect", AsyncMock(side_effect=titles))
+    # The turn map of the title's stored copy: a Meet export's markers.
+    meet = TurnMap("meeting", "meeting", NOW, "marker", None, "", "", (), (), (), False)
+
+    async def maps(org, keys, *, with_turns):
+        assert org == "acme" and keys == [(MIRROR, "gdrive:file#native", 0)]
+        assert not with_turns
+        events.append("maps")
+        return {keys[0]: meet}
+
+    monkeypatch.setattr(app.discussion_turns, "turn_maps_many", AsyncMock(side_effect=maps))
+    counts = {"turn": 0, "marker": 1, "section": 0, "pending": 0}
+    monkeypatch.setattr(app.discussion_turns, "precision_counts", AsyncMock(return_value=counts))
+    monkeypatch.setattr(
+        app.discussion_turns,
+        "precisions_of",
+        AsyncMock(return_value={"https://example.com/ordinary": "marker"}),
+    )
     return plan, src, events
 
 
@@ -118,7 +137,7 @@ async def inspect():
 
 async def test_mirror_source_inspection_checks_own_titles_after_public_registry_state(world):
     output = await inspect()
-    assert world[2] == ["prepare", "registry", "states", "titles"]
+    assert world[2] == ["prepare", "registry", "states", "titles", "maps"]
     assert output.name == "notes" and output.created_by == "owner"
     assert output.config == {}
     assert [doc.model_dump() for doc in output.documents] == [
@@ -129,9 +148,19 @@ async def test_mirror_source_inspection_checks_own_titles_after_public_registry_
             "ingested_at": NOW.isoformat(),
             # A mirrored document names no upstream id: its source has no exclusion list.
             "document_id": "",
+            "item_time": NOW.isoformat(),
+            "time_precision": "marker",
         }
     ]
+    # A mirror's counts are not shown: its documents are the checked sample.
+    assert output.time_precision_counts == {}
     app.store.source_documents.assert_not_awaited()
+
+
+async def test_an_unread_map_of_a_mirrored_title_leaves_its_turn_times_empty(world):
+    app.discussion_turns.turn_maps_many.side_effect = RuntimeError("private row or cause")
+    output = await inspect()
+    assert [(d.item_time, d.time_precision) for d in output.documents] == [("", "")]
 
 
 async def test_ordinary_source_inspection_keeps_its_existing_document_lookup(world, monkeypatch):
@@ -143,6 +172,11 @@ async def test_ordinary_source_inspection_keeps_its_existing_document_lookup(wor
     app.store.source_documents.assert_awaited_once_with("acme", "team", "source:notes")
     source_titles.collect.assert_not_awaited()
     assert world[2] == ["prepare", "states"]
+    # A namespace source's counts and each document's precision come from its own reads.
+    assert output.time_precision_counts == {"turn": 0, "marker": 1, "section": 0, "pending": 0}
+    assert [d.time_precision for d in output.documents] == ["marker"]
+    app.discussion_turns.precision_counts.assert_awaited_once_with("acme", "team", "source:notes")
+    app.discussion_turns.turn_maps_many.assert_not_awaited()
 
 
 async def test_denied_titles_do_not_expose_document_count_or_status(world):

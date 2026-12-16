@@ -134,6 +134,10 @@ SOURCE_METADATA_OWNERS = {
     REPO_DOCUMENTS_ACTOR: "the code index, from a repository's Markdown file",
 }
 
+# The kinds whose sync writes meeting or chat documents (`discussion_writes.write_item`):
+# Zoom transcripts, Meet exports, Slack threads and channel-days.
+DISCUSSION_SOURCE_KINDS = frozenset({"recording", "gdrive", "slack"})
+
 # The sync state of a source lives in loom.code_index_state under this key, and in
 # Postgres mode in loom.cursors (`server/core/pg_cursors.py`) under this consumer.
 STATE_KEY_PREFIX = "knowledge_source:"
@@ -299,6 +303,19 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
     if not src.mirror:
         raise ValueError("a mirrored source's mirror is not known")
     return src.mirror, source_id_tag(src.source_id)
+
+
+BACKFILL_KEY_PREFIX = "discussion_turn_backfill:"
+
+
+def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
+    """The namespace and `loom.code_index_state` key of the turn backfill's state for
+    `src`: under its namespace by name, or for a mirrored source under its mirror by id,
+    as its sync state, since its cursor and failures name mirror addresses. ValueError as
+    `home`."""
+    namespace, _tag = home(src)
+    who = src.source_id if src.access == MIRRORED_ACCESS else src.name
+    return namespace, BACKFILL_KEY_PREFIX + who
 
 
 def source_tags(tags: list[str]) -> set[str]:
@@ -1047,6 +1064,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
+    "BACKFILL_KEY_PREFIX",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
     "CUT_DOCUMENTS",
@@ -1055,6 +1073,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DISCUSSION_SOURCE_KINDS",
     "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
@@ -1098,6 +1117,7 @@ __all__ = [
     "KnowledgeSource",
     "WorkerSourceHistory",
     "access_rule",
+    "backfill_state_at",
     "channel_ids",
     "check_filters",
     "config_from_items",

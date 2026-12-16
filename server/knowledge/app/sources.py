@@ -120,6 +120,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_prefix,
     decode_assigned_source,
 )
+from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_source import (
     HINTED_AT,
@@ -134,6 +135,7 @@ from server.knowledge.domain.source_links import (
     parse_links,
 )
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import discussion_turns, pg_source_lock
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
@@ -1172,6 +1174,10 @@ async def handle_knowledge_source_inspect(
                 )
                 for title in titles
             ]
+            maps = await _title_maps(src, titles)
+            for doc, title in zip(output.documents, titles, strict=True):
+                if (tm := maps.get(title.stored_at)) is not None:
+                    doc.item_time, doc.time_precision = _iso(tm.item_time), tm.time_precision
             for title in titles:
                 source_publication.retain(title.proof)
             if src.credential_mode == "connected" and owned:
@@ -1180,16 +1186,20 @@ async def handle_knowledge_source_inspect(
         elif domain.served(src):
             docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
             held = await legal_holds.fill_sources(src.org, src.namespace, [output])
+            uris = [str(d.get("source_uri") or "") for d in docs]
+            precisions = await _fill_turn_times(src, output, uris) if details else {}
             output.documents = [
                 KnowledgeSourceDocument(
-                    source_uri=str(d.get("source_uri") or ""),
+                    source_uri=uri,
                     title=str(d.get("title") or ""),
                     source_revision=str(d.get("source_revision") or ""),
                     ingested_at=_iso(d.get("ingested_at")),
                     # What an exclusion of the document stores as its upstream id.
-                    document_id=str(d.get("document_id") or d.get("source_uri") or ""),
+                    document_id=str(d.get("document_id") or uri),
+                    item_time=_iso(parse_time(str(d.get("source_modified_at") or ""))),
+                    time_precision=precisions.get(uri, ""),
                 )
-                for d in docs
+                for uri, d in zip(uris, docs, strict=True)
             ]
             for doc, d in zip(output.documents, docs, strict=True):
                 doc.on_hold, doc.hold_ids = legal_holds.document_hold_fields(
@@ -1207,6 +1217,43 @@ async def handle_knowledge_source_inspect(
         await _fill_decisions(src, output)
         await _fill_governance(src.org, src.namespace, [src], [output])
         return output
+
+
+async def _fill_turn_times(
+    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, uris: list[str]
+) -> dict[str, str]:
+    """The source's meeting and chat documents by their turn maps' precision into
+    `output` ({} when it holds none), and the precision of each of `uris`; nothing for a
+    kind whose sync writes no meeting or chat. A failed read leaves both empty."""
+    if src.kind not in domain.DISCUSSION_SOURCE_KINDS:
+        return {}
+    namespace, tag = domain.home(src)
+    try:
+        counts = await discussion_turns.precision_counts(src.org, namespace, tag)
+        precisions = await discussion_turns.precisions_of(src.org, namespace, uris)
+    except Exception as e:  # noqa: BLE001 — the turn times must not fail the source's inspect
+        degradations.partial("knowledge.source.inspect", "turn_times_unread", e)
+        return {}
+    output.time_precision_counts = counts if any(counts.values()) else {}
+    return precisions
+
+
+async def _title_maps(
+    src: KnowledgeSource, titles: list[source_titles.Title]
+) -> dict[tuple[str, str], TurnMap]:
+    """Where each of a mirrored source's checked titles is stored -> the header of its
+    map at the title's revision, from one read in the private scope the titles were read
+    in. Nothing for a kind whose sync writes no meeting, for no title, and on a failed
+    read, which leaves no note: a mirror's read says nothing of itself."""
+    if src.kind not in domain.DISCUSSION_SOURCE_KINDS or not titles:
+        return {}
+    keys = [(*title.stored_at, title.revision) for title in titles]
+    with private_work():
+        try:
+            maps = await discussion_turns.turn_maps_many(src.org, keys, with_turns=False)
+        except Exception:  # noqa: BLE001 — the turn times must not fail the source's inspect
+            return {}
+    return {(ns, uri): tm for (ns, uri, _revision), tm in maps.items()}
 
 
 async def _fill_decisions(src: KnowledgeSource, output: KnowledgeSourceInspectOutput) -> None:

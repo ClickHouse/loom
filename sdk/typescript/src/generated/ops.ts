@@ -9162,6 +9162,10 @@ export interface KnowledgeSourceDocument {
   document_id?: string;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
+  /** The document's item time, ISO UTC: a meeting's start, a Meet export's last change; '' when it has none. */
+  item_time?: string;
+  /** How precisely its turn map places each turn: turn, marker or section; '' for a document with no turn map, which includes every document that is no meeting or ch */
+  time_precision?: string;
 }
 
 export interface KnowledgeSourceWorker {
@@ -9292,6 +9296,8 @@ export interface KnowledgeSourceInspectOutput {
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
   missing_scope?: string;
+  /** Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those an older build wrote and the back */
+  time_precision_counts?: Record<string, number>;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
 }
