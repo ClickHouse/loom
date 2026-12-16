@@ -306,8 +306,8 @@ What the pass does with the option:
   retires every one it wrote, until the remote names an id again.
 - The document under the new id is a new document. At an address that held none it
   starts at revision 1, and nothing kept by address carries from the former one: what a
-  person set on it with `knowledge.update_metadata` (`check`, `auto_anchors`, the hidden
-  passages agents read), its marks, and the links that name its address. A
+  person set on it with `knowledge.update_metadata` (`check`, `auto_anchors`), its marks,
+  and the links that name its address. A
   [protected prefix](../living-documents.md#protected-prefixes) that names the id is set
   again. A get of the former address answers `found: false`, as for any deleted
   document, and a former document that `knowledge.restore` brings back is retired again
