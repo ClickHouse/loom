@@ -48,8 +48,8 @@ import {
 import { saveJson } from "../../lib/download";
 import { holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
 import { holdLink } from "../../lib/legalHolds";
-import { SpeakerErasure } from "./SpeakerErasure";
-import { requesterText, speakerCountsText, speakerScopeText } from "../../api/speakerErasure";
+import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
+import { requesterText, speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
 
 const ERASURE_STATE: Record<string, BadgeState> = { completed: "success", failed: "danger" };
 
@@ -79,7 +79,11 @@ export function ErasuresPanel() {
   const [reload, setReload] = useState(0);
   const [dialog, setDialog] = useState<"request" | "export" | null>(null);
   const [details, setDetails] = useState<string | null>(null);
-  const [speaker, setSpeaker] = useState(false);
+  // The speaker page in place of the table, with what it starts with.
+  const [speaker, setSpeaker] = useState<SpeakerStart | null>(null);
+  // The user id an org admin's Erase opens with, offered after a speaker erasure: the
+  // dialog then offers that one scope.
+  const [userPrefill, setUserPrefill] = useState<string | null>(null);
   // The email whose speaker erasures the table lists; '' lists every erasure.
   const [personEmail, setPersonEmail] = useState("");
 
@@ -158,11 +162,27 @@ export function ErasuresPanel() {
     </div>
   );
 
+  const openSpeaker = eraseChoices.includes("speaker")
+    ? (start: SpeakerStart) => {
+        setDetails(null);
+        setSpeaker(start);
+      }
+    : undefined;
+
   if (speaker)
     return (
       <SpeakerErasure
+        start={speaker}
+        onAlsoUser={
+          orgWide.length
+            ? (userId) => {
+                setUserPrefill(userId);
+                setDialog("request");
+              }
+            : undefined
+        }
         onBack={(started) => {
-          setSpeaker(false);
+          setSpeaker(null);
           if (started) setReload((n) => n + 1);
         }}
       />
@@ -201,21 +221,23 @@ export function ErasuresPanel() {
       {dialog && (
         <ScopeDialog
           mode={dialog}
-          scopes={dialog === "request" ? eraseChoices : exportScopes}
+          scopes={dialog === "export" ? exportScopes : userPrefill !== null ? ["user_id"] : eraseChoices}
+          userId={userPrefill ?? ""}
           onSpeaker={() => {
             setDialog(null);
-            setSpeaker(true);
+            setSpeaker({});
           }}
           onRunning={(r) => {
             running.current = r;
           }}
           onClose={(changed) => {
             setDialog(null);
+            setUserPrefill(null);
             if (changed) setReload((n) => n + 1);
           }}
         />
       )}
-      {details && <ErasureDetails erasureId={details} onClose={() => setDetails(null)} />}
+      {details && <ErasureDetails erasureId={details} onSpeaker={openSpeaker} onClose={() => setDetails(null)} />}
     </>
   );
 }
@@ -364,12 +386,15 @@ const ERASE_WORDS: Record<Choice, string> = {
 function ScopeDialog({
   mode,
   scopes,
+  userId: initialUserId = "",
   onSpeaker,
   onRunning,
   onClose,
 }: {
   mode: "request" | "export";
   scopes: Choice[];
+  /** The user id the dialog opens with. */
+  userId?: string;
   /** The speaker preview was chosen: the panel opens its page. */
   onSpeaker: () => void;
   /** Whether a request is running: the panel's gate keeps a running dialog open. */
@@ -385,7 +410,7 @@ function ScopeDialog({
   // empties while the dialog is open (Back) leaves the org-wide one.
   const [sent, setSent] = useState<ErasureScope | null>(null);
   const busy = sent !== null;
-  const [userId, setUserId] = useState("");
+  const [userId, setUserId] = useState(initialUserId);
   const [error, setError] = useState<string | null>(null);
   // Closed by the gate, the dialog dismisses its open confirm, so nothing is sent below it.
   const gone = useRef<AbortController | null>(null);
@@ -539,8 +564,18 @@ function truncatedSections(data: ErasureExport): string[] {
   return SECTIONS.filter((s) => data[s].truncated).map((s) => s.replaceAll("_", " "));
 }
 
-/** One saga's state from erasure.status: where it stands and what the final census found. */
-function ErasureDetails({ erasureId, onClose }: { erasureId: string; onClose: () => void }) {
+/** One saga's state from erasure.status: where it stands and what the final census found.
+ *  `onSpeaker`, given to whoever may preview a person's words, opens that page from a
+ *  speaker erasure's name-only matches and from a completed user erasure. */
+function ErasureDetails({
+  erasureId,
+  onSpeaker,
+  onClose,
+}: {
+  erasureId: string;
+  onSpeaker?: (start: SpeakerStart) => void;
+  onClose: () => void;
+}) {
   const [status, setStatus] = useState<ErasureStatus | null>(null);
   const [error, setError] = useState<unknown>(null);
   useAbortableEffect(
@@ -592,7 +627,7 @@ function ErasureDetails({ erasureId, onClose }: { erasureId: string; onClose: ()
             </MetaRow>
           )}
           {status.failure_reason && <MetaRow label="Failure">{status.failure_reason}</MetaRow>}
-          {status.scope_type === "speaker" && <SpeakerCounts status={status} />}
+          {status.scope_type === "speaker" && <SpeakerCounts status={status} onSpeaker={onSpeaker} />}
           <MetaRow label={leftBehindLabel(status.holds_partial)}>
             {!status.verified_at ? (
               status.status === "in_progress" ? (
@@ -614,6 +649,11 @@ function ErasureDetails({ erasureId, onClose }: { erasureId: string; onClose: ()
       )}
       {status?.found && <UnreadSources status={status} />}
       <ModalFooter>
+        {status?.found && status.scope_type === "user_id" && status.status === "completed" && onSpeaker && (
+          <Button type="secondary" htmlType="button" onClick={() => onSpeaker(userSpeakerStart(status.scope_value))}>
+            Also erase their words in meetings and chats…
+          </Button>
+        )}
         <Button type="secondary" htmlType="button" onClick={onClose}>
           Close
         </Button>
@@ -622,8 +662,15 @@ function ErasureDetails({ erasureId, onClose }: { erasureId: string; onClose: ()
   );
 }
 
-/** What a speaker erasure did, from its record's counts. */
-function SpeakerCounts({ status }: { status: ErasureStatus }) {
+/** The speaker page a user erasure opens: its email filled in when the user id is one. */
+function userSpeakerStart(userId: string | null | undefined): SpeakerStart {
+  return userId?.includes("@") ? { email: userId } : {};
+}
+
+/** What a speaker erasure did, from its record's counts. Preview again reopens the page
+ *  with the erasure's namespaces; the identifiers are typed again, since the record holds
+ *  only their hashes. */
+function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker?: (start: SpeakerStart) => void }) {
   const n = (v: number | null | undefined) => v ?? 0;
   const counts = [
     `${n(status.documents_rewritten).toLocaleString()} documents rewritten`,
@@ -642,7 +689,19 @@ function SpeakerCounts({ status }: { status: ErasureStatus }) {
       <MetaRow label="Found after the preview">{n(status.found_after_preview).toLocaleString()}</MetaRow>
       {n(status.name_only_not_erased) > 0 && (
         <MetaRow label="Not erased (name only)">
-          {n(status.name_only_not_erased).toLocaleString()} · Preview again by name to include them
+          {n(status.name_only_not_erased).toLocaleString()} ·{" "}
+          {onSpeaker ? (
+            <Link
+              component="button"
+              type="button"
+              size="sm"
+              onClick={() => onSpeaker({ namespaces: speakerScopeNamespaces(status.scope_value ?? "") })}
+            >
+              Preview again
+            </Link>
+          ) : (
+            "Preview again by name to include them"
+          )}
         </MetaRow>
       )}
       {outside > 0 && (

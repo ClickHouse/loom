@@ -1123,6 +1123,14 @@ are not held: those that quote the person go at once, even from a held document.
 6. To also remove the person's memories, documents and agent conversations, an org admin
    erases the user (`scope_type` `user_id`).
 
+In the dashboard, the message that the erasure started offers an org admin **Also erase
+this user's memories…**, which opens the user erasure with the first email filled in, and
+a completed user erasure's **Details** offers **Also erase their words in meetings and
+chats…**, with the user id filled in when it is an email. A speaker erasure's **Details**
+offers **Preview again** beside the name-only documents it did not erase: the page opens
+with the erasure's namespaces, and the identifiers are typed again, since the record holds
+only their hashes.
+
 A `document` exclusion rule's note that names the person is retitled as its document is.
 
 **Meet exports of a mirrored Drive source.** A Google Drive source shared per file keeps

@@ -44,6 +44,7 @@ const TIMED_OUT = "The preview took too long. Preview fewer namespaces, or try a
 const STALE =
   "This person's words in a selected document changed since the preview. Preview again; your choices are kept.";
 const STARTED = "Erasure started; it shows below as in progress until it ends";
+const ALSO_USER = "Also erase this user's memories…";
 /** The word the admin types to erase. */
 export const CONFIRM_WORD = "erase";
 
@@ -250,18 +251,43 @@ export function erasureRefusal(e: unknown): { text: string; stale: boolean } {
   return { text: humanizeError(e), stale: false };
 }
 
+/** What the page starts with when an erasure's details open it: the erasure's namespaces
+ *  (an org admin's choice; anyone else previews their namespace) and a user erasure's
+ *  email. The record holds identifiers only as hashes, so nothing else is filled in. */
+export interface SpeakerStart {
+  namespaces?: string[];
+  email?: string;
+}
+
 /** The page that erases one person's words in meetings and chats: who, then where their
  *  words are and what an erasure would change, then a confirm step whose summary is built
  *  from the answer on screen. Identifiers and the answer stay in component state only: a
- *  reload returns to the erasures table. */
-export function SpeakerErasure({ onBack }: { onBack: (started?: boolean) => void }) {
+ *  reload returns to the erasures table. `onAlsoUser`, given to an org admin, is offered
+ *  with the started toast to erase the first email's user across the org. */
+export function SpeakerErasure({
+  onBack,
+  start = {},
+  onAlsoUser,
+}: {
+  onBack: (started?: boolean) => void;
+  start?: SpeakerStart;
+  onAlsoUser?: (userId: string) => void;
+}) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const orgAdmin = hasOrgAdminClaim(whoami);
-  const [where, setWhere] = useState<Where>(orgAdmin && !identity.namespace ? "chosen" : "here");
-  const [chosen, setChosen] = useState<string[]>([]);
-  const [emails, setEmails] = useState("");
+  const startNamespaces = start.namespaces ?? [];
+  const startsHere = startNamespaces.length === 1 && startNamespaces[0] === identity.namespace;
+  const startsChosen = orgAdmin && startNamespaces.length > 0 && !startsHere;
+  const [where, setWhere] = useState<Where>(startsChosen || (orgAdmin && !identity.namespace) ? "chosen" : "here");
+  const [chosen, setChosen] = useState<string[]>(startsChosen ? startNamespaces : []);
+  // The namespaces offered to choose: the caller's, and those the erasure named, so none of
+  // its namespaces is chosen out of sight.
+  const offered = [
+    ...new Set([...(mine ?? []).filter((m) => m.status !== "pending").map((m) => m.namespace), ...startNamespaces]),
+  ];
+  const [emails, setEmails] = useState(start.email ?? "");
   const [slackIds, setSlackIds] = useState("");
   const [names, setNames] = useState("");
   const [reference, setReference] = useState("");
@@ -365,7 +391,9 @@ export function SpeakerErasure({ onBack }: { onBack: (started?: boolean) => void
         requester: whoami?.subject || "dashboard",
       });
       await requestSpeakerErasure(identity.org, body);
-      toast(STARTED, "ok");
+      const first = identifiers.emails[0];
+      if (onAlsoUser && first) toast(STARTED, "ok", { action: { label: ALSO_USER, run: () => onAlsoUser(first) } });
+      else toast(STARTED, "ok");
       onBack(true);
     } catch (e) {
       const refused = erasureRefusal(e);
@@ -438,19 +466,15 @@ export function SpeakerErasure({ onBack }: { onBack: (started?: boolean) => void
           {orgAdmin && where === "chosen" && (
             <fieldset className="max-h-48 space-y-1 overflow-y-auto">
               <legend className="text-sm font-medium">Namespaces</legend>
-              {(mine ?? [])
-                .filter((m) => m.status !== "pending")
-                .map((m) => (
-                  <Checkbox
-                    key={m.namespace}
-                    label={m.namespace}
-                    checked={chosen.includes(m.namespace)}
-                    disabled={busy !== null}
-                    onCheckedChange={(on) =>
-                      setChosen((c) => (on === true ? [...c, m.namespace] : c.filter((n) => n !== m.namespace)))
-                    }
-                  />
-                ))}
+              {offered.map((ns) => (
+                <Checkbox
+                  key={ns}
+                  label={ns}
+                  checked={chosen.includes(ns)}
+                  disabled={busy !== null}
+                  onCheckedChange={(on) => setChosen((c) => (on === true ? [...c, ns] : c.filter((n) => n !== ns)))}
+                />
+              ))}
             </fieldset>
           )}
           <Field

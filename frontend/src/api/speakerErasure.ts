@@ -255,6 +255,17 @@ export function speakerScopeText(scopeValue: string): string {
   return parts.length ? `a person (${parts.join(", ")})` : "a person";
 }
 
+/** The namespaces a speaker scope's summary names; none for one it cannot read. */
+export function speakerScopeNamespaces(scopeValue: string): string[] {
+  try {
+    const parsed = JSON.parse(scopeValue) as { namespaces?: unknown };
+    const names = Array.isArray(parsed.namespaces) ? (parsed.namespaces as unknown[]) : [];
+    return names.filter((n): n is string => typeof n === "string");
+  } catch {
+    return [];
+  }
+}
+
 /** An erasure requester as a line names it: the erased person's own request is stored
  *  hashed (`person:<hash>`). */
 export function requesterText(requester: string): string {

@@ -1449,38 +1449,8 @@ async def erase_released(
                     left.add(uri)
                     continue
             clean.append(uri)
-        gone = {}
-        for uri, d in tomb.items():
-            if uri in left:
-                continue
-            m = match_turn_map(
-                se.person, d.turn_map, d.text, selected=se.selected_for(address_sha256(uri))
-            )
-            if not (m.turn_ids or m.participants):
-                continue
-            if m.turn_ids and not await _release_decisions(org, namespace, d, m, se, erasure_id):
-                left.add(uri)
-                continue
-            gone[uri] = d.row.doc_id
-        if gone:
-            removal = await speaker_documents.remove_deleted(
-                org, namespace, sorted(gone), erasure_id=erasure_id, held=held
-            )
-            # A hold the removal found keeps the document restorable: it waits on.
-            left |= set(removal.deferred)
-            gone = {u: doc_id for u, doc_id in gone.items() if u not in left}
-        if gone:
-            res = await speaker_documents.purge_deleted(
-                org,
-                namespace,
-                gone,
-                erasure_id=erasure_id,
-                actor=speaker_text.SPEAKER_ERASURE_ACTOR,
-            )
-            left |= set(res.left)
-            residue = await speaker_documents.deleted_residue(org, namespace, gone)
-            if any(residue.values()):
-                left |= set(gone) - set(res.done)
+        free = {u: d for u, d in tomb.items() if u not in left}
+        left |= await _release_deleted(org, namespace, se, free, held=held, erasure_id=erasure_id)
     below = await speaker_documents.version_heads(
         org, namespace, [u for u in clean if u not in left]
     )
@@ -1491,6 +1461,48 @@ async def erase_released(
     left |= await document_residue(org, namespace, se, [u for u in clean if u not in left], removed)
     if left:
         raise hold_waits.ReleaseLeft(sorted(left))
+
+
+async def _release_deleted(
+    org: str,
+    namespace: str,
+    se: SuppressionEntry,
+    tomb: Mapping[str, LoadedDoc],
+    *,
+    held: HeldSet,
+    erasure_id: str,
+) -> set[str]:
+    """The deleted documents of a release page that hold the person: their decisions
+    purged, then each removed for good. Answers the addresses left: a decision not
+    confirmed gone, a hold the removal found, rows a purge left."""
+    left: set[str] = set()
+    gone: dict[str, str] = {}
+    for uri, d in tomb.items():
+        m = match_turn_map(
+            se.person, d.turn_map, d.text, selected=se.selected_for(address_sha256(uri))
+        )
+        if not (m.turn_ids or m.participants):
+            continue
+        if m.turn_ids and not await _release_decisions(org, namespace, d, m, se, erasure_id):
+            left.add(uri)
+            continue
+        gone[uri] = d.row.doc_id
+    if gone:
+        removal = await speaker_documents.remove_deleted(
+            org, namespace, sorted(gone), erasure_id=erasure_id, held=held
+        )
+        # A hold the removal found keeps the document restorable: it waits on.
+        left |= set(removal.deferred)
+        gone = {u: doc_id for u, doc_id in gone.items() if u not in left}
+    if gone:
+        res = await speaker_documents.purge_deleted(
+            org, namespace, gone, erasure_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
+        )
+        left |= set(res.left)
+        residue = await speaker_documents.deleted_residue(org, namespace, gone)
+        if any(residue.values()):
+            left |= set(gone) - set(res.done)
+    return left
 
 
 async def _release_again(

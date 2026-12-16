@@ -591,6 +591,40 @@ describe("SpeakerErasure", () => {
       expect(toast).toHaveBeenCalledWith("Erasure started; it shows below as in progress until it ends", "ok");
     });
 
+    it("offers an org admin the erase of the first email's user with the started toast", async () => {
+      signIn(["org_admin"]);
+      const onAlsoUser = vi.fn();
+      vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ documents: [doc("zoom://a")] })));
+      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e1", status: "in_progress" });
+      render(<SpeakerErasure onBack={() => undefined} onAlsoUser={onAlsoUser} />);
+      await userEvent.click(screen.getByRole("radio", { name: "This namespace (eng)" }));
+      await preview("Ana@Acme.com\nana.r@acme.com");
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      await waitFor(() => expect(toast).toHaveBeenCalled());
+      const [text, kind, opts] = vi.mocked(toast).mock.calls[0];
+      expect([text, kind]).toEqual(["Erasure started; it shows below as in progress until it ends", "ok"]);
+      expect(opts?.action?.label).toBe("Also erase this user's memories…");
+      opts?.action?.run();
+      expect(onAlsoUser).toHaveBeenCalledWith("Ana@Acme.com");
+    });
+
+    it("starts with the namespaces and the email an erasure's details reopen it with", () => {
+      signIn(["org_admin"]);
+      render(
+        <SpeakerErasure onBack={() => undefined} start={{ namespaces: ["ops", "gone"], email: "dana@acme.com" }} />,
+      );
+      expect(screen.getByRole("radio", { name: "Chosen namespaces" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "ops" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "gone" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "eng" })).not.toBeChecked();
+      expect(screen.getByLabelText("Email addresses")).toHaveValue("dana@acme.com");
+      cleanup();
+      render(<SpeakerErasure onBack={() => undefined} start={{ namespaces: ["eng"] }} />);
+      expect(screen.getByRole("radio", { name: "This namespace (eng)" })).toBeChecked();
+    });
+
     it("clears the typed word when a choice changes", async () => {
       vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
       render(<SpeakerErasure onBack={() => undefined} />);
