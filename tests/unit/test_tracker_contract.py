@@ -1,8 +1,8 @@
-"""The edge relations of the tracker record contract are the ones the readers
-read: the note `tracker.contract` serves beside `edges.rel_type`, the
+"""The note `tracker.contract` serves beside `edges.rel_type`, the
 record-contract page and the mapping editor's fixed values name the contract's
-relations, so a source that writes what the contract says serves its backport
-lineage."""
+relations (an open list), and its backport relation is the name the backport
+readers filter on, so a source that writes what the contract says serves its
+backport lineage."""
 
 from __future__ import annotations
 
@@ -50,11 +50,11 @@ async def test_an_edge_with_the_contract_backport_relation_reads_as_lineage(monk
 
     monkeypatch.setattr(qs, "TrackerSource", _Source)
     facts = await f.tracker_facts_for_numbers("acme", "tracker-acme", [200, 300])
-    assert rc.REL_BACKPORTS in rc.REL_TYPES
     assert facts[200]["backported_by"] == [300] and facts[300]["backports"] == [200]
 
 
 def test_the_served_note_the_page_and_the_editor_name_the_contract_relations() -> None:
+    assert rc.REL_BACKPORTS in rc.REL_TYPES
     assert re.findall(r"\w+", rc.COLUMN_NOTES["rel_type"]) == list(rc.REL_TYPES)
 
     page = (REPO_ROOT / "docs/features/tracker/record-contract.md").read_text()

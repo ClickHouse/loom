@@ -711,8 +711,9 @@ def default_expr(family: str) -> str:
 
 # --- the contract as a person reads it ---------------------------
 
-# The `edges.rel_type` values the readers ask for: a row with another name is
-# never read. A backport edge runs from the backport PR to the PR it repeats.
+# The `edges.rel_type` values the contract page names, an open list (the note
+# ends in …). REL_BACKPORTS is the name the backport readers (the tracker facts,
+# the PR pack) filter on; the edge runs from the backport PR to the PR it repeats.
 REL_BACKPORTS = "backports"
 REL_TYPES: tuple[str, ...] = (
     "fixes",
