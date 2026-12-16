@@ -7609,6 +7609,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
+        "link_suggestions": "",
         "protected_prefixes": "document_rules",
     },
     "namespace.list_mine": {"include_review_counts": ""},
@@ -28469,6 +28470,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
     user_corrections: NotRequired[Optional[bool]]
+    link_suggestions: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]
@@ -28758,6 +28760,7 @@ class NamespaceEntry(TypedDict, total=False):
     curator_mode: NotRequired[str]
     review_policy: NotRequired[str]
     user_corrections: NotRequired[Optional[bool]]
+    link_suggestions: NotRequired[Optional[bool]]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
 
@@ -28878,6 +28881,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
     user_corrections: NotRequired[Optional[bool]]
+    link_suggestions: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]
@@ -28963,6 +28967,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
     user_corrections: NotRequired[Optional[bool]]
+    link_suggestions: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]

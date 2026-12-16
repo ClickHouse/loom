@@ -6753,8 +6753,27 @@ full stop covers it.
      `tests/unit/test_kinds_migration_constant.py` the gate's migration; the
      mixed-version gate does not check this rule.
 
-347. **A session erasure's audit rows around its ledger rows** (migration
-     `258_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+347. **Link and kind suggestions wait for the whole fleet** (migration
+     `258_memory_suggestions.sql`: `loom.memory_suggestion_jobs`, `loom.memory_suggestions`,
+     `loom.memory_suggestion_rejections` and `loom.namespaces.link_suggestions`): N-1
+     neither reads nor writes the three tables, and its erasure saga and census do not know
+     them, so no row is written to them until every live replica runs the migration
+     (`link_suggestions.MIGRATION`). N-1's `namespace.register` rewrites a registry row
+     without the `link_suggestions` column, which resets a stored `false` to `NULL`
+     (on), so N refuses turning the switch off with 503 `OVERLOADED` and
+     `retry_after_s` 30 until `fleet_at` says every replica runs the migration, as rule 242
+     does for `user_corrections`; a `true` it takes at once. N-1 names `link_suggestions` of
+     a register in `ignored_args` and serves none on `namespace.get` or `namespace.list`. A
+     rollback leaves the tables: suggestions and jobs expire by their TTL, and rejections,
+     which have none, stay until an erasure N runs. An erasure N-1 runs leaves all three
+     behind; file it again once N serves alone. A `namespace.register` N-1 serves during
+     the rollback resets a stored `false` to `NULL`: after rolling forward, check
+     `namespace.get`'s `link_suggestions` on the namespaces that turned suggestions off and
+     set it again. `tests/unit/test_namespace_link_suggestions_switch.py` checks N's side,
+     and the mixed-version gate does not check this rule.
+
+348. **A session erasure's audit rows around its ledger rows** (migration
+     `259_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, and its
@@ -6777,7 +6796,7 @@ full stop covers it.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 257: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 258: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window and the shutdown drain (`receipts_from`), and

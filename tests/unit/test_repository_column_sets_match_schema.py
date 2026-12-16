@@ -85,6 +85,19 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "loom.memory_user_corrections",
         frozenset(),
     ),
+    ("server.memory.store.link_suggestions", "COLS", "loom.memory_suggestions", frozenset()),
+    (
+        "server.memory.store.link_suggestions",
+        "JOB_COLS",
+        "loom.memory_suggestion_jobs",
+        frozenset(),
+    ),
+    (
+        "server.memory.store.link_suggestions",
+        "REJECTION_COLS",
+        "loom.memory_suggestion_rejections",
+        frozenset(),
+    ),
     (
         "server.memory.app.extraction_queue",
         "COLUMNS",

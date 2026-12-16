@@ -9317,6 +9317,11 @@ fn namespace_get() {
         "namespace.get:user_corrections"
     );
     assert_eq!(
+        encoded["link_suggestions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:link_suggestions"
+    );
+    assert_eq!(
         encoded["consolidation_enabled"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:consolidation_enabled"

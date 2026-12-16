@@ -425,14 +425,18 @@ async def test_the_session_census_counts_the_session_s_rows_only(tmp_path: Path)
         "SET enable_quantized_codec = 1",
         *[ddl(t.removeprefix("loom.")) for t in tables],
     )
+    # An embedding row needs a vector of the codec's width; a job row needs an enqueue
+    # time, as an insert drops a row already past its TTL.
+    extra = {
+        "loom.conversation_embeddings": (", embedding", ", arrayWithConstant(3072, 0.)"),
+        "loom.memory_suggestion_jobs": (", enqueued_at", ", now64(3)"),
+    }
     for table, column in SESSION_TABLES.items():
-        # An embedding row needs a vector of the codec's width.
-        vector = ", embedding" if table == "loom.conversation_embeddings" else ""
+        named, value = extra.get(table, ("", ""))
         for namespace, session_id in ((NS, "s1"), (NS, "s2"), ("other", "s1")):
             await ch.execute(
-                f"INSERT INTO {table} (org, namespace, {column}{vector})"
-                " SELECT 'o', {ns:String}, {sid:String}"
-                + (", arrayWithConstant(3072, 0.)" if vector else ""),
+                f"INSERT INTO {table} (org, namespace, {column}{named})"
+                " SELECT 'o', {ns:String}, {sid:String}" + value,
                 {"ns": namespace, "sid": session_id},
             )
     counts = await erasure_census.table_residue(ORG, "session", _scope(), ch=ch)  # type: ignore[arg-type]
@@ -1003,7 +1007,12 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
         cfg=recovery.RecoveryConfig(),
         result=result,
     )
-    assert ran == ["raw_evidence.delete", "run_ledger.delete", "instance_transfers.drop"]
+    assert ran == [
+        "raw_evidence.delete",
+        "link_suggestions.delete",
+        "run_ledger.delete",
+        "instance_transfers.drop",
+    ]
     assert result.completed == 1
 
 
