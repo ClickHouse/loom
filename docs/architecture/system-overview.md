@@ -243,7 +243,9 @@ Every ClickHouse statement of the request carries `log_comment = "<op> <request_
 `POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_dispatch_request`). It serves the
 protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `initialize`
 echoes the client's version when supported and the latest otherwise. There are no
-server-initiated events.
+server-initiated events. A message with no `id` member is a notification whatever its
+method: it runs nothing and gets no answer (`_gate_and_observe`), alone or as a batch
+entry.
 
 | Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -253,9 +255,10 @@ server-initiated events.
 | `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
-but notifications), `discovery_only` (only `tools/call`) or `open`. A refusal carries a
-`WWW-Authenticate` challenge pointing at the protected-resource metadata, so a native
-connector can find the OAuth server (`mcp_auth.py`).
+but the `notifications/…` ones, whether or not the message carries an `id`),
+`discovery_only` (only `tools/call`) or `open`. A refusal carries a `WWW-Authenticate`
+challenge pointing at the protected-resource metadata, so a native connector can find the
+OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
 (`server/operations/toolsets.py`). A roster is visibility only: every op stays callable by
@@ -333,7 +336,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    or binds the row, and `session.brief_save`, where it names the run whose summary the
    save fills. A read is labelled with it. A call that takes no run still carries
    the id the session's reads are labelled with (`session_label` in `mcp_runs.py`), which
-   `run.begin` records on the run it opens.
+   `run.begin` records on the run it opens. The header names a session only when it is 1
+   to 1,024 visible ASCII characters (`session_id_of` in `mcp_identity.py`); any other
+   value is read as no header, so it opens no run.
 4. **Idempotency key.** An idempotent tool takes `_idempotency_key` (or `idempotency_key`)
    in its arguments, popped before validation.
 5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A

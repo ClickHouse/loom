@@ -563,10 +563,15 @@ class AuthSettings(BaseModel):
     grant_cache_ttl_seconds: float = 10.0
     # Seconds between each process's reads of the per-org grant watermark
     # (loom.acl_versions): a revoke on one replica is enforced on every other
-    # within about this long.
+    # within about this long. Under Postgres a change is heard at once on each
+    # web process's listen session, which sends a ping after this long without
+    # a notice, and a process with no verified session reads loom.cache_generations
+    # this often instead.
     acl_watermark_poll_seconds: float = Field(default=1.0, ge=0.1)
     # Oldest grant watermark a process still trusts, seconds. Past it (polls keep
-    # failing) cached grants are not served and every request reads its own.
+    # failing; under Postgres, nothing heard on the listen session or read by its
+    # poll) cached grants are not served and every request reads its own. Also
+    # the longest pause before a lost listen session is opened again.
     acl_watermark_max_stale_seconds: float = Field(default=10.0, gt=0)
 
     # Sign-ins, sign-ups and workload-token exchanges one process counts at once
@@ -1717,6 +1722,9 @@ class CodeSettings(BaseModel):
     code_pr_history_enabled: bool = False
     # Seconds between PR-history sync passes.
     code_pr_history_interval_seconds: int = 900
+    # Characters of a merged PR's title and description, stripped of the Loom block,
+    # HTML comments, checkbox lines and CI blocks, below which read-back calls no model.
+    code_pr_decisions_min_chars: int = Field(default=280, ge=0)
 
     # --- the set-wide backport report ----------------------------------------
     # Nightly pass: runs `code.backport_gap(exact, history)` for every trunk PR of the
@@ -4001,7 +4009,8 @@ class MemorySettings(BaseModel):
     memory_set_chunk_max_chunks: int = 48
     # ---- decision extraction (loom decisions extract) ----
     # Decisions already recorded from a document that a re-run lists and judges against the
-    # text; one past this many is never flagged or retired. 0 = none.
+    # text (one past this many is never flagged or retired), and the decisions a person
+    # deleted that it lists. 0 = none.
     memory_decision_extract_known_max: Annotated[int, LIVE] = Field(default=30, ge=0)
     # Characters one extraction read takes: a shorter document is read whole, a longer one in
     # windows of whole sections. Sized so a dense window's reply fits the decision_extract cap.
@@ -4985,6 +4994,10 @@ class ModelSettings(BaseModel):
     code_bisect_llm_rerank_model: str = "gpt-6-luna"
     # File and module summary cards.
     code_summary_model: str = ""
+    # code.draft_doc's Purpose paragraph, when no docstring or README states it. "" = the
+    # deployment's llm_model; with the fake provider or a provider without its key, no
+    # model writes a purpose and the document says it is not stated in the code.
+    code_draft_doc_model: str = ""
 
     # --- tracker ----------------------------------------------------------------
     # tracker.duplicate_check's rerank call.
@@ -7389,6 +7402,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and each statement's p99 at most 82 ms, reading at most 96,256 rows. A change
     # diagram is the "change" shape below.
     "code.diagram": 2500,
+    # One document: the facts gathered at a stable head, up to about 200 citations
+    # verified in groups of 50 paths, the decisions (two statements side by side, then
+    # the Postgres heads and one record read), two draft-state reads and the write. Not
+    # measured; estimated at about 3 s p95 at 500 files. A purpose model's wait is not
+    # Loom time. A tree call is the "tree" shape.
+    "code.draft_doc": 60000,
     # <=200 locations -> <=10 batched symbol-table reads
     "code.enclosing": 800,
     "code.examples": 500,
@@ -8385,6 +8404,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # parse `code_pr_overlay_parse_window_s` bounds at 10 s); the same miss on a warm
     # overlay under 1 s; a hit under 0.6 s.
     "code.diagram": {"change": 12000},
+    # "tree": a tree call, up to `max_documents` documents one after another, none started
+    # past 90 s (`draft_doc.START_CUTOFF_S`), then the index page. Not measured.
+    "code.draft_doc": {"tree": 120000},
     # "named_batch": up to eight `names` read side by side, names that reach the same
     # definition the same way reading it once; four runs of 40 batches of a merged pull
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50

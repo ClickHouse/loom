@@ -119,8 +119,9 @@ async def _finish_the_write(
     return rows, bool(older)
 
 
-# Not a setting: a recording source holds a few dozen meetings a day at most, and the
-# clients say when a check reached this many.
+# The documents one day's deletion check reads: a recording source holds a few dozen
+# meetings a day at most.
+# not a setting: CheckDocument.tsx and cli_audit.py hold the same cap to say a check reached it
 MAX_DAY_DOCUMENTS = 100
 
 

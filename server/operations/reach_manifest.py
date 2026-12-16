@@ -96,6 +96,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.draft_doc": ("sdk_method",),
     "code.edit_context": ("sdk_method",),
     "code.enclosing": (
         "sdk_method",

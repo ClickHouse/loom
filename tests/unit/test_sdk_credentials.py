@@ -3,6 +3,7 @@ its lock, and which credential an Agent picks. The server is a MockTransport."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import errno
 import json
@@ -11,6 +12,7 @@ import os
 import re
 import stat
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -1733,3 +1735,54 @@ async def test_a_refreshed_token_that_is_not_printable_ascii_is_refused_after_th
         await _send(how, auth, op)
     assert_refusal(refused.value, "the token from login:work", caplog)
     assert op.bearers == ["Bearer a0"]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["sk-madeup-key", " sk-madeup-key\n", "  sk-madeup-key  "],
+    ids=["clean", "a line feed after it", "spaces around it"],
+)
+def test_header_token_is_the_stored_login_s_bearer_without_its_scheme(stored: str) -> None:
+    """Fails when the token a client command of the server package puts on the header
+    differs from the one the SDK's stored login sends."""
+    bearer = credentials._bearer(stored, "the token from login:work")
+    assert f"Bearer {credentials.header_token('work', stored)}" == bearer == "Bearer sk-madeup-key"
+
+
+@pytest.mark.parametrize("inside", ["\n", "\t", "é"], ids=["a line feed", "a tab", "U+00E9"])
+def test_header_token_refuses_a_token_that_is_not_printable_ascii(caplog, inside: str) -> None:
+    """Fails when `header_token` answers a token that holds a character outside printable
+    ASCII, or refuses it other than as the stored login does: another class or text, a
+    cause, or a part of the token in the error, its traceback or a log record."""
+    token = f"sk-made{inside}up-key"
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        credentials.header_token("work", token)
+    assert_refusal(refused.value, "the token from login:work", caplog)
+
+
+def _spells_the_header_test(tree: ast.Module) -> bool:
+    """Whether `tree` holds an `and` whose operands call both `isascii` and `isprintable`."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+            called = {
+                call.func.attr
+                for call in ast.walk(node)
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            }
+            if {"isascii", "isprintable"} <= called:
+                return True
+    return False
+
+
+def test_one_function_spells_the_printable_ascii_test() -> None:
+    """Fails when a module of the SDK or of the server package's commands holds its own
+    copy of the test `_header_text` makes: two copies can come to disagree on what a
+    header carries."""
+    root = Path(__file__).resolve().parents[2]
+    spelled = {
+        path.relative_to(root).as_posix()
+        for folder in ("sdk/python/loom", "server/cli")
+        for path in sorted((root / folder).rglob("*.py"))
+        if _spells_the_header_test(ast.parse(path.read_text(encoding="utf-8")))
+    }
+    assert spelled == {"sdk/python/loom/credentials.py"}

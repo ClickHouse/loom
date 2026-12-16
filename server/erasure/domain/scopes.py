@@ -32,6 +32,7 @@ SESSION_ERASURE_MIGRATION = 205
 # under legal hold from this build on, so an erasure whose scope holds a held document,
 # and the placement of a hold, wait until every live replica runs it (rolling-upgrade
 # rule 327). tests/unit/test_hold_waits_migration.py ties it to the file.
+# not a setting: a migration's number
 HOLD_WAITS_MIGRATION = 253
 
 # The tables a session saga empties, and the column each keys the session by. The census
@@ -43,6 +44,9 @@ SESSION_TABLES: dict[str, str] = {
     "loom.memory_evidence": "session_id",
     "loom.memory_extraction_queue": "session_id",
     "loom.memory_user_corrections": "session_id",
+    "loom.memory_suggestion_jobs": "session_id",
+    "loom.memory_suggestions": "session_id",
+    "loom.memory_suggestion_rejections": "session_id",
     "loom.run_state": "session_id",
     "loom.run_checks": "session_id",
     "loom.run_intents": "session_id",

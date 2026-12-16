@@ -978,6 +978,7 @@ async def scrub_pg_document_people(
 
 # The learnings queue (`pg_learnings.delete`): the most rows a transaction deletes or
 # blanks in one table.
+# not a setting: each page's transaction holds the org's learnings lock, which every writer waits on
 _LEARNINGS_BATCH = 1000
 
 
@@ -1419,6 +1420,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "no tenant data; swept a day after the process stops reading."
     ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
+    "loom.cache_generations": (
+        "a change counter per (org, kind) the process caches listen for; an org, a kind and "
+        "a number, no content."
+    ),
     "loom.namespace_write_stamps": (
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
         "content; erasure raises and deletes none."

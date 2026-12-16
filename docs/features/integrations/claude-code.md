@@ -356,6 +356,7 @@ read them, in Claude Code and in Codex:
 | `loom: off-record` | keeps the rest of this session out of Loom, from this prompt on                           |
 | `loom: on-record`  | puts the session back on the record from this prompt                                      |
 | `loom: no-recall`  | answers this prompt, or the next one when typed alone, with no recall and no file context |
+| `loom: save`       | hands this session's recent turns to Loom now; the next prompt says what was kept         |
 | `loom: help`       | says what the switches do and where this session stands                                   |
 
 `/clickhouse-loom:loom-switch <switch>` in Claude Code and `$loom-switch <switch>` in
@@ -377,6 +378,21 @@ Claude Code blocks a refused line typed alone; Codex cannot block a prompt, so t
 agent sees the line and replies with the refusal. With more lines after it, the agent sees
 the whole prompt in both. A `loom:` line that names no switch is passed to the agent as
 typed.
+
+`loom: save` (plugin 1.2.512 and later) hands Loom the turns since its last hand-off
+at once, instead of at the next compaction, a later Stop or the end of the session, and
+moves the session's brief with them. Type it alone on its line: `save` with more text
+after it is refused with how to save, and a one-edit typo of it typed alone, such as
+`loom: sve`, is refused like any near miss. The answer says how many turns went, and the
+next prompt that reaches the agent carries what the save kept: how many memories and
+their first titles, how many wait for your review, or why the save failed. Where Loom
+took the session's turns a moment ago, or the session has fewer than two, the answer says
+there is nothing to save; off the record, it says nothing was saved. Cline, and a client
+on the generic wiring, answer that save is not available. A save that starts while an
+earlier window of the session still waits for extraction is queued behind it, so the
+session's facts land in the order they were said. A `loom: save` line that
+reaches the agent with no Loom answer was not applied, and the `loom-memory` skill tells
+the agent never to say Loom saved it.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory
