@@ -499,9 +499,13 @@ class WaveReads:
         )
 
     @classmethod
-    async def read(cls, documents: Iterable[tuple[str, str, str]]) -> WaveReads:
+    async def read(
+        cls, documents: Iterable[tuple[str, str, str]], *, links_open: bool | None = None
+    ) -> WaveReads:
         """The records and open marks of `documents`, each an (org, namespace,
-        source_uri)."""
+        source_uri), with the decision links gate as the caller read it (`links_open`),
+        else as read here: a caller that found the documents behind passes the read it
+        found them with, so the plans agree with that finding."""
         uris: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
         keys: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
         for org, ns, uri in documents:
@@ -514,7 +518,8 @@ class WaveReads:
                 ),
                 asyncio.gather(*(document_marks.open_of_documents(o, k) for o, k in keys.items())),
             )
-        links_open = await decision_gate.links_open()
+        if links_open is None:
+            links_open = await decision_gate.links_open()
         return cls(
             {
                 (org, ns, uri): rec

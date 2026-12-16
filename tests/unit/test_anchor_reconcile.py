@@ -94,10 +94,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return rows[:batch]
 
     reparsed: list[list[tuple[str, str]]] = []
+    gates: list[bool | None] = []
 
-    async def rows_of(org: str, rows: Any, result: Any) -> int:
+    async def rows_of(org: str, rows: Any, result: Any, *, links_open: Any = None) -> int:
         keys = [(r["namespace"], r["source_uri"]) for r in rows]
         reparsed.append(keys)
+        gates.append(links_open)
         return len(keys) if world_state["stale"] else 0
 
     observed: list[list[tuple[str, str]]] = []
@@ -119,6 +121,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "cursors": cursors,
         "pages": pages,
         "reparsed": reparsed,
+        "gates": gates,
         "observed": observed,
         "state": world_state,
     }
@@ -192,7 +195,7 @@ async def test_an_org_that_fails_joins_the_errors_by_kind_and_the_next_org_is_se
     and the org after it still gets its turn."""
     served: list[str] = []
 
-    async def org(org: str, result: Any, *, until: float, links_open: bool) -> bool:
+    async def org(org: str, result: Any, *, until: float) -> bool:
         served.append(org)
         if org == ORG:
             raise RuntimeError("cursor unread")
@@ -426,12 +429,13 @@ async def test_the_gate_opening_links_records_of_a_resting_org(
     async def no_probe(org: str, result: Any) -> None:
         return None
 
+    _gate(monkeypatch, {"open": True})
     monkeypatch.setattr(anchor_reconcile, "_DECISIONS_QUEUED", set())
     monkeypatch.setattr(document_parses, "decisions_behind_page", behind)
     monkeypatch.setattr(documents, "reconcile_rows", rows)
     monkeypatch.setattr(anchor_reconcile, "_probe_if_due", no_probe)
     result = AnchorPassResult()
-    assert await anchor_reconcile._org(ORG, result, until=float("inf"), links_open=True) is False
+    assert await anchor_reconcile._org(ORG, result, until=float("inf")) is False
     assert paged == [
         {
             "after": None,
@@ -439,8 +443,51 @@ async def test_the_gate_opening_links_records_of_a_resting_org(
         }
     ]
     assert world["reparsed"] == [[("docs", "doc://named.md")]]
+    assert world["gates"] == [True]
     assert await code.worker_cursors(f"focus/{ORG}/c/", namespace="code_doc_anchors") == {}
     assert (await anchor_reconcile.reconcile_cursor(ORG).read())["rest_until"] == rest
+
+
+async def test_a_decisions_item_waits_while_the_gate_reads_closed(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decisions item pages on while the gate reads closed, which reads every
+    record it pages as current, or when the gate reading open again queues a second item
+    beside it: the records it passed would stay unlinked until the org's next cycle."""
+    await anchor_reconcile.reconcile_cursor(ORG).write(
+        {"after": None, "rest_until": "2999-01-01T00:00:00.000+00:00"}
+    )
+    item = {"decisions_behind": True, "after": ["docs", "doc://a.md"]}
+    await anchor_reconcile._focus_item(ORG, "c", item)
+    paged: list[Any] = []
+
+    async def behind(org: str, after: Any, *, batch: int, version: int) -> list[tuple[str, str]]:
+        paged.append(after)
+        return [("docs", "doc://b.md")]
+
+    async def rows(org: str, ks: Any, **_: Any) -> list[dict[str, Any]]:
+        return [_row(ns, uri) for ns, uri in ks]
+
+    async def no_probe(org: str, result: Any) -> None:
+        return None
+
+    gate = {"open": False}
+    _gate(monkeypatch, gate)
+    monkeypatch.setattr(anchor_reconcile, "_DECISIONS_QUEUED", {ORG})
+    monkeypatch.setattr(document_parses, "decisions_behind_page", behind)
+    monkeypatch.setattr(documents, "reconcile_rows", rows)
+    monkeypatch.setattr(anchor_reconcile, "_probe_if_due", no_probe)
+    await anchor_reconcile._org(ORG, AnchorPassResult(), until=float("inf"))
+    assert (paged, world["reparsed"]) == ([], [])
+    pending = await code.worker_cursors(f"focus/{ORG}/c/", namespace="code_doc_anchors")
+    assert [json.loads(v) for v in pending.values()] == [item]
+    assert ORG not in anchor_reconcile._DECISIONS_QUEUED
+    gate["open"] = True
+    await anchor_reconcile._org(ORG, AnchorPassResult(), until=float("inf"))
+    assert paged == [("docs", "doc://a.md")]
+    assert (world["reparsed"], world["gates"]) == ([[("docs", "doc://b.md")]], [True])
+    assert await code.worker_cursors(f"focus/{ORG}/c/", namespace="code_doc_anchors") == {}
+    assert ORG in anchor_reconcile._DECISIONS_QUEUED
 
 
 async def test_a_scope_item_reads_with_sequential_consistency_and_another_kind_waits(
@@ -453,7 +500,7 @@ async def test_a_scope_item_reads_with_sequential_consistency_and_another_kind_w
 
     sequential: list[bool] = []
 
-    async def rows_of(org: str, rows: Any, result: Any) -> int:
+    async def rows_of(org: str, rows: Any, result: Any, **_: Any) -> int:
         sequential.append(sequential_reads_active())
         return 0
 
@@ -589,7 +636,7 @@ async def test_a_plan_that_fails_is_noted_on_the_pass_and_the_others_written(
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
     result = AnchorPassResult()
     wave = [_row("docs", "doc://bad.md"), _row("docs", "doc://ok.md")]
-    assert await anchor_reconcile._wave(ORG, wave, result) == 1  # type: ignore[arg-type]
+    assert await anchor_reconcile._wave(ORG, wave, result, links_open=False) == 1  # type: ignore[arg-type]
     assert (len(written), result.reparsed) == (1, 1)
     assert result.errors == [f"reconcile {ORG}/docs/doc://bad.md: did not parse"]
     assert noted == [f"{ORG}:reconcile"]
@@ -614,7 +661,7 @@ async def test_a_reconcile_wave_limits_concurrent_plans(
 
     monkeypatch.setattr(anchor_reconcile, "_plan", plan)
     wave = [_row(row.namespace, row.source_uri) for row in rows]
-    assert await anchor_reconcile._wave(ORG, wave, AnchorPassResult()) == 4  # type: ignore[arg-type]
+    assert await anchor_reconcile._wave(ORG, wave, AnchorPassResult(), links_open=False) == 4  # type: ignore[arg-type]
     assert len(written) == 4
     assert peak == limit
 
@@ -662,7 +709,7 @@ async def test_a_waves_plans_share_one_record_read_a_namespace_and_one_target_re
     monkeypatch.setattr(anchoring, "delete_plan", delete_plan)
     result = AnchorPassResult()
     wave = [_row(r.namespace, r.source_uri) for r in rows]
-    assert await anchor_reconcile._wave(ORG, wave, result) == 5  # type: ignore[arg-type]
+    assert await anchor_reconcile._wave(ORG, wave, result, links_open=False) == 5  # type: ignore[arg-type]
     assert (len(written), result.gone, len(shared)) == (6, 1, 1)
     assert sorted(record_reads) == [
         ("docs", [f"doc://{i}.md" for i in range(4)]),
@@ -779,7 +826,7 @@ async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_l
 
     waves: list[list[str]] = []
 
-    async def wave(org: str, docs: Any, result: Any) -> int:
+    async def wave(org: str, docs: Any, result: Any, *, links_open: bool) -> int:
         waves.append([d["source_uri"] for d in docs])
         return len(docs)
 
@@ -916,6 +963,36 @@ async def test_version_6_without_decisions_stays_current() -> None:
     assert anchor_reconcile.anchor_grammar.parse_current(
         cur["parse_version"], names_decisions=False, links_open=True
     )
+
+
+@pytest.mark.usefixtures("no_rules")
+async def test_a_page_finds_and_rewrites_records_under_one_gate_read(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    """Fails when the waves that re-parse a page's records read the decision links gate
+    again: a closed read there writes version 6 again for a record the page found behind
+    of version 7, and a decisions item pages past it."""
+    cur, doc = _v6(names_decisions=True)
+    _stored_rows(monkeypatch, [_stored("docs", "doc://named.md")])
+    reads = iter([True, False])
+    planned: list[bool] = []
+
+    async def links_open() -> bool:
+        return next(reads)
+
+    async def currency(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {k: cur for k in keys}
+
+    async def plan(row: Any, at: Any, wave: anchoring.WaveReads) -> Any:
+        planned.append(wave.links_open)
+        return _PLANNED
+
+    monkeypatch.setattr(anchor_reconcile.decision_gate, "links_open", links_open)
+    monkeypatch.setattr(document_parses, "currency", currency)
+    monkeypatch.setattr(anchor_reconcile, "_plan", plan)
+    rows: Any = [_row("docs", "doc://named.md") | doc | {"superseded_at": None}]
+    assert await anchor_reconcile._reconcile_rows(ORG, rows, AnchorPassResult()) == 1
+    assert (planned, len(written)) == ([True], 1)
 
 
 async def test_the_probe_repairs_a_write_a_crash_cut_while_the_org_rests(
@@ -1086,7 +1163,7 @@ async def test_a_reparse_links_the_frontmatter_replaces_of_a_document_written_be
     from server.knowledge.app.link_effects import CloseReplaced
 
     result = AnchorPassResult()
-    assert await anchor_reconcile._wave(ORG, [_row(*PAGE)], result) == 1  # type: ignore[list-item]
+    assert await anchor_reconcile._wave(ORG, [_row(*PAGE)], result, links_open=False) == 1  # type: ignore[list-item]
     (wave,) = wave_world["waves"]
     (edge,) = wave.links
     assert (edge["kind"], edge["declared_by"], edge["target_uri"]) == (
@@ -1138,7 +1215,7 @@ async def test_a_reparse_ends_the_frontmatter_link_an_older_builds_edit_dropped(
     monkeypatch.setattr(document_links, "of_documents", of_documents)
     wave_world["plan"] = _reparsed(())
     result = AnchorPassResult()
-    assert await anchor_reconcile._wave(ORG, [_row(*PAGE)], result) == 1  # type: ignore[list-item]
+    assert await anchor_reconcile._wave(ORG, [_row(*PAGE)], result, links_open=False) == 1  # type: ignore[list-item]
     ((ended,),) = [w.links for w in wave_world["waves"]]
     assert (ended["edge_id"], ended["actor"]) == ("r1", "human:ada")
     assert ended["tombstoned_at"] is not None and wave_world["effects"] == []
@@ -1152,7 +1229,7 @@ async def test_a_failed_links_plan_leaves_the_records_behind(
 
     monkeypatch.setattr(anchor_reconcile.link_effects, "plan_links", broken)
     result = AnchorPassResult()
-    assert await anchor_reconcile._wave(ORG, [_row(*PAGE)], result) == 0  # type: ignore[list-item]
+    assert await anchor_reconcile._wave(ORG, [_row(*PAGE)], result, links_open=False) == 0  # type: ignore[list-item]
     assert wave_world["waves"] == [] and wave_world["effects"] == []
     assert (result.reparsed, result.errors) == (
         0,
@@ -1168,7 +1245,7 @@ async def test_a_failed_close_of_the_replaced_marks_keeps_the_waves_counts(
 
     monkeypatch.setattr(anchor_reconcile.link_effects, "write_effects", broken)
     result = AnchorPassResult()
-    assert await anchor_reconcile._wave(ORG, [_row(*PAGE)], result) == 1  # type: ignore[list-item]
+    assert await anchor_reconcile._wave(ORG, [_row(*PAGE)], result, links_open=False) == 1  # type: ignore[list-item]
     assert len(wave_world["waves"]) == 1
     assert (result.reparsed, result.replaced_closed) == (1, 0)
     assert result.errors == [f"reconcile {ORG} replaced: RuntimeError"]
