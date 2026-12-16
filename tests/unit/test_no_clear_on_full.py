@@ -72,6 +72,8 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/oauth.py::_refused_logged_at": _CODE_KEYED,
     "server/auth/tenancy.py::_held": _PER_ORG,
     "server/core/control_state.py::_DEAD": "code-keyed: one entry per feature that registers its dead-key test",
+    "server/core/control_state.py::_sweep_retry": "code-keyed: one entry per prefix the sweep registered, popped when a pass visits that prefix",
+    "server/core/control_state.py::_sweep_fetches": _IN_FLIGHT,
     "server/core/org_registry.py::_legacy": "per-org: the cell's live orgs marked legacy_name",
     "server/boot.py::_BOOT_TASKS": _IN_FLIGHT,
     "server/boot.py::_WARM": _CODE_KEYED,
