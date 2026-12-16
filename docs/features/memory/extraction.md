@@ -848,9 +848,11 @@ See [Claude Code](../integrations/claude-code.md).
 A deterministic classifier (`server/memory/domain/fact_quality.py`) runs on agent-facing reads
 (`loom_search`'s memory section and `context.pack`'s memories, through the
 `quality_filter` field of `memory.search`). It leaves out trajectory steps, session
-narration, generic tool hints, code locations the code index answers exactly, probe or
-placeholder writes, one-moment status, and restatements of a higher-ranked fact. Nothing
-is deleted.
+narration, code locations the code index answers exactly, probe or placeholder writes,
+one-moment status, and restatements of a higher-ranked fact. Of the hint notes the
+observe distiller writes (environment facts and pitfalls from one session), it keeps the
+best-ranked one: sessions in one place write hints that restate each other in other
+words. Nothing is deleted.
 
 To clean stored rows, `loom demote-activity-narration` demotes (confidence × 0.25) or
 labels them through `memory.apply`. It is a dry run without `--apply`;

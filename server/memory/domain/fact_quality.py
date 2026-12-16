@@ -9,8 +9,6 @@ when it is one of these classes; `None` means it may be returned.
   observe.record slice): evidence of a run, never a claim.
 - ``narration`` — what an agent or the user DID in a session ("User read lines
   1001-2000 …", "Claude ran a command on …"), from `activity_facts`' rule.
-- ``hint`` — a generic tool tip distilled from a session ("Use `grep -n` …",
-  source `observe.extract:hint`): procedure material, not a fact.
 - ``code_location`` — where a symbol or file sits (a path with a line number,
   a plugin-cache path): the code index answers it exactly, and the stored copy
   goes stale with the next merge.
@@ -23,6 +21,11 @@ The classes are conservative by construction: each was checked against every rea
 of a labelled set and must never fire on one. Precision over recall — a junk row that
 slips through is ranked below real ones by the caller; a real row classed as junk is
 lost.
+
+A session's hint note (`hint:<session>`, the environment facts and pitfalls the
+distiller wrote for the next agent in the same place) is no junk class, but a pool keeps
+only its best-ranked one: sessions that worked in one place write hints that restate each
+other in different words, which the restatement rule does not catch.
 """
 
 from __future__ import annotations
@@ -35,7 +38,8 @@ from server.memory.domain.activity_facts import is_activity_narration
 from server.memory.domain.transcript_rows import is_transcript_row
 from server.settings import settings
 
-HINT_TRACE = "observe.extract:hint"
+# `trajectory_notes.hint_memory_key`'s shape.
+_HINT_KEY_PREFIX = "hint:"
 
 _PROBE_KEY_RE = re.compile(
     r"(?:^|[/_:-])(?:probe|probes|smoke|phase1|p1b|fresh_key|bulk_probe|writepath_probe)"
@@ -181,8 +185,6 @@ def junk_class(
     text = _text(value)
     if key.startswith(("event:", "obs:")) or is_transcript_row(tags, trace):
         return "transcript"
-    if trace.startswith(HINT_TRACE) or key.startswith("hint:"):
-        return "hint"
     if _PROBE_VALUE_RE.search(text) or (_PROBE_KEY_RE.search(key) and len(text) < 120):
         return "probe"
     if text.lower().strip(" .!\n") in _PLACEHOLDERS:
@@ -307,11 +309,13 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
     """The fused pool without junk-class fact rows and without
     a fact whose claim is contained in a higher-ranked fact's (the same
     statement stored under a second key — "espresso" and "User's coffee type
-    is Espresso"). Chunks and summaries pass untouched (they are not rows this
-    classifier judges). Order is kept; returns (kept, counts by reason)."""
+    is Espresso"), and with one hint note, the best-ranked. Chunks and summaries pass
+    untouched (they are not rows this classifier judges). Order is kept; returns (kept,
+    counts by reason)."""
     kept: list[Any] = []
     seen: list[frozenset[str]] = []
     dropped: dict[str, int] = {}
+    hint_kept = False
     for h in hits:
         src = str(getattr(h, "source", "fact") or "fact")
         if src != "fact":
@@ -327,8 +331,9 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
                 kept.append(h)
             continue
         text = _hit_text(h)
+        key = str(getattr(h, "memory_key", "") or "")
         cls = junk_class(
-            str(getattr(h, "memory_key", "") or ""),
+            key,
             text,
             tags=getattr(h, "_row_tags", None) or getattr(h, "tags", None),
             memory_type=str(getattr(h, "memory_type", "") or ""),
@@ -340,6 +345,11 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
         if words and any(words <= prev or prev <= words for prev in seen if prev):
             dropped["restatement"] = dropped.get("restatement", 0) + 1
             continue
+        if key.startswith(_HINT_KEY_PREFIX):
+            if hint_kept:
+                dropped["hint"] = dropped.get("hint", 0) + 1
+                continue
+            hint_kept = True
         seen.append(words)
         kept.append(h)
     ordered = _drop_redundant_evidence(facts_first(kept), dropped)

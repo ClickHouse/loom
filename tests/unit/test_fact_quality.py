@@ -28,7 +28,6 @@ from server.memory.domain import fact_quality as fq
             {"tags": ["event", "from_observation", "tool:Bash"]},
             "transcript",
         ),
-        ("hint:851d543809cef5c5", "Useful Commands for Analyzing MergeTreeData.cpp", {}, "hint"),
         ("otel_fix_probe", "phase1 recheck 150930 — existing key => updated", {}, "probe"),
         (
             "otel_outcome_probe_b",
@@ -189,6 +188,22 @@ def test_junk_facts_and_question_echo_chunks_leave():
     kept, dropped = fq.drop_junk_and_restatements(hits)
     assert [h.memory_key for h in kept] == ["user_coffee_type"]
     assert dropped["probe"] == 1 and dropped["question_echo"] == 1
+
+
+def test_a_pool_keeps_its_best_ranked_hint_note():
+    env = "Black repo: use /opt/venvs/3.10 Python\n- The default python has no pytest."
+    hits = [
+        _hit("hint:aa", env, rank=0.9),
+        _hit("user_coffee_type", "User's coffee type is espresso", rank=0.8),
+        _hit(
+            "hint:bb",
+            "Black checkout notes\n- Run tests with the 3.10 virtualenv's pytest.",
+            rank=0.7,
+        ),
+    ]
+    kept, dropped = fq.drop_junk_and_restatements(hits)
+    assert [h.memory_key for h in kept] == ["hint:aa", "user_coffee_type"]
+    assert dropped == {"hint": 1}
 
 
 def test_a_chunk_with_the_answer_is_not_a_question_echo():
@@ -380,13 +395,13 @@ def test_cleanup_apply_labels_with_the_class(monkeypatch):
     monkeypatch.setattr(memory_apply, "handle_memory_apply", fake)
     cands = [
         {"memory_key": "a", "agent": "x", "user_id": "-", "session_id": "-", "class": "probe"},
-        {"memory_key": "b", "agent": "x", "user_id": "-", "session_id": "-", "class": "hint"},
+        {"memory_key": "b", "agent": "x", "user_id": "-", "session_id": "-", "class": "narration"},
     ]
     totals = asyncio.run(atc.apply("o", "ns", cands, action="label", **atc.junk_apply_kwargs(True)))
     assert totals["would_apply"] == 2 and totals["applied"] == 0
     assert all(i.dry_run for i in seen)
     assert sorted(tuple(i.label.tags) for i in seen) == [
-        ("fact_quality_junk", "junk:hint"),
+        ("fact_quality_junk", "junk:narration"),
         ("fact_quality_junk", "junk:probe"),
     ]
     assert all(i.reason == "junk-class row, not a fact" for i in seen)
