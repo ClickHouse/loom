@@ -220,8 +220,8 @@ async def naming(
 async def forget_namespace(org: str, namespace: str, *, ch: Any = None) -> list[str]:
     """Drop (org, namespace) from every bot of `org` registered on it, a disabled one
     included: it was released, and a next holder of the name is not who the bot was made
-    for. A bot keeps its state and its `updated_by`, which names the operator who last
-    registered, replaced or disabled it. Returns the bots changed."""
+    for. A bot keeps its state and its `updated_by`, which a registration, a replace or a
+    disable sets to the operator who made it. Returns the bots changed."""
     ch = ch or get_client()
     from server.auth.grant_claims import bot_change
 
