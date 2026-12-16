@@ -142,7 +142,7 @@ async def _run(result: CodePrHistoryResult) -> None:
         pass_context.set_cursor(nxt.namespace)
         pass_context.set_namespace(cfg.namespace)
         if not cfg.pr_source:
-            result.note = f"PR history is not available for {cfg.provider} remotes"
+            result.note = no_source_note(cfg)
             continue
         try:
             if await awaits_first_index(cfg, repo):
@@ -423,8 +423,16 @@ async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
     )
 
 
+def no_source_note(cfg: Any) -> str:
+    """Why an entry has no PR history, and for a self-hosted server how to read it."""
+    note = f"PR history is not available for {cfg.provider} remotes"
+    if cfg.provider == "git":
+        note += "; on a server whose #N names a pull request, set the entry's forge to git"
+    return note
+
+
 async def sync_git(
-    cfg: Any, repo: Any, result: CodePrHistoryResult, *, backfill_months: int = 0
+    cfg: Any, repo: Any, result: CodePrHistoryResult, *, backfill_months: int | None = None
 ) -> bool:
     """The ledger rows of an entry read from its mirror's git history, up to the indexed
     head (`git_head`), so the ledger never holds a change the index does not: the
@@ -438,7 +446,8 @@ async def sync_git(
 
     org, ns = cfg.org, cfg.namespace
     head = str(await repo.get_state(org, ns, "git_head") or "")
-    last = "" if backfill_months else str(await repo.get_state(org, ns, "pr_git_head") or "")
+    backfill = backfill_months is not None
+    last = "" if backfill else str(await repo.get_state(org, ns, "pr_git_head") or "")
     if not head:
         result.note = f"{cfg.label}: PR history not read: no indexed head"
         return False
@@ -453,7 +462,7 @@ async def sync_git(
     if on_trunk is None:
         result.note = f"{cfg.label}: PR history not read: the mirror has no trunk branch yet"
         return False
-    months = backfill_months or settings.code_pr_backfill_months
+    months = settings.code_pr_backfill_months if backfill_months is None else backfill_months
     since = naive_utc_now() - timedelta(days=30 * months)
     changes = await git_changes(git, head=head, last=last, since=since, on_trunk=on_trunk)
     async for prs in git_merged_prs(cfg, repo, git, changes):
@@ -464,7 +473,7 @@ async def sync_git(
         result.trailer_markers += marks.written
         result.trailers_ambiguous += marks.ambiguous
         result.prs_upserted += len(rows)
-    if not backfill_months:
+    if not backfill:
         await repo.set_state(org, ns, "pr_git_head", head)
         result.cursor = head
     return True
@@ -569,9 +578,10 @@ async def _trunk_chain(cfg: Any, git: str) -> set[str] | None:
     reaches, such as a release branch merged back, stays the branch's own. Empty for an
     entry with no trunk entry, None while the mirror has no trunk branch."""
     from server.code.app.index import gitrepo
-    from server.code.domain.index.repos import configured_repos, trunk_entry
+    from server.code.domain.index.repos import local_repos, trunk_entry
 
-    trunk = trunk_entry(cfg, configured_repos())
+    # A trunk another Loom indexes is never fetched here: the branch reads as a trunk.
+    trunk = trunk_entry(cfg, local_repos())
     if trunk is None:
         return set()
     # ponytail: the newest `_GIT_LIST_MAX`, as many as one listing reads; a trunk with

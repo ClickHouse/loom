@@ -212,7 +212,9 @@ head, so the ledger never holds a change the index does not. The remote does not
 which server it is, and every reader of the ledger (blame, the out-of-date checks,
 co-change) takes `#N` for a pull request, so an entry without the setting has no PR
 history. Leave it unset on GitLab and Azure DevOps, whose `#N` names an issue or a work
-item; the Repositories page does not set `forge`. A first-parent commit becomes a row
+item; the Repositories page does not set `forge`. Give such an entry's `repo` as
+`host/owner/name`: an `owner/name` reads as a GitHub repository elsewhere in Loom. A
+first-parent commit becomes a row
 when its message names the pull request the way the server writes it:
 
 | Server                       | Message                                    | Title                     |

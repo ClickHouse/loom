@@ -345,7 +345,10 @@ async def test_worker_skips_a_host_with_no_pr_source() -> None:
         patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
     ):
         result = await w.run_pass()
-    assert result.note == "PR history is not available for git remotes"
+    assert result.note == (
+        "PR history is not available for git remotes; "
+        "on a server whose #N names a pull request, set the entry's forge to git"
+    )
 
 
 @pytest.mark.asyncio

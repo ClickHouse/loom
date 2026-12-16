@@ -77,6 +77,8 @@ def test_blame_reads_the_same_forms() -> None:
     assert pr_number_of("Pull request #9: Speed up z") == landed_pr_of("Pull request #9: x") == 9
     assert pr_number_of("Merge pull request #12 from a/b") == pr_number_of("Add x (#12)") == 12
     assert pr_number_of("Fix #41: the crash") == 41 and landed_pr_of("Fix #41: the crash") == 0
+    revert = 'Revert "Merge pull request #12 from a/b" (#15)'
+    assert pr_number_of(revert) == landed_pr_of(revert) == 15
 
 
 def test_a_separator_in_a_message_stays_in_it() -> None:
@@ -114,6 +116,8 @@ def test_a_git_history_entry_names_no_forge_and_no_link() -> None:
     readable: Any = SimpleNamespace(cfg=repo_config(git_remote=REMOTE, forge="git"))
     assert _forge(readable, "") == ""
     assert pr_web_url("git.example.org/acme/widgets", 2) == ""
+    assert pr_web_url("acme/widgets", 2, forge="git") == ""
+    assert pr_web_url("acme/widgets", 2, git_remote=REMOTE, forge="git") == ""
 
 
 # ---- reading the mirror --------------------------------------------------------------
@@ -363,6 +367,29 @@ async def test_a_release_branch_leaves_out_its_trunks_history(
 
 
 @pytest.mark.asyncio
+async def test_the_pass_reads_a_git_history_entry_and_nothing_from_a_forge() -> None:
+    from server.code.workers import pr_history as w
+
+    cfg = repo_config(git_remote=REMOTE, forge="git")
+    sync_git, resolve, walk = AsyncMock(), AsyncMock(), AsyncMock()
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
+        patch("server.code.app.index.bootstrap.awaits_first_index", AsyncMock(return_value=False)),
+        patch.object(w, "sync_git", sync_git),
+        patch.object(w.run_links, "resolve_pending", resolve),
+        patch.object(w, "_backfill_windows", walk),
+        patch.object(w, "_sync_repo", side_effect=AssertionError("forge sync called")),
+        patch.object(w, "_sync_items", side_effect=AssertionError("forge items called")),
+        patch.object(w, "_fill_pr_heads", side_effect=AssertionError("forge heads called")),
+    ):
+        result = await w.run_pass()
+    assert result.errors == []
+    assert sync_git.await_args.args[0] is cfg and resolve.await_args.args[0] is cfg
+    assert walk.await_args.args[0] == []  # the GitHub walk takes no git-history entry
+
+
+@pytest.mark.asyncio
 async def test_the_worker_notes_a_host_with_no_pr_source() -> None:
     from server.code.workers import pr_history as w
 
@@ -409,5 +436,5 @@ async def test_backfill_prs_rereads_the_window_or_says_why_it_read_nothing(
     assert not repo.set_state.called  # the worker's cursor is the worker's
     out = capsys.readouterr()
     assert "backfill-prs: 3 PRs from the git history" in out.out
-    assert "backfill-prs: no PR history for gitlab remotes" in out.err
+    assert "backfill-prs: PR history is not available for gitlab remotes" in out.err
     assert f"backfill-prs: {cfg.label}: PR history not read: no mirror on this host" in out.err

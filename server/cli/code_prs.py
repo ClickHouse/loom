@@ -25,11 +25,9 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
     if cfg.pr_source == "git":
         return await _backfill_prs_git(args, cfg)
     if not cfg.pr_source:
-        print(
-            f"backfill-prs: no PR history for {cfg.provider} remotes; for a server whose "
-            "#N names a pull request, set the entry's forge to git",
-            file=sys.stderr,
-        )
+        from server.code.workers.pr_history import no_source_note
+
+        print(f"backfill-prs: {no_source_note(cfg)}", file=sys.stderr)
         return 2
     if not cfg.github_token:
         # Same policy as the code_pr_history worker: public repos read fine

@@ -206,8 +206,9 @@ def forgejo_api_repo(remote: str) -> str:
 def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "") -> str:
     """The web page of pull request `number`: for a Forgejo entry (`forge`), Forgejo's
     `/pulls/N` on the host and port of its `git_remote`, the API's own; otherwise from
-    `repo` as configured, GitHub's `/pull/N` for `owner/name`. '' for any other host,
-    whose server's link form is not known, and without a repository or number."""
+    `repo` as configured, GitHub's `/pull/N` for `owner/name`. '' for an entry read from
+    its git history (`forge: git`) or on any other host, whose server's link form is not
+    known, and without a repository or number."""
     if not number:
         return ""
     if forge == "forgejo" and git_remote:
@@ -216,7 +217,7 @@ def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "")
         except ValueError:
             return ""
         return f"{origin}/{owner}/{name}/pulls/{number}"
-    if not repo:
+    if forge == "git" or not repo:
         return ""
     if "." in repo.split("/", 1)[0]:
         return ""
