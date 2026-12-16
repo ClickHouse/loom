@@ -56,6 +56,9 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
 A `decision` row is identified by its key (category and scenario), not its text: in the
 write-time conflict check, a peer under another key is never a merge, a duplicate, a
 refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisions.md#decisions)).
+`memory.consolidate` takes a decision as it takes any fact, unless the decision has an
+active typed record (`decision.record` wrote one) or a kind status or set-aside tag: a
+merge would retire the key that record is stored under, and its state with it.
 A `definition` row is identified by its key too, and is judged against no row under
 another key: no write-time verdict, no supersession by the value-update pass, the
 `newest_wins` named-fact path or a templated pair inside one batch, and no conflict mark.
@@ -90,6 +93,17 @@ of what it asks the resolver to judge, a key only an idea holds in another sessi
 included. The idea stays `active` and labelled until someone decides it, unless a decided
 write retires it under `newest_wins` (a templated substitution or the same key) or the
 value-update pass retires it behind a later-dated row. A pinned row is decided.
+
+An event the observation worker distils from a run (source trace
+`observe.extract:event:…`) disputes nothing either. Events of one run read alike, and
+none is a claim another contradicts, so an event's own `conflict` or `refines` verdict
+answers `clear` with no peers, and it retires no row: not through `refines`, a
+templated batch sibling or the value-update pass. A revision of an event
+(a session distilled again) probes no restatement, and an event owes the conflict
+resolver no judgement. A merge, a duplicate and a pinned peer's refusal still apply. A
+row tagged `event` or `observation` by its writer is judged as any other; only the
+distiller writes the event source trace, and a writer that sets it opts only its own row
+out, as `decision:proposed` does.
 
 No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
 judges flagged and nearby pairs afterwards.

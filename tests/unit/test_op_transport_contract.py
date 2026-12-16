@@ -102,6 +102,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A timeline names a session or a run: one of the two.
     "code.session_timeline": {"session_id": "s"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
+    # A speaker preview names one identifier of the person at least.
+    "erasure.speaker_preview": {"namespaces": ["n"], "identifiers": {"emails": ["a@b.c"]}},
     # A hold is addressed as `H-<number>`.
     "knowledge.legal_hold.update": {"hold_id": "H-1"},
     "knowledge.legal_hold.release": {"hold_id": "H-1"},

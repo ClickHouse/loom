@@ -24,6 +24,7 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.api.models_crud import MemoryRestoreInput, MemoryRestoreOutput
+from server.memory.app import decision_causes
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
@@ -39,6 +40,7 @@ from server.memory.domain.lineage import (
     Quote,
     cut_quote,
     frozen_reason,
+    is_pr_address,
     item_time_of,
     item_type_of,
     origin_of,
@@ -183,13 +185,17 @@ async def record_mined(
 
 
 def frozen_by(
-    row: MemoryRow, edge: LineageEdge | None, *, content_author: str, outcome_tag: bool = True
+    row: MemoryRow,
+    edge: LineageEdge | None,
+    *,
+    content_author: str | None,
+    outcome_tag: bool = True,
 ) -> str:
     """Why the row stays when its document leaves (`lineage.frozen_reason`), or ''. An
     edge naming another row is an earlier incarnation's and reads as none. With
     `outcome_tag` False the row's outcome tag is not read, so the later reasons are: for
-    a caller that reads the outcome from the decision's record. Never called for an
-    author that was not read."""
+    a caller that reads the outcome from the decision's record. `content_author` None:
+    the author was not found, so every reason but "edited" is judged."""
     kept_by = edge.kept_by if edge is not None and edge.memory_id == row.memory_id else ""
     tags = row.tags if outcome_tag else [t for t in row.tags if t != OUTCOME_KNOWN_TAG]
     return frozen_reason(
@@ -304,7 +310,8 @@ def _in_call(edge: LineageEdge, doc_namespace: str, called: set[str]) -> bool:
 async def _live_elsewhere(
     org: str, doc_namespace: str, called: set[str], heads: Mapping[MemoryKey, MemoryRow]
 ) -> set[MemoryKey]:
-    """The keys whose row also cites a live document outside the call."""
+    """The keys whose row also cites a live document outside the call, or a merged PR's
+    description (`decision_causes.is_pr_description`)."""
     if not heads:
         return set()
     every = await store.edges_of_decisions(org, list(heads))
@@ -317,14 +324,24 @@ async def _live_elsewhere(
         ]
         if refs:
             other[k] = refs
+    cited = {ref for refs in other.values() for ref in refs}
     by_ns: dict[str, set[str]] = defaultdict(set)
-    for refs in other.values():
-        for ns, uri in refs:
-            by_ns[ns].add(uri)
-    live: set[DocRef] = set()
-    for ns, uris in by_ns.items():
+    for ns, uri in cited:
+        by_ns[ns].add(uri)
+    facts: dict[DocRef, HeadFacts] = {}
+    for ns, uris in sorted(by_ns.items()):
         found = await document_state.head_facts(org, ns, uris)
-        live |= {(ns, uri) for uri, facts in found.items() if not facts.deleted}
+        facts.update(((ns, uri), f) for uri, f in found.items())
+    # Records only where a PR's description can be: an address of its shape with no row.
+    records = await decision_causes.removal_records(
+        org, [ref for ref in cited if is_pr_address(ref[1]) and ref not in facts]
+    )
+    live = {
+        ref
+        for ref in cited
+        if not decision_causes.is_gone(facts, ref)
+        or decision_causes.is_pr_description(facts, records, ref)
+    }
     return {k for k, refs in other.items() if any(ref in live for ref in refs)}
 
 

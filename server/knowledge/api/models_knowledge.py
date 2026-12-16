@@ -31,6 +31,7 @@ from server.knowledge.api.models_anchors import (
     ClientChannelIn,
     ConfirmIn,
     ConfirmResultOut,
+    DecisionWarningOut,
     DerivedFromIn,
     DerivedFromOut,
     DraftOut,
@@ -42,6 +43,7 @@ from server.knowledge.api.models_anchors import (
     PartOut,
     ReplacedByOut,
     ReplacesOut,
+    RestsOnOut,
 )
 from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit
 from server.knowledge.api.models_legal_holds import omit_none
@@ -54,6 +56,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
+from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
 from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
 from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
@@ -97,6 +100,8 @@ SectionCodeState = Literal["", "fresh", "moved", "changed", "unresolved", "missi
 
 # One `replaces` entry: a document's address as written.
 ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
+# One `decisions` entry: a decision key as written, with an optional trailing comment.
+DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
 
 
 class KnowledgeAddInput(BaseModel):
@@ -113,7 +118,7 @@ class KnowledgeAddInput(BaseModel):
     # doc-level context.
     description: str = ""
     # Labels stored on the document and on every chunk; search and list filter on them.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # An https link to where the document came from, with a host and no user name, at
@@ -161,6 +166,13 @@ class KnowledgeAddInput(BaseModel):
     # marks close and readers see this document as their replacement. Sending it replaces
     # the list the field declared; omitting it keeps it.
     replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    # Decisions this document rests on, merged into the decisions: list of its frontmatter
+    # (each once, comments kept): decision:<16 hex> (this namespace),
+    # <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally
+    # followed by a # comment. A key that cannot be linked is stored and named in
+    # decision_warnings. It only adds keys: remove one from the frontmatter text. 422
+    # decisions_need_text without content.
+    decisions: list[DecisionEntry] = Field(default_factory=list, max_length=DECISIONS_MAX)
 
     # Agent drafts
 
@@ -254,6 +266,9 @@ class KnowledgeAddOutput(_TextWriteAnswer):
     # Frontmatter `replaces` or `supersedes` entries stored but not linked; the document
     # is stored either way.
     link_warnings: list[LinkWarningOut] = Field(default_factory=list)
+    # decisions: entries stored but not linked, or still linked to a decision that left,
+    # and decisions argument items not merged; the document is stored either way.
+    decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
 class KnowledgeUpsertInput(KnowledgeAddInput):
@@ -292,6 +307,9 @@ class KnowledgeUpsertOutput(_TextWriteAnswer):
     # Frontmatter `replaces` or `supersedes` entries stored but not linked; the document
     # is stored either way.
     link_warnings: list[LinkWarningOut] = Field(default_factory=list)
+    # decisions: entries stored but not linked, or still linked to a decision that left,
+    # and decisions argument items not merged; the document is stored either way.
+    decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
 class _SyncedFrom(BaseModel):
@@ -326,6 +344,21 @@ _PAST_TIME_GET_FIELDS = (
     "restored_since",
     "history_coverage",
 )
+
+
+class DecisionChangeOut(BaseModel):
+    """A changed decision the hit's document rests on, as you may know of it.
+
+    It changed after the document was written or last confirmed; key, kind and successor
+    are empty when you cannot read it."""
+
+    # The decision, as <namespace>/decision:<hex>.
+    key: str = ""
+    kind: ChangeKind | Literal[""] = ""
+    # The decision that superseded it, as <namespace>/decision:<hex>; '' when none or
+    # unreadable.
+    successor: str = ""
+    readable: bool
 
 
 class _SearchHit(BaseModel):
@@ -438,6 +471,9 @@ class _SearchHit(BaseModel):
     # The live document that replaces this one, as you may know of it; read that one
     # instead. Null when none does.
     replaced_by: ReplacedByOut | None = None
+    # The decisions this document rests on that changed since it was written or
+    # confirmed, as you may know of them.
+    decision_changes: list[DecisionChangeOut] = Field(default_factory=list)
     # Where the document's text is changed.
     text_owner: TextOwner | None = None
     # What changed, where to fix the text and what to check, for this hit; '' when
@@ -492,7 +528,7 @@ class KnowledgeSearchInput(BaseModel):
     query: str
     # Keep only chunks carrying at least one of these tags, exact case; empty = no tag
     # filter.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Require every one of `tags` on the chunk's document instead of any one; default off.
     tags_every: bool = False
     # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
@@ -788,7 +824,7 @@ class _KnowledgeBulkEntry(BaseModel):
     source_uri: str
     title: str = ""
     description: str = ""
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # As `knowledge.add`'s: an https link to where the document came from.
     source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
@@ -822,7 +858,7 @@ class KnowledgeBulkAddInput(BaseModel):
     namespace: str
     # The documents to add (1-500), each chunked and embedded like a `knowledge.add`;
     # each `source_uri` at most once, or the call is refused (422) with nothing written.
-    entries: list[_KnowledgeBulkEntry] = Field(..., min_length=1, max_length=500)
+    entries: list[_KnowledgeBulkEntry] = Field(..., min_length=1, max_length=500, fail_fast=True)
     # The agent writing the documents, stored on each and on every chunk for
     # provenance; an end-user token's signed `agent` takes its place. Empty = '-'.
     agent: str = Field(default="", max_length=128)
@@ -1054,7 +1090,7 @@ class KnowledgeOutlineInput(BaseModel):
     source_uri: str
     # Heading breadcrumb of the section to return as `section_content`;
     # empty returns the outline only.
-    section_path: list[str] = Field(default_factory=list)
+    section_path: list[str] = Field(default_factory=list, fail_fast=True)
     # When True, `section_content` also includes the section's subsections.
     include_children: bool = True
     # Hidden text
@@ -1327,6 +1363,10 @@ class KnowledgeGetOutput(BaseModel):
     # The documents this one replaces, each with who declared it and whether it is still
     # live, as you may know of them; [] when it replaces none, null when not read.
     replaces: list[ReplacesOut] | None = None
+    # The decisions this document rests on, in frontmatter order, as you may know of
+    # them; [] when it names none, null when its marks or its links were not read
+    # (degraded names marks_unread or links_unread) or no parse record holds its text yet.
+    rests_on: list[RestsOnOut] | None = None
     # Whether an agent's change of the document is refused: a person protected it, or a
     # protected prefix of its namespace covers it.
     protected: bool | None = None
@@ -1413,7 +1453,7 @@ class KnowledgeListInput(BaseModel):
     # `namespace` alone.
     namespaces: NamedNamespaces = Field(default_factory=list)
     # Documents carrying any one of these tags, in any case.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -1440,7 +1480,7 @@ class KnowledgeListInput(BaseModel):
     property_equals: dict[
         Annotated[str, Field(min_length=1, max_length=PROPERTY_KEY_CHARS_MAX)],
         Annotated[str, Field(min_length=1, max_length=PROPERTY_VALUE_CHARS_MAX)],
-    ] = Field(default_factory=dict, max_length=PROPERTY_FILTERS_MAX)
+    ] = Field(default_factory=dict, max_length=PROPERTY_FILTERS_MAX, fail_fast=True)
     # Leave out the documents a live document replaces (they are live and listed
     # otherwise, only demoted in search); `include_superseded` is the other way round: it
     # brings back deleted documents.
@@ -1470,7 +1510,7 @@ class KnowledgeListInput(BaseModel):
     # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
     # `steward`, `responsible`) unless null or an empty list. The Library page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
-    fields: list[str] | None = None
+    fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
     # lists every author's drafts of the last 30 days.
     has_open_draft: bool = False
@@ -1546,6 +1586,10 @@ class _KnowledgeListEntry(ProjectedRow):
     # How many anchor warnings the document's latest parse record holds, 0 without one;
     # the record can be of an older text (knowledge.outline's `anchors_current`).
     anchor_warnings: int = 0
+    # How many decisions warnings the document's latest parse record holds (entries not
+    # linked, linked entries whose decision changed, decision keys under replaces or
+    # supersedes), 0 without one.
+    decision_warnings: int = 0
     # The document's frontmatter properties, as `knowledge.get` serves them, `{}` when it
     # has none; None while its text is not parsed yet (written by an older server), for a
     # deleted document and for a copy of a source. Rides whatever `fields` names unless
@@ -1826,7 +1870,7 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     # New description; None leaves it unchanged, empty string clears it.
     description: str | None = None
     # New tag list, replacing the old one; None leaves it unchanged, `[]` clears it.
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, fail_fast=True)
     # Whether names this document writes as code become anchors where its repository and
     # namespace allow them; false turns them off for this document until set true again,
     # through every later write and sync. None leaves it unchanged.
@@ -1866,8 +1910,8 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     # knowledge.get include_hidden's hidden_passages, or "all_current" for every passage
     # the document holds now; [] serves none again. A person only, never over MCP. None
     # leaves it.
-    hidden_visible: list[str] | Literal["all_current"] | None = Field(
-        default=None, json_schema_extra=MCP_HIDDEN
+    hidden_visible: Annotated[list[str], Field(fail_fast=True)] | Literal["all_current"] | None = (
+        Field(default=None, json_schema_extra=MCP_HIDDEN)
     )
 
     # --- living documents: protection ---
@@ -2064,7 +2108,7 @@ class KnowledgeIngestInput(BaseModel):
     # Prepended with the title to each chunk before embedding.
     description: str = ""
     # Labels stored on the document and every chunk.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Free-form JSON stored with the document and every chunk.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # As `knowledge.add`'s: an https link to where the document came from, stored in
@@ -2323,7 +2367,7 @@ class KnowledgeDatasetApproveInput(BaseModel):
     # The snapshot the caller reviewed (knowledge.dataset_get); refused once another serves.
     snapshot_id: str
     # Column name to the type it is held as; the columns not named keep theirs.
-    columns: dict[str, DatasetType] = Field(default_factory=dict, max_length=1024)
+    columns: dict[str, DatasetType] = Field(default_factory=dict, max_length=1024, fail_fast=True)
 
 
 class KnowledgeDatasetApproveOutput(BaseModel):

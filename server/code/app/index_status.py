@@ -33,7 +33,7 @@ from server.code.api.models_status import (
     CodeTierHealth,
     CodeWorkerStatus,
 )
-from server.code.app import groups
+from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
@@ -142,11 +142,18 @@ _SNAPSHOT_EXCLUDE = frozenset(
 )
 _SNAPSHOT_STATE_VALUE_MAX = 1024
 # The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage, the
-# repository's file documents option and what its last pass left); the rest of the map is
-# code.index_status's, which never reads a published row. Slim rows that kept the whole
-# map were still ~10 KiB each.
+# repository's file documents option and what its last pass left, its PR decision
+# switches); the rest of the map is code.index_status's, which never reads a published row.
+# Slim rows that kept the whole map were still ~10 KiB each.
 _SNAPSHOT_STATE_KEYS = frozenset(
-    {"git_head", "bootstrap_stage", "clone_head", repo_documents.STATE_KEY, repo_documents.HEAD_KEY}
+    {
+        "git_head",
+        "bootstrap_stage",
+        "clone_head",
+        repo_documents.STATE_KEY,
+        repo_documents.HEAD_KEY,
+        pr_decisions_state.STATE_KEY,
+    }
 )
 
 
@@ -299,9 +306,10 @@ async def _clone_lags(
 
 
 def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHealth]:
-    """Each recorded tier's health, with the lag of the watermark the tier advances
-    (`lags` is keyed by state key: `git_head` for ingest, each compiler tier's own),
-    leaving out a tier switched off on Lite (`switched_off_tiers`)."""
+    """Each recorded tier's health, with the line of a failure's error that says why and
+    the lag of the watermark the tier advances (`lags` is keyed by state key: `git_head`
+    for ingest, each compiler tier's own), leaving out a tier switched off on Lite
+    (`switched_off_tiers`)."""
     from dataclasses import asdict
 
     from server.code.app.index.tier_health import switched_off_tiers
@@ -310,7 +318,9 @@ def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHe
     off = switched_off_tiers()
     return [
         CodeTierHealth(
-            **asdict(h), lag_commits=lags.get(tier_health.WATERMARK_FOR_TIER.get(tier, ""), -1)
+            **asdict(h),
+            error_line=tier_health.error_line(h.kind, h.error) if h.failing else "",
+            lag_commits=lags.get(tier_health.WATERMARK_FOR_TIER.get(tier, ""), -1),
         )
         for tier, h in tier_health.from_state(state).items()
         if tier not in off

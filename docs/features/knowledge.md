@@ -1398,16 +1398,24 @@ loom sources retention --namespace legal --name board-calls --cancel-pending pc_
 loom sources show --namespace legal --name board-calls
 ```
 
-`loom sources` is the Python SDK's CLI, signed in with `loom login`. The dashboard shows
-each source's retention and pending deletions on its row, with **Cancel** for an admin.
+`loom sources` is the Python SDK's CLI, signed in with `loom login`. A source can start
+with a retention: `loom knowledge source add --retention-days 30` (and
+`--retention-scope`), or **Delete automatically** in the dashboard's add form. In the
+dashboard a namespace admin changes it with **Privacy and retention…** in the source's
+row menu, which previews the counts and asks for the source's name before a change that
+deletes documents. Each source's row shows its retention, or what keeps its documents
+without one while no deletion is pending ("No retention: kept while Drive has them"), and
+its pending deletions, with
+**Cancel** for an admin; Source details summarise the same.
 A document under a legal hold is not deleted until the hold is released; the hold's
 answers count such documents (`conflicts.past_retention`). In Recently deleted, a
 document past its source's retention offers no restore, since the next pass would delete
 it for good.
 
 A source whose retention or legal holds Loom cannot read is `blocked`: it reads, writes
-and deletes nothing until they read again. Saving the retention again rewrites an
-unreadable setting as "no retention"; a sync request checks the holds again. The design,
+and deletes nothing until they read again. Setting the retention again, on or off,
+rewrites an unreadable setting; Loom saves no value the admin did not pick. A sync
+request checks the holds again. The design,
 including the preview hash and the pass, is in
 [source governance](../architecture/source-governance.md).
 
@@ -2220,6 +2228,24 @@ recording files, and with `include_turns: true` a page of 200 turns and a
 `agent.knowledge.get(uri, include_turns=True)`; `loom docs cat --turns <address>`
 prints each turn's speaker, offset, UTC time and text; the Library's preview lists the
 turns above the extracted text.
+
+**Transcripts stored before turn maps.** A transcript an older build stored has no turn
+map. The `discussion_turn_backfill` worker, on with the sync, reads each such Zoom
+transcript from the store once more, up to 20 a source every 10 minutes, and stores its
+map only when the transcript renders to the stored text exactly (or, for one written from
+its first file alone, when that file does): its text, title, metadata, chunks and the
+decisions citing it never change. A transcript Zoom no longer has keeps its five-minute
+sections as its only times (`time_precision: "section"`), and so does one whose read
+failed on five passes. A refused read (403, 400 or 422) counts one try and stops the
+source's rereads until the next pass, so a credential that lost its recording scope,
+which every recording refuses, loses nothing for many passes (with 30 transcripts
+waiting, none reads `section` before the 121st pass, about 20 hours): rotate it. A Drive
+source's Meet exports get their time markers from their stored text, with no request to
+Google. `knowledge.source.inspect` answers the progress in `time_precision_counts`
+(`turn`, `marker`, `section`, and `pending` for a transcript not reached yet) and each
+listed document's `time_precision` and `item_time`; `loom knowledge source inspect`
+prints them, and the source's details in the dashboard show a **Turn times** line. A
+mirrored source answers no counts.
 
 A credential whose token answer holds any scope that is not `<resource>:read…`, or
 names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `check`
@@ -4114,12 +4140,17 @@ default 20) bounds the listed documents and every finding's samples.
   `loom decisions extract` writes it), per listed document and for the namespace. A
   citation of `doc#v2#Intro` counts for the document `doc#v2`, never for `doc`. Each
   stage is counted apart: `decided`, and `proposed` (a decision recorded with
-  `stage="proposed"`, tagged `decision:proposed`). Within a stage, the rows are counted
-  as confirmed (pinned or attested; for a proposal that backs its wording, not a
-  choice), unconfirmed, tagged `source-changed`, and with a recorded outcome. Rows the
-  extractor wrote into a repository's namespace are not counted. Its `definition` says
-  this in plain words, and its `refs` lists the field, citation format, command, op and
-  tag the definition means.
+  `stage="proposed"`, tagged `decision:proposed`). Within a stage, `total` splits into
+  `confirmed` (a person attested the current content, a correction they confirmed
+  included), `pinned` (pinned, with no person's confirmation; for a proposal a pin backs
+  its wording, not a choice) and `unconfirmed` (the rest), so the three add up to
+  `total`. `process_checked` counts the unconfirmed rows only a service account checked,
+  and `source_changed` and `outcome_known` the rows tagged `source-changed` and those with
+  a recorded outcome. Rows the extractor wrote into a repository's namespace are not
+  counted. Its `definition` says this in plain words, and its `refs` lists the field,
+  citation format, command, op and tag the definition means. The dashboard prints a
+  stage as "Decided: 12 (4 confirmed, 2 pinned, 6 unconfirmed, 1 checked by a process,
+  0 source changed, 1 with an outcome)".
 - **`findings`**: one per check, in the shape of the [audit's
   findings](./namespaces-and-sharing.md#reading-a-namespaces-health), a clean check at
   `info` with count 0. `documents_without_chunks`, `unembedded_chunks` and

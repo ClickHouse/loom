@@ -22,6 +22,8 @@ from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
 from server.memory.domain.lock import assert_unlocked
+from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, pg_publish
@@ -37,7 +39,7 @@ from server.memory.store.inserts import (
     insert_memory_versions,
 )
 from server.memory.store.reads import heads_by_ids, memory_rows_by_identity_keys
-from server.memory.store.records import tombstone_decision_records
+from server.memory.store.records import tombstone_kind_records
 from server.memory.store.redaction import delete_by_key
 from server.memory.store.rows import (
     IdentityKey,
@@ -76,6 +78,7 @@ async def write_versions_by_ids(
     exact: bool = False,
     guard_sha256: Mapping[str, str] | None = None,
     whole: bool = False,
+    carry: tuple[str, ...] = (),
 ) -> int:
     """Write a new version of each live row in `memory_ids`: `update(existing)`'s
     overrides on every persisted column carried forward, a fresh `version` unless it
@@ -92,7 +95,9 @@ async def write_versions_by_ids(
     rows (`mirror_status_to_embeddings(judged=True)`). `strict`: a failed status
     mirror raises instead of being logged. `exact`: the rows are committed only over the
     heads read here, else 503 (`insert_versions_over_heads`). `whole`: with an id that is
-    not found or that `skip` leaves, nothing is written.
+    not found or that `skip` leaves, nothing is written. `carry`: columns the vector rows
+    copy from every row written, active ones included (a kind row's `tags` and
+    `memory_type`), as well as its status.
     Returns the rows written, or confirmed."""
 
     if not memory_ids:
@@ -152,20 +157,31 @@ async def write_versions_by_ids(
             if on_unconfirmed is not None
             else [r for r in rows if heads.get(_key_in_org(r), -1) <= int(r["version"])]
         )
-    await _mirror_statuses(rows, ch=ch, judged=judged, strict=strict, sequential=strong)
+    await _mirror_statuses(
+        rows, ch=ch, judged=judged, strict=strict, sequential=strong, carry=carry
+    )
     return len(confirmed)
 
 
 async def _mirror_statuses(
-    rows: list[dict[str, Any]], *, ch: Any, judged: bool, strict: bool, sequential: bool
+    rows: list[dict[str, Any]],
+    *,
+    ch: Any,
+    judged: bool,
+    strict: bool,
+    sequential: bool,
+    carry: tuple[str, ...],
 ) -> None:
     """A status change on loom.memory mirrored onto the row memory.search reads: the pool
     filters and penalises on memory_embeddings.status, so without it search would keep
-    admitting superseded and unpenalised conflicted rows."""
-    status_changes = [r for r in rows if r.get("status") and r.get("status") != "active"]
-    if status_changes:
+    admitting superseded and unpenalised conflicted rows. With `carry`, every row is
+    mirrored with those columns too, since a search reads them from the vector row."""
+    mirrored = (
+        rows if carry else [r for r in rows if r.get("status") and r.get("status") != "active"]
+    )
+    if mirrored:
         await mirror_status_to_embeddings(
-            status_changes, ch=ch, judged=judged, strict=strict, sequential=sequential
+            mirrored, ch=ch, judged=judged, strict=strict, sequential=sequential, carry=carry
         )
 
 
@@ -389,15 +405,16 @@ async def insert_versions_over_heads(
     it, only the insert is fenced and the source may have moved before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
-    commit's lease, so a redaction waits out the ClickHouse writes it makes, and a failure
-    of it is raised once the commit is published. `landed` runs once the rows are in,
-    outside the lease: on ClickHouse right after the insert, before `then`; under Postgres
-    after the publish, whatever `then` did. `documented`: the rows that owe a live search
-    document, which `then` writes unless `documents` holds them; under Postgres only
-    documents ClickHouse holds at their row's version are settled, and the delivery
-    worker builds one it did not. `documents`, under Postgres: every documented row's
-    search document, sent after the rows in the publish's flush, which settles it; no
-    settle read runs. `sources`: the revisions the rows copy (`Admission.sources`), with
+    commit's lease, which holds the rows' deliveries from the lanes until it is done, so a
+    redaction waits out the ClickHouse writes it makes, and a failure of it is raised once
+    the commit is published. `landed` runs once the rows are in, outside the lease: on
+    ClickHouse right after the insert, before `then`; under Postgres after the publish,
+    whatever `then` did. `documented`: the rows that owe a live search document, which
+    `then` writes unless `documents` holds them; under Postgres only documents ClickHouse
+    holds at their row's version are settled, and the lanes send a stub of one it did
+    not. `documents`, under Postgres: every documented row's search document, whose
+    vectors the commit stages for the lanes, which send it after the rows; no settle read
+    runs. `sources`: the revisions the rows copy (`Admission.sources`), with
     `live_sources` each still its key's live head. `on_commit` is called once the rows
     are in, before holder cleanup or publication can fail. A commit whose publication is
     pending is done. `caused`, under Postgres: the jobs the rows cause, enqueued in their
@@ -430,7 +447,13 @@ async def insert_versions_over_heads(
     owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
     try:
         committed = await pg_publish.commit(
-            rows, targets=owed, admission=admission, refuse_values=refuse_values, caused=caused
+            rows,
+            targets=owed,
+            admission=admission,
+            documents=documents,
+            follow_ups=then is not None,
+            refuse_values=refuse_values,
+            caused=caused,
         )
     except pg_memory.HeadMoved:
         raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
@@ -440,21 +463,26 @@ async def insert_versions_over_heads(
         ) from None
     if on_commit is not None:
         on_commit()
-    answer, failed = 0, None
+    answer, failed, returned = 0, None, False
     if then is not None:
         try:
             with pg_lease.leased(committed.deadline), sequential_reads():
                 answer = await then() or 0
+            returned = True
             if documented and not documents:
                 await _settle_documents(committed, documented, ch=ch)
         except pg_lease.PublicationPending:
             _log.warning("a copy's follow-up was left: its commit's lease ended first")
         except Exception as e:  # noqa: BLE001 — raised once the commit is published
             failed = e
+        try:
+            await pg_publish.hand_over(committed, returned=returned)
+        except Exception as e:  # noqa: BLE001 — the lanes take them once the lease ends
+            _log.warning("deliveries left to their lease's end: %s", error_summary(e))
     try:
-        await pg_publish.publish(committed, documents=documents, ch=ch)
+        await pg_publish.publish(committed)
     except pg_lease.PublicationPending:
-        _log.info("committed %d version row(s) left for the delivery worker", len(rows))
+        _log.info("committed %d version row(s) left for the publication lanes", len(rows))
     if landed is not None:
         await landed()
     if failed is not None:
@@ -471,10 +499,9 @@ async def insert_documented_versions(
 ) -> bool:
     """Write `rows` with their search documents (`documents`, one embedding row for each),
     rechecking no head. Whether the rows reached ClickHouse: False when their publication
-    is pending, which is done. Under Postgres the commit owes the documents and they are
-    published with the rows, within the commit's lease, so an erasure waits them out and
-    the delivery worker builds one a failure left; a refused document leaves the
-    publication pending, so False, though the rows may be in. On ClickHouse the rows,
+    is pending, which is done. Under Postgres the commit owes the documents and stages
+    their vectors, and the lanes publish them with the rows; a refused document leaves
+    the publication pending, so False, though the rows may be in. On ClickHouse the rows,
     then their documents; a failed document is logged, not raised."""
     if len(documents) != len(rows):
         raise ValueError("one search document per row")
@@ -488,11 +515,13 @@ async def insert_documented_versions(
     check_memory_rows(rows)
     owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
     admission = pg_memory.Admission(generations=dict(policy)) if policy else None
-    committed = await pg_publish.commit(rows, targets=owed, admission=admission)
+    committed = await pg_publish.commit(
+        rows, targets=owed, admission=admission, documents=documents
+    )
     try:
-        await pg_publish.publish(committed, documents=documents, ch=ch)
+        await pg_publish.publish(committed)
     except pg_lease.PublicationPending:
-        _log.info("committed %d version row(s) left for the delivery worker", len(rows))
+        _log.info("committed %d version row(s) left for the publication lanes", len(rows))
         return False
     return True
 
@@ -500,9 +529,10 @@ async def insert_documented_versions(
 async def _settle_documents(
     committed: Any, documented: Sequence[bool], *, ch: _CHClient | None = None
 ) -> None:
-    """Clear only documents ClickHouse holds at their row's version (`held_document_keys`).
-    Failing that, the delivery worker settles one it finds there and builds again one
-    written below it (an Undo's rows, re-emitted at their own)."""
+    """Clear only documents ClickHouse holds at their row's version (`held_document_keys`),
+    under the lease the writer holds (`FIRST_TOKEN`). Failing that, a lane settles one it
+    finds there and sends a stub of one written below it (an Undo's rows, re-emitted at
+    their own)."""
     owed = [(r, q) for r, q, d in zip(committed.rows, committed.seqs, documented, strict=True) if d]
     try:
         held = await pg_publish.held_document_keys(
@@ -516,7 +546,7 @@ async def _settle_documents(
             ]
         )
     except Exception as e:  # noqa: BLE001 — the commit stands; the worker settles or builds them
-        _log.warning("documents left owed for the delivery worker: %s", error_summary(e))
+        _log.warning("documents left owed for the publication lanes: %s", error_summary(e))
 
 
 async def _head_versions(
@@ -923,7 +953,7 @@ async def _write_dependents(
     downgrade copies only those of its head's own hash (none for a head written before
     hashes), so neither carries text a redaction of another version may be purging.
     Under Postgres an embedded downgrade owes its search document until ClickHouse holds
-    it, else the delivery worker builds it. Best effort: the keys written, and whether the
+    it, else a lane sends a stub of it. Best effort: the keys written, and whether the
     batch was refused because a head moved since its read (Postgres)."""
     if not keys:
         return set(), False
@@ -1279,10 +1309,10 @@ async def _tombstone_heads(
                     ) from None
                 continue  # a head of the page changed since it was read: read it again
             try:
-                await pg_publish.publish(committed, ch=ch)
+                await pg_publish.publish(committed)
             except pg_lease.PublicationPending:
                 # Committed, so done: search serves no hit of a tombstoned head meanwhile.
-                _log.info("a cleared page is left for the delivery worker")
+                _log.info("a cleared page is left for the publication lanes")
             total += len(rows)
         locked += len(heads) - len(rows)
         after, rereads = identity_key(page[-1]), 0
@@ -1354,16 +1384,16 @@ async def tombstone_cascade_by_ids(
     tombstone version (`memory_change`), for the caller's webhook events."""
     ch = ch or _default_client()
     tombstoned: list[dict[str, Any]] = []
-    decisions: set[str] = set()
+    kinds: dict[str, set[str]] = {}  # each kind's keys
     # The tombstones' version, which the vector retire carries: drawn on first use, once
     # every row is read, so a write that landed before the read sorts below it, and above
     # a head written on a replica whose clock is ahead.
     drawn: int | None = None
-    decision_version = 0  # the highest of the decision rows' tombstones
+    kind_version = 0  # the highest of the kind rows' tombstones
     listed = {str(m) for m in memory_ids}
 
     def _tombstone(existing: MemoryRow) -> dict[str, Any]:
-        nonlocal drawn, decision_version
+        nonlocal drawn, kind_version
         if beside is not None:
             mid = str(existing.memory_id)
             if (other := beside.get(mid)) is not None:
@@ -1376,9 +1406,9 @@ async def tombstone_cascade_by_ids(
             drawn = next_version()
         v = version_over(existing, drawn)
         tombstoned.append(memory_change(existing, v))
-        if existing.memory_type == "decision":
-            decisions.add(existing.memory_key)
-            decision_version = max(decision_version, v)
+        if existing.memory_type in KIND_TYPES:
+            kinds.setdefault(existing.memory_type, set()).add(existing.memory_key)
+            kind_version = max(kind_version, v)
         overrides: dict[str, Any] = {
             "status": "tombstoned",
             "tombstoned_at": when,
@@ -1404,15 +1434,19 @@ async def tombstone_cascade_by_ids(
     )
     if not written:
         return []
-    # A decision's record goes with its writer's row, as on memory.delete; under Postgres
-    # the tombstone's publication retires it (`pg_publish.retire_decision_records`).
-    keys = sorted(decisions)
-    if keys and not pg.enabled():
+    # A kind's record goes with its writer's row, as on memory.delete; under Postgres the
+    # tombstone's publication retires it (`pg_publish.retire_kind_records`).
+    if pg.enabled():
+        return tombstoned
+    for kind, keys in sorted(kinds.items()):
         try:
-            await tombstone_decision_records(org, namespace, keys, version=decision_version, ch=ch)
+            await tombstone_kind_records(
+                org, namespace, sorted(keys), schema=KINDS[kind].schema, version=kind_version, ch=ch
+            )
         except Exception as e:  # noqa: BLE001 — the row tombstones stand
             _log.warning(
-                "decision records not retired in %s/%s for %d key(s): %s",
+                "%s records not retired in %s/%s for %d key(s): %s",
+                kind,
                 org,
                 namespace,
                 len(keys),

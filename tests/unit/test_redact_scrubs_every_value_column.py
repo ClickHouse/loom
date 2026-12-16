@@ -373,13 +373,13 @@ async def test_the_search_row_purge_judges_by_real_hash_version_bound_and_fence(
 
 
 def test_the_record_purge_reaches_every_table_that_holds_a_record() -> None:
-    """A table with a record id column holds a decision record's fields or a copy of
+    """A table with a record id column holds a kind record's fields or a copy of
     them. Each one is purged, by a lightweight delete bounded by org and namespace: a
     record table added without its purge fails here."""
     from tests.unit.schema_ddl import columns, tables
 
     holding = {f"loom.{t}" for t in tables() if any("record_id" in c for c in columns(t))}
-    scrubs = redaction.decision_record_scrubs("acme", "shop", "customer", [_MID])
+    scrubs = redaction.kind_record_scrubs("acme", "shop", "customer", [_MID], ["decision"])
     assert {s.table for s in scrubs} == holding
     assert len(scrubs) == len(holding) == 4
     for s in scrubs:

@@ -339,6 +339,23 @@ class CodeOps:
             "_ops.CodeDiagramOutput", await self._agent.call("code.diagram", body, **options)
         )
 
+    async def draft_doc(
+        self, body: _ops.CodeDraftDocBody | None = None, /, **options: Any
+    ) -> _ops.CodeDraftDocOutput:
+        """`code.draft_doc`."""
+        return cast(
+            "_ops.CodeDraftDocOutput", await self._agent.call("code.draft_doc", body, **options)
+        )
+
+    async def draft_targets(
+        self, body: _ops.CodeDraftTargetsBody | None = None, /, **options: Any
+    ) -> _ops.CodeDraftTargetsOutput:
+        """`code.draft_targets`."""
+        return cast(
+            "_ops.CodeDraftTargetsOutput",
+            await self._agent.call("code.draft_targets", body, **options),
+        )
+
     async def edit_context(
         self, body: _ops.CodeEditContextBody | None = None, /, **options: Any
     ) -> _ops.CodeSymbolOutput:
@@ -559,6 +576,15 @@ class CodeOps:
         return cast(
             "_ops.CodeRepoSetDocumentsOutput",
             await self._agent.call("code.repo.set_documents", body, **options),
+        )
+
+    async def repo_set_pr_decisions(
+        self, body: _ops.CodeRepoSetPrDecisionsBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoSetPrDecisionsOutput:
+        """`code.repo.set_pr_decisions`."""
+        return cast(
+            "_ops.CodeRepoSetPrDecisionsOutput",
+            await self._agent.call("code.repo.set_pr_decisions", body, **options),
         )
 
     async def repo_set_source(
@@ -1286,6 +1312,15 @@ class ErasureOps:
         """`erasure.request`."""
         return cast(
             "_ops.ErasureRequestOutput", await self._agent.call("erasure.request", body, **options)
+        )
+
+    async def speaker_preview(
+        self, body: _ops.ErasureSpeakerPreviewBody | None = None, /, **options: Any
+    ) -> _ops.ErasureSpeakerPreviewOutput:
+        """`erasure.speaker_preview`."""
+        return cast(
+            "_ops.ErasureSpeakerPreviewOutput",
+            await self._agent.call("erasure.speaker_preview", body, **options),
         )
 
     async def status(
@@ -3245,6 +3280,15 @@ class MemoryOps:
         """`memory.statuses`."""
         return cast(
             "_ops.MemoryStatusesOutput", await self._agent.call("memory.statuses", body, **options)
+        )
+
+    async def suggestions(
+        self, body: _ops.MemorySuggestionsBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestionsOutput:
+        """`memory.suggestions`."""
+        return cast(
+            "_ops.MemorySuggestionsOutput",
+            await self._agent.call("memory.suggestions", body, **options),
         )
 
     async def sweep_expired(

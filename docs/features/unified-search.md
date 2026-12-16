@@ -511,9 +511,10 @@ working memory, profile, pins or a guide change.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
   `namespace_guide` only when the namespace has a
-  [guide](./namespaces-and-sharing.md#a-namespaces-guide). `other_namespaces` renders only when one of the
-  first nine other memory namespaces the caller has taken up has a guide or a pinned row, and never for a token
-  narrowed to one user or session.
+  [guide](./namespaces-and-sharing.md#a-namespaces-guide). `mentor` is never rendered for a request narrowed to
+  one user or session ([the mentor](./namespaces-and-sharing.md#the-mentor)). `other_namespaces` renders only when
+  one of the first nine other memory namespaces the caller has taken up has a guide or a pinned row, and never for
+  a token narrowed to one user or session.
 
 Section contents and limits: [working memory and profiles](./memory/working-memory-and-profiles.md),
 [procedures and learnings](./memory/procedures-and-learnings.md).

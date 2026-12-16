@@ -35,6 +35,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 
@@ -60,6 +61,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `anchor_warnings` | `list[AnchorWarningOut]` | Anchors the write could not track; the document is stored either way. |
 | `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
 | `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
+| `decision_warnings` | `list[DecisionWarningOut]` | decisions: entries stored but not linked, or still linked to a decision that left, and decisions argument items not merged; the document is stored either way. |
 
 ## `knowledge.bulk_add`
 
@@ -520,6 +522,7 @@ Fetch a single document by source_uri.
 | `derived_from` | `list[DerivedFromOut] \| None` | The documents this one was built from, each with its state now, as you may know of them; [] when it names none, null when they were not read (as stale_sections). |
 | `replaced_by` | `ReplacedByOut \| None` | The live document that replaces this one, as you may know of it; also on `found: false` for a deleted address a live document replaces (a rename). |
 | `replaces` | `list[ReplacesOut] \| None` | The documents this one replaces, each with who declared it and whether it is still live, as you may know of them; [] when it replaces none, null when not read. |
+| `rests_on` | `list[RestsOnOut] \| None` | The decisions this document rests on, in frontmatter order, as you may know of them; [] when it names none, null when its marks or its links were not read (degraded names marks_unread or links_unread) or no parse record holds its text yet. |
 | `protected` | `bool \| None` | Whether an agent's change of the document is refused: a person protected it, or a protected prefix of its namespace covers it. |
 | `protected_by` | `str \| None` | Who protected the document and when (UTC); '' and null when only a prefix covers it. |
 | `protected_at` | `datetime \| None` |  |
@@ -1460,6 +1463,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
 | `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
 | `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
+| `time_precision_counts` | `dict[str, int]` | Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's transcript the backfill has not reached, or a document whose map write failed); {}… |
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 
@@ -2420,6 +2424,7 @@ Same fields as knowledge.add.
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 
@@ -2448,6 +2453,7 @@ Same fields as knowledge.add.
 | `anchor_warnings` | `list[AnchorWarningOut]` | Anchors the write could not track; the document is stored either way. |
 | `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
 | `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
+| `decision_warnings` | `list[DecisionWarningOut]` | decisions: entries stored but not linked, or still linked to a decision that left, and decisions argument items not merged; the document is stored either way. |
 
 ## `knowledge.vector_search_set`
 

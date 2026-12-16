@@ -327,9 +327,9 @@ def pr_number_of(subject: str) -> int:
     server writes (`git_history.merged_change`); else the first `#N` in the subject; 0
     when none."""
     if change := merged_change(subject, ""):
-        return change[0]
+        return change.number
     for rx in (_MERGE_PR_RE, _SQUASH_PR_RE, _ANY_PR_RE):
-        m = rx.search(subject or "")
+        m = rx.search(subject)
         if m:
             return int(m.group(1))
     return 0
@@ -340,9 +340,9 @@ def landed_pr_of(subject: str) -> int:
     trailing `(#N)` or another form a server writes (`git_history.merged_change`); 0
     otherwise (a bare `#N` names a PR, it does not land one)."""
     if change := merged_change(subject, ""):
-        return change[0]
+        return change.number
     for rx in (_MERGE_PR_RE, _SQUASH_PR_RE):
-        m = rx.search(subject or "")
+        m = rx.search(subject)
         if m:
             return int(m.group(1))
     return 0

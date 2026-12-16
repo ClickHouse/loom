@@ -158,8 +158,12 @@ def resolve_token(
     An agent's Loom token lives minutes and is bound to the server it was
     exchanged at, so these commands neither borrow the plugin's copy nor take
     a person's saved one; `loom call` (the SDK's `Agent`) exchanges the
-    workload token itself."""
-    return _given_token(explicit, env) or _named_file_token(env) or _saved_token(home, env)
+    workload token itself.
+
+    Exits 1, with the line `token_refusal` words on standard error, when the first
+    source that holds a token holds one that is not printable ASCII: no later source
+    stands in for it."""
+    return _sendable(found_token(explicit, home, env))
 
 
 def _given_token(explicit: str | None, env: Mapping[str, str] | None) -> tuple[str, str] | None:
@@ -203,12 +207,53 @@ def _saved_token(home: Path | None, env: Mapping[str, str] | None) -> tuple[str,
     return (saved, str(p)) if saved else ("", "none")
 
 
+# Why a token goes on no `Authorization` header, as the refusal says it after the
+# token's source. The rule and the words are `loom.credentials`'s (`_header_text`,
+# `_bearer`), written here because this package installs without the SDK; a test holds
+# the two equal.
+_NOT_HEADER_TEXT: Final = (
+    "must be printable ASCII: it holds a line break or another character outside printable ASCII"
+)
+
+
+def token_refusal(token: str, source: str) -> str:
+    """The line that refuses `token`, found at `source`, as a header value: it names the
+    source and holds no part of the token. '' for a token that is printable ASCII, and
+    for no token. Nothing is stripped here: the finders answer a token without the white
+    space at its ends."""
+    if token.isascii() and token.isprintable():
+        return ""
+    return f"the token from {_shown(source)} {_NOT_HEADER_TEXT}"
+
+
+def found_token(
+    explicit: str | None, home: Path | None = None, env: Mapping[str, str] | None = None
+) -> tuple[str, str]:
+    """(token, source) in the order of `resolve_token`, with no token refused: for a
+    caller that only compares the token or judges it itself with `token_refusal`.
+    `install.printed_token` compares it with the run's. The client checks of
+    `loom doctor` report one `token_refusal` refuses as a failed check, put it on no
+    request of their own and start no code hook check script while a run without
+    `--token` finds it."""
+    return _given_token(explicit, env) or _named_file_token(env) or _saved_token(home, env)
+
+
+def _sendable(found: tuple[str, str]) -> tuple[str, str]:
+    """`found`, a (token, source) pair, or exit 1 with the line of `token_refusal`."""
+    refusal = token_refusal(*found)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        raise SystemExit(1)
+    return found
+
+
 # ---- the `loom login` session ---------------------------------------------------
 # `connect` is how a client command of the server package finds its server and its
 # token: the hooks' two orders with the session `loom login` stored put in, so these
 # commands and the SDK's (`loom call`, `loom docs`) reach one server as one principal.
-# A session's token goes only to the server it signed in to, and an agent takes nothing
-# from a person's sign-in.
+# A session's token goes only to the server it signed in to, on the header as the SDK's
+# stored login sends it (`loom.credentials.header_token`: its ends stripped, refused when
+# it is not printable ASCII), and an agent takes nothing from a person's sign-in.
 
 
 def add_client_options(parser: argparse.ArgumentParser) -> None:
@@ -240,13 +285,16 @@ def add_client_options(parser: argparse.ArgumentParser) -> None:
 
 @dataclass
 class _Session:
-    """The `loom login` session this process took a token from."""
+    """The `loom login` session this process took a token from. A token is kept in two
+    texts: as the credentials file holds it, which is what the SDK compares a refused
+    token with, and as a header carries it, which is what a command is given and sends."""
 
     profile: str
     server: str  # as the credentials file holds it
     base: str  # the URL `connect` resolved: the session's tokens go nowhere else
-    current: str
-    given: set[str]  # every token of it a `connect` or a refresh handed out
+    read: str  # the current token as the credentials file holds it
+    current: str  # the current token as a header carries it; '' when it is only white space
+    given: set[str]  # every header text a `connect` or a refresh handed out, never ''
 
 
 # One command runs with one session, so one slot: `connect` sets it and `renewed` reads
@@ -289,13 +337,18 @@ def connect(args: argparse.Namespace) -> tuple[str, str]:
     the profile `LOOM_PROFILE` (else `default`) signed in to, the config file's `url`,
     the default. The token: the flag, `LOOM_API_KEY`, for an agent nothing, the file
     `LOOM_API_KEY_FILE` names, that profile's session when it signed in to the resolved
-    server (`SESSION_SOURCE`), the config file's `token`, `~/.loom/token`.
+    server (`SESSION_SOURCE`), the config file's `token`, `~/.loom/token`. A session's
+    token is answered as a header carries it: without the white space at its ends, and
+    '' when it is nothing else.
 
     Exits 2 when `--server-url` or `--token` is the placeholder a printed command holds
     in its place (`placeholder_left`), before a session is read, and on a `--profile`
-    that cannot be used; exits 1 when a stored session cannot give a token: no saved
-    token stands in for a session that ended. An agent and an install without the SDK
-    read no session."""
+    that cannot be used; exits 1 when a stored session cannot give a token, or gives one
+    that is not printable ASCII: no saved token stands in for a session that ended or
+    for a token a header cannot carry. A token from any other source that is not
+    printable ASCII exits 1 as in `resolve_token`, and one from the flag, `LOOM_API_KEY`
+    or the named file does so before a session's token is read. An agent and an install
+    without the SDK read no session."""
     url, token = getattr(args, "server_url", None), getattr(args, "token", None)
     if not hasattr(args, "server_url_given"):
         # The first call alone holds the flag's value: a second one reads the resolved
@@ -317,7 +370,8 @@ def connect(args: argparse.Namespace) -> tuple[str, str]:
     # What a printed command of the SDK names (`sdk_words`): the profile this run read
     # from `LOOM_PROFILE`, when its session signs the call.
     args.profile_signed = os.environ.get("LOOM_PROFILE", "").strip() if signed else ""
-    return found or _saved_token(None, None)
+    # A session's token is as `_take` gave it: header text already.
+    return signed or _sendable(found or _saved_token(None, None))
 
 
 def _server(explicit: str | None, sessions: ModuleType | None) -> str:
@@ -379,11 +433,16 @@ def _profile_session(profile: str, url: str | None, token: str | None) -> tuple[
 
 
 def _take(sessions: ModuleType, profile: str, stored: str, base: str) -> str:
-    """The session's access token, remembered for `renewed`. A session that cannot give
-    one ends the command with the SDK's reason and exit 1."""
+    """The session's access token as a header carries it, remembered for `renewed`. A
+    session that cannot give one, or gives one that is not printable ASCII, ends the
+    command with the SDK's reason and exit 1, before a request is built."""
     global _session
+    # Looked up before the token is read: an SDK that lacks it ends the command with no
+    # token read, no refresh asked and nothing sent.
+    header_token = sessions.header_token
     try:
-        token = str(sessions.access_token(profile, server=stored))
+        read = str(sessions.access_token(profile, server=stored))
+        token = str(header_token(profile, read))
     except _session_errors() as e:
         print(e, file=sys.stderr)
         raise SystemExit(1) from e
@@ -391,10 +450,12 @@ def _take(sessions: ModuleType, profile: str, stored: str, base: str) -> str:
         held = _session
         if held is not None and (held.profile, held.server, held.base) == (profile, stored, base):
             # A token an earlier call handed out stays known: its 401 gets the current one.
-            held.current = token
-            held.given.add(token)
+            held.read, held.current = read, token
         else:
-            _session = _Session(profile, stored, base, token, {token})
+            _session = held = _Session(profile, stored, base, read, token, set())
+        if token:
+            # '' is what a call sent without a token carries: never one of the session's.
+            held.given.add(token)
     return token
 
 
@@ -409,18 +470,21 @@ def _held(sent: str, url: str) -> _Session | None:
 
 def _current(sent: str, url: str) -> str:
     """The session's current token for an earlier one of it bound for its server; any
-    other token as it is."""
+    other token as it is, and an earlier one too while the session's current token is
+    only white space: an empty bearer never goes out in a token's place."""
     with _session_lock:
         held = _held(sent, url)
-        return sent if held is None else held.current
+        return held.current if held is not None and held.current else sent
 
 
 def renewed(sent: str, url: str) -> str:
     """The token to send a request to `url` once more with after a 401 to `sent`; ''
     when the 401 stands: `sent` is no token of the remembered session, `url` is not on
-    its server, or the refresh failed. A failed refresh prints its reason once and
-    forgets the session, so no later call is resent and no other credential is tried.
-    Two threads refused with one token refresh once."""
+    its server, the session's current token is only white space, or the refresh failed
+    or answered a token that is not printable ASCII or is only white space. A refresh
+    that failed or answered a token that is not printable ASCII prints its reason once
+    and forgets the session, so no later call is resent and no other credential is
+    tried. Two threads refused with one token refresh once."""
     global _session
     with _session_lock:
         held = _held(sent, url)
@@ -431,13 +495,16 @@ def renewed(sent: str, url: str) -> str:
         import loom.credentials as sessions  # the module the session was taken through
 
         try:
-            token = str(sessions.access_token(held.profile, refused=sent, server=held.server))
+            # The SDK compares the refused token with the text the credentials file holds.
+            read = str(sessions.access_token(held.profile, refused=held.read, server=held.server))
+            token = str(sessions.header_token(held.profile, read))
         except _session_errors() as e:
             print(e, file=sys.stderr)
             _session = None
             return ""
-        held.current = token
-        held.given.add(token)
+        held.read, held.current = read, token
+        if token:
+            held.given.add(token)
         return token
 
 
@@ -467,20 +534,42 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
+# How a line that names one error of a refusal counts the others. The wording is
+# `loom.cli_docs`'s (`cli.refused_more`), written here because this package installs
+# without the SDK; a test holds the two equal.
+MORE_ERRORS = "and {n} more not listed"
+
+
 def detail_line(status: int, reason: str, detail: Any) -> str:
-    """`error_line` from an envelope's parsed `detail`: Loom's error object, a
-    request validation list (its first field and why), or a plain message."""
-    code, message = "", ""
+    """`error_line` from an envelope's parsed `detail`: Loom's error object, a request
+    validation list, or a plain message. A validation refusal that lists its errors (an
+    op's `VALIDATION_FAILED` object, or the list a route that is not an op answers)
+    reads `<first field>: <why>`, escaped, then `; and <n> more not listed` for the
+    list's other entries and the errors the server counted without listing
+    (`errors_more`); the count follows the cut. A first entry that says nothing leaves
+    the detail's own message."""
+    code, message, more = "", "", ""
+    listed: Any = None
+    left_out: Any = None
     if isinstance(detail, dict):
         code, message = str(detail.get("code") or ""), str(detail.get("message") or "")
-    elif isinstance(detail, list) and detail and isinstance(detail[0], dict):
-        where = ".".join(str(p) for p in detail[0].get("loc") or [])
-        code, message = "validation_error", str(detail[0].get("msg") or "")
-        message = f"{where}: {message}" if where else message
+        if code == "VALIDATION_FAILED":
+            listed, left_out = detail.get("errors"), detail.get("errors_more")
+    elif isinstance(detail, list):
+        listed = detail
     elif isinstance(detail, str):
         message = detail
+    if isinstance(listed, list) and listed and isinstance(listed[0], dict):
+        code = code or "validation_error"
+        where = ".".join(str(p) for p in listed[0].get("loc") or [])
+        why = str(listed[0].get("msg") or "")
+        counted = isinstance(left_out, int) and not isinstance(left_out, bool) and left_out >= 1
+        others = len(listed) - 1 + (left_out if counted else 0)
+        if where or why:
+            message = _shown(f"{where}: {why}" if where else why)
+            more = f"; {MORE_ERRORS.format(n=others)}" if others else ""
     line = f"HTTP {status} {code or reason}".rstrip()
-    return f"{line}: {message[:200]}" if message else line
+    return f"{line}: {message[:200]}{more}" if message else line
 
 
 # ---- an answer's notes ------------------------------------------------------------

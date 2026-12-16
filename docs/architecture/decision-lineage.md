@@ -2,7 +2,9 @@
 
 The decision extractor mines decisions from knowledge documents
 ([extract decisions from a document](../features/tasks-and-decisions.md#extract-decisions-from-a-document),
-[mining decisions](../features/knowledge.md#mining-decisions)). Each decision it records
+[mining decisions](../features/knowledge.md#mining-decisions)) and from merged pull
+request descriptions
+([decisions in pull requests](../features/tasks-and-decisions.md#decisions-in-pull-requests)). Each decision it records
 is a memory row; its lineage edge records the document the row was mined from, the
 section, the quotes the model cited and what happened to the row since. This page
 explains the edges, who writes them, how the extractor and the lineage worker read them,
@@ -53,7 +55,10 @@ row with a condition on the version, read the answer back and report a head that
 since. `drop_edges` deletes an edge only up to the version it read, by its full key and
 with no state predicate, so a version written since (an erasure stamp) stays and an
 older `kept` version cannot surface under `FINAL`. No writer rewrites an edge from its own
-copy. Every list parameter is sliced to one form field (`ch_params.chunks`), so a few
+copy. The one write of an own copy is the extractor's put-back of an edge its retire
+dropped (below): at the version read, so an erasure stamp written since outranks it, and
+only under a principal's delete of the row, which a namespace erasure or a purge does not
+leave. Every list parameter is sliced to one form field (`ch_params.chunks`), so a few
 hundred long addresses never exceed a field.
 
 - **The extractor** (`server/memory/app/decision_extract.py`) reads its own rows on a
@@ -79,11 +84,28 @@ hundred long addresses never exceed a field.
   source. The sync worker's `may_write` is asked before that write only when there is an
   edge to write, so a run with none is not stopped by it. A row's own `kept` edge stays,
   and so does its `retired` edge while the row is not served; a `refused` edge or one an
-  erasure stamped is never rewritten; an edge at another address is never touched. When it
-  deletes its own row it drops the row's `live` edge, unless an erasure stamped it
-  (`drop_edges` keeps the stamp). A failed edge step lists its keys in the run's
-  `edges_unwritten`, as edges that may not be written: the row stays written, and the next
-  run or the lineage worker writes a missing edge. A rewrite that found the stored edge
+  erasure stamped is never rewritten; an edge at another address is never touched. Before
+  it deletes its own row it drops the row's `live` edge, unless an erasure stamped it
+  (`drop_edges` keeps the stamp): a tombstone under a `live` edge naming the row reads as
+  a person's delete ([pull request descriptions](#pull-request-descriptions)). A drop that
+  fails leaves the row, reported as refused. A tombstone that does not land, because the
+  row was deleted or rewritten since the read, puts the dropped edge back at the version
+  read only when the key's newest version is a principal's delete of the row
+  (`lineage.deleted_by_principal`), so that delete still reads as one and an edge written
+  since outranks it. Any other newest version keeps the edge dropped: none (a namespace
+  erasure or a purge took the key's versions, and the edge's quotes with them), a
+  cascade tombstone, a standing row (rewritten since, which the backfill gives an edge),
+  or a `memory.delete_version` tombstone, which may be another run's retire of the row
+  and would then read as a person's delete. So a principal's own
+  `memory.delete_version` that wins this race is not told apart, nor is a delete
+  ClickHouse does not hold yet under the Postgres authority, and a put-back that fails
+  is listed in `refused` with nothing writing that edge again: in those cases the delete
+  does not read as a person's, and a later run may write the decision again while the
+  source states it. A row whose tombstone write fails stands without an edge until the
+  next run's backfill gives it one. A failed edge step lists its
+  keys in the run's `edges_unwritten`, as edges that may not be written: the row stays
+  written, and the next run (or, for a document, the lineage worker) writes a missing
+  edge. A rewrite that found the stored edge
   changed since the run read it (an erasure stamp, or another writer's rewrite) lists its
   key in `edges_moved`: the edge stays as stored, since nothing rewrites a stamped edge and
   the lineage worker never rewrites a row's own edge, so only another run on the document
@@ -113,9 +135,10 @@ names the reason (`lineage.frozen_reason`):
 
 The author comes from `loom.memory_versions` (`decision_sources.content_authors`, the
 actor of the first version holding the head's `content_sha256`). `EXTRACTOR_ACTORS` is
-the sync worker's actor, `loom decisions extract`'s and '' (a row written before actors
-were recorded): a new extractor caller under another actor must be added, or its rows read
-as edited. An author that could not be read is never guessed: the extractor keeps the row
+the sync worker's actor, the `loom decisions` commands' (`process:cli:decisions`),
+read-back's (`worker:code-pr-decisions`) and '' (a row written before actors were
+recorded): a new extractor caller under another actor must be added, or its rows read as
+edited. An author that could not be read is never guessed: the extractor keeps the row
 as it is, and the lineage worker writes no edge for it that pass. An earlier edge never
 freezes a row: a person restored that incarnation, not this one. A restore freezes the
 row only while one of its own documents is gone: once every one is live again the row
@@ -160,6 +183,70 @@ extractor writes for the row in the meantime, with its quotes, outranks it under
 The backfill writes edges only, never a memory row. Its status row counts `backfilled`
 and `namespaces`.
 
+## Pull request descriptions
+
+Read-back runs the extractor over a merged pull request's title and description
+(`pr_decision_extract.extract_pr`, `loom decisions extract-pr`). The source is not a
+knowledge document, so `extract_document` loads a document into an `ExtractSource` and
+`extract_pr` builds one for the PR, and one `extract_source` reads either.
+
+- **Citation and edge.** A row cites `pr:<host>/<owner>/<name>#<n>`
+  (`lineage.pr_citation`, parsed back by `parse_pr_citation`), which is also the edge's
+  `source_uri`, with `doc_namespace` the repository's trunk code namespace where the rows
+  go. The edge reads origin `document` and item type `pr_description`, so every read that
+  serves `origin` keeps its closed list. Its `section` is '', `doc_revision` 0,
+  `doc_user_id` `-` and `item_time` the merge time. Its quotes have no character range
+  and no turn: the description is read stripped of its Loom block, comments, checkbox
+  lines and CI blocks, which is no stored text a range could count in.
+- **Own-edge backfill.** The lineage worker and the document backfill read `knowledge:`
+  citations only, so before its read a PR's run gives each trunk extractor row whose
+  citation is exactly this PR's and that has no edge at it (`unbacked_keys(exact=True)`)
+  the `live` edge with no quotes (`_backfill_pr`); its own edge step then rewrites that
+  edge with the quotes. A dry run stops with an error when such an edge is owed, and a
+  failure of the backfill stops the run before any model call, as a failed read of the
+  extractor's rows does. A row whose address holds a `refused` edge gets none.
+- **Held candidates.** The support check reads, beside the extractor's stored rows, the
+  lines of the PR's unedited Loom block (`block:<i>`), the statements of the team
+  decisions the PR's linked runs recorded in the trunk (`run:<i>`, at most 5 runs and 50
+  decisions), and the decisions a person deleted (`deleted:<i>`, at most
+  `LOOM_MEMORY_DECISION_EXTRACT_KNOWN_MAX`). A candidate it names as the same as one of
+  them writes nothing and reports `already_in_block`, `already_recorded` or
+  `deleted_by_person`. Those ids never enter the verdicts on stored
+  rows, so the retire step never judges them. A held candidate does not keep the retire
+  step off the extractor's own row under its key: a row the description no longer states
+  is deleted, or tagged `source-changed`, as any other.
+- **Deleted by a person.** A tombstone carries the deleted row's own actor, so the
+  edge and the trace tell who deleted the row: the extractor's own retire drops the
+  row's edge before its tombstone, the cascade turns it `retired` or stamps its tombstone
+  `decision_cascade:`, and the decision purge blanks its address. A key whose newest
+  version (`decision_sources.last_versions`) is a tombstone of the row its `live` edge at
+  the source names, under any other trace (`lineage.deleted_by_principal`), and whose
+  outcome quote the source still holds, is a decision a principal deleted
+  (`memory.delete`, `memory.apply`, `memory.move`, a blacklist sweep). A candidate under
+  any such key, listed or past the cap, or one the support check matches to a listed
+  one, writes nothing. A row the cascade
+  deleted is written again while the source states it. A pipeline that comes to
+  tombstone extractor rows must drop or mark their edges, or its deletes read as a
+  person's. An extractor of an earlier build tombstoned the row first and dropped the
+  edge after, so where that drop failed the edge stays `live` under the extractor's own
+  tombstone: nothing stored tells it from a person's `memory.delete_version`, and the
+  decision is held as `deleted_by_person` once the source states it again in the same
+  words ([rolling upgrades](rolling-upgrades.md#the-rules), rule 349). Documents follow
+  the same rule.
+- **Never gone.** A merged PR's description stays where it is and no knowledge document
+  backs it. An address of the citation's shape (`lineage.PR_ADDRESS_PATTERN`, read by
+  `is_pr_address` and bound for `match` in the statements: `pr:`, three or more non-empty
+  path parts and `#<n>`) with no document row and no privacy removal record there is a
+  PR's description (`decision_causes.is_pr_description`) and reads live: the cascade's
+  candidate statement and its batch, and the M1 check, so a row with a PR edge is never
+  retired for a removed document, and R4 leaves the PR edge when another hand tombstoned
+  the row, so read-back still tells that delete. `removal_effects` counts a row that also
+  has a PR edge as live elsewhere. A knowledge document stored at an address of that
+  shape reads as any document does: gone once removed, and still gone by its record once
+  a privacy removal purged its rows, so the cascade retires or purges the decisions
+  mined from it. Another address that starts with `pr:` (`pr:notes.md`) is never a PR's
+  description.
+
 ## Source gone
 
 A decision whose own edge is `kept` reads as standing while its source is gone:
@@ -192,8 +279,8 @@ One statement per namespace (`decision_sources.candidates`) selects the keys wit
 at most 2,001 so a cut page is seen, fresh keys first (an own `live` edge whose document
 is gone) and the rest in an order that changes every five minutes, so a cut never
 starves the same keys. It joins the namespace's edges that are not `deleted` to the
-documents they cite, the key's head and the privacy records of the cited addresses, and
-selects a key when:
+documents they cite, the key's head and the privacy records of the cited addresses (a
+PR's description reads live), and selects a key when:
 
 - an own `live` edge cites a gone document;
 - a privacy removal reaches the key: an own `refused`, `retired` or `kept` edge, a `live`
@@ -221,7 +308,7 @@ and the cause of a gone one, and answers one verdict: `retire`, `delete`, `keep`
 | R2p      | The row is tombstoned and the mark reaches it.                                                       | `delete`                                                                    |
 | R3       | The cascade tombstoned it, every own document is live again, an own edge was retired within 14 days. | `revive`; `none` while another writer holds the key (R3r)                   |
 | R3p      | The row is tombstoned and every own document was removed, one for privacy.                           | `delete`                                                                    |
-| R4       | Another hand tombstoned it.                                                                          | `drop` (own `live` edges only)                                              |
+| R4       | Another hand tombstoned it.                                                                          | `drop` (own `live` edges only; a PR edge stays)                             |
 | R5       | The cascade's tombstone is in, every own document is gone and an own edge is still `live`.           | `retire` with no memory write                                               |
 | R6p, R6  | A standing row that is not served (superseded, duplicate).                                           | `delete` under privacy; `release` once its documents are back; else `judge` |
 | R7       | Served, every own document gone, an own edge `retired`: a person restored the row.                   | `keep` (`restored`)                                                         |
@@ -266,7 +353,8 @@ deleted list reads (`knowledge.list` `deleted_only`).
 - **Revive** restores the row through `memory.restore` and turns its retired edges
   `live`. **Release** turns kept and retired own edges `live`. **Judge** records the
   head version on own edges. **Drop** deletes own `live` edges, each up to the version
-  read.
+  read; under R4 it leaves a PR edge
+  ([pull request descriptions](#pull-request-descriptions)).
 - **Delete** runs in two phases. Phase 1, in the same pass and never gated: every
   unmarked `live`, `retired` and `refused` edge of the key, own and earlier, is stamped
   with the privacy cause (state and `changed_at` kept), then a standing row is
@@ -327,8 +415,9 @@ count the cascade's edges by state.
 is the oldest of: a gone document a served decision still answers for, a namespace left
 with work, a namespace no pass reached since its last visit. `loom.decision.purge.lag_s`
 is the longest wait of a decision removed for privacy for its purge. M1, the served
-extractor decisions with an own `live` edge whose every own document is gone, is
-`decision_sources.orphans(org)` (namespace → count); it should read 0 once a pass ran.
+extractor decisions with an own `live` edge whose every own document is gone (a PR's
+address reads live), is `decision_sources.orphans(org)` (namespace → count); it should
+read 0 once a pass ran.
 Under Postgres `loom.documents` lags the heads by the delivery time: read it twice a
 pass apart before trusting a count above 0.
 

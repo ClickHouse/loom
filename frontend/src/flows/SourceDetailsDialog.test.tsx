@@ -105,6 +105,49 @@ describe("SourceDetailsDialog", () => {
     expect(screen.getByText("Off")).toBeInTheDocument();
   });
 
+  it("says how many of a source's transcripts place each turn in time, and nothing for none", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      name: "standups",
+      kind: "recording",
+      config: { provider: "zoom", ids: ["81234567890"] },
+      time_precision_counts: { turn: 1012, marker: 0, section: 6, pending: 12 },
+    });
+    const { unmount } = render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="standups"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "1,012 of 1,030 transcripts have per-turn times. 12 are being read again; 6 have only their 5-minute section: Zoom no longer has them or they could not be read.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Turn times")).toBeInTheDocument();
+    unmount();
+    // A source with none, a mirrored source among them, answers {} and shows no row.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, time_precision_counts: {} });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("Runbook")).toBeInTheDocument();
+    expect(screen.queryByText("Turn times")).not.toBeInTheDocument();
+  });
+
   it("links an admin to the holds that name the source and counts its preserved documents", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
@@ -1557,5 +1600,84 @@ describe("a source's exclusion list", () => {
     expect(screen.queryByRole("button", { name: "Show its documents" })).toBeNull();
     // Closing it any other way sends nobody anywhere.
     expect(onShowDocuments).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SourceDetailsDialog: Privacy and retention", () => {
+  const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
+  const PENDING = {
+    id: "pc_31",
+    cause: "retention",
+    deletes_at: "2026-12-13T14:00:00Z",
+    documents: 214,
+    by_type: { meeting_transcript: 214 },
+  };
+  const open = (caller: SourceCaller, over: Partial<KnowledgeSourceDetail> = {}) => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({ ...DETAIL, ...over });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="docs"
+        name="design-docs"
+        noun="namespace"
+        caller={caller}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+  };
+  const summary = async () =>
+    (await screen.findByRole("heading", { name: "Privacy and retention" })).closest("section")!;
+  afterEach(() => vi.useRealTimers());
+
+  // Fails when the summary leaves out the retention, a pending deletion's count and time,
+  // the effective retention or the cascade, or offers a viewer the dialog.
+  it("summarises the retention for an admin and a viewer", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-13T13:02:00Z") });
+    const governed = {
+      retention_days: 30,
+      retention_scope: "discussions",
+      effective_retention: { days: 7, owner: "namespace" as const, clock: "ingest_time" as const },
+      pending_changes: [PENDING],
+      cascade: { retired: 37, deleted: 12, kept: 5 },
+    };
+    open(ADMIN, governed);
+    const s = await summary();
+    expect(s).toHaveTextContent("Retention: 30 days after each document's last change, for meeting transcripts");
+    expect(s).toHaveTextContent("Namespace retention deletes documents 7 days after they were added.");
+    expect(s).toHaveTextContent("214 meeting transcripts will be deleted at 14:00 UTC (in 58 min).");
+    expect(s).toHaveTextContent("Decisions after removals: 37 retired · 12 deleted for good · 5 kept by a person");
+    expect(within(s).getByRole("button", { name: "Privacy and retention…" })).toBeInTheDocument();
+    cleanup();
+
+    open(READER, { ...governed, retention_days: 0, pending_changes: [], cascade: { retired: 0, deleted: 0, kept: 0 } });
+    const viewed = await summary();
+    expect(viewed).toHaveTextContent("No retention: kept while Drive has them");
+    expect(viewed).toHaveTextContent("Only a namespace admin can change these.");
+    expect(viewed).not.toHaveTextContent("Decisions after removals");
+    expect(within(viewed).queryByRole("button", { name: "Privacy and retention…" })).toBeNull();
+  });
+
+  // Fails when values Loom could not read are shown as saved, or a source whose copies live
+  // elsewhere is given a retention summary.
+  it("shows no saved value it could not read, and no summary for a mirrored source", async () => {
+    open(ADMIN, { retention_days: 0, retention_unreadable: true });
+    const s = await summary();
+    expect(s).toHaveTextContent("Loom couldn't read this source's retention settings");
+    expect(s).not.toHaveTextContent("No retention");
+    cleanup();
+    open(ADMIN, { access: "mirrored", retention_days: 0 });
+    await screen.findByRole("heading", { name: "Documents" });
+    expect(screen.queryByRole("heading", { name: "Privacy and retention" })).toBeNull();
+  });
+
+  // Fails when the admin's link opens nothing, or closes the details it was opened from.
+  it("opens Privacy and retention… over the details", async () => {
+    open(ADMIN, { retention_days: 30, retention_scope: "discussions" });
+    const user = userEvent.setup();
+    await user.click(within(await summary()).getByRole("button", { name: "Privacy and retention…" }));
+    expect(await screen.findByRole("dialog", { name: "Privacy and retention" })).toBeInTheDocument();
+    // The details stay open under it.
+    expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(2);
   });
 });

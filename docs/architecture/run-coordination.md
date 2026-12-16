@@ -853,7 +853,7 @@ The record plane refuses a field its schema does not declare
 (`server/memory/domain/record_values.py`), and `record_fields` writes every
 `SCHEMA_FIELDS` name. `_write_decision` in `server/memory/app/decision.py`, the one
 record writer behind `decision.record` and `decision.outcome`, therefore calls
-`ensure_schema` first. A namespace with no `decision` schema registers it whole; an
+`ensure_kind_schema` (`server/memory/app/kind_records.py`) first. A namespace with no `decision` schema registers it whole; an
 active schema gains the fields it lacks through `add_schema_fields`
 (`server/memory/app/records.py`), which inserts optional field rows under the same
 `schema_id` and refuses a required or identity field, since a build that predates a
@@ -1585,8 +1585,9 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
   `DecisionProvenance`.
 - `server/memory/app/answer_provenance.py` — `transport_override`, `record_provenance`.
-- `server/memory/app/decision.py` — `ensure_schema`, `handle_decision_record`,
-  `handle_decision_precedents`; `server/memory/app/records.py` — `add_schema_fields`.
+- `server/memory/app/decision.py` — `handle_decision_record`,
+  `handle_decision_precedents`; `server/memory/app/kind_records.py` —
+  `ensure_kind_schema`; `server/memory/app/records.py` — `add_schema_fields`.
 - `server/tasks/app/run_intent.py` — `handle_run_intent`.
 - `server/tasks/domain/intents.py` — `excluded`, `classify`, `rank`, `shared_pairs`,
   `their_paths`.

@@ -551,12 +551,17 @@ async def _readable_name(org: str, repo_id: str) -> str:
 
 
 def text_owner_of(
-    prior: DocumentRow | None, *, uri: str, write_tags: Sequence[str] = ()
+    prior: DocumentRow | None,
+    *,
+    uri: str,
+    write_tags: Sequence[str] = (),
+    repo_names: Mapping[str, str] | None = None,
 ) -> TextOwner:
     """Where the text of the document an act changes is owned: its newest row's (a deleted
     one too: a tombstone keeps its tags), else, for a create, the address's with the
-    write's tags. A repository is named by its id: only a refusal names it, and resolves
-    its display name then."""
+    write's tags. Without `repo_names` a repository is named by its id: only a refusal
+    names it, and resolves its display name then. A note's reader sends the names it
+    resolved, which also name a code document's redraft (`TextOwner.redraft`)."""
     if prior is None:
         return text_owner(
             source_uri=uri,
@@ -576,7 +581,9 @@ def text_owner_of(
         fmt=prior.format,
         ingestion_id=prior.ingestion_id,
         source_link="",
-        repo_names={},
+        repo_names=repo_names or {},
+        namespace=prior.namespace,
+        content_sha256=prior.content_sha256,
     )
 
 

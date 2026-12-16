@@ -330,7 +330,7 @@ class MemoryProposalDecideInput(BaseModel):
     # `memory.proposals` to reject; a reopen names the hash the proposal held when it was
     # rejected (the `content_sha256` the listing served). A key with no hash is left
     # undecided (`hash_required`); among several rows of a key, the hash names the one.
-    approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500)
+    approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500, fail_fast=True)
     # Why; stored as the rejection reason on `reject` ("proposal rejected" when empty).
     reason: str = Field(default="", max_length=512)
 

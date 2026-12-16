@@ -67,7 +67,7 @@ class QueryHistorySource(ProjectedRow):
 class QueryHistoryListInput(BaseModel):
     """List the namespace's registered query-history sources."""
 
-    fields: list[str] | None = None
+    fields: list[str] | None = Field(default=None, fail_fast=True)
     org: str
     namespace: str
     limit: int = Field(

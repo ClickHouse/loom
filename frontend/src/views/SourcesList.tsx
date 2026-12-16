@@ -64,7 +64,11 @@ import {
   slackLimitLine,
   slackRowLine,
   outsideBound,
+  NO_CONTROLS_REASON,
+  PRIVACY_AND_RETENTION,
   retentionLine,
+  retentionSummary,
+  takesControls,
   typedCounts,
   workerModeWords,
   silentLine,
@@ -145,8 +149,8 @@ const PauseSourceDialog = lazy(() =>
 const StopDeletionDialog = lazy(() =>
   import("../flows/SourceRetentionDialogs").then((m) => ({ default: m.StopDeletionDialog })),
 );
-const SaveRetentionAgainDialog = lazy(() =>
-  import("../flows/SourceRetentionDialogs").then((m) => ({ default: m.SaveRetentionAgainDialog })),
+const SourcePrivacyDialog = lazy(() =>
+  import("../flows/SourcePrivacyDialog").then((m) => ({ default: m.SourcePrivacyDialog })),
 );
 const WorkerAccountsDialog = lazy(() =>
   import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
@@ -201,8 +205,8 @@ type State =
 // `edit` edits a native source's items; `edit-selection` a registered worker source's
 // selection; `edit-assignment` an assigned source's documents and document limit;
 // `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps;
-// `stop-deletion` stops a pending retention change and `save-retention` saves retention
-// settings Loom couldn't read again.
+// `stop-deletion` stops a pending retention change and `privacy` opens Privacy and
+// retention…, which also saves retention settings Loom couldn't read again.
 type Verb =
   | "check"
   | "sync"
@@ -217,7 +221,7 @@ type Verb =
   | "resume"
   | "hold"
   | "stop-deletion"
-  | "save-retention";
+  | "privacy";
 
 function SourceRow({
   s,
@@ -296,9 +300,12 @@ function SourceRow({
     !!s.sync.error && s.sync.status !== "ok" && (s.kind !== "slack" || slackErrorShown(s.sync, stoppedChannels));
   // Its retention, each confirmed change that deletes documents once its hour has passed
   // (an admin stops one from here), and the documents in scope that have no date.
-  const retention = retentionLine(s);
+  // With none and no deletion pending, what keeps its documents, on a source whose copies
+  // live in the namespace.
   const changes = s.pending_changes ?? [];
-  const undated = retention ? (s.retention_unknown_time ?? 0) : 0;
+  const daysLine = retentionLine(s);
+  const retention = daysLine || retentionSummary(s);
+  const undated = daysLine ? (s.retention_unknown_time ?? 0) : 0;
   // Its sync stopped because Loom couldn't read what governs its documents.
   const reason = s.sync.status === "blocked" ? (s.sync.reason ?? "") : "";
   const stopped = BLOCKED_ACTION.get(reason);
@@ -682,6 +689,18 @@ function ScopedSourcesList({
     const sync: RowMenuItem = { label: "Sync now", icon: "refresh", onSelect: act("sync") };
     const rotate: RowMenuItem = { label: "Rotate credential", icon: "key", onSelect: act("rotate") };
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
+    // A namespace admin's, on every source: a source whose copies live elsewhere takes no
+    // retention, and the item says so.
+    const privacy: RowMenuItem = {
+      label: PRIVACY_AND_RETENTION,
+      icon: "lock",
+      onSelect: act("privacy"),
+      reason: takesControls(s) ? null : NO_CONTROLS_REASON,
+    };
+    const withPrivacy = (items: RowMenuItem[]): RowMenuItem[] => {
+      const at = items.findIndex((item) => item.label === retire.label);
+      return manageable && at >= 0 ? [...items.slice(0, at), privacy, ...items.slice(at)] : items;
+    };
     // An ended session gives every item a reason, which keeps each focusable; otherwise
     // another change on the page, or the read after an item editor closes, disables them.
     const disable = (items: RowMenuItem[]) =>
@@ -726,12 +745,12 @@ function ScopedSourcesList({
           onSelect: () => setSupports(ids),
         });
       }
-      return disable(items);
+      return disable(withPrivacy(items));
     }
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
     if (connected && !(connectedManageable && owned))
-      return manageable ? disable(closed ? [check, retire] : [check, sync, retire]) : [];
+      return manageable ? disable(withPrivacy(closed ? [check, retire] : [check, sync, retire])) : [];
     // Apart from a connected source, the dashboard acts only on a shared source its
     // namespace reads. A crawl source's ops need an org admin and options the dashboard
     // does not edit, and a mode or access a later build wrote is not served, so only Retire
@@ -744,7 +763,7 @@ function ScopedSourcesList({
       : [];
     if (!connected) {
       if (!manageable) return [];
-      if (!served) return disable([...opensHold, retire]);
+      if (!served) return disable(withPrivacy([...opensHold, retire]));
     }
     // With self-service off the deployment refuses a rotation too; a sync still runs.
     const rotates = state.kind === "ready" && state.selfService && served;
@@ -787,7 +806,7 @@ function ScopedSourcesList({
           setDetails(s.name);
         },
       });
-    return disable(items);
+    return disable(withPrivacy(items));
   };
   const close = (v: boolean) => {
     if (!v) setActing(null);
@@ -942,7 +961,7 @@ function ScopedSourcesList({
               }}
               onMenu={askPlacement}
               onStopDeletion={(change) => setActing({ verb: "stop-deletion", source: s, change })}
-              onSaveRetention={() => setActing({ verb: "save-retention", source: s })}
+              onSaveRetention={() => setActing({ verb: "privacy", source: s })}
               onCheckAgain={() => checkAgain(s.name)}
             />
           ))}
@@ -1107,14 +1126,13 @@ function ScopedSourcesList({
               onDone={reload}
             />
           )}
-          {acting.verb === "save-retention" && (
-            <SaveRetentionAgainDialog
+          {acting.verb === "privacy" && (
+            <SourcePrivacyDialog
               org={org}
               namespace={namespace}
-              name={acting.source.name}
-              settingsUnreadable={acting.source.retention_unreadable === true}
+              source={acting.source}
+              onChanged={reload}
               onClose={() => setActing(null)}
-              onDone={reload}
             />
           )}
           {acting.verb === "push" && (
@@ -1216,6 +1234,8 @@ function ScopedSourcesList({
               access={acting.source.access}
               worker={workerKind(acting.source)}
               documentsOnHold={acting.source.documents_on_hold}
+              retentionDays={acting.source.retention_days ?? 0}
+              pendingChanges={acting.source.pending_changes ?? []}
               onOpenChange={close}
               onRetired={reload}
             />

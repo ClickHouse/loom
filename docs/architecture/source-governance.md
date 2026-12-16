@@ -221,15 +221,45 @@ A served source whose governed state cannot be read is `blocked`: its sync state
 as `sync.reason`. Nothing is listed, fetched, written or deleted for it until the state
 reads again.
 
-| Reason                       | Cause                                                      | Remedy                                                                                                        |
-| ---------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `retention_unreadable`       | the controls row, or an acting change row, does not decode | save the retention again (an unreadable row is rewritten as "no retention"), or cancel each unreadable change |
-| `holds_unreadable`           | the namespace's legal holds could not be read              | check again (a sync request)                                                                                  |
-| `exclusion_rules_unreadable` | reserved for exclusion rules                               | —                                                                                                             |
-| `suppression_unreadable`     | reserved for the words kept out after erasures             | —                                                                                                             |
+| Reason                       | Cause                                                      | Remedy                                                               |
+| ---------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------- |
+| `retention_unreadable`       | the controls row, or an acting change row, does not decode | set the retention again, on or off, or cancel each unreadable change |
+| `holds_unreadable`           | the namespace's legal holds could not be read              | check again (a sync request)                                         |
+| `exclusion_rules_unreadable` | reserved for exclusion rules                               | —                                                                    |
+| `suppression_unreadable`     | reserved for the words kept out after erasures             | —                                                                    |
 
 A sync turn and a pass both write the reasons they checked and found, so a reason clears
 at the first turn or pass that reads the state.
+
+## In the dashboard
+
+A namespace admin opens **Privacy and retention…** from a source's row menu, before
+**Retire**, or from the source's details. On a source whose copies live elsewhere the
+item stays in the menu, unavailable, and says that retention applies to a source whose
+copies live in the namespace. The dialog reads the source with `knowledge.source.inspect`
+as it opens and names it by its name. Its Retention section moves through these steps:
+
+| Step        | What it shows                                                                                                                                                                                                                  | What it sends                                                                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| loading     | a loading line, no field                                                                                                                                                                                                       | nothing                                                                                                                                               |
+| load failed | the error and **Try again**                                                                                                                                                                                                    | the read again                                                                                                                                        |
+| unreadable  | a warning that the values are defaults, not what was saved; **Delete automatically** as **On** and **Off** with neither picked, and on gdrive a scope with neither picked; **Save** stays off until one is                     | **On**: a dry run of the days (and scope) picked; **Off**: the turning-off step                                                                       |
+| editing     | **Delete automatically**, the days inside the kind's sentence, **Applies to** on gdrive, the namespace's or org's retention when it deletes first; a pending change that does not decode adds **Cancel the unreadable change** | **Save**: a dry run of the fields that changed (notion and linear always name `all`); the unreadable change's dry run, then a `cancel_pending` per id |
+| quiet       | the dry run deletes nothing now: "No meeting transcript is older than 30 days."                                                                                                                                                | **Save**: the change, with no confirm                                                                                                                 |
+| confirming  | the counts of the dry run, never a clock time (the hour starts at the confirm), and "Type _name_ to confirm"; **Delete and save** stays off until the name is typed                                                            | the change with `confirm` and the dry run's hash; `preview_stale` previews again and says the documents changed                                       |
+| turning off | what keeps the documents without retention, by kind                                                                                                                                                                            | `retention_days: 0`, with no dry run                                                                                                                  |
+| waiting     | a retention change already pending, when it applies, **Stop the deletion** and **Keep it**                                                                                                                                     | `cancel_pending`, or nothing                                                                                                                          |
+
+A recording source's dialog adds a Links section: turning **Recording links** on asks for
+the source's name under the number of transcripts the server counted; turning them off
+sends at once. The row of a served source with no retention and no pending deletion says
+what keeps its documents ("No retention: kept while Drive has them"), as `loom sources
+show` does, and Source details summarise the
+retention, the pending deletions and what removals did to the decisions mined from the
+source. The add form's **Delete automatically** sends `retention` with a shared
+credential; an answer whose `ignored_args` names it says that the server can't apply
+retention yet. Retiring a source without its documents says that its retention ends and
+that its pending deletions are cancelled.
 
 ## Rolling upgrades and the fleet gate
 
@@ -264,15 +294,15 @@ turn and governance visit of its sources has ended.
 
 ## Every action on every surface
 
-| Action                                        | Op                                                        | MCP | Python SDK                                    | TypeScript SDK                                   | CLI                                                                 | Dashboard                                                                    |
-| --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`        | the source's row                                                             |
-| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                            | the row's **Cancel**; **Save the retention settings again** on a blocked row |
-| Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | —                                                                   | —                                                                            |
-| Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | yes | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links` | the Zoom add form's **Recording links** switch                               |
-| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                        | the hold dialog and the hold page                                            |
-| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                 | Recently deleted (Restore unavailable)                                       |
-| Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                               | Audit log, **Check a document**                                              |
+| Action                                        | Op                                                        | MCP | Python SDK                                    | TypeScript SDK                                   | CLI                                                                 | Dashboard                                                                  |
+| --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`        | the source's row; Source details' **Privacy and retention**                |
+| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                            | **Privacy and retention…**; the row's **Cancel**                           |
+| Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`   | the add form's **Delete automatically**                                    |
+| Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | yes | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links` | the Zoom add form's **Recording links** switch; **Privacy and retention…** |
+| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                        | the hold dialog and the hold page                                          |
+| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                 | Recently deleted (Restore unavailable)                                     |
+| Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                               | Audit log, **Check a document**                                            |
 
 `set_retention` is not served on MCP: it deletes documents for good, and only a person
 decides that, at a surface that shows the counts and asks for the source's name. An agent

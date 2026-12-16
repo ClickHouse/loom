@@ -137,3 +137,88 @@ def test_sql_twins_name_only_constants() -> None:
     assert {int(n) for n in re.findall(r"\b\d+\b", text)} <= offsets
     assert "m.tags" in rk.cause_sql("m") and "m.memory_type" in rk.cause_sql("m")
     assert rk.NOT_CURRENT_SQL == rk.not_current_sql()
+
+
+HEAD = ["fast", "kind-status:supported", "kind-status-by:exp:A", "set-aside:scope"]
+
+
+def test_carry_state_drops_reserved_caller_tags_in_any_case() -> None:
+    new = ["Kind-Status:refuted", "set-aside:priority", "SET-ASIDE-NOTE:x", "slow"]
+    assert rk.carry_state(new, []) == ["slow"]
+    assert not any(rk.is_reserved(t) for t in rk.carry_state(new, ["fast"]))
+
+
+def test_carry_state_keeps_the_heads_reserved_tags_with_their_case() -> None:
+    carried = rk.carry_state(["Kind-Status:refuted", "set-aside:priority", "slow"], HEAD)
+    assert carried == ["slow", "kind-status:supported", "kind-status-by:exp:A", "set-aside:scope"]
+
+
+def test_carry_state_drops_a_mixed_case_reserved_head_tag() -> None:
+    assert rk.carry_state([], ["Kind-Status:open", "kind-status:refuted"]) == [
+        "kind-status:refuted"
+    ]
+
+
+def test_a_state_writer_replaces_only_its_own_family() -> None:
+    new = ["kind-status:refuted", "kind-status-by:writer", "set-aside:priority"]
+    with rk.state_writer(rk.STATUS_FAMILY):
+        carried = rk.carry_state(new, HEAD)
+    assert carried == ["kind-status:refuted", "kind-status-by:writer", "set-aside:scope"]
+    with rk.state_writer(rk.SET_ASIDE_FAMILY):
+        carried = rk.carry_state(new, HEAD)
+    assert carried == ["set-aside:priority", "kind-status:supported", "kind-status-by:exp:A"]
+    # Outside it, the caller owns no prefix again.
+    assert rk.carry_state(new, HEAD) == HEAD[1:]
+
+
+def test_carry_state_keeps_plain_tags_in_order_once() -> None:
+    assert rk.carry_state(["b", "a", "b", "c"], ["a", "set-aside:scope", "set-aside:scope"]) == [
+        "b",
+        "a",
+        "c",
+        "set-aside:scope",
+    ]
+
+
+def test_holds_reserved_and_reserved_sql_read_exact_case() -> None:
+    assert rk.holds_reserved(["x", "set-aside-on:2026-12-15"])
+    assert not rk.holds_reserved(["Set-Aside:scope", "kind-statusx"])
+    sql = rk.reserved_sql("m")
+    assert "m.tags" in sql and all(f"startsWith(t, '{p}')" in sql for p in rk.RESERVED)
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields", "text"),
+    [
+        (
+            "requirement",
+            {"statement": "Keep p99 under 50 ms", "source": "SLA"},
+            "Keep p99 under 50 ms\nSource: SLA",
+        ),
+        (
+            "hypothesis",
+            {
+                "claim": "The cache is cold",
+                "refutation_criterion": "hit rate > 0.9",
+                "rationale": " ",
+            },
+            "The cache is cold\nShown wrong if: hit rate > 0.9",
+        ),
+        (
+            "experiment",
+            {"tried": "Warm the cache", "result": "p99 halved"},
+            "Tried: Warm the cache\nResult: p99 halved",
+        ),
+    ],
+)
+def test_row_text_writes_each_given_field_after_its_label(
+    kind: str, fields: dict[str, str], text: str
+) -> None:
+    assert rk.row_text(kind, fields) == text
+
+
+def test_every_kind_has_schema_fields_that_row_text_reads() -> None:
+    assert set(rk.SCHEMA_FIELDS) == KIND_TYPES
+    for kind in rk.NON_DECISION_KINDS:
+        names = {f["name"] for f in rk.SCHEMA_FIELDS[kind]}
+        assert {"name"} | {n for n, _ in rk._ROW_LINES[kind]} <= names

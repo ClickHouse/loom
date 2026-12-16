@@ -55,6 +55,18 @@ TYPE_NOUNS: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
         "other_document": ("document", "documents"),
     }
 )
+# How long a source with no retention of its own keeps its documents, after "kept", by
+# kind: the dashboard's Sources row and Source details say the same (`KEPT_WHILE` in
+# frontend/src/lib/knowledgeSources.ts; tests/unit/test_source_retention_words.py).
+KEPT_WHILE: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "recording": "until someone deletes them in Loom",
+        "gdrive": "while Drive has them",
+        "slack": "while Slack has them",
+        "notion": "while Notion has them",
+        "linear": "while Linear has them",
+    }
+)
 UNREADABLE: Final = (
     "Loom couldn't read this source's retention settings: save them again with "
     "--retention-days or --no-retention."
@@ -229,6 +241,13 @@ def retention_clause(days: object, scope: object, kind: str) -> str:
     if scope == "discussions":
         return f"{span} after each document's last change, for meeting transcripts"
     return f"{span} after each document's last change"
+
+
+def no_retention_label(kind: str) -> str:
+    """`No retention: kept while Drive has them`: what keeps the documents of a source with
+    no retention of its own."""
+    kept = KEPT_WHILE.get(kind)
+    return f"No retention: kept {kept}" if kept else "No retention"
 
 
 def command(namespace: str, name: str, args: argparse.Namespace, *flags: str) -> str:
@@ -472,13 +491,18 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         if noun
         else f"{_line(name)} in {_line(namespace)}"
     ]
+    days = answer.get("retention_days")
     if answer.get("retention_unreadable"):
         lines.append(_SHOW_UNREADABLE)
-    elif "retention_days" in answer:
-        clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
+    elif isinstance(days, int) and days > 0:
+        clause = retention_clause(days, answer.get("retention_scope"), kind)
         lines.append(f"Retention: {clause}.")
         if unknown := int(answer.get("retention_unknown_time") or 0):
             lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
+    # '' scope for a source that takes none; beside a pending deletion the label would say
+    # two things at once, as the dashboard's `retentionSummary` holds too.
+    elif days == 0 and answer.get("retention_scope") and not answer.get("pending_changes"):
+        lines.append(f"{no_retention_label(kind)}.")
     for change in answer.get("pending_changes") or []:
         if not isinstance(change, Mapping):
             continue

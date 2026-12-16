@@ -1126,7 +1126,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `path` | `str` | The path matched, normalised to repo-relative form. |
 | `total` | `int` | Number of `hits` returned (after the `top_k` cut, with the taken-up rows). |
 | `hits` | `list[_MemoryForFileHit]` | Matching rows: `constraint`-tagged first, then pinned, then by confidence, then newest; a row the conflict check linked to an older one of its namespace is placed above it (two typed decisions keep their order). |
-| `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget; a row the caller wrote in another of their namespaces on one capped line, in the room the others left; a taken-up namespace's row on one capped line… |
+| `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows (a refuted or set-aside decision or constraint among them) cut at token_budget; a row the caller wrote in another of their namespaces on one capped line, in the room the… |
 | `tokens_estimate` | `int` | Size of `rendered` at 4 chars per token; 0 when it is empty. |
 | `truncated` | `bool` | True when `token_budget` or the decision ceiling left rows out of `rendered`; `hits` still lists them. |
 | `printed` | `list[_MemoryForFilePrintedRow]` | The rows `rendered` prints, in its order, each with its line there: a reader that was already given that line removes it, unless the row is `binding`. |
@@ -1226,6 +1226,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
 | `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
+| `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
@@ -1329,6 +1330,7 @@ Fetch a memory by its UUID (not memory_key).
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
 | `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
+| `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 
 ## `memory.health`
 
@@ -2215,7 +2217,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `redacted_at` | `datetime \| None` | UTC time of the scrub; None when nothing was redacted. |
 | `cache_rows_deleted` | `int` | The cached answers (the model response cache and code.ask's) whose window or quoted memory keys held the redacted key, a profile key the redact reached or a shared copy's key, deleted with it: the stored text that quoted the value. |
 | `precedent_rows_deleted` | `int` | Stored `memory.ask` precedents that quoted the redacted key, a profile key the redact reached or a shared copy's key, deleted with it, across the org for a profile key. |
-| `records_deleted` | `int` | The typed records of a decision deleted with the redacted versions they were written with: records, not rows. 0 for any other memory and on a repeat. |
+| `records_deleted` | `int` | The typed records of a decision, requirement, hypothesis or experiment deleted with the redacted versions they were written with: records, not rows. 0 for any other memory and on a repeat. |
 
 ## `memory.reindex`
 
@@ -2778,6 +2780,31 @@ The current status of some memories, by id: which automatic retirements still st
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[MemoryStatus]` | One entry per id the namespace holds inside the read scope. |
+
+## `memory.suggestions`
+
+Pending link and kind suggestions in the caller's read scope, newest first.
+
+`POST /v1/memory.suggestions` · MCP `loom_memory_suggestions` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `mine` | `bool` | `False` | Only suggestions from captures of the caller's own sessions (the person behind the credential is among the suggestion's owners); default false lists every suggestion. |
+| `since` | `datetime \| None` | `None` | Only suggestions made or refreshed after this instant (UTC); None (the default) sets no bound. |
+| `memory_keys` | `list[str]` | *(computed)* | Only suggestions naming one of these keys at either end; empty (the default) filters no key. |
+| `workstream` | `str` | `''` | Only suggestions from captures on this workstream (the value of their `work:` tag); "" (the default) lists every workstream. |
+| `count_only` | `bool` | `False` | Answer `total` alone, with no suggestion read; default false. |
+| `limit` | `int` | `20` | At most this many suggestions returned; default 20. |
+| `cursor` | `str` | `''` | The `next_cursor` of the answer before, sent with the same filters, to read the page after it; "" (the default) reads the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `suggestions` | `list[Suggestion]` | The page, newest first. |
+| `total` | `int` | The pending suggestions the filters match, whether or not the caller can read their rows, so `since` or `workstream` tells a token narrowed to one user whether other users' captures made such suggestions. |
+| `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
+| `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one whose text changed since the suggestion was made; they are never named. |
 
 ## `memory.sweep_expired`
 

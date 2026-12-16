@@ -25,6 +25,8 @@ SOURCE_CHANGED_TAG = "source-changed"
 # The tag on a decision recorded as proposed (put forward, not yet chosen or built); its
 # statement reads "Proposed ..." instead of "Decided ...".
 PROPOSED_TAG = "decision:proposed"
+# The tag on a decision read back from a merged pull request's description.
+PR_SOURCE_TAG: Final = "source-kind:pr_description"
 # A decision's stage: chosen, or put forward and not yet chosen or built.
 Stage = Literal["decided", "proposed"]
 # A decision's memory key: `record_identity.canonical_record_key` over category and scenario.
@@ -104,8 +106,8 @@ SCHEMA_FIELDS: list[dict[str, Any]] = [
         "type": "boolean",
         "description": "Whether the realized outcome matched the intent.",
     },
-    # Optional only from here on: `ensure_schema` adds these to a namespace's active schema,
-    # and a build that predates them writes records without them.
+    # Optional only from here on: `kind_records.ensure_kind_schema` adds these to a
+    # namespace's active schema, and a build that predates them writes records without them.
     {
         "name": "answered_via",
         "type": "string",

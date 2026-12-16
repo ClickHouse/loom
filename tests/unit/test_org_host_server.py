@@ -894,7 +894,7 @@ CENSUS = {
     "server/knowledge/app/connection_routes.py:worker_start": "c",
     "server/knowledge/app/connections.py:handle_connection_list": "c",
     "server/knowledge/app/connected_accounts.py:client": "c",
-    "server/knowledge/app/drafts.py:review_link": "b",
+    "server/knowledge/app/drafts.py:dashboard_origin": "b",
     "server/knowledge/app/mcp_worker_setup_accounts.py:_choice": "c",
     "server/identity/app/admin_account_routes.py:sso_password_link": "b",
     "server/identity/app/me_service_accounts.py:_create_token": "b",

@@ -594,6 +594,13 @@ def _applied_links(detail: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+async def links_stored(src: KnowledgeSource, detail: Mapping[str, Any]) -> bool:
+    """Whether a map written outside a turn may hold the recording link: the sync state's
+    `detail` says links may be stored, so a turn with links off blanks it, and the switch
+    is on. Off when the controls cannot be read."""
+    return bool(_applied_links(detail)["stored"]) and await _links_on(src)
+
+
 async def _save_links(src: KnowledgeSource, links: dict[str, Any]) -> dict[str, Any]:
     """Write `links` into the source's sync state now, every other key kept. A turn that
     raises or stops records no `kind_state`, so what the legs rely on is written before
@@ -715,6 +722,7 @@ __all__ = [
     "TranscriptOffHost",
     "ZoomDiscussionSource",
     "ZoomRecording",
+    "links_stored",
     "list_recordings",
     "listing_meta",
     "open_session",

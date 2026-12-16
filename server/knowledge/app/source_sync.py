@@ -189,6 +189,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import documents
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as store
+from server.knowledge.store.document_removals import WHERE_MAX
 from server.llm import customer
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit
@@ -212,8 +213,6 @@ _BUDGET_FRACTION = 0.75  # not a setting: the shape every cursor-resumed worker 
 _MIRROR_SHARE = 1 / 3  # not a setting: the design's split of a pass
 # A source's lease outlives a stalled renewal by this much; it is renewed while held.
 _LEASE_TTL_S = 120.0  # not a setting: the entry-lease shape
-# Deferred removal records one read pages: removals_where's longest page.
-_DEFERRED_PAGE = 10_000  # not a setting
 # Passes one file's failure that may pass (a 5xx, a timeout, its extractor call, its
 # write) holds the turn before the file counts as unconverted: about 45 minutes at
 # the default interval, past a restart or a redeploy of the service it needs, and
@@ -240,9 +239,10 @@ _MIN_MINE_S = 60.0  # not a setting: a small document's read and support check
 _FULL_READ_SHARE = 0.75  # not a setting: a bound on how much of a pass one document may need
 # not a setting: the Slack token lanes of one pass in flight at once (`_slack_block`).
 SLACK_TOKEN_LANES = 16
-# not a setting: how long a lane turn waits for the namespace's sources lease, at its start
-# and its state write: up to 16 lanes of one namespace start together, and their turns'
-# budgets all end at the pass's start window, so their state writes queue together.
+# How long a lane turn waits for the namespace's sources lease, at its start and its
+# state write: up to 16 lanes of one namespace start together, and their turns' budgets
+# all end at the pass's start window, so their state writes queue together.
+# not a setting: sized to SLACK_TOKEN_LANES turns queueing on one lease
 SLACK_LANE_LEASE_WAIT_S = 30.0
 _FORMAT_OF_MIME = {
     GDRIVE_MIME_TYPES["pdf"]: "pdf",
@@ -1525,11 +1525,11 @@ async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -
         cause="store_retired",
         source_name=src.name,
         after=after,
-        limit=_DEFERRED_PAGE,
+        limit=WHERE_MAX,
     ):
         back = [r for r in page if r.source_uri in uris]
         await document_removals.set_state(src.org, namespace, back, "cancelled", pass_id=pass_id)
-        if len(page) < _DEFERRED_PAGE:
+        if len(page) < WHERE_MAX:
             return
         after = (page[-1].address_sha256, page[-1].removal_id)
 

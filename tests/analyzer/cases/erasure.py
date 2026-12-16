@@ -64,6 +64,10 @@ _ROWS = rows_by_substring(
             {"namespace": "n", "version_id": 1, "chunk_idx": 0}
         ],
         "SELECT DISTINCT namespace, memory_key FROM (": [{"namespace": "n", "memory_key": "k"}],
+        # One suggestion of the user or session, so the delete of its versions renders.
+        "SELECT DISTINCT namespace, fingerprint FROM loom.memory_suggestions": [
+            {"namespace": "n", "fingerprint": b"a" * 64}
+        ],
         # One turn map of the user, so its whole-key delete renders.
         "SELECT DISTINCT namespace, source_uri, revision FROM loom.discussion_turns": [
             {"namespace": "n", "source_uri": "doc://a", "revision": 1}

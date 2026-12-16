@@ -589,6 +589,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_living_documents._delete_user_links", "document_link_targets"
             ),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
+            *_seq("erasure.store.steps_memory._delete_suggestion_versions", "memory_suggestions"),
             *_seq(
                 "erasure.store.steps_memory.user_namespaces",
                 "memory",
@@ -599,7 +600,6 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_memory.erase_blobs_by_user",
                 "blob_uploads",
                 "knowledge_ingestions",
-                "knowledge_uploads",
             ),
         ],
         _ERASE,

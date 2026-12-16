@@ -396,6 +396,14 @@
               "body",
               "options"
             ],
+            "draft_doc": [
+              "body",
+              "options"
+            ],
+            "draft_targets": [
+              "body",
+              "options"
+            ],
             "edit_context": [
               "body",
               "options"
@@ -517,6 +525,10 @@
               "options"
             ],
             "repo_set_documents": [
+              "body",
+              "options"
+            ],
+            "repo_set_pr_decisions": [
               "body",
               "options"
             ],
@@ -852,6 +864,10 @@
               "options"
             ],
             "request": [
+              "body",
+              "options"
+            ],
+            "speaker_preview": [
               "body",
               "options"
             ],
@@ -1774,6 +1790,10 @@
               "options"
             ],
             "statuses": [
+              "body",
+              "options"
+            ],
+            "suggestions": [
               "body",
               "options"
             ],
@@ -3376,6 +3396,15 @@
           "requester",
           "urgency"
         ],
+        "speaker_preview": [
+          "namespaces",
+          "emails",
+          "slack_user_ids",
+          "speaker_names",
+          "selection",
+          "earlier",
+          "earlier_revisions"
+        ],
         "status": [
           "erasure_id"
         ]
@@ -4281,6 +4310,7 @@
           "reminder_inbox",
           "proposal_policy",
           "user_corrections",
+          "link_suggestions",
           "coverage_sweep",
           "document_review"
         ],

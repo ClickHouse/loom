@@ -20,18 +20,20 @@ from server.core.ch_writes import encodable_row
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain import trust
+from server.memory.domain.lineage import EXTRACTOR_ACTORS, EXTRACTOR_AGENT
 from server.memory.domain.review_state import AS_ADMIN, CORRECTABLE_FIELDS, ReviewRecord
 from server.memory.store.sql import attested_sql
 
 log = logging.getLogger(__name__)
 
 TABLE: Final = "loom.decision_reviews"
-# not a setting: the most records one decision's fold reads; past it that decision's read
-# fails closed. Records grow only with state changes (repeats write none), so a decision
-# holds a few, rarely tens; 500 is about 250 confirm-withdraw cycles of people.
+# The most records one decision's fold reads. Records grow only with state changes
+# (repeats write none), so a decision holds a few, rarely tens; 500 is about 250
+# confirm-withdraw cycles of people.
+# not a setting: past it the decision's read fails closed; sized to what one can hold
 MAX_RECORDS_PER_DECISION: Final = 500
-# not a setting: the most rows one records_of statement answers (about 4 MB); past it the
-# read goes on from the pair the answer was cut at
+# The most rows one records_of statement answers.
+# not a setting: about 4 MB an answer; the read goes on from the pair it was cut at
 MAX_RECORDS_READ: Final = 20_000
 ZERO_UUID: Final = "00000000-0000-0000-0000-000000000000"
 # The review leg's state row of one org (namespace '') in loom.code_index_state.
@@ -205,6 +207,75 @@ async def records_of(
         else:
             by_id.setdefault(mid, []).extend(record_of(r) for r in rows)
     return RecordsRead(by_id, frozenset(over))
+
+
+# S-R5: the mined decisions whose current content is the correction of the person who
+# attests it. The actor of the row's first version proves the extractor mined it: the
+# server sets every actor from the token or the pipeline, while the identity a row is
+# written under is a request field, and a lineage edge is backfilled for any row under
+# that identity that cites a document. Every IN tuple reads the raw UUID column; `n` is
+# the number of candidates, which bounds the distinct ids answered.
+_CORRECTED_SQL: Final = f"""
+SELECT DISTINCT toString(memory_id) AS mid
+FROM {TABLE}
+WHERE org = {{org:String}}
+  AND (namespace, memory_id) IN {{pairs:Array(Tuple(String, UUID))}}
+  AND action = 'correct'
+  AND (namespace, memory_id, actor, sha256_after)
+      IN {{quads:Array(Tuple(String, UUID, String, String))}}
+  AND (namespace, memory_id) IN (
+      SELECT namespace, memory_id FROM loom.memory_versions
+      WHERE org = {{org:String}} AND agent = {{agent:String}}
+        AND user_id = '-' AND session_id = '-'
+        AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
+      GROUP BY namespace, memory_id
+      HAVING argMin(actor, version) IN {{extractors:Array(String)}})
+LIMIT {{n:UInt32}}
+"""
+
+
+class Correction(NamedTuple):
+    """A decision under the extractor's identity whose attestation is its writer's own,
+    as S-R5 reads it: its key, its id, the folded actor and its content hash."""
+
+    namespace: str
+    memory_key: str
+    memory_id: str
+    actor: str
+    content_sha256: str
+
+
+async def corrected_in_review(
+    org: str, candidates: Sequence[Correction], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The memory ids among `candidates` whose content is that actor's correction of a
+    decision the extractor mined: a `correct` record of theirs whose `sha256_after` is the
+    content, the edit they confirmed in the same review, on a row whose first version an
+    actor of `lineage.EXTRACTOR_ACTORS` wrote. A row a person wrote first, such as a
+    decision they recorded under the extractor's identity, is never named, and neither is
+    one whose first version history no longer holds. Each id as the candidate names it."""
+    named: dict[str, str] = {}
+    read: list[Correction] = []
+    for c in candidates:
+        if mid := _uuid_text(c.memory_id):
+            named[mid] = c.memory_id
+            read.append(c._replace(memory_id=mid))
+    if not read:
+        return set()
+    quads = sorted({(c.namespace, c.memory_id, c.actor, c.content_sha256) for c in read})
+    rows = await (ch or _default_client()).query_all(
+        _CORRECTED_SQL,
+        {
+            "org": org,
+            "agent": EXTRACTOR_AGENT,
+            "pairs": sorted({(c.namespace, c.memory_id) for c in read}),
+            "quads": quads,
+            "keys": sorted({(c.namespace, c.memory_key) for c in read}),
+            "extractors": sorted(EXTRACTOR_ACTORS),
+            "n": len(quads),
+        },
+    )
+    return {named[str(r["mid"])] for r in rows if str(r["mid"]) in named}
 
 
 async def attested_without_records(

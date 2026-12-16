@@ -52,6 +52,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
+    decision_mark_reads,
     discussion_hits,
     document_rules,
     drafts,
@@ -103,17 +104,18 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A topic, a link, a date, anchor warnings, the properties, the living fields, a replacer
-# and the protection come with a list row whatever `fields` names: a reader that asked for one by
-# name would get a 422 from a replica still on a build without it. A projected row carries
-# no key for one that holds null or the value of a document without it, given here (`[]`
-# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
-# parsed with no property.
+# A topic, a link, a date, anchor and decision warnings, the properties, the living
+# fields, a replacer and the protection come with a list row whatever `fields` names: a
+# reader that asked for one by name would get a 422 from a replica still on a build
+# without it. A projected row carries no key for one that holds null or the value of a
+# document without it, given here (`[]` for `open_drafts`: no draft waits); `properties`
+# is `{}`, not None, for a document parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "topic": "",
     "source_link": None,
     "source_modified_at": None,
     "anchor_warnings": 0,
+    "decision_warnings": 0,
     "properties": None,
     "text_owner": None,
     "marks": [],
@@ -660,6 +662,9 @@ def list_entries(
             source_link=link,
             source_modified_at=date,
             anchor_warnings=facts.parsed.anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
+            decision_warnings=facts.parsed.decision_warnings.get(
+                (r["namespace"], r["source_uri"]), 0
+            ),
             properties=facts.parsed.properties.get((r["namespace"], r["source_uri"])),
             replaced_by=links_read.replaced_by_out(
                 facts.replaced_by.get((r["namespace"], r["source_uri"]))
@@ -904,7 +909,7 @@ async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
     served = marks_read.served(page)[key]
     if not served.marks:
         return []
-    owner = text_owner_of(doc, uri=doc.source_uri)
+    owner = text_owner_of(doc, uri=doc.source_uri, repo_names=page.names)
     verdicts = await document_rules.read_verdicts(
         doc.org,
         [ReaderDoc(doc.namespace, doc.source_uri, owner.kind, doc.protected_by)],
@@ -1159,10 +1164,11 @@ def _drop(task: asyncio.Task[Any]) -> None:
 
 
 async def _marks(org: str, stored: tuple[str, str]) -> PageMarks:
-    """The marks read of a get, with the documents it replaces and the one that replaces
-    it: its answer names no tracking section, so none is read."""
+    """The marks read of a get, with the documents it replaces, the one that replaces it
+    and the decisions it rests on: its answer names no tracking section, so none is
+    read."""
     return await marks_read.marks_for(
-        org, [stored], tracking=False, replaces=True, replaced_by=True
+        org, [stored], tracking=False, replaces=True, replaced_by=True, rests_on=True
     )
 
 
@@ -1198,8 +1204,9 @@ def _living(
     """Set where the document's text is changed, its protection under `rules`, the line on
     how the caller changes it and, when its marks were read, its open marks with each
     section's heading line, each telling a writer to leave a section an open draft of the
-    document changes (from `reads`), and, when its links were read too, the documents it
-    was built from, the documents it replaces and the one that replaces it."""
+    document changes (from `reads`), and, when its links were read too, the decisions it
+    rests on (from a parse record of its text), the documents it was built from, the
+    documents it replaces and the one that replaces it."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -1209,6 +1216,8 @@ def _living(
         ingestion_id=row.ingestion_id,
         source_link=output.source_link or "",
         repo_names=page.names if page is not None else repo_display_names(row.org),
+        namespace=row.namespace,
+        content_sha256=row.content_sha256,
     )
     covering = document_review.covering_prefix(row.source_uri, rules.protected_prefixes)
     output.protected = bool(row.protected_by) or covering is not None
@@ -1233,6 +1242,11 @@ def _living(
     output.stale_sections = marks_read.mark_outs(
         doc, owner=owner, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
     )
+    if page.rests_on is not None and index is not None:  # read from a record of this text
+        decided = next((r.mark for r in raw if r.mark.cause == "decision" and r.mark.open), None)
+        output.rests_on = decision_mark_reads.rests_on_out(
+            page.rests_on, decided, page.decisions, doc_namespace=row.namespace, hints=page.hints
+        )
     if doc.sources is not None:  # the links were read
         output.derived_from = links_read.derived_from_out(doc.sources)
         output.replaced_by = links_read.replaced_by_out(doc.replaced_by)

@@ -19,6 +19,7 @@ down, writes and authoritative reads fail closed, never fall back to ClickHouse.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
 import functools
 import json
@@ -300,6 +301,7 @@ def _class_caps() -> dict[str, int]:
         "long": settings.pg_dedicated_long_max_sessions,
         "proof": 1,
         "election": 1,
+        "listen": 1,
     }
 
 
@@ -387,6 +389,34 @@ def refuse_unstorable(values: Mapping[str, Any]) -> None:
             raise ValidationError(
                 f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store"
             )
+
+
+# A JSON value Loom writes in place of text Postgres cannot store (a NUL character, a lone
+# surrogate): the text's UTF-8 bytes, surrogates kept, in base64.
+ENCODED = "$loom_base64"
+
+
+def keep_text(val: Any) -> Any:
+    """`val` as JSON Postgres can store: text it cannot, in a list or an object's values
+    at any depth, goes in base64 (`ENCODED`). An object's keys are left as they are."""
+    if isinstance(val, str) and unstorable(val):
+        return {ENCODED: base64.b64encode(val.encode("utf-8", "surrogatepass")).decode()}
+    if isinstance(val, list):
+        return [keep_text(v) for v in val]
+    if isinstance(val, dict):
+        return {k: keep_text(v) for k, v in val.items()}
+    return val
+
+
+def restore_text(val: Any) -> Any:
+    """`keep_text`'s value back."""
+    if isinstance(val, dict) and set(val) == {ENCODED}:
+        return base64.b64decode(val[ENCODED]).decode("utf-8", "surrogatepass")
+    if isinstance(val, list):
+        return [restore_text(v) for v in val]
+    if isinstance(val, dict):
+        return {k: restore_text(v) for k, v in val.items()}
+    return val
 
 
 async def init_connection(conn: Any) -> None:
@@ -1219,6 +1249,25 @@ def migration_session() -> AbstractAsyncContextManager[Any]:
 
 
 @asynccontextmanager
+async def listen_session() -> AsyncIterator[Any]:
+    """The process's one session for LISTEN (`server/core/pg_listen.py`), on its `listen`
+    place: never a pooled connection, whose next holder would inherit the LISTEN and whose
+    reset would drop it. Its statements are bounded by the statement timeout."""
+    places = _class_places("listen")
+    if not places.take():
+        raise RuntimeError("a process opens one listen session at a time")
+    try:
+        conn = await connect_dedicated(statement_timeout_ms=settings.pg_statement_timeout_ms)
+    except BaseException:
+        places.give()
+        raise
+    try:
+        yield conn
+    finally:
+        await _finish(_close(conn), places.give)
+
+
+@asynccontextmanager
 async def _session(
     *,
     statement_timeout_ms: int,
@@ -1816,17 +1865,23 @@ async def bump_policy(org: str, scope: str = "*") -> None:
     if not enabled():
         return
     async with transaction() as conn:
-        # After every commit that holds the policy shared (`pg_memory.commit_versions`).
-        await conn.execute(
-            f"SELECT pg_advisory_xact_lock({POLICY_LOCK_KEY}) "
-            "FROM (SELECT $1::text AS org, $2::text AS scope) AS k",
-            org,
-            scope,
-        )
-        await conn.execute(
-            "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, 1) "
-            "ON CONFLICT (org, scope) "
-            "DO UPDATE SET generation = loom.scope_generations.generation + 1",
-            org,
-            scope,
-        )
+        await bump_policy_in(conn, org, scope)
+
+
+async def bump_policy_in(conn: Any, org: str, scope: str = "*") -> None:
+    """`bump_policy` in the caller's transaction, taken last: the org's memory commits wait
+    on its lock until the commit."""
+    # After every commit that holds the policy shared (`pg_memory.commit_versions`).
+    await conn.execute(
+        f"SELECT pg_advisory_xact_lock({POLICY_LOCK_KEY}) "
+        "FROM (SELECT $1::text AS org, $2::text AS scope) AS k",
+        org,
+        scope,
+    )
+    await conn.execute(
+        "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, 1) "
+        "ON CONFLICT (org, scope) "
+        "DO UPDATE SET generation = loom.scope_generations.generation + 1",
+        org,
+        scope,
+    )

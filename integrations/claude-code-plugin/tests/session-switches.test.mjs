@@ -11,7 +11,9 @@ import {
   A_OFF,
   DURABLE_NOTICE,
   START_LOST_NOTICE,
+  SWITCHES_NOTICE,
   SWITCH_FORMS,
+  actionFailedLine,
   agentLine,
   applyPromptSwitch,
   confirmationText,
@@ -27,6 +29,7 @@ import {
   promptText,
   restKey,
   stripSwitch,
+  VERBATIM_MAX,
 } from "../lib/session-switches.mjs";
 import { withTmpdir } from "./host-env.mjs";
 
@@ -152,7 +155,7 @@ test("near miss is refused, never blocks text", (t) => {
   assert.equal(alone.block, true);
   assert.equal(
     alone.person,
-    'Loom: "offrecrd" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+    'Loom: "offrecrd" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
   );
   assert.equal(alone.agent, "");
   const withText = b.apply("loom: offrecrd\nfix the bug");
@@ -220,7 +223,7 @@ test("a mistyped off-record or no-recall with text after it on its line is refus
   assert.equal(alone.block, true);
   assert.equal(
     alone.person,
-    'Loom: "of-record" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+    'Loom: "of-record" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
   );
   const withText = b.apply("loom: of-record my salary is 1234\nfix the bug");
   assert.equal(withText.block, false);
@@ -246,7 +249,7 @@ test("a refusal quotes the mistyped words, never the text after them", (t) => {
   assert.equal(refused.block, true);
   assert.equal(
     refused.person,
-    'Loom: "off …" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+    'Loom: "off …" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
   );
 });
 
@@ -255,6 +258,169 @@ test("a one-edit typo of off or help is refused; ok, oh, no and if pass through"
     assert.equal(parseSwitch(`loom: ${word}`).kind, "refused", word);
   }
   for (const word of ["ok", "oh", "no", "if"]) assert.equal(parseSwitch(`loom: ${word}`).kind, null, word);
+});
+
+test("save forms parse", () => {
+  for (const line of ["loom: save", "loom: Save.", "/clickhouse-loom:loom-switch save", "$loom-switch save"]) {
+    const sw = parseSwitch(`${line}\nfix the bug`);
+    assert.deepEqual([sw.kind, sw.mode, sw.typed, sw.rest], ["save", "window", "save", "fix the bug"], line);
+  }
+  assert.equal(parseSwitch("$loom-switch save").skill, true);
+  assert.equal(stripSwitch("loom: save\nfix the bug"), "fix the bug");
+  assert.equal(isSwitchRow("loom: save"), true, "the save line is dropped from every send");
+});
+
+test("save with text is refused quoting the word", () => {
+  for (const line of ["loom: save the file", "loom: save button broken on Safari", "loom: save, then fix"]) {
+    const sw = parseSwitch(`${line}\nmore`);
+    assert.deepEqual([sw.kind, sw.usage, sw.typed, sw.rest], ["refused", "save", "save …", "more"], line);
+  }
+});
+
+test("save-like words pass through", () => {
+  for (const line of ["loom: saved the file", "loom: save-as dialog broken", "loom: saving throws"]) {
+    assert.equal(parseSwitch(line).kind, null, line);
+  }
+});
+
+test("a save near miss alone is refused", () => {
+  for (const word of ["svae", "sve", "savee"]) {
+    const sw = parseSwitch(`loom: ${word}`);
+    assert.deepEqual([sw.kind, sw.typed, sw.usage], ["refused", word, undefined], word);
+  }
+  // Only alone on its line: with text after it, the word is text.
+  assert.equal(parseSwitch("loom: svae the file").kind, null);
+});
+
+test("verbatim parses with straight and curly quotes and keeps inner quotes", () => {
+  for (const [line, text] of [
+    ['loom: save "Use FINAL only in the admin path"', "Use FINAL only in the admin path"],
+    ["loom: Save “keep ledger row ids stable” ", "keep ledger row ids stable"],
+    ['/clickhouse-loom:loom-switch save "  spaces are trimmed  "', "spaces are trimmed"],
+    ['$loom-switch save "a" and "b"', 'a" and "b'],
+    ['loom: save "say \'yes\' to "retry" twice"', "say 'yes' to \"retry\" twice"],
+  ]) {
+    const sw = parseSwitch(line);
+    assert.deepEqual([sw.kind, sw.mode, sw.text, sw.typed, sw.rest], ["save", "verbatim", text, 'save "…"', ""], line);
+  }
+});
+
+test("an unquoted or empty-quoted save is refused with the full usage line", (t) => {
+  const b = box(t);
+  const usage =
+    'Loom: "save …" is not a switch; nothing changed. To keep this session\'s recent turns, type loom: save alone. To keep one sentence as written, type loom: save "<sentence>".';
+  for (const line of [
+    'loom: save ""',
+    'loom: save "   "',
+    "loom: save keep row ids",
+    'loom: save, "x"',
+    'loom: save "x".',
+    'loom: save "x',
+  ]) {
+    const sw = parseSwitch(`${line}\nmore`);
+    assert.deepEqual([sw.kind, sw.usage, sw.typed, sw.rest], ["refused", "save", "save …", "more"], line);
+    const r = b.apply(line);
+    assert.deepEqual([r.person, r.block, "action" in r], [usage, true, false], line);
+  }
+});
+
+test("a verbatim save over 2,000 characters is refused", (t) => {
+  const b = box(t);
+  assert.equal(VERBATIM_MAX, 2000);
+  // Code points, not UTF-16 units: 2,000 emoji are 4,000 units and still fit.
+  for (const text of ["x".repeat(VERBATIM_MAX), "😀".repeat(VERBATIM_MAX)]) {
+    const sw = parseSwitch(`loom: save "${text}"`);
+    assert.deepEqual([sw.kind, sw.text], ["save", text]);
+  }
+  const long = parseSwitch(`loom: save "${"x".repeat(VERBATIM_MAX + 1)}"\nmore`);
+  assert.deepEqual([long.kind, long.usage, long.typed, long.rest], ["refused", "save-long", "save …", "more"]);
+  const r = b.apply(`loom: save "${"x".repeat(VERBATIM_MAX + 1)}"`);
+  assert.deepEqual(
+    [r.person, r.agent, r.block, "action" in r],
+    ["Loom: a verbatim save holds at most 2,000 characters; nothing was kept.", "", true, false],
+  );
+});
+
+test("the text never reaches rest", () => {
+  const prompt = 'loom: save "the ledger keeps row ids"\nfix the bug';
+  const sw = parseSwitch(prompt);
+  assert.deepEqual([sw.kind, sw.rest], ["save", "fix the bug"]);
+  assert.equal(stripSwitch(prompt), "fix the bug");
+  assert.equal(isSwitchRow('loom: save "the ledger keeps row ids"'), true, "the save line is dropped from every send");
+  assert.equal(stripSwitch('loom: save "the ledger keeps row ids"'), "");
+});
+
+test("a verbatim save blocks whatever follows it and adds the resend sentence", (t) => {
+  const b = box(t);
+  const held = " Your other lines were not run; send them again without the save line.";
+  for (const client of ["claude-code", "codex", "generic"]) {
+    const r = b.apply('loom: save "keep row ids"\nfix the bug', { client });
+    assert.deepEqual([r.person, r.agent, r.block, r.stripped.prompt], ["", "", true, "fix the bug"], client);
+    assert.deepEqual(r.action, { kind: "save", sw: r.sw }, client);
+    assert.equal(r.sw.mode, "verbatim");
+  }
+  // The answers given here carry the sentence too; the action adds its own.
+  const long = b.apply(`loom: save "${"x".repeat(VERBATIM_MAX + 1)}"\nfix the bug`);
+  assert.deepEqual(
+    [long.person, long.block],
+    [`Loom: a verbatim save holds at most 2,000 characters; nothing was kept.${held}`, true],
+  );
+  b.apply("loom: off-record");
+  const off = b.apply('loom: save "keep row ids"\nfix the bug');
+  assert.deepEqual(
+    [off.person, off.block, "action" in off],
+    [`Loom: still off the record; nothing was saved. loom: on-record resumes.${held}`, true, false],
+  );
+  // A refused unquoted save holds nothing back.
+  b.apply("loom: on-record");
+  assert.equal(b.apply("loom: save keep row ids\nfix the bug").block, false);
+});
+
+test("work forms parse", () => {
+  const forms = [
+    ["loom: work ledger-move", "continue", "ledger-move", "work …"],
+    ["loom: work Ledger-Move.", "continue", "ledger-move", "work …"],
+    ["loom: work new eng-123", "new", "eng-123", "work …"],
+    ["loom: work close", "close", undefined, "work close"],
+    ["$loom-switch work close", "close", undefined, "work close"],
+    ["loom: work", "list", undefined, "work"],
+  ];
+  for (const [line, op, name, typed] of forms) {
+    const sw = parseSwitch(`${line}\nfix the bug`);
+    assert.deepEqual([sw.kind, sw.op, sw.name, sw.typed, sw.rest], ["work", op, name, typed, "fix the bug"], line);
+  }
+  assert.equal(parseSwitch("$loom-switch work close").skill, true);
+  assert.equal(stripSwitch("loom: work ledger-move\nfix the bug"), "fix the bug");
+  assert.equal(isSwitchRow("loom: work new eng-123"), true, "the work line is dropped from every send");
+});
+
+test("work lines W.2 refuses", () => {
+  const lines = [
+    "loom: work in progress",
+    "loom: work on the login page",
+    "loom: work new",
+    "loom: work ledger move",
+    "loom: work new close",
+    "loom: work new _scratch",
+  ];
+  for (const line of lines) {
+    const sw = parseSwitch(`${line}\nmore`);
+    assert.deepEqual([sw.kind, sw.usage, sw.typed, sw.rest], ["refused", "work", "work …", "more"], line);
+  }
+});
+
+test("work lines that pass through", () => {
+  for (const line of ["loom: worked around it", "loom: work-in-progress notes"]) {
+    assert.equal(parseSwitch(line).kind, null, line);
+  }
+});
+
+test("a work near miss alone is refused", () => {
+  for (const word of ["wrok", "wok"]) {
+    const sw = parseSwitch(`loom: ${word}`);
+    assert.deepEqual([sw.kind, sw.typed, sw.usage], ["refused", word, undefined], word);
+  }
+  assert.equal(parseSwitch("loom: wrok on it").kind, null);
 });
 
 test("skill form without a word is help; with a word, that switch", () => {
@@ -342,6 +508,7 @@ test("agent line by outcome", () => {
     "T-UNREAD-OFF": offNow,
     "T-STILL": still,
     "T-STILL-NR": still,
+    "T-STILL-SAVE": still,
     "T-ON-FAIL": still,
     "T-UNREAD": still,
     "T-UNREAD-DOUBLE": still,
@@ -353,6 +520,9 @@ test("agent line by outcome", () => {
     "T-ON-NOOP": "",
     "T-NR-FAIL": "",
     "T-REFUSE": "",
+    "T-REFUSE-SAVE": "",
+    "T-TOO-LONG": "",
+    "T-NO-SAVE": "",
     "T-HELP": "",
   };
   for (const [outcome, line] of Object.entries(expected)) assert.equal(agentLine(outcome), line, outcome);
@@ -401,6 +571,196 @@ test("every prompt of an off session tells the agent, but under Claude Code, who
   assert.equal(b.apply("fix it", { client: "claude-code" }).agent, "");
   // Every agent line of an off session starts as the loom-memory skill says.
   for (const line of [A_OFF, agentLine("T-OFF"), agentLine("T-STILL")]) assert.match(line, /^Loom: off the record/);
+});
+
+test("applyPromptSwitch returns a save action and blocks a bare save", (t) => {
+  const b = box(t);
+  for (const client of ["claude-code", "codex"]) {
+    const bare = b.apply("loom: save", { client });
+    assert.deepEqual([bare.person, bare.agent, bare.block], ["", "", true], client);
+    assert.deepEqual(bare.action, { kind: "save", sw: bare.sw }, client);
+    assert.equal(bare.sw.mode, "window");
+    const more = b.apply("loom: save\nfix the bug", { client });
+    assert.deepEqual([more.block, more.stripped.prompt, more.action?.kind], [false, "fix the bug", "save"], client);
+  }
+  assert.equal(b.view().off, false, "a save changes nothing in the record");
+  // Every other outcome carries no action.
+  assert.equal("action" in b.apply("loom: help"), false);
+});
+
+test("an off session's save answers T-STILL-SAVE", (t) => {
+  const b = box(t);
+  b.apply("loom: off-record");
+  const r = b.apply("loom: save");
+  assert.equal(r.person, "Loom: still off the record; nothing was saved. loom: on-record resumes.");
+  assert.equal(r.agent, agentLine("T-STILL"));
+  assert.deepEqual([r.block, "action" in r], [true, false]);
+});
+
+test("a client whose prompt hook has no hand-off answers that save is not available", (t) => {
+  const b = box(t);
+  const none = "Loom: save is not available in this client; nothing was saved.";
+  for (const client of ["generic", "cline", ""]) {
+    const r = b.apply("loom: save", { client });
+    assert.deepEqual([r.person, r.agent, "action" in r], [none, "", false], client);
+  }
+  // The verbatim form needs no hand-off, only a hook that runs its action: Cline's runs
+  // none, and its model has the whole prompt, so the lines after it run, whatever the answer.
+  assert.equal(b.apply('loom: save "keep row ids"', { client: "generic" }).action?.kind, "save");
+  const cline = (prompt) =>
+    b.run(() =>
+      applyPromptSwitch({ session_id: "s1", prompt }, { client: "cline", runsActions: false, env: b.env, now: 1000 }),
+    );
+  const verbatim = cline('loom: save "keep row ids"\nfix it');
+  assert.deepEqual([verbatim.person, verbatim.block, "action" in verbatim], [none, false, false]);
+  const long = cline(`loom: save "${"x".repeat(2001)}"\nfix it`);
+  assert.deepEqual(
+    [long.person, long.block],
+    ["Loom: a verbatim save holds at most 2,000 characters; nothing was kept.", false],
+  );
+  b.apply("loom: off-record");
+  const off = cline('loom: save "keep row ids"\nfix it');
+  assert.deepEqual(
+    [off.person, off.block],
+    ["Loom: still off the record; nothing was saved. loom: on-record resumes.", false],
+  );
+});
+
+test("the switches notice is at version 2 with the PRD text", () => {
+  assert.deepEqual(SWITCHES_NOTICE, {
+    priority: 4,
+    key: "switches",
+    once: true,
+    version: 2,
+    machine: true,
+    text: "Keep what was just agreed: loom: save. Name the work a session belongs to: loom: work <name>. Keep the rest of a session out of Loom: loom: off-record.",
+  });
+});
+
+test("save with text answers how to save; T-REFUSE and T-HELP list save", (t) => {
+  const b = box(t);
+  assert.equal(
+    b.apply("loom: save the file").person,
+    'Loom: "save …" is not a switch; nothing changed. To keep this session\'s recent turns, type loom: save alone. To keep one sentence as written, type loom: save "<sentence>".',
+  );
+  assert.equal(
+    b.apply("loom: svae").person,
+    'Loom: "svae" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
+  );
+  assert.equal(
+    b.apply("loom: help").person,
+    "Loom switches: `loom: off-record` keeps the rest of this session out of Loom; `loom: on-record` resumes; `loom: no-recall` answers one prompt without recall. " +
+      "Keep what was just agreed: loom: save. Name the work a session belongs to: loom: work <name>. " +
+      "Switches: off-record, on-record, no-recall, save, work, help. " +
+      "In Claude Code also /clickhouse-loom:loom-switch <switch>; in Codex $loom-switch <switch>. This session: on the record.",
+  );
+});
+
+test("applyPromptSwitch returns a work action and changes nothing in the record", (t) => {
+  const b = box(t);
+  for (const client of ["claude-code", "codex", "generic"]) {
+    const bare = b.apply("loom: work ledger-move", { client });
+    assert.deepEqual([bare.person, bare.agent, bare.block], ["", "", true], client);
+    assert.deepEqual(bare.action, { kind: "work", sw: bare.sw, client }, client);
+    const more = b.apply("loom: work close\nfix the bug", { client });
+    assert.deepEqual([more.block, more.stripped.prompt, more.action?.sw.op], [false, "fix the bug", "close"], client);
+  }
+  assert.equal(b.view().work, null, "the action binds, not the switch");
+});
+
+test("an off session's work answers T-STILL-WORK", (t) => {
+  const b = box(t);
+  b.apply("loom: off-record");
+  for (const line of ["loom: work ledger-move", "loom: work new x", "loom: work close", "loom: work"]) {
+    const r = b.apply(line);
+    assert.equal(
+      r.person,
+      "Loom: still off the record, so Loom can't look up or change workstreams; nothing changed. loom: on-record resumes.",
+      line,
+    );
+    assert.equal(r.agent, agentLine("T-STILL"));
+    assert.deepEqual([r.block, "action" in r], [true, false], line);
+  }
+});
+
+test("work alone lists; a refused work line answers how to use it; T-REFUSE and T-HELP list work", (t) => {
+  const b = box(t);
+  const list = b.apply("loom: work");
+  assert.deepEqual(
+    [list.person, list.block, list.action],
+    ["", true, { kind: "work", sw: list.sw, client: "claude-code" }],
+  );
+  assert.equal(list.sw.op, "list");
+  const usage =
+    'Loom: "work …" is not a switch; nothing changed. Use loom: work, loom: work <name>, loom: work new <name> or loom: work close. ' +
+    'Names are up to 60 letters, digits, ".", "_" and "-", start and end with a letter or digit, and are not new or close.';
+  for (const line of ["loom: work in progress", "loom: work new close"]) {
+    const r = b.apply(line);
+    assert.deepEqual([r.person, "action" in r], [usage, false], line);
+  }
+  assert.equal(
+    b.apply("loom: wrok").person,
+    'Loom: "wrok" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, work, help.',
+  );
+  assert.match(b.apply("loom: help").person, / Switches: off-record, on-record, no-recall, save, work, help\. /);
+});
+
+/** Bind box `b`'s session s1 to the workstream `name`, as `loom: work <name>` records it. */
+function bindWork(b, name) {
+  const file = durablePath("sessions", "s1", { env: b.env });
+  const rec = readDurable(file).value ?? newRecord({ session_id: "s1" }, 1, "claude-code");
+  writeDurable(file, { ...rec, work: { name, org: "o", namespace: "coding", at_ms: 1 } });
+}
+
+test("an off session's help names the workstream without a request", (t) => {
+  const b = box(t);
+  bindWork(b, "ledger-move");
+  const on = b.apply("loom: help");
+  // On the record, whether the workstream is closed is the action's to ask.
+  assert.deepEqual([on.person, on.block, on.action], ["", true, { kind: "help", sw: on.sw }]);
+  b.apply("loom: off-record");
+  const off = b.apply("loom: help");
+  assert.equal("action" in off, false);
+  assert.ok(off.person.endsWith(" This session: off the record, workstream ledger-move."), off.person);
+  // A prompt hook that runs no action names it too, and asks nothing.
+  b.apply("loom: on-record");
+  const cline = b.run(() =>
+    applyPromptSwitch({ session_id: "s1", prompt: "loom: help" }, { client: "cline", runsActions: false, env: b.env }),
+  );
+  assert.equal("action" in cline, false);
+  assert.ok(cline.person.endsWith(" This session: on the record, workstream ledger-move."), cline.person);
+  // The action's library failing to load names the workstream without "(closed)", only
+  // where the binding is the hook's org and namespace, and none where the scope cannot be read.
+  const failed = (scopeOf) => actionFailedLine(on.action, { view: on.view, scopeOf });
+  assert.equal(
+    failed(() => ({ org: "o", namespace: "coding" })),
+    confirmationText("T-HELP", { state: "on the record, workstream ledger-move" }),
+  );
+  const unnamed = confirmationText("T-HELP", { state: "on the record" });
+  assert.equal(
+    failed(() => ({ org: "o", namespace: "other" })),
+    unnamed,
+  );
+  assert.equal(
+    failed(() => {
+      throw new Error("no git");
+    }),
+    unnamed,
+  );
+});
+
+test("a prompt hook that runs no action answers that workstreams are not available", (t) => {
+  const b = box(t);
+  const r = b.run(() =>
+    applyPromptSwitch(
+      { session_id: "s1", prompt: "loom: work ledger-move" },
+      { client: "cline", runsActions: false, env: b.env, now: 1000 },
+    ),
+  );
+  assert.deepEqual(
+    [r.person, "action" in r],
+    ["Loom couldn't look up or change workstreams (not available in this client). Nothing changed.", false],
+  );
 });
 
 test("more than 50 spans keep the oldest merged", (t) => {

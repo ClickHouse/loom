@@ -1,6 +1,6 @@
 """What the `loom docs` commands share: the one rule that decides which document a target
-names (read here through `cat`), the repository a `--repo` names, and the person at a
-terminal a write may need."""
+names (read here through `cat`), the repository a `--repo` names, the repository a
+checkout names, and the person at a terminal a write may need."""
 
 from __future__ import annotations
 
@@ -321,6 +321,40 @@ def test_a_checkout_of_a_repository_with_no_document_address_reads_a_source_uri(
     row = {**_trunk(), "documents": documents}
     server = wired(ScriptedServer(code_repos=[{"repos": [row]}], knowledge_get=[_found()]))
     assert _read_as(capsys, server, "guide.md") == ("local", "guide.md")
+
+
+@pytest.mark.parametrize(
+    ("documents", "listed"),
+    [
+        ({"repo_id": ""}, None),  # its remote names no host, owner and name
+        ({"enabled": False}, "widgets"),  # an older server's row, which serves no id
+    ],
+)
+def test_stale_in_a_checkout_lists_the_namespace_only_for_an_empty_repository_id(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    documents: dict[str, Any],
+    listed: str | None,
+) -> None:
+    """`stale --refresh` in a checkout whose repository the server lists. A row with an
+    empty id is a repository whose remote names no host, owner and name: `knowledge.list`
+    is sent no `repo` and no `code.refresh` is sent. A row with no id is one of a server
+    that serves none: its namespace is sent as `repo` and is refreshed, which fails when
+    an absent id is read as an empty one."""
+    root = tmp_path / "widgets"
+    checkout(root, ORIGIN, {"guide.md": "# Guide\n"})
+    monkeypatch.chdir(root)
+    row = {**_trunk(), "documents": documents}
+    empty = {"rows": [], "checked": [], "next_cursor": None}
+    server = wired(
+        ScriptedServer(code_repos=[{"repos": [row]}], code_refresh=[{}], knowledge_list=[empty])
+    )
+    assert docs(capsys, "stale", "--refresh") == (0, "", "")
+    assert [body.get("repo") for body in server.sent("knowledge.list")] == [listed]
+    refreshed = [body["namespace"] for body in server.sent("code.refresh")]
+    assert refreshed == ([listed] if listed else [])
 
 
 def test_a_file_of_the_checkout_is_its_repositorys_document_with_documents_off(
