@@ -758,6 +758,116 @@ def test_the_root_member_keeps_typescripts_default_exclude(tmp_path: Path) -> No
     ]
 
 
+def test_a_present_empty_exclude_clears_the_inherited_exclusions(
+    tmp_path: Path,
+) -> None:
+    """`exclude: []` is present: TypeScript overwrites `exclude` through
+    `extends` rather than merging, so a root that clears the inherited
+    exclusions runs with none — and the generated root member adds only
+    the member directories, not the base's list."""
+    _write(tmp_path, "tsconfig.base.json", json.dumps({"exclude": ["generated"]}))
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps(
+            {"extends": "./tsconfig.base.json", "include": ["packages/**/*"], "exclude": []}
+        ),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert json.loads(configs[0].read_text())["exclude"] == ["./packages/app"]
+
+
+def test_a_present_empty_exclude_clears_the_default_exclusions(
+    tmp_path: Path,
+) -> None:
+    """With no chain to inherit, a present `exclude: []` still names the
+    exclude: TypeScript's default applies only when the chain names none,
+    so the generated root member runs without node_modules."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/**/*"], "exclude": []}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert json.loads(configs[0].read_text())["exclude"] == ["./packages/app"]
+
+
+def _count_shared(root: Path, config: Path) -> str:
+    """The walk's members with `config` expanded exactly once: wrap
+    `_discover` and fail the test if the config is ever expanded a second
+    real time — a re-entry returns empty from the seen guard, an expansion
+    returns its members again. Returns the expected member list."""
+    real = _MOD._discover
+    expanded: list[list[str]] = []
+
+    def counting(checkout, tsconfig, data, tracked=None, seen=None):
+        out = real(checkout, tsconfig, data, tracked, seen)
+        if Path(tsconfig).resolve() == config:
+            expanded.append(out)
+        return out
+
+    _MOD._discover = counting
+    try:
+        projects = discover_umbrella_projects(root)
+    finally:
+        _MOD._discover = real
+    assert expanded.count(["p"]) == 1, expanded
+    return projects
+
+
+def test_a_shared_solution_member_expands_once(tmp_path: Path) -> None:
+    """Two members reference one solution config: the expander this replaced
+    kept each config seen for the rest of the walk, so it expands once —
+    a cycle hit must not drop an in-progress config from the walk."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "app"}, {"path": "lib"}]}),
+    )
+    for name in ("app", "lib"):
+        _write(
+            tmp_path,
+            f"{name}/tsconfig.json",
+            json.dumps({"files": [], "references": [{"path": "../shared"}]}),
+        )
+    _write(
+        tmp_path,
+        "shared/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "../p"}]}),
+    )
+    _write(tmp_path, "p/tsconfig.json", json.dumps({"include": ["src"]}))
+    _commit(tmp_path)
+    shared = (tmp_path / "shared" / "tsconfig.json").resolve()
+    assert _count_shared(tmp_path, shared) == ["p"]
+
+
+def test_a_sibling_reference_does_not_re_enter_an_expanding_config(tmp_path: Path) -> None:
+    """A sibling's reference leads back to a config still being expanded:
+    the cycle hit ends that expansion, and the config stays recognised for
+    the rest of the walk — the second sibling must not expand it again."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "x"}, {"path": "y"}]}),
+    )
+    _write(
+        tmp_path,
+        "x/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "../y"}]}),
+    )
+    _write(
+        tmp_path,
+        "y/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "../x"}, {"path": "../p"}]}),
+    )
+    _write(tmp_path, "p/tsconfig.json", json.dumps({"include": ["src"]}))
+    _commit(tmp_path)
+    y = (tmp_path / "y" / "tsconfig.json").resolve()
+    assert _count_shared(tmp_path, y) == ["p"]
+
+
 def test_an_extends_inherited_exclude_survives_the_generated_root(
     tmp_path: Path,
 ) -> None:

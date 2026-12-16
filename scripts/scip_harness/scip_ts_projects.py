@@ -546,10 +546,11 @@ def _reference_members(
             member = {}
         if _is_solution_config(member):
             stack = set() if seen is None else seen
-            try:
-                return _discover(checkout, member_tsconfig, member, tracked, stack)
-            finally:
-                stack.discard(member_tsconfig.resolve())
+            # once expanded, the config stays on the walk: a cycle hit or a
+            # finished expansion alike keeps it recognised, as the expander
+            # this replaced did — a sibling reference that leads back here
+            # ends at the seen config instead of re-entering it.
+            return _discover(checkout, member_tsconfig, member, tracked, stack)
     try:
         if explicit is not None and explicit.is_file():
             return [posix_path(str(explicit.relative_to(checkout)))]
@@ -785,29 +786,35 @@ def _write_without_references(config: Path) -> Path:
     return _write_generated(config, NO_REFERENCES_PREFIX, {"extends": f"./{config.name}"})
 
 
-def _effective_exclude(config: Path, seen: set[Path] | None = None) -> list[str]:
+def _effective_exclude(config: Path, seen: set[Path] | None = None) -> list[str] | None:
     """The `exclude` a run over `config` gets: TypeScript overwrites `exclude`
     through `extends` rather than merging it, so the nearest config in the
-    chain that names one wins, and a chain that names none gets TypeScript's
-    own default — a generated config that sets `exclude` replaces that default
-    too, so it must carry it when the chain names none of its own."""
+    chain that names one wins — an empty one included — and a chain that
+    names none gets TypeScript's own default (`None` marks a chain that
+    names none while the walk descends). A generated config that sets
+    `exclude` replaces that default too, so it must carry it when the chain
+    names none of its own."""
     seen = set() if seen is None else seen
     if config in seen:
-        return []
+        return None
     seen.add(config)
     try:
         data = load_tsconfig(config)
     except (OSError, ValueError):
         return list(DEFAULT_EXCLUDE)
-    exclude = [e for e in (data.get("exclude") or []) if isinstance(e, str)]
-    if exclude:
-        return exclude
+    # A present `exclude` — even an empty one — is the chain's answer:
+    # TypeScript overwrites `exclude` through `extends`, so a root that
+    # sets `exclude: []` clears what it would inherit. `None` says this
+    # chain names no exclude at all, which is what lets the default apply.
+    exclude = data.get("exclude")
+    if isinstance(exclude, list):
+        return [e for e in exclude if isinstance(e, str)]
     extends = data.get("extends") or []
     for spec in [extends] if isinstance(extends, str) else extends:
         base = _extended_config(config, spec) if isinstance(spec, str) else None
         if base is not None:
             inherited = _effective_exclude(base, seen)
-            if inherited:
+            if inherited is not None:
                 return inherited
     return list(DEFAULT_EXCLUDE)
 
