@@ -776,14 +776,13 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   those not parked. On self-managed replicas it still waits for a sent write that no confirm
   has yet seen on every replica
   ([confirmed publication](../../architecture/storage-authority.md#confirmed-publication)).
-  A write ClickHouse kept refusing waits, parked, until an operator retries it, or one a
-  restore reconcile holds until it releases it
-  ([Postgres operations](../../operations/postgres.md#what-the-boot-checks)). A search reads
-  without a parked write when it has a time field, when its namespace is past that cap, or
-  when the write left no vectors to score, as a reconcile's hold does, and names
-  `memory.search: writes_parked` in `degraded`: with no time field while the write is its
-  key's current version, with one until ClickHouse holds it. The note is the namespace's, so
-  a search narrowed to one user or agent names another's parked write too.
+  A write ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
+  operations](../../operations/postgres.md#what-the-boot-checks)). A search reads without a
+  parked write when it has a time field, when its namespace is past that cap, or when the
+  write left no vectors to score, and names `memory.search: writes_parked` in `degraded`:
+  with no time field while the write is its key's current version, with one until
+  ClickHouse holds it. The note is the namespace's, so a search narrowed to one user or
+  agent names another's parked write too.
 - **A `reviewed_only` page can be short.** The pool is widened by a fixed multiplier and
   no further, so where rows a service account attested fill it, the page holds fewer
   than `top_k` rows.

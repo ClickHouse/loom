@@ -49,6 +49,7 @@ PG_SITES: dict[tuple[str, str], str] = {
     ("cli/cell_control.py", "clear_state"): "the cell's own tables, no head table",
     ("memory/app/reembed.py", "delete_off_model"): "ClickHouse tables, not Postgres heads",
     ("memory/app/reembed.py", "in_database_sql"): "ClickHouse tables, not Postgres heads",
+    ("memory/store/restore_backlog.py", "_insert"): "ClickHouse tables, not Postgres heads",
 }
 
 

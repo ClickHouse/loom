@@ -85,6 +85,7 @@ from server.memory.domain.pg_followers import (
     UNMARKED_CTE,
     delete_followers_sql,
     evidence_cte,
+    lock_late_sql,
     lock_markers_sql,
 )
 from server.settings import settings
@@ -318,9 +319,11 @@ async def _erase_page(
             "ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
             *args,
         )
-        # Then their markers, before the journal: a drop's copy of a marked revision is
-        # deleted below or waits for this page.
+        # Then their markers and their late-stamped journal rows, before the journal: a
+        # drop's copy of a marked revision or of a late row is deleted below or waits for
+        # this page.
         await conn.execute(lock_markers_sql(where_r), *args)
+        await conn.execute(lock_late_sql(where_r), *args)
         await _capture_history(conn, where_r, where_c, args, user_id)
         # The page's journal rows, staged vectors and redaction rows go with its memories.
         follow = await conn.fetchval(delete_followers_sql(where_r), *args)
