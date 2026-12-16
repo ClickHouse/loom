@@ -284,7 +284,7 @@ async def _drop_queue_view() -> None:
     try:
         await asyncio.to_thread(link_queue_view.drop_within, link_queue_view.wait_s())
     except Exception as e:  # noqa: BLE001 — the pass goes on; the next boot or migrate run drops the view
-        log.warning("memory_code_links: the queue's view drop did not finish: %s", e)
+        log.warning("memory_code_links: the queue's view drop step did not finish: %s", e)
 
 
 async def rewind_after_restore() -> int:

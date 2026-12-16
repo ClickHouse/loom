@@ -1233,10 +1233,10 @@ def _drop_link_queue_view(ch: Client, *, dry: bool) -> None:
             print(f"  ✓ dropped {view}: the code-link worker reads revisions by seq")
     except Exception as e:  # noqa: BLE001 — a view left in place only costs parts; the next run drops it
         # on a timeout the DROP stays queued, and a replica behind drops the view itself
-        logging.getLogger(__name__).warning("%s: drop did not finish: %s", view, e)
+        logging.getLogger(__name__).warning("%s: the drop step did not finish: %s", view, e)
         print(
-            f"  ! {view}: drop did not finish ({type(e).__name__}); a later run drops it if it"
-            " is still there",
+            f"  ! {view}: the drop step did not finish ({type(e).__name__}); a later run"
+            " drops it if it is still there",
             file=sys.stderr,
         )
 
