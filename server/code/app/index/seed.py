@@ -1164,16 +1164,48 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
         or reserved != (epoch, rev)
     ):
         raise seed_state.SeedMoved(f"{cfg.namespace}: the finish was rewound before it published")
-    stage = await finish_first_index(repo, cfg.org, cfg.namespace, head, files, seeded=True)
+
+    from server.code.app.index import entry_lock
+
+    async def _hold_publication() -> None:
+        """The ownership recheck `finish_first_index` runs at the top of the publication
+        and again before the watermark: the document must still be the `finish` this call
+        reserved — the same generation, the same head — with the entry lease still held.
+        A pass that paused at one of the publication's writes may have resumed after
+        another pass rewound the build, finished it in full and completed that finish to
+        `done`; resuming this one would write its head over the new watermark."""
+        entry_lock.check_held()
+        now = await seed_state.read(cfg.org, cfg.namespace)
+        if (
+            now is None
+            or seed_state.generation(now) != reserved
+            or str(now.body.get("phase") or "") != FINISH
+            or str(now.body.get("head") or "") != head
+        ):
+            raise seed_state.SeedMoved(
+                f"{cfg.namespace}: the finish was rewound before it published"
+            )
+
+    stage = await finish_first_index(
+        repo, cfg.org, cfg.namespace, head, files, seeded=True, hold_ownership=_hold_publication
+    )
     try:
         await seed_state.complete(
             cfg.org, cfg.namespace, expect_generation=reserved, built_from=base_ns
         )
     except seed_state.SeedMoved:
         doc = await seed_state.read(cfg.org, cfg.namespace)
-        if doc is not None and str(doc.body.get("phase") or "") == seed_state.DONE:
+        if (
+            doc is not None
+            and str(doc.body.get("phase") or "") == seed_state.DONE
+            and seed_state.generation(doc) == (epoch, rev + 1)
+            and str(doc.body.get("built_from") or "") == base_ns
+        ):
             # A refresh completed this very finish at this head (the seed's own
-            # publication, completed by the reader's refresh): the watermark stands.
+            # publication, completed by the reader's refresh): the document moved by the
+            # completion's one revision, kept this build's base, and the watermark stands.
+            # A `done` that is not the completion of this finish is another finish's
+            # success; this delayed finish may not accept it as its own.
             return {"done": files, "total": files, "stage": stage}
         # A rewind moved the document while the watermark was being written: this
         # finish wrote its head over the rewind's cleared watermark, and readers would

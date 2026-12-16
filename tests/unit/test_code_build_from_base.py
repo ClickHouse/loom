@@ -385,6 +385,74 @@ async def test_a_give_up_resumed_after_a_second_pass_finished_a_build_stops() ->
     assert _doc()["phase"] == "done" and _doc().get("full") == "the base is no longer an index here"
 
 
+async def test_a_delayed_finish_does_not_publish_over_a_completed_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pause H1 after the reservation check, let a refresh finish H2 through DONE, then
+    resume H1 at `finish_first_index`. The ownership recheck inside the publication stops
+    it before the watermark: H1 writes no head over H2's and never accepts H2's DONE as
+    its own success."""
+    from server.code.app.index import bootstrap
+
+    h1, h2 = "c" * 40, "d" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _StateRepo({"code-feat": {}})
+
+    async def delayed_finish(repo_: Any, org: str, ns: str, head: str, *_a: Any, **kw: Any):
+        # the finish begins, the stamps write pauses it, and a refresh completes
+        # another pass's full build at H2 through DONE while it is paused
+        if hold := kw.get("hold_ownership"):
+            await hold()
+        doc = await seed_state.read(org, ns)
+        await seed_state.advance(org, ns, seed.HEAL, expect=(seed.FINISH,), head=h2)
+        await seed_state.advance(org, ns, seed.FINISH, expect=(seed.HEAL,), head=h2)
+        await repo_.set_state(org, ns, "git_head", h2, detail="bootstrap")
+        await seed_state.complete(org, ns, built_from=str(doc.body.get("base") or ""))
+        # H1 resumes at the watermark write: the publication's recheck runs again
+        if hold := kw.get("hold_ownership"):
+            await hold()
+        await repo_.set_state(org, ns, "git_head", head, detail="seeded")
+        return "ready"
+
+    monkeypatch.setattr(bootstrap, "finish_first_index", delayed_finish)
+    with pytest.raises(seed_state.SeedMoved, match="rewound before it published"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    body = _doc()
+    assert body["phase"] == seed_state.DONE, "the completed build keeps its document"
+    assert body.get("built_from") == "code-main", "the delayed finish did not move the document"
+    assert repo.state["code-feat"]["git_head"]["value"] == h2, "H2's watermark stands"
+    assert not [w for w in repo.written if w[1] == "git_head" and w[2] == h1]
+
+
+async def test_a_finish_after_the_watermark_refuses_another_finishs_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pause lands after the watermark: the completion's generation check refuses the
+    DONE another finish wrote, and the delayed finish undoes only its own head — a newer
+    finish's head is not its to clear."""
+    from server.code.app.index import bootstrap
+
+    h1, h2 = "c" * 40, "d" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _StateRepo({"code-feat": {}})
+
+    async def late_finish(repo_: Any, org: str, ns: str, head: str, *_a: Any, **kw: Any):
+        if hold := kw.get("hold_ownership"):
+            await hold()
+        await repo_.set_state(org, ns, "git_head", head, detail="seeded")
+        # the completion pauses; another pass rewinds, finishes in full and completes
+        await seed_state.advance(org, ns, seed.HEAL, expect=(seed.FINISH,), head=h2)
+        await seed_state.advance(org, ns, seed.FINISH, expect=(seed.HEAL,), head=h2)
+        await seed_state.complete(org, ns, built_from="code-main")
+        return "ready"
+
+    monkeypatch.setattr(bootstrap, "finish_first_index", late_finish)
+    with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    assert _doc()["phase"] == seed_state.DONE, "the other finish's document stands"
+    assert repo.state["code-feat"]["git_head"]["value"] == "", "the delayed finish undid its head"
+
+
 async def test_a_resumed_step_binds_the_seed_another_process_chose(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

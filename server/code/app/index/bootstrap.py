@@ -841,7 +841,14 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
 
 
 async def finish_first_index(
-    repo: Any, org: str, ns: str, head: str, total: int, *, seeded: bool = False
+    repo: Any,
+    org: str,
+    ns: str,
+    head: str,
+    total: int,
+    *,
+    seeded: bool = False,
+    hold_ownership: Any = None,
 ) -> str:
     """The last slice of a first index, or the end of a build from a base:
     watermark, stamps, then `ready` when the vector leg already covers the chunks
@@ -854,9 +861,18 @@ async def finish_first_index(
     leave a namespace whose rows are built in full with the seed armed, and the next ingest
     of every file it touches would read the base's namespace (rule 4). The slice cursor is
     blanked last: a crash before the watermark leaves the last slice's cursor intact, so
-    the next pass replays the finish (stamps, stage, head) instead of indexing from zero."""
+    the next pass replays the finish (stamps, stage, head) instead of indexing from zero.
+
+    `hold_ownership` is the seeded finish's ownership recheck: awaited at the top of the
+    publication and again immediately before the watermark, so a finish that paused at one
+    of the writes inside this function cannot write its head over a build another pass has
+    published while it was paused."""
     from server.code.app.index import seed as seed_build
 
+    if hold_ownership is not None:
+        # The publication has begun: the entry lease and the reserved generation are
+        # rechecked before any of its writes, and again before the watermark below.
+        await hold_ownership()
     if not seeded:
         await seed_build.clear(org, ns)
     await record_backfill_stamps(repo, org, ns)
@@ -866,6 +882,11 @@ async def finish_first_index(
     # by a refresh and the next pass replays the stamps and the stage before writing the
     # head) and with the last slice's cursor intact, so the next pass retries the finish
     # instead of treating the empty cursor as zero and re-indexing every file.
+    if hold_ownership is not None:
+        # The watermark is the publication's destructive write: a pass that resumed here
+        # after another pass finished a build during the stamps or the stage write would
+        # otherwise write its head over that build's watermark.
+        await hold_ownership()
     await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
     await repo.set_state(org, ns, CURSOR_KEY, "")
     logger.info(
