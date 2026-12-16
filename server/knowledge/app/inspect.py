@@ -1305,7 +1305,7 @@ class _Inspect:
             row = await documents_repo.get_one(
                 i.org, i.namespace, i.source_uri, include_superseded=True
             )
-        owner = text_owner_of(row, uri=i.source_uri)
+        owner = text_owner_of(row, uri=i.source_uri, repo_names=page.names)
         verdict: ReaderVerdict = "publish"
         if row is not None:
             rules = await self.review_rules()

@@ -507,6 +507,7 @@ _CATALOGUE = frozenset(
         "overflow.marks_one",
         "overflow.marks_many",
         *(f"fix.{m}" for m in _FIXES),
+        "fix.redraft",
         *(f"get.{m}" for m in _GETS),
         "get.unnumbered",
         "hit.changed",
@@ -606,7 +607,15 @@ _CATALOGUE = frozenset(
         "decision.more",
         *(
             f"decision.fix.{form}"
-            for form in ("loom", "loom_delete", "repository", "source", "confirm", "ask")
+            for form in (
+                "loom",
+                "loom_delete",
+                "repository",
+                "source",
+                "confirm",
+                "redraft_confirm",
+                "ask",
+            )
         ),
         "decision.edit.swap",
         "decision.edit.delete",
@@ -884,3 +893,27 @@ def test_a_decision_mark_is_never_worded_as_code() -> None:
     assert mark_notes.synth_stale_line(m) == (
         "[Loom: this document may be stale: a decision it rests on changed]"
     )
+
+
+REDRAFT = "loom docs from-code src/pkg/storage --repo code-shop"
+DRAFTED = TextOwner(kind="loom", redraft=REDRAFT)
+
+
+@pytest.mark.parametrize("mode", ["publish", "draft"])
+def test_fix_clause_names_the_redraft(mode: Any) -> None:
+    assert (
+        mark_notes.fix_clause(DRAFTED, mode, draft_clears=False) == f"redraft it with `{REDRAFT}`"
+    )
+
+
+def test_protected_and_draft_clears_keep_their_clause() -> None:
+    """The code drafter's write is refused on a protected document, and a waiting draft
+    that changes the section is already the fix."""
+    assert mark_notes.fix_clause(DRAFTED, "protected", draft_clears=False) == (
+        "protected: tell the user what should change"
+    )
+    assert mark_notes.fix_clause(DRAFTED, "publish", draft_clears=True) == mark_notes.LEAVE_DRAFT
+
+
+def test_a_code_note_on_a_drafted_document_ends_with_the_redraft() -> None:
+    assert _note(mark(), owner=DRAFTED).endswith(f"; redraft it with `{REDRAFT}`)")

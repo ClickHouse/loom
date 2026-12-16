@@ -44,6 +44,7 @@ module ClickHouse
         "code.coverage_claim" => OpSpec.new("code.coverage_claim", "code", "coverage_claim", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer symbol path setting limit].freeze, [].freeze),
         "code.diagram" => OpSpec.new("code.diagram", "code", "diagram", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer kind prefix depth name symbol_id direction repo_group pr_number diff max_nodes max_edges].freeze, %w[kind].freeze),
         "code.draft_doc" => OpSpec.new("code.draft_doc", "code", "draft_doc", false, false, "viewer", "experimental", %w[org namespace repo path tree max_documents cursor again replace_edits].freeze, [].freeze),
+        "code.draft_targets" => OpSpec.new("code.draft_targets", "code", "draft_targets", true, true, "viewer", "experimental", %w[org repo path].freeze, %w[repo path].freeze),
         "code.edit_context" => OpSpec.new("code.edit_context", "code", "edit_context", true, true, "viewer", "experimental", %w[include_lessons lesson_namespaces org namespace agent user_id consumer name clues names include_related_source at_commit diff token_budget].freeze, [].freeze),
         "code.enclosing" => OpSpec.new("code.enclosing", "code", "enclosing", true, true, "viewer", "stable", %w[include_lessons lesson_namespaces org namespace agent user_id consumer locations include_body token_budget neighbours neighbour_k].freeze, %w[locations].freeze),
         "code.examples" => OpSpec.new("code.examples", "code", "examples", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer name symbol_id top_k].freeze, [].freeze),
@@ -820,6 +821,13 @@ module ClickHouse
         # Draft a cited document of a directory, a file or a tree of modules.
         def draft_doc(body = nil, request_options: nil, **fields)
           call_op("code.draft_doc", body, fields, request_options)
+        end
+
+        # `code.draft_targets` (viewer, read-only, experimental).
+        # The scopes Explore offers to draft for the file a person views.
+        # Required: repo, path.
+        def draft_targets(body = nil, request_options: nil, **fields)
+          call_op("code.draft_targets", body, fields, request_options)
         end
 
         # `code.edit_context` (viewer, read-only, experimental).

@@ -2044,6 +2044,25 @@ type CodeDraftDocOutput struct {
 	CostUsd             *float64                    `json:"cost_usd,omitempty"`
 }
 
+// CodeDraftTargetsInput is the request to code.draft_targets.
+type CodeDraftTargetsInput struct {
+	Org  *string `json:"org,omitempty"`
+	Repo string  `json:"repo"`
+	Path string  `json:"path"`
+}
+
+// CodeDraftTargetsOutput is the response from code.draft_targets.
+type CodeDraftTargetsOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Repo        string             `json:"repo"`
+	Namespace   string             `json:"namespace"`
+	MayDraft    bool               `json:"may_draft"`
+	Targets     *[]DraftTarget     `json:"targets,omitempty"`
+}
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire struct {
 	EdgeKind     string  `json:"edge_kind"`
@@ -6638,6 +6657,18 @@ type DraftReviewOut struct {
 	PublishedAuthor     *string           `json:"published_author,omitempty"`
 	PublishedAuthorKind *string           `json:"published_author_kind,omitempty"`
 	PublishedAt         Optional[string]  `json:"published_at,omitempty"`
+}
+
+// DraftTarget is a model used by Loom operations.
+type DraftTarget struct {
+	Path      string  `json:"path"`
+	Kind      string  `json:"kind"`
+	Files     int64   `json:"files"`
+	SourceURI string  `json:"source_uri"`
+	State     string  `json:"state"`
+	DraftID   *string `json:"draft_id,omitempty"`
+	ReviewURL *string `json:"review_url,omitempty"`
+	Command   string  `json:"command"`
 }
 
 // EffectiveRetention is a model used by Loom operations.
@@ -20991,6 +21022,7 @@ type TextOwner struct {
 	Link       *string `json:"link,omitempty"`
 	SourceName *string `json:"source_name,omitempty"`
 	SourceLink *string `json:"source_link,omitempty"`
+	Redraft    *string `json:"redraft,omitempty"`
 }
 
 // TimelineStep is a model used by Loom operations.

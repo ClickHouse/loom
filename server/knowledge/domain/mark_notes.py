@@ -57,6 +57,9 @@ NAMED = 2  # anchors a note and a lean hit name before "+N more"
 COMMIT_CHARS = 12  # every commit a sentence prints; fields carry the full sha
 BRANCH_FIX_ONCE = "A mark your branch already fixes clears at the merge: don't confirm it."
 LEAVE_DRAFT = "a draft waiting for review already changes this section: leave it"
+# The write modes in which a redraft is the fix: a protected document keeps its clause,
+# since the code drafter's write is refused there too.
+REDRAFT_MODES: frozenset[WriteMode] = frozenset({"publish", "draft"})
 # how a sentence names a repository to a caller who cannot read it, when the document
 # names it by no reference of its own: the namespace's default, or nothing on the page
 DEFAULT_REPOSITORY = "this namespace's default repository"
@@ -84,6 +87,8 @@ TEMPLATES: dict[str, str] = {
     "fix.file_refused": (
         "uploads by agents are refused here; tell the user a new revision is needed"
     ),
+    # A document whose live text is the text Loom drafted from code (`TextOwner.redraft`).
+    "fix.redraft": "redraft it with `{command}`",
     "LEAVE_DRAFT": LEAVE_DRAFT,
     # How to change a document, on knowledge.get (`get_line`).
     "get.publish": "send expected_revision: {revision} when you write this document",
@@ -229,6 +234,9 @@ TEMPLATES: dict[str, str] = {
     "decision.edit.swap": "replace {key} with {s_key}",
     "decision.edit.delete": "delete {key}",
     "decision.fix.confirm": "{fix}, then confirm it is still accurate",
+    "decision.fix.redraft_confirm": (
+        "redraft it with `{command}`; publish it, then confirm it is still accurate"
+    ),
     "decision.fix.ask": (
         "ask someone who can read the decision that superseded it, or delete {key} from the "
         "decisions: list of its frontmatter text"
@@ -1257,9 +1265,12 @@ def _owner_fields(owner: TextOwner) -> dict[str, str]:
 
 def fix_clause(owner: TextOwner, mode: WriteMode, *, draft_clears: bool) -> str:
     """Where a reader fixes a marked section: leave it to the waiting draft that already
-    changes it, else by write mode."""
+    changes it; redraft a document whose live text Loom drafted from code; else by write
+    mode."""
     if draft_clears:
         return LEAVE_DRAFT
+    if owner.redraft and mode in REDRAFT_MODES:
+        return TEMPLATES["fix.redraft"].format(command=owner.redraft)
     return TEMPLATES[f"fix.{mode}"].format_map(_owner_fields(owner))
 
 
@@ -1535,9 +1546,16 @@ def decision_fix(
     clears the mark; else the key edits in the document's `decisions:` (a swap for a
     readable successor, a delete for a decision that left with none), where its owner
     changes the text, then a confirm when a part's key stays right (revised, outcome).
-    A lone part superseded by a decision its reader cannot read asks someone who can."""
+    A lone part superseded by a decision its reader cannot read asks someone who can. A
+    document whose live text Loom drafted from code is redrafted instead of edited: the
+    redraft lists the decisions as they are now, and publishing it closes the part of each
+    one it no longer lists."""
     if draft_clears:
         return LEAVE_DRAFT
+    if owner.redraft and mode in REDRAFT_MODES:
+        if any(d.change_kind not in _DEPARTED for d in parts):
+            return TEMPLATES["decision.fix.redraft_confirm"].format(command=owner.redraft)
+        return TEMPLATES["fix.redraft"].format(command=owner.redraft)
     edits: list[str] = []
     for d in parts:
         if d.change_kind == "superseded" and d.successor_readable:

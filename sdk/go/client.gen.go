@@ -506,6 +506,12 @@ type CodeDraftDocInput = wire.CodeDraftDocInput
 // CodeDraftDocOutput is the response from code.draft_doc.
 type CodeDraftDocOutput = wire.CodeDraftDocOutput
 
+// CodeDraftTargetsInput is the request to code.draft_targets.
+type CodeDraftTargetsInput = wire.CodeDraftTargetsInput
+
+// CodeDraftTargetsOutput is the response from code.draft_targets.
+type CodeDraftTargetsOutput = wire.CodeDraftTargetsOutput
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire = wire.CodeEdgeWire
 
@@ -1543,6 +1549,9 @@ type DraftOut = wire.DraftOut
 
 // DraftReviewOut is a model used by Loom operations.
 type DraftReviewOut = wire.DraftReviewOut
+
+// DraftTarget is a model used by Loom operations.
+type DraftTarget = wire.DraftTarget
 
 // EffectiveRetention is a model used by Loom operations.
 type EffectiveRetention = wire.EffectiveRetention
@@ -6365,6 +6374,14 @@ func (s CodeService) DraftDoc(ctx context.Context, opts ...Option[CodeDraftDocIn
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeDraftDocOutput](s.client, ctx, "code.draft_doc", in)
+}
+
+// DraftTargets calls code.draft_targets.
+func (s CodeService) DraftTargets(ctx context.Context, in CodeDraftTargetsInput) (*CodeDraftTargetsOutput, error) {
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeDraftTargetsOutput](s.client, ctx, "code.draft_targets", in)
 }
 
 // EditContext calls code.edit_context.
@@ -13163,6 +13180,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.coverage_claim":                    {idempotent: true, readOnly: true},
 	"code.diagram":                           {idempotent: true, readOnly: true},
 	"code.draft_doc":                         {idempotent: false, readOnly: false},
+	"code.draft_targets":                     {idempotent: true, readOnly: true},
 	"code.edit_context":                      {idempotent: true, readOnly: true},
 	"code.enclosing":                         {idempotent: true, readOnly: true},
 	"code.examples":                          {idempotent: true, readOnly: true},
