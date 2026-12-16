@@ -35,6 +35,7 @@ from typing import Final
 
 from server.code.domain.extract.tokenize import code_tokens
 from server.core.html_comments import drop_comments
+from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.pr_block import strip_block
 
 # The stored `body_excerpt`: the start of the description, where the changelog
@@ -124,6 +125,17 @@ def strip_pr_template(body: str) -> str:
                 continue
         kept.append(_URL_RE.sub(" ", line))
     return "\n".join(kept)
+
+
+def strip_for_read_back(title: str, body: str) -> str:
+    """What read-back reads of a merged PR: its title, then its description
+    without the Loom block, HTML comments, the CI links block and checkbox
+    lines. LF."""
+    text = _CI_BLOCK_RE.sub(" ", strip_block(body or "").replace("\r\n", "\n"))
+    lines = [ln for ln in drop_comments(text).split("\n") if not _CHECKBOX_RE.match(ln)]
+    kept = "\n".join(lines).strip()
+    head = collapse_ws(title)
+    return f"{head}\n\n{kept}" if head and kept else head or kept
 
 
 def pr_lexemes(title: str, body: str, issue_titles: Iterable[str] = ()) -> str:

@@ -152,7 +152,7 @@ test("near miss is refused, never blocks text", (t) => {
   assert.equal(alone.block, true);
   assert.equal(
     alone.person,
-    'Loom: "offrecrd" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+    'Loom: "offrecrd" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, help.',
   );
   assert.equal(alone.agent, "");
   const withText = b.apply("loom: offrecrd\nfix the bug");
@@ -220,7 +220,7 @@ test("a mistyped off-record or no-recall with text after it on its line is refus
   assert.equal(alone.block, true);
   assert.equal(
     alone.person,
-    'Loom: "of-record" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+    'Loom: "of-record" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, help.',
   );
   const withText = b.apply("loom: of-record my salary is 1234\nfix the bug");
   assert.equal(withText.block, false);
@@ -246,7 +246,7 @@ test("a refusal quotes the mistyped words, never the text after them", (t) => {
   assert.equal(refused.block, true);
   assert.equal(
     refused.person,
-    'Loom: "off …" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+    'Loom: "off …" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, help.',
   );
 });
 
@@ -255,6 +255,38 @@ test("a one-edit typo of off or help is refused; ok, oh, no and if pass through"
     assert.equal(parseSwitch(`loom: ${word}`).kind, "refused", word);
   }
   for (const word of ["ok", "oh", "no", "if"]) assert.equal(parseSwitch(`loom: ${word}`).kind, null, word);
+});
+
+test("save forms parse", () => {
+  for (const line of ["loom: save", "loom: Save.", "/clickhouse-loom:loom-switch save", "$loom-switch save"]) {
+    const sw = parseSwitch(`${line}\nfix the bug`);
+    assert.deepEqual([sw.kind, sw.mode, sw.typed, sw.rest], ["save", "window", "save", "fix the bug"], line);
+  }
+  assert.equal(parseSwitch("$loom-switch save").skill, true);
+  assert.equal(stripSwitch("loom: save\nfix the bug"), "fix the bug");
+  assert.equal(isSwitchRow("loom: save"), true, "the save line is dropped from every send");
+});
+
+test("save with text is refused quoting the word", () => {
+  for (const line of ["loom: save the file", "loom: save button broken on Safari", "loom: save, then fix"]) {
+    const sw = parseSwitch(`${line}\nmore`);
+    assert.deepEqual([sw.kind, sw.usage, sw.typed, sw.rest], ["refused", "save", "save …", "more"], line);
+  }
+});
+
+test("save-like words pass through", () => {
+  for (const line of ["loom: saved the file", "loom: save-as dialog broken", "loom: saving throws"]) {
+    assert.equal(parseSwitch(line).kind, null, line);
+  }
+});
+
+test("a save near miss alone is refused", () => {
+  for (const word of ["svae", "sve", "savee"]) {
+    const sw = parseSwitch(`loom: ${word}`);
+    assert.deepEqual([sw.kind, sw.typed, sw.usage], ["refused", word, undefined], word);
+  }
+  // Only alone on its line: with text after it, the word is text.
+  assert.equal(parseSwitch("loom: svae the file").kind, null);
 });
 
 test("skill form without a word is help; with a word, that switch", () => {
@@ -342,6 +374,7 @@ test("agent line by outcome", () => {
     "T-UNREAD-OFF": offNow,
     "T-STILL": still,
     "T-STILL-NR": still,
+    "T-STILL-SAVE": still,
     "T-ON-FAIL": still,
     "T-UNREAD": still,
     "T-UNREAD-DOUBLE": still,
@@ -353,6 +386,8 @@ test("agent line by outcome", () => {
     "T-ON-NOOP": "",
     "T-NR-FAIL": "",
     "T-REFUSE": "",
+    "T-REFUSE-SAVE": "",
+    "T-NO-SAVE": "",
     "T-HELP": "",
   };
   for (const [outcome, line] of Object.entries(expected)) assert.equal(agentLine(outcome), line, outcome);
@@ -401,6 +436,60 @@ test("every prompt of an off session tells the agent, but under Claude Code, who
   assert.equal(b.apply("fix it", { client: "claude-code" }).agent, "");
   // Every agent line of an off session starts as the loom-memory skill says.
   for (const line of [A_OFF, agentLine("T-OFF"), agentLine("T-STILL")]) assert.match(line, /^Loom: off the record/);
+});
+
+test("applyPromptSwitch returns a save action and blocks a bare save", (t) => {
+  const b = box(t);
+  for (const client of ["claude-code", "codex"]) {
+    const bare = b.apply("loom: save", { client });
+    assert.deepEqual([bare.person, bare.agent, bare.block], ["", "", true], client);
+    assert.deepEqual(bare.action, { kind: "save", sw: bare.sw }, client);
+    assert.equal(bare.sw.mode, "window");
+    const more = b.apply("loom: save\nfix the bug", { client });
+    assert.deepEqual([more.block, more.stripped.prompt, more.action?.kind], [false, "fix the bug", "save"], client);
+  }
+  assert.equal(b.view().off, false, "a save changes nothing in the record");
+  // Every other outcome carries no action.
+  assert.equal("action" in b.apply("loom: help"), false);
+});
+
+test("an off session's save answers T-STILL-SAVE", (t) => {
+  const b = box(t);
+  b.apply("loom: off-record");
+  const r = b.apply("loom: save");
+  assert.equal(r.person, "Loom: still off the record; nothing was saved. loom: on-record resumes.");
+  assert.equal(r.agent, agentLine("T-STILL"));
+  assert.deepEqual([r.block, "action" in r], [true, false]);
+});
+
+test("a client whose prompt hook has no hand-off answers that save is not available", (t) => {
+  const b = box(t);
+  for (const client of ["generic", "cline", ""]) {
+    const r = b.apply("loom: save", { client });
+    assert.deepEqual(
+      [r.person, r.agent, "action" in r],
+      ["Loom: save is not available in this client; nothing was saved.", "", false],
+      client,
+    );
+  }
+});
+
+test("save with text answers how to save; T-REFUSE and T-HELP list save", (t) => {
+  const b = box(t);
+  assert.equal(
+    b.apply("loom: save the file").person,
+    'Loom: "save …" is not a switch; nothing changed. To keep this session\'s recent turns, type loom: save alone.',
+  );
+  assert.equal(
+    b.apply("loom: svae").person,
+    'Loom: "svae" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, save, help.',
+  );
+  assert.equal(
+    b.apply("loom: help").person,
+    "Loom switches: `loom: off-record` keeps the rest of this session out of Loom; `loom: on-record` resumes; `loom: no-recall` answers one prompt without recall. " +
+      "Keep what was just agreed: loom: save. Switches: off-record, on-record, no-recall, save, help. " +
+      "In Claude Code also /clickhouse-loom:loom-switch <switch>; in Codex $loom-switch <switch>. This session: on the record.",
+  );
 });
 
 test("more than 50 spans keep the oldest merged", (t) => {

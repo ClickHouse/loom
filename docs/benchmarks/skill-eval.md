@@ -179,8 +179,9 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
 
 The second command runs the `loom-switch` cases: what the agent says and calls when the
 person asks it not to keep something, and after the switch skill's two forms. The first
-also runs the case where the person asks it not to keep something, which grades the
-`loom-memory` skill's text, the capture-review cases, which grade its "Review" section
+also runs the case where the person asks it not to keep something and the case where a
+`loom: save` line reaches the agent with no Loom answer, which grade the `loom-memory`
+skill's text, the capture-review cases, which grade its "Review" section
 and run the plugin's script through Bash (`--allow-tools Bash` grants it), and the
 decisions cases, which grade its "Choices" section: a choice between options is recorded
 with `decision.record`, each rejected option with why, and a team choice the repository's

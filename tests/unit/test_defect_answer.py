@@ -213,6 +213,10 @@ SWITCH_MARKERS = (
     "Loom: the save failed (",
     "Loom could not confirm what your save kept",
     "Loom, from your last",
+    "Loom: saving this session's",
+    "Loom: nothing to save",
+    "Loom: session memory is off here",
+    "Loom: save is not available in this client",
 )
 
 
