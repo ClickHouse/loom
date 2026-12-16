@@ -742,12 +742,12 @@ async def test_a_host_round_closes_the_clone_of_each_restricted_entry(
     assert _modes(clones) == RESTRICTED_MODES
 
 
-async def test_a_host_round_derives_the_configured_entries_once(
+async def test_the_loop_of_a_host_round_derives_the_configured_entries_once(
     derivations: list[int], clones: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each entry of a mirror this host holds is asked whether it is restricted."""
     await _host_round(monkeypatch)
-    assert derivations == [1], f"one round derived the operator's entries {derivations[0]} times"
+    assert derivations == [1], f"the loop derived the operator's entries {derivations[0]} times"
 
 
 async def _ingest_pass(monkeypatch: pytest.MonkeyPatch) -> list[str]:

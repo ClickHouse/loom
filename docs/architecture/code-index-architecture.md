@@ -114,7 +114,7 @@ a document mentions, and run that loop inside `repos.derived_once()`:
 - the watch notifier (`watches.notify_once`) and the embed pass
   (`embed_recovery.run_pass`), which ask each namespace with work for its entry;
 - the ingest pass and a host's mirror round (`mirrors.host_round`), which ask each entry
-  whether it is restricted. The round's sweep runs after the block: it reads the
+  whether it is restricted. The round's sweeps run after the block: each reads the
   configuration errors of its own derivation;
 - the failing-tier read on the registry's refresh timer (`tier_health.refresh_failing`)
   and the health problem's read of it (`tier_health.problem_rows`), which ask each
