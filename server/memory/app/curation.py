@@ -313,7 +313,8 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     in and out, the links of the memories resting on it, evidence count, the memories
     sharing its entities and, for a decision key, the documents resting on it. Eight
     indexed reads, no model call; a decision key adds the resting documents' reads (the
-    reverse link table's prefix, a readability read per namespace, heads and titles)."""
+    reverse link table's prefix, a readability read per namespace, the readable ones'
+    heads and the listed ones' titles)."""
     from server.core.ch import get_client as _get_client
 
     ch = _get_client()

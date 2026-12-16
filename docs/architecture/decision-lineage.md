@@ -683,9 +683,10 @@ authority bounds what retires.
   (`lock.refuses_cross_key_retirement`), and a row that outranks the new decision goes to
   review beside it. The rows that may retire do even when another writer's row keeps the
   key live; the key is then answered `not_permitted`. A new decision the namespace's
-  review rule stored as a proposal retires nothing and answers every key
-  `not_permitted`: no read serves it until a person accepts it, and a decision it named
-  would otherwise stop being served with no successor served in its place.
+  review rule stored as a proposal reads and retires nothing and answers every decision
+  key it names other than its own `not_permitted`: no read serves it until a person
+  accepts it, and a decision it named would otherwise stop being served with no
+  successor served in its place.
 - **The record**: once no row of a key stands, its record closes `superseded`
   (`tombstone_kind_records(status="superseded")`), not deleted. That close counts
   only rows in a live status as writers; a delete's close counts a superseded row as
@@ -697,10 +698,18 @@ moved, or the outcome digest on `decision.outcome`), the answer names the docume
 rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
 `loom.document_link_targets` for the keys, up to 1,000 documents in (namespace,
 source_uri) order; of those, the ones `link_targets.readable` lets the caller know of;
-then one keyed read of `loom.documents` for the live ones and their titles, so the list
-and the count come from the same read. At most 20 are listed. A readable document past
-the first 1,000 is neither listed nor counted. `memory.backlinks` answers the same list
-for a decision key.
+then their heads (`link_targets.document_heads`, no title or text, following the
+Postgres document authority), which decide the live ones and the count; then the titles
+of the ones listed, at most 20. A listed document the titles read no longer finds is
+named by its source_uri, so the list and the count agree. A readable document past the
+first 1,000 is neither listed nor counted. `memory.backlinks` answers the same list for a
+decision key, up to its `limit`.
+
+A call that revises its own key's claims stores them with the record, so the same call
+sent again after a later step failed finds them stored and names none of the documents
+resting on them. The failure names them instead: a `DEPENDS_ON_NOT_LINKED` or a failed
+supersede carries `resting_documents` and `resting_documents_total` in its detail, and
+its message ends with the sentence `next` would have carried.
 
 ## Storage and rolling upgrades
 

@@ -58,11 +58,15 @@ async def resting_documents(
     if not pages:
         return NONE_RESTING
     known = await link_targets.readable(org, pages)
-    # One read answers which are live and their titles, so the list and the count agree.
-    titles = await links_read.titles(org, [p for p in pages if p in known])
-    kept = [p for p in pages if p in titles]
+    # Liveness and the count from the heads, which follow the Postgres document authority
+    # and read no title or text; titles only for the documents listed.
+    heads = await link_targets.document_heads(org, [p for p in pages if p in known])
+    live = [p for p in pages if p in heads]
+    titles = await links_read.titles(org, live[:cap])
     listed = [
-        RestingDocumentOut(namespace=ns, source_uri=uri, title=titles[ns, uri] or uri)
-        for ns, uri in kept[:cap]
+        # One the titles read misses (deleted since, or a commit ClickHouse lacks yet) is
+        # named by its source_uri, so the list and the count agree.
+        RestingDocumentOut(namespace=ns, source_uri=uri, title=titles.get((ns, uri)) or uri)
+        for ns, uri in live[:cap]
     ]
-    return RestingDocuments(listed, len(kept))
+    return RestingDocuments(listed, len(live))

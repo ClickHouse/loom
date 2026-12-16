@@ -9,7 +9,7 @@ their records when it is sent again."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -83,31 +83,38 @@ def _may_retire(row: Mapping[str, Any], user_id: str, session_id: str) -> bool:
     return team or (user == named(user_id) and session in (None, named(session_id)))
 
 
+def named_keys(supersedes: Iterable[str], new_key: str) -> list[str]:
+    """The decision keys of `supersedes` other than `new_key`, stripped, each once, in
+    order: the keys a call reads and may retire."""
+    keys = dict.fromkeys(s.strip() for s in supersedes)
+    return [k for k in keys if k != new_key and is_decision_key(k)]
+
+
 async def supersede_keys(
     input: DecisionRecordInput,
     *,
     new_key: str,
-    new_memory_id: str,
     new_row: Mapping[str, Any],
     follows: list[Follow],
 ) -> SupersedeResult:
     """Retire the live decision rows of `input.supersedes` the caller may retire behind
-    `new_memory_id`, the row of the decision `new_key` this call wrote (`new_row`, as
-    stored, ranks it with no read), and close the records of the keys left with no live
-    row; each key not superseded is answered with why. The retired pairs go to `follows`.
-    A key whose rows already left behind `new_memory_id` (the same call, sent again after
-    it failed) answers as superseded, and its record closes too. A retirement no read
-    confirmed raises BackendUnavailableError before any record closes. A key outside the
-    caller's read scope answers as one that holds no live decision. A new row the
-    namespace's review rule stored as a proposal retires nothing: every key answers
-    `not_permitted`."""
+    `new_row`, the row of the decision `new_key` this call wrote (as stored, so it ranks
+    with no read), and close the records of the keys left with no live row; each key not
+    superseded is answered with why. The retired pairs go to `follows`. A key whose rows
+    already left behind `new_row` (the same call, sent again after it failed) answers as
+    superseded, and its record closes too. A retirement no read confirmed raises
+    BackendUnavailableError before any record closes. A key outside the caller's read
+    scope answers as one that holds no live decision. A new row the namespace's review
+    rule stored as a proposal retires nothing: each decision key named other than its own
+    answers `not_permitted`."""
+    new_memory_id = str(new_row["memory_id"])
     keys = list(dict.fromkeys(k.strip() for k in input.supersedes))
-    if new_row.get("status") == PROPOSED_STATUS:
-        # Served to no one until a person accepts it, so nothing may leave behind it.
-        return SupersedeResult([], [_not_permitted(k, _AWAITS_REVIEW) for k in keys])
+    wanted = named_keys(keys, new_key)
+    # Served to no one until a person accepts it, so nothing may leave behind it: no key
+    # is read, so none is planned, retired or closed.
+    proposal = new_row.get("status") == PROPOSED_STATUS
     unknown = _UNKNOWN.format(namespace=input.namespace)
-    wanted = [k for k in keys if k != new_key and is_decision_key(k)]
-    rows = await _decision_rows(input, wanted, new_memory_id)
+    rows = [] if proposal else await _decision_rows(input, wanted, new_memory_id)
     done = {r["memory_key"] for r in rows if r["status"] == "superseded"}
     live = [r for r in rows if r["status"] != "superseded"]
     planned = [
@@ -124,6 +131,8 @@ async def supersede_keys(
         ids = {str(r["memory_id"]) for r in mine}
         if key == new_key:
             skipped.append(SupersedeSkipped(key=key, reason="same_key", message=_SAME))
+        elif proposal and key in wanted:
+            skipped.append(_not_permitted(key, _AWAITS_REVIEW))
         elif any(r.get("pinned") for r in mine) or ids & held:
             skipped.append(_not_permitted(key, _PINNED_OR_LOCKED))
         elif ids & outranked:

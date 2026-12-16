@@ -470,12 +470,15 @@ and its record stays active. Each retirement is recorded as `memory.auto_superse
   `supersedes_proposed`, and nothing is written. A proposal supersedes nothing.
 - **A decision waiting for review**: where [the review rule](memory/writing.md#the-review-rule) is on, a decision
   recorded for the whole namespace by a writer who is not a person is stored as a proposal, which no read serves until
-  a person accepts it. It supersedes nothing: every named key is answered `not_permitted`, and each named decision
-  stays served. Once the decision is accepted, the same call again restates it unchanged and supersedes.
+  a person accepts it. It supersedes nothing: every named decision key other than its own is answered
+  `not_permitted`, and each named decision stays served. Once the decision is accepted, the same call again restates
+  it unchanged and supersedes.
 - **A failure after the write**: the call answers a 5xx naming the recorded key, with `operation` `decision.record`:
   503 `BACKEND_UNAVAILABLE` when the store did not answer or did not confirm a retirement, a server error's own code
   and detail (its `retry_after_s`, a timeout's bound), otherwise 500. The same call again re-records the same text,
-  which changes nothing, and supersedes.
+  which changes nothing, and supersedes. When the call changed its own decision's claims, the failure's detail carries
+  `resting_documents` and `resting_documents_total` and its message names the documents resting on it: the same call
+  again changes nothing, so it names none. A failed `depends_on` edge (`DEPENDS_ON_NOT_LINKED`) carries them too.
 - **The same call again**: a key whose rows already left behind this decision is answered in `superseded_keys` again,
   so a call that failed after some rows retired still closes the key's record and names its resting documents.
 - **A server a release behind** names `supersedes` in `ignored_args` and supersedes nothing; the Python SDK raises

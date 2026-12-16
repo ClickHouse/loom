@@ -520,7 +520,9 @@ class DependsOnNotLinkedError(LoomServerError):
     timed out) — `decision.record` recorded the decision, and the edges to some of its
     `depends_on` keys were not written. `memory_key` and `record_id` name the recorded
     decision and `depends_on_failed` the keys: call `decision.record` again with the same
-    fields, which restates the decision and writes them, or add them with `memory.link`."""
+    fields, which restates the decision and writes them, or add them with `memory.link`.
+    `resting_documents` and `resting_documents_total` name the documents resting on the
+    decision when the call changed its claims, which the same call sent again does not."""
 
     code = "DEPENDS_ON_NOT_LINKED"
     status_code = 500
@@ -533,12 +535,16 @@ class DependsOnNotLinkedError(LoomServerError):
         memory_key: str = "",
         record_id: str = "",
         depends_on_failed: list[str] | None = None,
+        resting_documents: list[dict[str, str]] | None = None,
+        resting_documents_total: int = 0,
     ) -> None:
         super().__init__(
             message,
             memory_key=memory_key,
             record_id=record_id,
             depends_on_failed=depends_on_failed or [],
+            resting_documents=resting_documents or [],
+            resting_documents_total=resting_documents_total,
         )
         self.status_code = status
 

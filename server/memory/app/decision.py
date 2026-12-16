@@ -56,7 +56,7 @@ from server.memory.app import decisions as svc
 from server.memory.app import upstream_settle
 from server.memory.app.answer_provenance import record_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
-from server.memory.app.decision_supersede import SupersedeResult, supersede_keys
+from server.memory.app.decision_supersede import SupersedeResult, named_keys, supersede_keys
 from server.memory.app.kind_edges import edge_input, edge_keys, link_structural
 from server.memory.app.kind_records import ensure_kind_schema, writer_heads
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
@@ -290,7 +290,6 @@ class WrittenDecision(NamedTuple):
     """The record and the memory row a decision write left."""
 
     record_id: str
-    memory_id: str
     # The memory row as stored, never empty: a decision never merges into a row under
     # another key (`KEY_IDENTIFIED_TYPES`), so memory.set always stores it.
     row: Mapping[str, Any]
@@ -315,13 +314,13 @@ async def _write_decision(
     pinned: bool = False,
     revises: WriterRecord | None = None,
 ) -> WrittenDecision:
-    """Memory row + record under one key; returns their ids. The row goes first: a
-    delete keeps the record only while its writer's row is live, so that row must exist
-    before the record does. `if_match_sha256` makes the row write conditional on the live
-    row's hash (memory.set answers 409 PRECONDITION_FAILED otherwise); `pinned` keeps a
-    pinned row's pin. `revises` is the record an outcome read: a re-record since then may
-    leave the row's hash as it was, so the record is checked again before the row and
-    before the record are written.
+    """Memory row + record under one key; returns the record's id and the row as stored.
+    The row goes first: a delete keeps the record only while its writer's row is live, so
+    that row must exist before the record does. `if_match_sha256` makes the row write
+    conditional on the live row's hash (memory.set answers 409 PRECONDITION_FAILED
+    otherwise); `pinned` keeps a pinned row's pin. `revises` is the record an outcome
+    read: a re-record since then may leave the row's hash as it was, so the record is
+    checked again before the row and before the record are written.
 
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
@@ -391,7 +390,7 @@ async def _write_decision(
         )
     except Exception as e:  # noqa: BLE001 — the decision is written
         log.warning("decision: closing record check failed for %s: %s", key, e)
-    return WrittenDecision(str(rec_out.record_id), stored.memory_id, stored._row)
+    return WrittenDecision(str(rec_out.record_id), stored._row)
 
 
 async def _checked_statement(
@@ -474,17 +473,30 @@ async def _link_causes(
     return edges
 
 
+def _resting_detail(key: str, resting: RestingDocuments) -> tuple[str, dict[str, Any]]:
+    """What a failure after the write says of the documents resting on `key`, whose
+    claims the call revised: the same call sent again finds those claims stored and names
+    none. The message's last sentence ('' for none) and the answer's two fields."""
+    fields = {
+        "resting_documents": [d.model_dump() for d in resting.listed],
+        "resting_documents_total": resting.total,
+    }
+    return (f". {resting.sentence([key])}" if resting.total else ""), fields
+
+
 def _not_linked(
-    failed: dict[str, BaseException], key: str, record_id: str
+    failed: dict[str, BaseException], key: str, record_id: str, resting: RestingDocuments
 ) -> DependsOnNotLinkedError:
+    sentence, fields = _resting_detail(key, resting)
     return DependsOnNotLinkedError(
         f"decision {key} is recorded; the edges to these depends_on keys were not written: "
         "call decision.record again with the same fields, which restates the decision and "
-        "writes them, or add them with memory.link",
+        f"writes them, or add them with memory.link{sentence}",
         status=max(_write_status(e) for e in failed.values()),
         memory_key=key,
         record_id=record_id,
         depends_on_failed=list(failed),
+        **fields,
     )
 
 
@@ -546,6 +558,8 @@ async def handle_decision_record(
     statement = memory_value(payload, proposed=PROPOSED_TAG in tags)
     check = await upstream_settle.check_depends_on(input.org, writer, depends_on, statement)
     written = await _record(input, key, payload, tags)
+    # Decided before a step that can fail: the same call sent again finds these claims stored.
+    revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
     evidence = [f"decision.record: {payload['scenario'][:200]}"]
     outcome = payload["outcome"][:120]
     failed = await link_structural(
@@ -562,9 +576,9 @@ async def handle_decision_record(
     )
     edges = await _link_causes(input, key, payload["outcome"], evidence)
     if failed:
-        raise _not_linked(failed, key, written.record_id)
-    supersede = await _supersede(input, key, written)
-    revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
+        resting = await _resting(input.org, input.namespace, revised)
+        raise _not_linked(failed, key, written.record_id, resting)
+    supersede = await _supersede(input, key, written, revised)
     changed = [*supersede.superseded_keys, *revised]
     resting = await _resting(input.org, input.namespace, changed)
     return DecisionRecordOutput(
@@ -604,24 +618,21 @@ _SUPERSEDES_PROPOSED = (
 
 
 async def _supersede(
-    input: DecisionRecordInput, key: str, written: WrittenDecision
+    input: DecisionRecordInput, key: str, written: WrittenDecision, revised: list[str]
 ) -> SupersedeResult:
     """The keys of `input.supersedes` the decision `key` superseded, and why each other
-    was not. The rows it retired are followed beside the response."""
+    was not. The rows it retired are followed beside the response. A failure names the
+    documents resting on `revised`, the call's own key when it revised its claims."""
     if not input.supersedes:
         return SupersedeResult([], [])
     follows: list[Follow] = []
     try:
-        return await supersede_keys(
-            input,
-            new_key=key,
-            new_memory_id=written.memory_id,
-            new_row=written.row,
-            follows=follows,
-        )
+        return await supersede_keys(input, new_key=key, new_row=written.row, follows=follows)
     except Exception as e:  # re-raised: the decision is recorded, and the answer names it
-        log.warning("decision.record: superseding %s failed for %s: %s", input.supersedes, key, e)
-        raise _supersede_failed(e, key, input.supersedes) from e
+        named = named_keys(input.supersedes, key)
+        log.warning("decision.record: superseding %s failed for %s: %s", named, key, e)
+        resting = await _resting(input.org, input.namespace, revised)
+        raise _supersede_failed(e, key, named, resting) from e
     finally:
         follow_beside_response(
             org=input.org,
@@ -633,21 +644,24 @@ async def _supersede(
         )
 
 
-def _supersede_failed(e: BaseException, key: str, keys: list[str]) -> LoomServerError:
-    """The answer to a supersede that failed once the decision `key` was recorded, naming
-    it and the op: a server error's own code, status and detail (a retry hint, a
-    timeout's bound), 503 BACKEND_UNAVAILABLE when the store did not answer, else 500
-    (`_write_status`)."""
+def _supersede_failed(
+    e: BaseException, key: str, keys: list[str], resting: RestingDocuments
+) -> LoomServerError:
+    """The answer to a supersede of `keys` that failed once the decision `key` was
+    recorded, naming it, the op and the documents `resting` on its revised claims: a
+    server error's own code, status and detail (a retry hint, a timeout's bound), 503
+    BACKEND_UNAVAILABLE when the store did not answer, else 500 (`_write_status`)."""
+    sentence, fields = _resting_detail(key, resting)
     message = (
         f"decision {key} is recorded; superseding {', '.join(keys)} failed: call "
-        "decision.record again with the same fields"
+        f"decision.record again with the same fields{sentence}"
     )
     status = _write_status(e)
     if isinstance(e, LoomServerError) and e.status_code == status:
         cause = e
     else:
         cause = BackendUnavailableError() if status == 503 else LoomServerError()
-    failed = LoomServerError(message, **{**cause.extra, "operation": "decision.record"})
+    failed = LoomServerError(message, **{**cause.extra, "operation": "decision.record", **fields})
     # The cause's class contract on this message: the transports answer the instance's.
     failed.code, failed.status_code = cause.code, cause.status_code
     return failed

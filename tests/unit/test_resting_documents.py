@@ -27,7 +27,8 @@ async def test_lists_twenty_readable_and_counts_readable_only(
     pages = [("docs", f"page-{i:02}.md") for i in range(22)] + [
         ("private", f"page-{i}.md") for i in range(3)
     ]
-    gone = ("docs", "page-07.md")
+    removed = ("docs", "page-07.md")
+    untitled = ("docs", "page-03.md")  # deleted after its head was read
     asked: dict[str, Any] = {}
 
     async def resting_pages(org, namespace, keys, *, limit, ch=None):
@@ -36,6 +37,10 @@ async def test_lists_twenty_readable_and_counts_readable_only(
 
     async def readable(org, targets, *, verified=False):
         return {t for t in targets if t[0] != "private"}
+
+    async def document_heads(org, targets, *, deleted=False):
+        asked["heads"] = list(targets)
+        return {t: object() for t in targets if t != removed}
 
     async def page_documents(org, addresses, **kw):
         asked["titles"] = list(addresses)
@@ -46,24 +51,27 @@ async def test_lists_twenty_readable_and_counts_readable_only(
                 "title": "" if uri == "page-00.md" else uri.upper(),
             }
             for ns, uri in addresses
-            if (ns, uri) != gone
+            if (ns, uri) != untitled
         ]
 
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
     monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     out = await rd.resting_documents("o", "n", [_D])
     assert asked["pages"] == ("o", "n", [_D], rd.RESTING_COUNTED)
-    # 25 pages: 3 in a namespace the caller cannot read, 1 deleted. One read of the
-    # readable ones answers both the live ones and their titles.
-    assert asked["titles"] == pages[:22]
+    # 25 pages: 3 in a namespace the caller cannot read, 1 deleted. The heads of the
+    # readable ones decide the live ones and the count; titles are read for those listed.
+    live = [p for p in pages[:22] if p != removed]
+    assert asked["heads"] == pages[:22] and asked["titles"] == live[:20]
     assert out.total == 21 and len(out.listed) == rd.RESTING_LISTED == 20
-    assert gone not in {(d.namespace, d.source_uri) for d in out.listed}
-    # A document with no title is named by its source_uri.
+    assert [(d.namespace, d.source_uri) for d in out.listed] == live[:20]
+    # A document with no title, or one the titles read no longer finds, is named by its
+    # source_uri.
     assert out.listed[0] == RestingDocumentOut(
         namespace="docs", source_uri="page-00.md", title="page-00.md"
     )
-    assert out.listed[1].title == "PAGE-01.MD"
+    assert out.listed[1].title == "PAGE-01.MD" and out.listed[3].title == "page-03.md"
 
 
 async def test_no_resting_page_reads_nothing_more(monkeypatch: pytest.MonkeyPatch) -> None:

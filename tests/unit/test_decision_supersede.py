@@ -157,9 +157,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
 async def _supersede(*keys: str, user_id: str = "u1", session_id: str = "s1") -> ds.SupersedeResult:
     inp = record_input(supersedes=list(keys), user_id=user_id, session_id=session_id)
-    return await ds.supersede_keys(
-        inp, new_key=_NEW, new_memory_id=_NEW_ID, new_row=_NEW_ROW, follows=[]
-    )
+    return await ds.supersede_keys(inp, new_key=_NEW, new_row=_NEW_ROW, follows=[])
 
 
 def _skipped(result: ds.SupersedeResult) -> dict[str, tuple[str, str]]:
@@ -266,9 +264,7 @@ async def test_the_new_decision_ranks_as_stored_with_no_read_of_it(
     world.rows = [_row("team-d", _D, source_class="asserted")]
     inp = record_input(supersedes=[_D], user_id="u1", session_id="s1")
     new_row = {**_NEW_ROW, "source_class": source_class}
-    result = await ds.supersede_keys(
-        inp, new_key=_NEW, new_memory_id=_NEW_ID, new_row=new_row, follows=[]
-    )
+    result = await ds.supersede_keys(inp, new_key=_NEW, new_row=new_row, follows=[])
     assert world.retired == retired and [k["memory_id"] for k in world.kept] == kept
     if retired:
         assert result.superseded_keys == [_D] and result.skipped == []
@@ -286,10 +282,16 @@ async def test_a_decision_stored_as_a_proposal_supersedes_nothing(
     monkeypatch.setattr(h, "follow_beside_response", lambda **kw: None)
     world.rows = [_row("team-d", _D), _row("team-e", _E)]
     proposal = {**_NEW_ROW, "status": "proposed"}
-    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID, row=proposal)
-    result = await h._supersede(record_input(supersedes=[_D, _E, _D]), _NEW, written)
+    written = h.WrittenDecision(record_id="rec-1", row=proposal)
+    inp = record_input(supersedes=[_D, _E, _D, _NEW, "not-a-key"])
+    result = await h._supersede(inp, _NEW, written, [])
     assert result.superseded_keys == []
-    assert _skipped(result) == dict.fromkeys([_D, _E], ("not_permitted", ds._AWAITS_REVIEW))
+    # The call's own key and text that is no key answer as without the review rule.
+    assert _skipped(result) == {
+        **dict.fromkeys([_D, _E], ("not_permitted", ds._AWAITS_REVIEW)),
+        _NEW: ("same_key", ds._SAME),
+        "not-a-key": ("unknown", "no live decision you can read at this key in n"),
+    }
     assert world.planned == [] and world.retired == [] and world.closed == []
 
 
@@ -348,16 +350,25 @@ async def test_supersede_failure_names_the_recorded_key(
     monkeypatch.setattr(h, "follow_beside_response", lambda **kw: followed.append(kw))
     world.rows = [_row("team-d", _D)]
     world.fail = failure
-    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID, row=_NEW_ROW)
+    written = h.WrittenDecision(record_id="rec-1", row=_NEW_ROW)
+    # Named twice, beside the call's own key and text that is no key.
+    inp = record_input(supersedes=[_D, f" {_D} ", _NEW, "not-a-key"])
     with pytest.raises(LoomServerError) as failed:
-        await h._supersede(record_input(supersedes=[_D]), _NEW, written)
+        await h._supersede(inp, _NEW, written, [])
     assert (failed.value.status_code, failed.value.code) == (status, code)
-    assert failed.value.extra.items() >= {**detail, "operation": "decision.record"}.items()
+    # The call revised no claims of its own: no resting document to name.
+    unrevised = {"resting_documents": [], "resting_documents_total": 0}
+    assert (
+        failed.value.extra.items()
+        >= {**detail, "operation": "decision.record", **unrevised}.items()
+    )
     hint = detail.get("retry_after_s")
     assert failed.value.headers() == (None if hint is None else {"Retry-After": str(hint)})
-    message = failed.value.message
-    assert f"decision {_NEW} is recorded" in message and _D in message
-    assert "call decision.record again with the same fields" in message
+    # The keys it worked on, each once.
+    assert failed.value.message == (
+        f"decision {_NEW} is recorded; superseding {_D} failed: call decision.record again "
+        "with the same fields"
+    )
     # What did retire before the failure is still followed.
     assert [kw["op"] for kw in followed] == ["decision.record"]
     assert world.closed == []
@@ -380,13 +391,13 @@ async def test_the_same_call_again_supersedes_what_a_failed_call_retired(
     ]
     world.fail, world.fail_after_write = TimeoutError("the mirror did not answer"), True
     inp = record_input(supersedes=[_D, _E, _F], user_id="u1", session_id="s1")
-    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID, row=_NEW_ROW)
+    written = h.WrittenDecision(record_id="rec-1", row=_NEW_ROW)
     with pytest.raises(LoomServerError) as failed:
-        await h._supersede(inp, _NEW, written)
+        await h._supersede(inp, _NEW, written, [])
     assert failed.value.code == "BACKEND_UNAVAILABLE"
     assert sorted(world.retired) == ["team-d", "team-e"] and world.closed == []
     world.fail = None
-    result = await h._supersede(inp, _NEW, written)
+    result = await h._supersede(inp, _NEW, written, [])
     assert result.superseded_keys == [_D] and world.closed == [([_D], "superseded")]
     assert {s.key: s.reason for s in result.skipped} == {_E: "not_permitted", _F: "unknown"}
     assert sorted(world.retired) == ["team-d", "team-e"]
@@ -404,9 +415,9 @@ async def test_a_retirement_no_read_confirmed_fails_the_call_until_it_is_sent_ag
     world.rows = [_row("team-d", _D), _row("team-e", _E)]
     world.unconfirmed = {"team-d"}
     inp = record_input(supersedes=[_D, _E], user_id="u1", session_id="s1")
-    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID, row=_NEW_ROW)
+    written = h.WrittenDecision(record_id="rec-1", row=_NEW_ROW)
     with pytest.raises(LoomServerError) as failed:
-        await h._supersede(inp, _NEW, written)
+        await h._supersede(inp, _NEW, written, [])
     assert (failed.value.status_code, failed.value.code) == (503, "BACKEND_UNAVAILABLE")
     assert f"decision {_NEW} is recorded" in failed.value.message
     assert {v["memory_id"]: v.get("unconfirmed") for v in world.settled} == {
@@ -415,7 +426,7 @@ async def test_a_retirement_no_read_confirmed_fails_the_call_until_it_is_sent_ag
     }
     assert world.closed == []
     world.unconfirmed = set()
-    result = await h._supersede(inp, _NEW, written)
+    result = await h._supersede(inp, _NEW, written, [])
     assert result == ds.SupersedeResult([_D, _E], [])
     assert world.closed == [([_D, _E], "superseded")]
     assert sorted(world.retired) == ["team-d", "team-e"]

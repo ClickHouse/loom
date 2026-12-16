@@ -575,10 +575,9 @@ def test_record_answers_resting_documents_for_superseded_and_revised_keys(env, m
     old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
     named: list[list[str]] = []
 
-    async def supersede(input, *, new_key, new_memory_id, new_row, follows):
+    async def supersede(input, *, new_key, new_row, follows):
         named.append(list(input.supersedes))
-        assert new_memory_id == f"mem-{new_key}"
-        assert new_row == {"memory_id": new_memory_id, "source_class": "asserted"}
+        assert new_row == {"memory_id": f"mem-{new_key}", "source_class": "asserted"}
         return SupersedeResult([old], [])
 
     monkeypatch.setattr(h, "supersede_keys", supersede)
@@ -600,6 +599,64 @@ def test_record_answers_resting_documents_for_superseded_and_revised_keys(env, m
     again = asyncio.run(h.handle_decision_record(record_input(reasoning="The fix failed review.")))
     assert calls["resting"] == [[old, first.memory_key]]
     assert again.resting_documents == [] and "rests on" not in again.next
+
+
+@pytest.mark.parametrize("step", ["depends_on", "supersedes"])
+def test_a_failure_after_a_revision_names_the_documents_resting_on_it(
+    env, monkeypatch, step: str
+) -> None:
+    # The same call sent again finds the revised claims stored and names no document
+    # resting on them, so the failure names them.
+    from server.core.errors import LoomServerError
+    from server.memory.app.decision_supersede import SupersedeResult
+
+    ch, calls, h = env
+    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+    first = asyncio.run(h.handle_decision_record(record_input()))
+    ch.resting = _resting_one()
+    linked = h.link_structural
+
+    async def unlinked(*_a: Any, **_k: Any) -> dict[str, BaseException]:
+        return {"assumption/ledger": TimeoutError("ClickHouse did not answer")}
+
+    async def unsuperseded(input, *, new_key, new_row, follows):
+        raise TimeoutError("ClickHouse did not answer")
+
+    if step == "depends_on":
+        monkeypatch.setattr(h, "link_structural", unlinked)
+    else:
+        monkeypatch.setattr(h, "supersede_keys", unsuperseded)
+
+    def failure(inp: Any) -> LoomServerError:
+        with pytest.raises(LoomServerError) as failed:
+            asyncio.run(h.handle_decision_record(inp))
+        assert failed.value.status_code == 503
+        return failed.value
+
+    # The same claims: nothing is revised, so nothing is read or named.
+    same = failure(record_input(supersedes=[old]))
+    assert calls["resting"] == [] and "rests on" not in same.message
+    assert same.extra.items() >= {"resting_documents": [], "resting_documents_total": 0}.items()
+    revised = record_input(reasoning="The fix failed review.", supersedes=[old])
+    failed = failure(revised)
+    assert calls["resting"] == [[first.memory_key]]
+    assert failed.extra["resting_documents"] == [
+        {"namespace": "docs", "source_uri": "runbook.md", "title": "Rollback runbook"}
+    ]
+    assert failed.extra["resting_documents_total"] == 1
+    assert failed.message.endswith(
+        f". 1 document rests on {first.memory_key}, which this call changed: Rollback "
+        "runbook. Tell the user; update the ones you wrote with knowledge.upsert."
+    )
+
+    # Sent again, the call names only what it changes now: the key it supersedes.
+    async def superseded(input, *, new_key, new_row, follows):
+        return SupersedeResult([old], [])
+
+    monkeypatch.setattr(h, "link_structural", linked)
+    monkeypatch.setattr(h, "supersede_keys", superseded)
+    again = asyncio.run(h.handle_decision_record(revised))
+    assert again.superseded_keys == [old] and calls["resting"][-1] == [old]
 
 
 def test_outcome_answers_resting_documents_when_the_outcome_digest_moves(env) -> None:
@@ -641,7 +698,7 @@ def test_a_failed_resting_read_lists_none_and_the_decision_stands(env, monkeypat
     ch, calls, h = env
     old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
 
-    async def supersede(input, *, new_key, new_memory_id, new_row, follows):
+    async def supersede(input, *, new_key, new_row, follows):
         return SupersedeResult([old], [])
 
     async def unread(org, ns, keys, *, cap=20):
