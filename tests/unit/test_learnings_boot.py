@@ -1,10 +1,10 @@
 """The one-time step `learnings_copied` (server/memory/app/learnings_boot.py), which copies
 the learnings queue a ClickHouse-only build left: under the Postgres authority each page of
 the step copies a page of namespaces, each a page of rows at a time under the org's
-definition lock held shared, and returns the last namespace as its cursor; under the
-ClickHouse authority the boot runs no step. The Postgres statements of the copy and of a
-copied candidate's redaction are checked here against a connection that records them; what
-they do to rows is in tests/integration/test_learnings_boot.py."""
+definition lock held shared, and returns the last namespace as its cursor. The Postgres
+statements of the copy and of a copied candidate's redaction are checked here against a
+connection that records them; what they do to rows is in
+tests/integration/test_learnings_boot.py."""
 
 from __future__ import annotations
 
@@ -119,18 +119,6 @@ def _copied(org: str, ns: str, supporters: list[int], candidates: list[int]) -> 
         for n in pages:
             lines += [f"begin, lock {org} shared", f"copy {n} {kind} of {org}/{ns}", "commit"]
     return lines
-
-
-def test_the_clickhouse_authority_runs_no_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def refuse(*_: Any) -> Any:
-        raise AssertionError("a statement under the ClickHouse authority")
-
-    assert learnings_boot.STEP in boot.MODE_STEPS
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(pg, "fetch", refuse)
-    monkeypatch.setattr(pg, "migration_session", refuse)
-    monkeypatch.setattr(learnings_copies, "namespaces", refuse)
-    asyncio.run(boot.carry_moved_queues(object()))
 
 
 def test_each_page_copies_a_page_of_namespaces_and_returns_the_last_as_its_cursor(

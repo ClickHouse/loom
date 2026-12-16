@@ -168,9 +168,11 @@ def test_a_failed_postgres_file_says_so(postgres_step, monkeypatch, capsys) -> N
 @pytest.fixture
 def copies(monkeypatch: pytest.MonkeyPatch):
     """`loom migrate`'s last step over a ClickHouse client and the two copies, each
-    recorded in `order`."""
+    recorded in `order`, as is the learnings step's build by `boot.MODE_STEPS`."""
+    from server import boot
     from server.core import mode_steps
     from server.knowledge.app import source_states_boot
+    from server.memory.app import learnings_boot
 
     client = AsyncMock()
     monkeypatch.setattr(core_ch, "get_client", lambda: client)
@@ -183,10 +185,15 @@ def copies(monkeypatch: pytest.MonkeyPatch):
         order.append("source states")
         return 2
 
+    def build(ch, unfinished) -> mode_steps.Step:
+        order.append("built by the boot's registry")
+        return mode_steps.Step(AsyncMock())
+
     async def run_once(name: str, step: mode_steps.Step) -> int:
         order.append(name)
         return 0
 
+    monkeypatch.setitem(boot.MODE_STEPS, learnings_boot.STEP, build)
     monkeypatch.setattr(pg_profile, "check_recorded_deployment", check)
     monkeypatch.setattr(source_states_boot, "copy_at_boot", source_states)
     monkeypatch.setattr(mode_steps, "run_once", run_once)
@@ -195,12 +202,17 @@ def copies(monkeypatch: pytest.MonkeyPatch):
 
 def test_the_last_step_copies_the_source_states_then_the_learnings_queue(copies, capsys) -> None:
     """Fails when `loom migrate` leaves the learnings queue's copy to a boot, which would run
-    it under the startup probe's budget."""
+    it under the startup probe's budget, or builds the step other than the boot does."""
     from server.memory.app import learnings_boot
 
     client, order = copies
     assert _ch.run_postgres_copies() == 0
-    assert order == ["checked", "source states", learnings_boot.STEP]
+    assert order == [
+        "checked",
+        "source states",
+        "built by the boot's registry",
+        learnings_boot.STEP,
+    ]
     out = capsys.readouterr().out
     assert "2 document source sync state(s) copied" in out
     assert "the learnings queue copied" in out

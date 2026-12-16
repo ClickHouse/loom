@@ -484,8 +484,8 @@ def _learnings_copied(ch: Any, unfinished: Unfinished) -> Step:
     return learnings_boot.mode_step(ch)
 
 
-# The one-time steps of the first boot under the Postgres authority, in the order they run:
-# each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
+# The one-time steps of the first boot under the Postgres authority, in the order a boot runs
+# them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
 # to run a saga until each has passed (`server.cli._ch.check_mode_steps`).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {

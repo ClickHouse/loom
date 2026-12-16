@@ -525,10 +525,12 @@ def run_postgres_migrations() -> int:
 def run_postgres_copies() -> int:
     """In Postgres mode, `loom migrate`'s last step: the copies into Postgres a booting
     server would run, of the document sources' sync rows (`source_states_boot`) and of the
-    learnings queue (the one-time step `learnings_boot.STEP`), here with no startup probe to
-    outlast and before any server starts."""
+    learnings queue (the one-time step `learnings_boot.STEP`, as `boot.MODE_STEPS` makes it),
+    here with no startup probe to outlast and before any server starts."""
+    from server import boot
     from server.core import mode_steps, pg_profile
     from server.core.ch import get_client
+    from server.erasure.domain.scopes import Unfinished
     from server.knowledge.app import source_states_boot
     from server.memory.app import learnings_boot
 
@@ -545,7 +547,9 @@ def run_postgres_copies() -> int:
             copied = await source_states_boot.copy_at_boot(ch)
             print(f"  ✓ Postgres: {copied} document source sync state(s) copied")
             doing = "the copy of the learnings queue"
-            await mode_steps.run_once(learnings_boot.STEP, learnings_boot.mode_step(ch))
+            # The step leaves out no erasure's scope (`boot._learnings_copied`).
+            step = boot.MODE_STEPS[learnings_boot.STEP](ch, Unfinished())
+            await mode_steps.run_once(learnings_boot.STEP, step)
         except Exception as e:  # noqa: BLE001 — any failure exits with a message
             print(f"  ✗ {doing} failed: {e}", file=sys.stderr)
             return 1
