@@ -27,19 +27,29 @@ _PATTERNS = (
 _NOT_LLM = {
     ("last_touched", "server/code/app/why.py"),
     ("decided", "server/tasks/app/questions.py"),
+    ("proposed", "server/memory/app/decision_extract.py"),
 }
 
 
-def stage_literals() -> dict[str, list[str]]:
+def stage_literals(root: Path = ROOT) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
-    for path in sorted(ROOT.rglob("*.py")):
+    for path in sorted(root.rglob("*.py")):
         text = path.read_text(encoding="utf-8", errors="replace")
-        rel = str(path.relative_to(ROOT.parent))
+        rel = str(path.relative_to(root.parent))
         for pat in _PATTERNS:
             for m in pat.finditer(text):
-                if (m.group(1), rel) not in _NOT_LLM:
+                if not m.group(0).startswith("stage=") or (m.group(1), rel) not in _NOT_LLM:
                     found.setdefault(m.group(1), []).append(rel)
     return found
+
+
+def test_a_decision_stage_does_not_hide_a_model_stage(tmp_path: Path) -> None:
+    target = tmp_path / "server/memory/app/decision_extract.py"
+    target.parent.mkdir(parents=True)
+    target.write_text('record(stage="proposed")\nwith llm_stage("proposed"):\n    pass\n')
+    assert stage_literals(tmp_path / "server") == {
+        "proposed": ["server/memory/app/decision_extract.py"]
+    }
 
 
 def test_each_listed_non_llm_literal_is_still_in_its_file() -> None:
