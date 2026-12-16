@@ -293,7 +293,7 @@ restore of ClickHouse loses those written after the backup: a revoked token, a d
 replaced bot and a retired key work again, and so do the tokens a subject cutoff (an SSO
 adopt, an admin revoke, an org admin removal) or a SCIM deactivation ended. With sign-in on,
 once every process has stopped and before the restore, record them with the deployment's
-configuration as [step 2 of restoring Lite](#restoring-lite) does:
+configuration as [step 1 of restoring Lite](#restoring-lite) does:
 `loom revoke-token --list --json`, `loom signing-key list` and `loom bot list`. After the
 restore, before the deployment serves, issue each again by its `kind`, as steps 3 and 4
 there do: `loom revoke-token`, `loom bot disable` or the bot's last `loom bot create`, and
@@ -1156,7 +1156,9 @@ local embedding model in `~/.loom/models` does not: a start fetches it again.
    ```
 
    On Windows, prepare an empty destination that only your account, administrators
-   and the system can access. Copy the links themselves with
+   and the system can access, named with the UTC time as well, for example
+   `"loom-lite-backup-" + (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH-mm-ss'Z'")`.
+   Copy the links themselves with
    [Robocopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/robocopy).
    In PowerShell, with `$backup` set to that directory, run
 
@@ -1165,9 +1167,9 @@ local embedding model in `~/.loom/models` does not: a start fetches it again.
    if ($LASTEXITCODE -ne 1) { throw "Check the backup before using it" }
    ```
 
-   That time is the copy's point for a restore (`loom restore-carry apply --point`,
-   [below](#restoring-lite)), with colons in its time: `T09-15-00Z` is `T09:15:00Z`. Name
-   the Windows copy the same way. Lite writes nothing from its stop to the end of the
+   The UTC time in the copy's name is its point for a restore
+   (`loom restore-carry apply --point`, [below](#restoring-lite)), with colons in its
+   time: `T09-15-00Z` is `T09:15:00Z`. Lite writes nothing from its stop to the end of the
    copy, so any instant in between is exact. For a copy named by its date alone, the
    newest modification time of its files is exact too: `cp -a` and Robocopy keep them,
    and Lite wrote nothing after it.
