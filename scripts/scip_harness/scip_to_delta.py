@@ -1884,10 +1884,11 @@ class DeltaStream:
     of the projects the index rebuilt whole: one it holds no document for, that no failed
     run owns and that the run did not skip, is no longer compiled by any build, and the
     delta lists it as deleted, as a full run's apply retires a document its index does not
-    emit (`gone_documents`); a window lists only its own. `failed_unless_indexed` names files a project the indexer
-    skipped may own (a config that did not load, which scip-typescript reports without
-    failing): one the index holds no document for is skipped as one of `failed` is, but
-    no reference into it is read as one into a definition the index lost."""
+    emit (`gone_documents`); a window lists only its own. `failed_unless_indexed` names
+    files a project the indexer skipped may own (a config that did not load, which
+    scip-typescript reports without failing): one the index holds no document for is
+    skipped as one of `failed` is, but no reference into it is read as one into a
+    definition the index lost."""
 
     def __init__(
         self,

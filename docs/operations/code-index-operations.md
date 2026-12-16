@@ -884,10 +884,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   before the watermark moves: with no member list any such file, and under an umbrella
   root one whose owning members (the most specific ones whose directory holds it) all ran
   and none failed, or one no member owns. A file a member that did not run owns keeps its
-  rows. A window with no such change indexes the projects of its files whole too, and
-  lists so each file it changed that the index lacks: a `.ts` file added beside a `.tsx`
-  one of its name takes that one out of an `include`, and the old rows of an edited one
-  would read as current. A change to an umbrella tsconfig the member list is read from, the root's or a
+  rows. A window with no such change that runs the indexer indexes those projects whole
+  too, and lists so each file it changed that the index lacks: a `.ts` file added beside a
+  `.tsx` one of its name takes that one out of an `include`, and the old rows of an edited
+  one would read as current. Under an umbrella root such a window runs only when it changes
+  a file a member owns, so a changed file no member owns is listed only beside one. A
+  change to an umbrella tsconfig the member list is read from, the root's or a
   nested one's (`files: []` with references, which no member owns), rebuilds every member:
   it can drop a member, or turn one into an umbrella, whose files no member owns then. An
   `imports` target that names a package rather than a `./`

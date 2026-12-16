@@ -272,14 +272,15 @@ JSONEOF
           "rows, marked stale" >&2
         git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/unindexed.txt"
         CONVERT_ARGS+=(--failed-unless-indexed "$WORK/unindexed.txt")
-      elif [[ "$BASE" != "--full" ]]; then
-        # A window rebuilt the whole tree: a tracked file the index holds no document for
-        # is compiled by no build now, and the delta retires its rows, after a config
-        # change any such file, else one the window changed (the converter keeps the
-        # window's own): a `.ts` file added beside a `.tsx` one of its name takes that one
-        # out of an `include`.
+      elif [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+        # A config change rebuilt the whole tree: a tracked file the index holds no
+        # document for is compiled by no build now, and the delta retires its rows.
         git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/rebuilt.txt"
         CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+      elif [[ "$BASE" != "--full" ]]; then
+        # So does a file the window changed: a `.ts` file added beside a `.tsx` one of its
+        # name takes that one out of an `include`.
+        CONVERT_ARGS+=(--rebuilt-files "$WORK/changed.txt")
       fi
     else
       : >"$WORK/index.scip"
@@ -401,13 +402,16 @@ JSONEOF
     merge_args+=(--project "${pair_member[i]}")
     parts+=("$WORK/index.part.${pair_run[i]}.scip")
   done
-  # The tracked files the merge sorts by owner, for a failed run or a window's rebuild.
+  # The tracked files the merge sorts by owner, for a failed run or a config rebuild; in
+  # another window the files it changed, the only ones its rebuild lists (below).
   # `-z`: a name holding a tab or a newline is C-quoted on a line list, and a quoted
   # line names no path, so the file would lose its record. NUL-separated, the raw bytes
   # reach the merge, which writes its lists back NUL-separated for the converter.
-  if [[ ${#failed_runs[@]} -gt 0 || "$BASE" != "--full" ]]; then
+  if [[ ${#failed_runs[@]} -gt 0 || "$CONFIG_ONLY_REBUILD" == "1" ]]; then
     git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
     merge_args+=(--paths "$WORK/candidates.txt")
+  elif [[ "$BASE" != "--full" ]]; then
+    merge_args+=(--paths "$WORK/changed.txt")
   fi
   if [[ ${#failed_runs[@]} -gt 0 ]]; then
     # Every file a failed run's members own: the converter lists only the delta's
