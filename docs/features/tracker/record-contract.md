@@ -252,12 +252,12 @@ A source without these does not serve.
 
 **`edges`**: links between items.
 
-| Column                 | Family   | Meaning                                                                                                   |
-| ---------------------- | -------- | --------------------------------------------------------------------------------------------------------- |
-| `from_id`, `to_id`     | UUID     | item ids as above                                                                                         |
-| `from_type`, `to_type` | String   | `github_issue`, `github_pr`, `github_issue_private`, `github_pr_private`, `core_incident`, `support_case` |
-| `rel_type`             | String   | `fixes`, `related_to`, `duplicate_of`, `caused_by`, `backport_of`, `reverts`, …                           |
-| `created_at`           | DateTime |                                                                                                           |
+| Column                 | Family   | Meaning                                                                                                                   |
+| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `from_id`, `to_id`     | UUID     | item ids as above                                                                                                         |
+| `from_type`, `to_type` | String   | `github_issue`, `github_pr`, `github_issue_private`, `github_pr_private`, `core_incident`, `support_case`                 |
+| `rel_type`             | String   | `fixes`, `related_to`, `duplicate_of`, `caused_by`, `backports` (from the backport PR to the PR it repeats), `reverts`, … |
+| `created_at`           | DateTime |                                                                                                                           |
 
 Loom derives an item's `id` locally and joins `edges` on it, so a view must produce exactly
 that value. ClickHouse has no `uuid5()`; the `loom_uuid5` function `tracker.contract`

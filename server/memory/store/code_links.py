@@ -18,6 +18,7 @@ from server.core.final_reads import keyed_by_index
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tombstone_purge import purge_tombstones
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_memory
@@ -835,19 +836,26 @@ def linked_memory(a: LinkRow) -> LinkedMemory:
 
 
 async def heads_by_identity(
-    org: str, memories: Sequence[LinkedMemory], *, ch: _CHClient | None = None
+    org: str,
+    memories: Sequence[LinkedMemory],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The head rows of these memories, each named by its identity without the org and
-    then its memory_id, as `memory_heads` returns them: read by the identity, the
-    table's sort key, and kept only while it still holds that memory_id."""
+    """The head rows of these memories that lie inside the read scope `scope`, each named
+    by its identity without the org and then its memory_id, as `memory_heads` returns
+    them: read by the identity, the table's sort key, and kept only while it still holds
+    that memory_id."""
     if not memories:
         return []
+    params: dict[str, Any] = {"org": org, "memories": sorted(set(memories))}
     return await query_all_sliced(
         ch or _default_client(),
         _HEADS + "WHERE org = {org:String} "
         "AND (namespace, agent, user_id, session_id, memory_key, memory_id) "
-        "IN {memories:Array(Tuple(String, String, String, String, String, UUID))}",
-        {"org": org, "memories": sorted(set(memories))},
+        "IN {memories:Array(Tuple(String, String, String, String, String, UUID))}"
+        + scope_and(scope, params),
+        params,
         "memories",
     )
 
