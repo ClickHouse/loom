@@ -24,7 +24,8 @@ import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from types import ModuleType
+from typing import TYPE_CHECKING, Any
 
 from server.code.app import run_links
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
@@ -36,6 +37,9 @@ from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.workers import leader, pass_context
 from server.workers.status import log_pass_errors, record_pass
+
+if TYPE_CHECKING:
+    from server.clients.github import MergedPR
 
 logger = logging.getLogger("loom.workers.code_pr_history")
 
@@ -409,21 +413,38 @@ async def pr_rows(repo: Any, org: str, ns: str, prs: list[Any]) -> list[dict[str
     ]
 
 
-async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
-    """The PRs merged into the entry's branch since `since`, from its PR source."""
+def _forge_repo(cfg: Any) -> tuple[ModuleType, str]:
+    """The client of the entry's PR source and the repository as that client names it.
+    An entry whose PRs no forge API serves (no PR source, or `git`, its mirror's history)
+    raises: its `repo` names no GitHub repository, and the deployment's GitHub token would
+    read another's PRs."""
     if cfg.pr_source == "forgejo":
         from server.clients import forgejo
         from server.code.domain.index.remote import forgejo_api_repo
 
-        api = forgejo_api_repo(cfg.git_remote)
-        return await forgejo.merged_prs_since(
-            api, cfg.github_token, since, max_prs=40, base=cfg.git_branch
-        )
-    from server.clients.github import merged_prs_since
+        return forgejo, forgejo_api_repo(cfg.git_remote)
+    if cfg.pr_source == "github":
+        from server.clients import github
 
-    return await merged_prs_since(
-        cfg.repo, cfg.github_token, since, max_prs=40, base=cfg.git_branch
+        return github, cfg.repo
+    raise ValueError(f"{cfg.label} has no forge API to read PRs from (GitHub or Forgejo)")
+
+
+async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
+    """The PRs merged into the entry's branch since `since`, from its PR source."""
+    client, repo = _forge_repo(cfg)
+    prs: list[Any] = await client.merged_prs_since(
+        repo, cfg.github_token, since, max_prs=40, base=cfg.git_branch
     )
+    return prs
+
+
+async def merged_pr(cfg: Any, number: int) -> MergedPR | None:
+    """PR `number` of the entry from its PR source, or None when it is not merged. Raises
+    the client's `GitHubError`."""
+    client, repo = _forge_repo(cfg)
+    pr: MergedPR | None = await client.merged_pr(repo, cfg.github_token, number)
+    return pr
 
 
 def no_source_note(cfg: Any) -> str:

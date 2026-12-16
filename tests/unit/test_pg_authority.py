@@ -2166,7 +2166,7 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr(pg_publish, "publish_rows", none)
     monkeypatch.setattr(pg_publish, "held_document_keys", held)
-    monkeypatch.setattr(pg_publish, "retire_decision_records", none)
+    monkeypatch.setattr(pg_publish, "retire_kind_records", none)
     monkeypatch.setattr(pg_delivery, "_still_heads", heads)
     monkeypatch.setattr(pg_delivery, "_search_documents", documents)
     monkeypatch.setattr(pg_delivery, "_retire_old_vectors", none)
@@ -2261,7 +2261,7 @@ async def test_delivery_queues_the_rows_it_publishes_without_a_vector(
     monkeypatch.setattr("server.memory.store.queue_for_embedding", queue)
     monkeypatch.setattr(pg_publish, "publish_rows", publish_rows)
     monkeypatch.setattr(pg_publish, "held_document_keys", nothing_held)
-    monkeypatch.setattr(pg_publish, "retire_decision_records", none)
+    monkeypatch.setattr(pg_publish, "retire_kind_records", none)
     monkeypatch.setattr(pg_delivery, "_still_heads", no_documents)
     monkeypatch.setattr(pg_delivery, "_search_documents", no_documents)
     monkeypatch.setattr(pg_delivery, "_retire_old_vectors", none)
@@ -3187,7 +3187,7 @@ async def test_a_claim_on_a_just_replaced_lease_sends_its_audit_row_through_the_
         return None
 
     monkeypatch.setattr(pg_publish, "publish_rows", _rows)
-    monkeypatch.setattr(pg_publish, "retire_decision_records", _none)
+    monkeypatch.setattr(pg_publish, "retire_kind_records", _none)
     monkeypatch.setattr(pg_memory, "defer_audits", _defer)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     fresh = with_fields(
@@ -6382,9 +6382,10 @@ async def test_a_decision_record_is_judged_by_the_writers_the_authority_holds(
             self.sent.append((sql, params, settings))
 
     async def _writers(
-        org: str, ns: str, keys: list[str], *, durable: bool = False
+        org: str, ns: str, keys: list[str], *, memory_type: str, durable: bool = False
     ) -> list[tuple[str, str, str, str]]:
         assert durable  # a retirement acts on a writer's absence
+        assert memory_type == "hypothesis"  # the writers of the kind it retires
         return [("k", "a", "-", "-")]
 
     from server.core import rmt_carry
@@ -6392,15 +6393,16 @@ async def test_a_decision_record_is_judged_by_the_writers_the_authority_holds(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(settings, "ch_timeout_write_s", 0)
-    monkeypatch.setattr(pg_memory, "live_decision_writers", _writers)
+    monkeypatch.setattr(pg_memory, "live_kind_writers", _writers)
 
     async def _deadline(ch: Any) -> float:
         return 1_700_000_000.0
 
     monkeypatch.setattr(rmt_carry, "measured_send_deadline", _deadline)
     ch = _CH()
-    await records.tombstone_decision_records("o", "n", ["k"], version=7, ch=ch)
+    await records.tombstone_kind_records("o", "n", ["k"], schema="hypothesis", version=7, ch=ch)
     ((sql, params, limits),) = ch.sent
+    assert params["schema"] == "hypothesis"
     assert "FROM loom.memory FINAL" not in sql
     assert params["live"] == [("k", "a", "-", "-")]
     assert params["start_by"] == 1_700_000_000_000  # starts by the server's send deadline
@@ -6452,11 +6454,14 @@ async def test_a_writers_record_is_live_only_by_the_heads_the_authority_holds(
                 "created_at": None,
             }
 
-    async def _writers(org: str, ns: str, keys: list[str]) -> list[tuple[str, str, str, str]]:
+    async def _writers(
+        org: str, ns: str, keys: list[str], *, memory_type: str
+    ) -> list[tuple[str, str, str, str]]:
+        assert memory_type == "decision"
         return writers
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_decision_writers", _writers)
+    monkeypatch.setattr(pg_memory, "live_kind_writers", _writers)
     ch = _CH()
     assert await records.live_writer_record("o", "n", "k", ch=ch) is None
     assert ch.sent == []
@@ -7062,7 +7067,7 @@ async def test_the_worker_retires_the_old_vectors_a_revision_owes(
         completed.append((seqs, done))
 
     monkeypatch.setattr(pg_publish, "publish_rows", _none)
-    monkeypatch.setattr(pg_publish, "retire_decision_records", _none)
+    monkeypatch.setattr(pg_publish, "retire_kind_records", _none)
     monkeypatch.setattr("server.memory.store.embeddings.retire_vectors_for_keys", _retire)
     monkeypatch.setattr(pg_memory, "complete", _complete)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
@@ -7195,23 +7200,24 @@ def test_a_send_under_a_lease_starts_by_the_leases_end(monkeypatch: pytest.Monke
         pass
 
 
-def test_a_deleted_decision_owes_its_record_retirement() -> None:
-    """A deleted decision's delivery owes the retirement of its record as a target of its
+@pytest.mark.parametrize("kind", ["decision", "requirement", "hypothesis", "experiment"])
+def test_a_deleted_kind_row_owes_its_record_retirement(kind: str) -> None:
+    """A deleted kind row's delivery owes the retirement of its record as a target of its
     own, apart from the memory row the search barrier waits on."""
-    deleted = {"memory_type": "decision", "tombstoned_at": "2026-01-01T00:00:00"}
-    assert pg_memory.deleted_decision(deleted)
-    assert not pg_memory.deleted_decision({**deleted, "tombstoned_at": None})
-    assert not pg_memory.deleted_decision({**deleted, "memory_type": "semantic"})
+    deleted = {"memory_type": kind, "tombstoned_at": "2026-01-01T00:00:00"}
+    assert pg_memory.deleted_kind_record(deleted)
+    assert not pg_memory.deleted_kind_record({**deleted, "tombstoned_at": None})
+    assert not pg_memory.deleted_kind_record({**deleted, "memory_type": "semantic"})
     assert pg_memory.DECISION_RECORD & pg_memory.SEARCHED == 0
 
 
-async def test_a_deleted_decisions_record_retires_where_it_is_published(
+async def test_a_deleted_kind_rows_record_retires_where_it_is_published(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The records of deleted decisions retire a namespace at a time, below a version
-    drawn before the live writers are read and under the lease, each namespace's target
-    cleared as it lands; one that fails stays owed while the others go on, and its error
-    is returned for the worker to count."""
+    """The records of deleted kind rows retire a namespace and kind at a time, below a
+    version drawn before the live writers of that kind are read and under the lease, each
+    group's target cleared as it lands; one that fails stays owed while the others go on,
+    and its error is returned for the worker to count."""
     from server.memory.store import pg_publish
 
     events: list[Any] = []
@@ -7221,46 +7227,57 @@ async def test_a_deleted_decisions_record_retires_where_it_is_published(
         events.append("drawn")
         return 42
 
-    async def _live(org: str, ns: str, keys: list[str], *, durable: bool = False) -> list[Any]:
+    async def _live(
+        org: str, ns: str, keys: list[str], *, memory_type: str, durable: bool = False
+    ) -> list[Any]:
         assert durable
-        events.append("live")
+        events.append(("live", memory_type))
         return [(keys[0], "a", "-", "-")]
 
     async def _records(
-        org: str, ns: str, keys: list[str], *, version: int, live: Any, **_: Any
+        org: str, ns: str, keys: list[str], *, schema: str, version: int, live: Any, **_: Any
     ) -> None:
         if ns in failing:
             raise ConnectionError("clickhouse down")
-        events.append(("retired", ns, keys, version, live))
+        events.append(("retired", ns, schema, keys, version, live))
 
     async def _complete(seqs: Any, landed: int, **kw: Any) -> None:
         events.append(("cleared", seqs, landed, kw["tokens"]))
 
-    def owe(ns: str, key: str, seq: int) -> Any:
-        return pg_publish.OwedRecord({"memory_key": key}, ("o", ns, seq), 9)
+    def owe(ns: str, key: str, seq: int, kind: str = "decision") -> Any:
+        return pg_publish.OwedRecord({"memory_key": key, "memory_type": kind}, ("o", ns, seq), 9)
 
     monkeypatch.setattr(pg_publish, "next_version", _version)
-    monkeypatch.setattr(pg_memory, "live_decision_writers", _live)
+    monkeypatch.setattr(pg_memory, "live_kind_writers", _live)
     monkeypatch.setattr(pg_memory, "complete", _complete)
     monkeypatch.setattr(pg_lease, "check_lease", lambda deadline: None)
     monkeypatch.setattr(pg_lease, "check_lease_after_durable_read", lambda deadline: None)
-    monkeypatch.setattr(pg_publish, "tombstone_decision_records", _records)
-    owing = [owe("a", "k1", 1), owe("a", "k2", 2), owe("b", "k3", 3)]
-    assert await pg_publish.retire_decision_records(owing, deadline=0.0, ch=object()) is None
+    monkeypatch.setattr(pg_publish, "tombstone_kind_records", _records)
+    owing = [
+        owe("a", "k1", 1),
+        owe("a", "h1", 4, "hypothesis"),
+        owe("a", "k2", 2),
+        owe("b", "k3", 3),
+    ]
+    assert await pg_publish.retire_kind_records(owing, deadline=0.0, ch=object()) is None
     assert events == [
         "drawn",
-        "live",
-        ("retired", "a", ["k1", "k2"], 42, [("k1", "a", "-", "-")]),
+        ("live", "decision"),
+        ("retired", "a", "decision", ["k1", "k2"], 42, [("k1", "a", "-", "-")]),
         ("cleared", [("o", "a", 1), ("o", "a", 2)], pg_memory.DECISION_RECORD, [9, 9]),
         "drawn",
-        "live",
-        ("retired", "b", ["k3"], 42, [("k3", "a", "-", "-")]),
+        ("live", "hypothesis"),
+        ("retired", "a", "hypothesis", ["h1"], 42, [("h1", "a", "-", "-")]),
+        ("cleared", [("o", "a", 4)], pg_memory.DECISION_RECORD, [9]),
+        "drawn",
+        ("live", "decision"),
+        ("retired", "b", "decision", ["k3"], 42, [("k3", "a", "-", "-")]),
         ("cleared", [("o", "b", 3)], pg_memory.DECISION_RECORD, [9]),
     ]
 
     failing.add("a")
     events.clear()
-    error = await pg_publish.retire_decision_records(owing, deadline=0.0, ch=object())
+    error = await pg_publish.retire_kind_records(owing, deadline=0.0, ch=object())
     assert isinstance(error, ConnectionError)
     cleared = [e for e in events if isinstance(e, tuple) and e[0] == "cleared"]
     assert cleared == [("cleared", [("o", "b", 3)], pg_memory.DECISION_RECORD, [9])]
@@ -7382,7 +7399,7 @@ def _sweep_heads(
     )
     monkeypatch.setattr(lifecycle, "insert_versions_over_heads", _insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", _noop)
-    monkeypatch.setattr(lifecycle, "tombstone_decision_records", _records)
+    monkeypatch.setattr(lifecycle, "tombstone_kind_records", _records)
 
     async def _caught_up(*_: Any, **__: Any) -> bool:
         return False
@@ -8281,7 +8298,7 @@ async def test_a_publish_retires_the_old_vectors_and_records_it_owes(
     monkeypatch.setattr("server.memory.store.inserts.insert_memory_versions", _rows)
     monkeypatch.setattr(pg_publish, "insert_audit_rows", _rows)
     monkeypatch.setattr(pg_memory, "complete_each", _landed)
-    monkeypatch.setattr(pg_publish, "retire_decision_records", _records)
+    monkeypatch.setattr(pg_publish, "retire_kind_records", _records)
     monkeypatch.setattr("server.memory.store.embeddings.retire_vectors_for_keys", _retire)
     monkeypatch.setattr(pg_memory, "complete", _complete)
     ident = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}

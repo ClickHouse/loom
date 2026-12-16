@@ -1122,8 +1122,9 @@ Eleven skills ship with the plugin and load on their triggers:
 A `loom:` switch typed as a prompt's first line steers one session:
 `loom: off-record` keeps the rest of it out of Loom until `loom: on-record`
 (only the run's mark is sent, and the agent's Loom tools are held),
-`loom: no-recall` answers one prompt without recall, and `loom: help` says
-where the session stands. Only the person sets one; the plugin's prompt hook
+`loom: no-recall` answers one prompt without recall, `loom: save` hands this
+session's recent turns to Loom now (the next prompt says what was kept), and
+`loom: help` says where the session stands. Only the person sets one; the plugin's prompt hook
 applies it ([off the record](../../docs/features/integrations/claude-code.md#off-the-record)).
 
 The memory skill complements ambient capture: the hooks record what happened

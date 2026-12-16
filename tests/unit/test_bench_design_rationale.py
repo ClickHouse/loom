@@ -29,7 +29,7 @@ from bench.design_rationale.llm import (
 from bench.design_rationale.loom import EXTRACT_TIMEOUT_S, PRE_EDIT_BUDGET, Loom
 from bench.design_rationale.taskset import Document, TaskSetError, load, parse_key, parse_sample
 from server.knowledge.app.writes import chunk_text
-from server.memory.app.decision_extract import _windows
+from server.memory.app.decision_extract import source_windows
 from server.memory.app.for_file import render_block
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.corpus_synthesis import CorpusChunk
@@ -498,7 +498,7 @@ def test_the_extraction_estimate_covers_every_window_the_extractor_reads():
     doc = Document("long", "u", "Long", f"# Title\n\n{body}\n\n## Tail\n\n" + "end " * 300)
     for window_chars in (500, 1000, 2900, 6000):
         chunks = [CorpusChunk("u", c.idx, c.text, c.section_path) for c in chunk_text(doc.content)]
-        read = len(_windows(chunks, set(), window_chars))
+        read = len(source_windows(chunks, set(), window_chars))
         calls, tin, tout = run.extraction_estimate(doc, window_chars)
         # Per window: two reads (a window read again) and one support check.
         assert calls == 3 * read, window_chars
@@ -506,7 +506,9 @@ def test_the_extraction_estimate_covers_every_window_the_extractor_reads():
         assert tout == read * (2 * cap + llm_max_tokens("decision_support"))
         # Each window's text as sent, its [document]/[section] lines included, three times,
         # and the claims the check reads, up to the read's output cap.
-        sent = sum(len(dx.user_prompt(w, doc.title)) for w in _windows(chunks, set(), window_chars))
+        sent = sum(
+            len(dx.user_prompt(w, doc.title)) for w in source_windows(chunks, set(), window_chars)
+        )
         assert tin >= 3 * sent // CHARS_PER_TOKEN_WORST + read * cap
     # A re-run over a revision lists the known decisions: a longer prompt per call.
     ts = load(EXAMPLE)

@@ -704,6 +704,43 @@ def test_a_sessions_401_is_refreshed_and_the_hits_print(
     assert seen == [f"Bearer {stale}", "Bearer T2"] and len(asked) == 1
 
 
+def test_a_padded_session_token_is_sent_stripped_and_its_401_is_refreshed(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a search signed by a `loom login` session sends the white space the
+    credentials file holds at the ends of the token, or names the header's text to the
+    refresh after a 401: the SDK compares the refused token with the stored text."""
+    stored = " sk-madeup-key\n"
+    sign_in(empty_home(monkeypatch, tmp_path), default=("http://x", stored))
+    asked = refreshes(monkeypatch, "T2")
+    hit = {"memory_key": "kept", "content_excerpt": "found", "similarity": 0.9}
+    seen = _bearers(monkeypatch, "T2", hit)
+    assert shell._cmd_memory_search(_search_args(server_url=None, token=None)) == 0
+    assert "kept" in capsys.readouterr().out
+    assert seen == ["Bearer sk-madeup-key", "Bearer T2"]
+    assert asked == [{"profile": "default", "refused": stored, "server": "http://x"}]
+
+
+def test_a_session_token_of_white_space_only_searches_as_one_that_found_no_token(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a search whose stored session token is only white space puts a bearer
+    on the request, takes the config file's token or the saved one in its place, or asks
+    a refresh after the 401."""
+    home = empty_home(monkeypatch, tmp_path)
+    sign_in(home, default=("http://x", " \n "))
+    (home / ".loom" / "config.json").write_text(json.dumps({"token": "cfg.tok"}))
+    (home / ".loom" / "token").write_text("file.tok\n")
+    asked = refreshes(monkeypatch, "T2")
+    seen = _bearers(monkeypatch, "T2", {})
+    assert shell._cmd_memory_search(_search_args(server_url=None, token=None)) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "  ✗ memory.search returned HTTP 401 AUTH_INVALID: expired",
+        "not signed in; run `loom login --server http://x`",
+    ]
+    assert seen == [""] and asked == []
+
+
 def test_a_tokenless_401_says_to_sign_in(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

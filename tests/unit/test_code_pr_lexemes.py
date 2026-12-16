@@ -15,6 +15,7 @@ from server.code.domain.index.conventions_rules import category_of
 from server.code.domain.pr_lexemes import (
     linked_issues,
     pr_lexemes,
+    strip_for_read_back,
     strip_pr_template,
 )
 from server.code.store.index import CODE_PR_COLS
@@ -156,6 +157,11 @@ def test_a_description_keeps_the_lines_after_a_bang_close() -> None:
     assert strip_pr_template(body) == "Intro\nThe retry loop backs off."
 
 
+def test_read_back_keeps_the_text_after_a_bang_close() -> None:
+    body = "Intro\n<!-- note --!>\nThe retry loop backs off.\n<!-- template -->\n"
+    assert strip_for_read_back("Retry", body) == "Retry\n\nIntro\n \nThe retry loop backs off."
+
+
 def test_the_linked_issue_pattern_reads_what_the_greedy_runs_did() -> None:
     assert linked_issues("fix:#1 fix : #2 fix  #3 fixes https://github.com/a/b/issues/4") == [
         1,
@@ -215,3 +221,17 @@ async def test_linked_issues_ignore_the_block() -> None:
     assert row["lexemes"] == pr_lexemes("t", "fixes #3", ["Issue 3"])
     stripped = strip_pr_template(f"fixes #3\n\n{typed}")
     assert "fixes #3" in stripped and "13" not in stripped
+
+
+def test_strip_for_read_back() -> None:
+    body = (
+        "<!-- Write the summary below -->\r\n## Summary\r\nUse backoff for upload retries.\r\n\r\n"
+        "- [x] Tests added\r\n- Keep part size\r\n"
+        "<!-- CI automatic block start -->\r\nWorkflow [[PR](https://x)]\r\n<!-- CI automatic block end -->\r\n"
+        f"{_decisions_block('Retry with backoff')}\r\n"
+    )
+    assert strip_for_read_back("  Retry\tuploads ", body) == (
+        "Retry uploads\n\n## Summary\nUse backoff for upload retries.\n\n- Keep part size"
+    )
+    assert strip_for_read_back("Title only", _decisions_block("x")) == "Title only"
+    assert strip_for_read_back("", "Body only") == "Body only"

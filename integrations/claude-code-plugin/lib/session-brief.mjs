@@ -419,6 +419,27 @@ export function primerLine(briefs, { max = 3 } = {}) {
   );
 }
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+// Each unit an age is spoken in, from the age it starts at.
+const AGE_UNITS = [
+  [60 * DAY_MS, 30 * DAY_MS, "month"],
+  [14 * DAY_MS, 7 * DAY_MS, "week"],
+  [36 * HOUR_MS, DAY_MS, "day"],
+  [HOUR_MS, HOUR_MS, "hour"],
+  [90_000, MINUTE_MS, "minute"],
+];
+
+/** An age in words a person reads after a number: "1 minute" under 90 s (and
+ *  for a negative or unknown age), then minutes, hours from 1 h, days from
+ *  36 h, weeks from 14 days and months from 60 days, rounded. */
+export function spokenAge(ms) {
+  const [, unitMs, unit] = AGE_UNITS.find(([from]) => ms >= from) ?? [0, MINUTE_MS, "minute"];
+  const n = Math.max(1, Math.round(ms / unitMs) || 1);
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
 export function ago(seconds) {
   if (seconds < 90) return "just now";
   if (seconds < 5400) return `${Math.floor(seconds / 60)} min ago`;

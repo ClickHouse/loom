@@ -10,7 +10,8 @@ line, by `add` and by `rotate`, which replaces it. A `slack` add or an
 update that adds channels or reads one again (`--read-again`) needs `--members-notified`:
 without it the command prints the notice to post in each channel and the command that
 confirms it, and writes nothing; a field an older server did not apply ends the command
-with 1. `update --pause` and
+with 1. `add --retention-days` and `--retention-scope` set the retention a source starts
+with; the SDK CLI's `loom sources retention` changes it later. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its sync pass starts; `list` names on stderr each source whose sync pass held
 a retirement, which `sync-now --accept-absent` accepts, and for a Slack source how far it
@@ -261,6 +262,19 @@ def _register_add(ssub: Any) -> None:
         required=True,
         help="The file holding the source's read-only credential (slack: the app's xoxb- bot "
         "token, bare or as JSON); - reads it from stdin",
+    )
+    p_add.add_argument(
+        "--retention-days",
+        type=int,
+        metavar="D",
+        help="Delete each document for good D days after its own time (a meeting's start, a "
+        "document's last change); default none",
+    )
+    p_add.add_argument(
+        "--retention-scope",
+        choices=("discussions", "all"),
+        help="What retention reaches: meeting transcripts and Slack items, or every document "
+        "(notion and linear need all); default the kind's",
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
     p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
@@ -1052,6 +1066,31 @@ _LINKS_NOT_ADDED = (
     "Added without recording links: the server that answered does not support them yet. "
     "Turn them on once every replica runs this build."
 )
+_RETENTION_NOT_ADDED = "This server can't apply retention yet. Set it after the upgrade with:"
+
+
+def _retention(args: argparse.Namespace) -> dict[str, Any]:
+    """The `retention` an add sends: the keys given, none when neither flag was."""
+    given = {"retention_days": args.retention_days, "retention_scope": args.retention_scope}
+    return {key: value for key, value in given.items() if value is not None}
+
+
+def _retention_flags(args: argparse.Namespace) -> list[str]:
+    """The retention flags the run was given, as a printed command repeats them."""
+    flags: list[str] = []
+    if args.retention_days is not None:
+        flags += option("--retention-days", str(args.retention_days))
+    if args.retention_scope:
+        flags += option("--retention-scope", args.retention_scope)
+    return flags
+
+
+def _retention_command(args: argparse.Namespace) -> str:
+    """The SDK CLI's `loom sources retention` command that sets the retention an add asked
+    for, in the run's namespace, org and server (`sdk_words`)."""
+    words = ["loom", "sources", "retention", *option("--namespace", args.namespace)]
+    words += [*option("--name", args.name), *_retention_flags(args)]
+    return printed_command(words, sdk_words(args))
 
 
 def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -1099,13 +1138,16 @@ def _cmd_add(args: argparse.Namespace) -> int:
     # Off is the default, so it is never sent.
     if args.recording_links:
         body["recording_links"] = True
+    if retention := _retention(args):
+        body["retention"] = retention
     if getattr(args, "backfill_days", None) is not None:
         body["backfill_days"] = args.backfill_days
     if getattr(args, "members_notified", False):
         body["members_notified"] = True
     if args.kind.strip().lower() == "slack" and (args.dry_run or "members_notified" not in body):
         return _slack_dry_run(args, body)
-    check = _AppliedCheck(body)
+    then = {"retention": f"  {_retention_command(args)}"} if retention else {}
+    check = _AppliedCheck(body, then)
     return check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
 
 
@@ -1134,6 +1176,7 @@ _CHECKED_FIELDS: Mapping[str, str] = {
     "backfill_days": _NOT_APPLIED.format(field="backfill_days"),
     "read_again": _NOT_APPLIED.format(field="read_again"),
     "recording_links": _LINKS_NOT_ADDED,
+    "retention": _RETENTION_NOT_ADDED,
 }
 
 
@@ -1187,6 +1230,7 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
         flags += ["--credential-file", args.credential_file]
         if args.no_mining:
             flags.append("--no-mining")
+        flags += _retention_flags(args)
         days = out.get("backfill_days")
         window = [] if days is None else option("--backfill-days", str(days))
         first = "Post this notice in each channel:" if asked else _TELL_MEMBERS
@@ -1205,10 +1249,11 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
 class _AppliedCheck:
     """An answer's `show`: the answer as JSON, then on stderr a line for each field of
     `_CHECKED_FIELDS` the request sent and the answer's `ignored_args` names, which an
-    older server answers without applying it."""
+    older server answers without applying it, each followed by its line of `then`."""
 
-    def __init__(self, body: dict[str, Any]) -> None:
+    def __init__(self, body: dict[str, Any], then: Mapping[str, str] | None = None) -> None:
         self.body = body
+        self.then = then or {}
         self.missed: list[str] = []
 
     def __call__(self, out: dict[str, Any]) -> None:
@@ -1217,6 +1262,8 @@ class _AppliedCheck:
         self.missed = [f for f in _CHECKED_FIELDS if f in self.body and f in ignored]
         for field in self.missed:
             print(_CHECKED_FIELDS[field], file=sys.stderr)
+            if field in self.then:
+                print(self.then[field], file=sys.stderr)
 
     def exit_code(self, code: int) -> int:
         """1 for an answer that left a sent field unapplied, else `code`."""

@@ -98,6 +98,13 @@ NOT_PURGED: Final = {
     "loom.memory_chunk_sources": "conversation chunks' sources; extractor decisions have none",
     "loom.memory_code_link_queue": "a queue with a TTL, keys only",
     "loom.memory_projection_failures": "operator queue with a TTL, keys only",
+    "loom.memory_suggestion_jobs": "a queue with a TTL, row ids only",
+    "loom.memory_suggestion_rejections": (
+        "refused suggestion fingerprints, no text; erased by link_suggestions.delete"
+    ),
+    "loom.memory_suggestions": (
+        "suggested links and kinds, never extractor decisions; erased by link_suggestions.delete"
+    ),
     "loom.memory_served_daily": "usage counts by id, no content",
     "loom.memory_usage_events": "usage events by id, no content",
     "loom.memory_usage_totals": "usage totals by id, no content",

@@ -1120,10 +1120,10 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
-    # A redacted decision version's records: the two reads, then each purge and its count.
+    # A redacted kind version's records: the two reads, then each purge and its count.
     await R.key_versions(key, [_UUID], ch=ch)
-    await R.decision_records(key, ch=ch)
-    record_scrubs = R.decision_record_scrubs(ORG, NS, "k1", [_UUID])
+    await R.kind_records(key, ["decision", "hypothesis"], ch=ch)
+    record_scrubs = R.kind_record_scrubs(ORG, NS, "k1", [_UUID], ["decision", "hypothesis"])
     await R.run_scrubs(record_scrubs, apply=False, ch=ch)
     for s in record_scrubs:
         await ch.execute(s.update_sql(), params=s.params)
@@ -1459,7 +1459,8 @@ async def _user_correction_reads(ch: RecordingCH, v: dict[str, Any]) -> None:
     )
     # A person's catch-up position in a code namespace (code.catch_up)
     await read_receipts.cursor_watermark(ORG, NS, "code_catch_up", "prefix:src/", "alice", ch=ch)
-    await namespaces.user_corrections_switch(ORG, NS, ch=ch)
+    await namespaces.switch(ORG, NS, "user_corrections", ch=ch)
+    await namespaces.switch(ORG, NS, "link_suggestions", ch=ch)
     await user_corrections.corrections(
         ORG,
         NS,
@@ -2295,6 +2296,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.extractor_namespaces(refused=["x"], ch=ch)
     await store.unbacked_keys(ORG, NS, 500, after="k0", ch=ch)
     await store.unbacked_keys(ORG, NS, 500, doc=(NS, "a.md"), ch=ch)
+    await store.unbacked_keys(ORG, NS, 100, doc=(NS, "pr:github.com/a/b#7"), exact=True, ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
@@ -2302,6 +2304,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.cascade_counts(ORG, NS, source_name="drive", ch=ch)
     await store.source_decisions(ORG, NS, "drive", ch=ch)
     await store.orphans(ORG, ch=ch)
+    await store.last_versions(ORG, NS, ["k1"], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
 
