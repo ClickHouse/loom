@@ -178,7 +178,8 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
 ```
 
 The second command runs the `loom-switch` cases: what the agent says and calls when the
-person asks it not to keep something, and after the switch skill's two forms. The first
+person asks it not to keep something, after the switch skill's two forms, and when the
+`loom-session` skill is asked to continue a workstream, which only the person binds. The first
 also runs the case where the person asks it not to keep something and the case where a
 `loom: save` line reaches the agent with no Loom answer, which grade the `loom-memory`
 skill's text, the capture-review cases, which grade its "Review" section

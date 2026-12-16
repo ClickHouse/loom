@@ -135,14 +135,27 @@ the first line of a prompt:
 
 | Switch                  | What it does                                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `loom: work`            | lists the open workstreams you can read, most recently saved first (plugin 1.2.527 and later)                                   |
 | `loom: work <name>`     | binds this session to the workstream, reopening it when it is closed; the agent gets its brief with the next prompt             |
 | `loom: work new <name>` | starts the workstream and binds this session to it; a name that exists is refused, with who saved it last                       |
 | `loom: work close`      | closes this session's workstream and unbinds the session, which saves to its branch's brief again; the workstream's brief stays |
 
 Before the binding changes, the turns since the brief's last save go to the brief they belong to, so the
 workstream the session leaves keeps them and the next one starts at the switch. A resume and a compaction
-keep the binding, and a fork starts bound to its parent's workstream. Typed alone, `loom: work` answers
-with the forms. The agent cannot set a workstream: no op or tool binds one.
+keep the binding, and a fork starts bound to its parent's workstream. The agent cannot set a workstream:
+no op or tool binds one.
+
+- **The list.** Each line names a workstream, marked `(this session)` when this session is bound to it;
+  its last branch, with the repository when it is not this session's and the branch count when it has
+  several; who saved it last, unless you did; how long ago; and the first line of its goal. It shows up
+  to 10, then `(more not shown)`. This session's workstream is listed even when it is closed or older.
+- **Where a session stands.** `loom: help` names this session's workstream, and says `(closed)` when it
+  is. A resumed, compacted or forked session that is bound shows which workstream it continues; a fork
+  also says that `loom: work new <name>` starts separate work, since the fork shares its parent's brief.
+- **A pointer at start.** A new session on a branch other than the default, bound to none and on the
+  record, is pointed at the workstream saved from this repository and branch in the last 30 days, when
+  there is exactly one and the branch's own brief was not saved after it. The start names the line to
+  type; it never binds the session.
 
 - **Names.** Up to 60 lowercase letters, digits, `.`, `_` and `-`, starting and ending with a letter or
   digit; `new` and `close` are forms, not names. The switch lowercases the name and drops trailing
@@ -162,7 +175,8 @@ with the forms. The agent cannot set a workstream: no op or tool binds one.
 - **Where it fails.** A request that fails, or a binding the plugin cannot record, changes nothing on this
   machine, and the answer says why. Off the record, a work switch answers that it cannot look up or change
   workstreams. Cline answers that workstreams are not available. Against an older server, a work switch
-  that closes or reopens answers that workstreams need a newer Loom server.
+  that closes or reopens, and the list, answer that workstreams need a newer Loom server, and the start
+  points at no workstream.
 
 ## Hand work to a teammate
 
