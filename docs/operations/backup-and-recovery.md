@@ -420,22 +420,28 @@ Before a native backup:
    ```
 
 5. Take the backup.
-6. List the patch parts written since step 1. Each row is a patch part that a restamp, or
-   a merge of patch parts, wrote during these steps, and the backup may lack it: fold that
-   table and take the backup again.
+6. Run `SYSTEM FLUSH LOGS`, then list the patch parts written since step 1. Each row is a
+   patch part that a restamp wrote during these steps, and the backup may lack it: start
+   again from step 1. `system.part_log` keeps the row of a patch part that a merge has
+   applied during the backup, which `system.parts` no longer lists once the server removes
+   that part.
 
    ```sql
-   SELECT table, name FROM system.parts
-   WHERE database = 'loom' AND active AND startsWith(name, 'patch-')
-     AND modification_time >= '<the time from step 1>'
+   SELECT table, part_name FROM system.part_log
+   WHERE database = 'loom' AND event_type = 'NewPart' AND startsWith(part_name, 'patch-')
+     AND event_time >= '<the time from step 1>'
    ```
 
-With `LOOM_CH_REPLICATED_MERGETREE=true`, steps 2 and 6 read
-`clusterAllReplicas('loom', system.parts)` in place of `system.parts`. A server lists only
-the parts it holds, a patch part reaches the other replicas only when they fetch it, and
-`BACKUP … ON CLUSTER` can copy a table's parts from any replica. The cluster and the
+With `LOOM_CH_REPLICATED_MERGETREE=true`, step 2 reads
+`clusterAllReplicas('loom', system.parts)` in place of `system.parts`, and step 6 runs
+`SYSTEM FLUSH LOGS ON CLUSTER 'loom'` and reads
+`clusterAllReplicas('loom', system.part_log)`. A server lists only the parts it holds, a
+patch part reaches the other replicas only when they fetch it, the replica that wrote a
+patch part logs its `NewPart` row, and `BACKUP … ON CLUSTER` can copy a table's parts
+from any replica. The cluster and the
 grants on `system.parts` are the ones [replicated MergeTree
-tables](deployment.md#replicated-mergetree-tables) set up.
+tables](deployment.md#replicated-mergetree-tables) set up; step 6 also needs `SELECT` on
+`system.part_log` and the `SYSTEM FLUSH LOGS` privilege on every replica.
 
 The [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies
 the patch parts, and needs no fold.
@@ -452,6 +458,10 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
 1. Stop every server and worker of the deployment.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
+   A native ClickHouse backup taken without the steps in
+   [patch parts and a native backup](#patch-parts-and-a-native-backup) restores the
+   retention stamps from before each restamp whose patch parts it lacks, and neither
+   `loom reconcile` nor the restamp worker writes them again.
 3. Run `loom migrate` with the build step 5 starts: a store restored to a point before a
    migration lacks it, and `loom reconcile` reads the tables that build's migrations
    create. For a cell, run it with the cell's configuration, run `loom router migrate`
