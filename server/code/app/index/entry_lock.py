@@ -113,9 +113,11 @@ class EntryLockHeld(Exception):
 
 
 class EntryLockUnavailable(Exception):
-    """The deployment-wide lock could not be taken (ClickHouse or Keeper
-    unreachable, a refused statement): not known to be held, so the pass is an
-    error, not a skip, and does not run."""
+    """A deployment-wide lease could not be taken (ClickHouse or Keeper unreachable, a
+    refused statement): not known to be held. For the entry's lease the pass is an
+    error, not a skip, and does not run. A tier's rows lease leaves a batch pending
+    (`batch_held`), and a pass retries it, an error once the store has not answered for a
+    lease's TTL (`claim_tier_rows`)."""
 
 
 class EntryLockLost(Exception):
