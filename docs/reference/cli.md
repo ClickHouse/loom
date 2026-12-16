@@ -366,11 +366,13 @@ The exit code:
 
 - 0: the block is shown, applied or already current, or there is nothing to add: the runs
   recorded no current decision, or every decision is kept private. A private one is named
-  with the `loom memory apply-everywhere` command that lets it in.
-- 1: nothing is written: no run is linked or found on the branch, a part of the decisions
-  could not be read, the description's block is broken or leaves no room, the block
-  changed since the dry run, it was edited by hand, or `--apply` has no PR on github.com
-  to write.
+  with the `loom memory apply-everywhere` command that lets it in. Also 0, with the line
+  `PR decisions blocks are off for <owner/name> (set by its maintainers).` and no write,
+  when the repository's maintainers turned its decisions blocks off.
+- 1: nothing is written: no run is linked or found on the branch, the repository's
+  decisions blocks switch or a part of the decisions could not be read, the description's
+  block is broken or leaves no room, the block changed since the dry run, it was edited by
+  hand, or `--apply` has no PR on github.com to write.
 - 2: the command could not run: no repository you can read, gh missing or not signed in,
   a failed gh call, no branch to look a PR up by (outside a checkout or on a detached
   HEAD), a PR that gh resolves to another repository, a description that could not be

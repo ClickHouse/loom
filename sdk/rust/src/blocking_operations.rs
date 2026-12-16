@@ -7291,6 +7291,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeRepoSetDocumentsOutput>, crate::CallFailure> {
         self.call("code.repo.set_documents", &request, options)
     }
+    /// Call `code.repo.set_pr_decisions`.
+    pub fn code_repo_set_pr_decisions(
+        &self,
+        request: crate::CodeRepoSetPrDecisionsInput,
+    ) -> Result<crate::CodeRepoSetPrDecisionsOutput, crate::Error> {
+        self.code_repo_set_pr_decisions_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo.set_pr_decisions` with per-request options and metadata.
+    pub fn code_repo_set_pr_decisions_with_options(
+        &self,
+        request: crate::CodeRepoSetPrDecisionsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoSetPrDecisionsOutput>, crate::CallFailure> {
+        self.call("code.repo.set_pr_decisions", &request, options)
+    }
     /// Call `code.index_errors`.
     pub fn code_index_errors(
         &self,

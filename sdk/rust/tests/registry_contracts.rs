@@ -9173,6 +9173,11 @@ fn decision_pr_block() {
         "decision.pr_block:forge"
     );
     assert_eq!(
+        encoded["inactive_because"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.pr_block:inactive_because"
+    );
+    assert_eq!(
         encoded["degraded"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "decision.pr_block:degraded"
@@ -16603,6 +16608,21 @@ fn code_repo_set_documents() {
         encoded["previous_body_marks"],
         serde_json::from_str::<serde_json::Value>("\"demote\"").unwrap(),
         "code.repo.set_documents:previous_body_marks"
+    );
+}
+#[test]
+fn code_repo_set_pr_decisions() {
+    let value: clickhouse_loom::CodeRepoSetPrDecisionsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoSetPrDecisionsOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"offers\":false,\"previous_offers\":false,\"effects\":{}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["set_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_pr_decisions:set_at"
     );
 }
 #[test]

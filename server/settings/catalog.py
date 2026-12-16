@@ -7478,6 +7478,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.remove_all": 120000,
     "code.repo.set_access": 5000,
     "code.repo.set_documents": 3000,
+    "code.repo.set_pr_decisions": 3000,
     "code.repo.set_source": 3000,
     # One sequentially consistent read of the org's groups (at most 201 rows), one
     # directory read and the admin checks of the members of the groups the caller reads

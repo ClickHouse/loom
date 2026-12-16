@@ -84,6 +84,26 @@ export interface CodeRepoSummary {
   /** The repository's Markdown files as documents, the same on every branch row; absent on
    *  a row the caller may not read and from a server without the option. */
   documents?: CodeRepoDocuments | null;
+  /** The repository's PR decision switches, the same on every row of it; only on the rows of
+   *  a trunk the caller maintains, and absent from a server without them. */
+  pr_decisions?: CodeRepoPrDecisions | null;
+}
+
+/** Each PR decision switch's effect sentence, worded by the server for the repository's forge. */
+export interface CodeRepoPrDecisionsEffects {
+  offers: string;
+}
+
+/** The switches `code.repo.set_pr_decisions` stores on the trunk code namespace `namespace`,
+ *  `undecided`, the live undecided decisions read back from merged PRs (null when the server
+ *  could not count them), and `set_at`, when the switches were last set (ISO-8601 UTC to the
+ *  millisecond; "" before the first set). */
+export interface CodeRepoPrDecisions {
+  namespace: string;
+  offers: boolean;
+  effects: CodeRepoPrDecisionsEffects;
+  undecided: number | null;
+  set_at: string;
 }
 
 /** The option (`code.repo.set_documents`) and what the last ingest pass that brought the
@@ -324,6 +344,26 @@ export async function setCodeRepoDocuments(
   option: { enabled: boolean; paths: string[]; link_template: string } & CodeRepoAnchorOptions,
 ): Promise<CodeRepoSetDocumentsResult> {
   return post<CodeRepoSetDocumentsResult>("/v1/code.repo.set_documents", { org, namespace, ...option });
+}
+
+export interface CodeRepoSetPrDecisionsResult {
+  org: string;
+  namespace: string;
+  offers: boolean;
+  previous_offers: boolean;
+  effects: CodeRepoPrDecisionsEffects;
+  /** When the switches were last set: this call's time when it changed them, else the stored one. */
+  set_at: string;
+}
+
+/** A maintainer turns the repository's decision offers on or off on its trunk code
+ *  namespace; an omitted switch keeps its stored value. */
+export async function setCodePrDecisions(
+  org: string,
+  namespace: string,
+  switches: { offers?: boolean },
+): Promise<CodeRepoSetPrDecisionsResult> {
+  return post<CodeRepoSetPrDecisionsResult>("/v1/code.repo.set_pr_decisions", { org, namespace, ...switches });
 }
 
 /** A maintainer indexes another branch of a repository they maintain. */

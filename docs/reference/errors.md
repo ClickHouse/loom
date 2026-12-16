@@ -839,6 +839,10 @@ Raised in `server/identity/app/claim_release.py`, `server/insights/app/admin_rou
 
 Raised in `server/tracker/app/sources.py`.
 
+#### `NOTHING_TO_SET`
+
+Raised in `server/code/app/repo_admin.py`.
+
 #### `NOT_A_QUESTION_INBOX`
 
 HTTP 422, raised as `server.core.errors.NotAQuestionInboxError`. 422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with `questions-`. Category `input`, retryable: no.
