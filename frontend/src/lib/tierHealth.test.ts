@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { failureSummary, failingTiers, kindWord, unavailableTiers, type TierHealth } from "./tierHealth";
+import { failureSummary, failingTiers, kindWord, tierName, unavailableTiers, type TierHealth } from "./tierHealth";
 
 const row = (over: Partial<TierHealth>): TierHealth => ({
   tier: "clang_full",
@@ -40,5 +40,32 @@ describe("unavailableTiers", () => {
     expect(unavailableTiers([note, failing])).toEqual([note]);
     expect(failingTiers([note, failing])).toEqual([failing]);
     expect(kindWord(note.kind)).toBe("dependency unavailable");
+  });
+});
+
+describe("the JVM tier", () => {
+  it("is named as the other compiler tiers are", () => {
+    expect(tierName("jvm")).toBe("JVM compiler tier");
+  });
+
+  it("notes a tree no build root built, never as failing", () => {
+    const note = row({ tier: "jvm", state: "unavailable", kind: "jvm_not_built" });
+    expect(unavailableTiers([note])).toEqual([note]);
+    expect(failingTiers([note])).toEqual([]);
+    expect(kindWord(note.kind)).toBe("no build root built");
+  });
+
+  it("notes a tree some build roots left out, never as failing", () => {
+    const note = row({ tier: "jvm", state: "unavailable", kind: "jvm_partly_built" });
+    expect(unavailableTiers([note])).toEqual([note]);
+    expect(failingTiers([note])).toEqual([]);
+    expect(kindWord(note.kind)).toBe("some sources not built");
+  });
+
+  it("says a failed build and a dependency it could not download in words", () => {
+    expect(failureSummary(row({ tier: "jvm", kind: "jvm_build" }))).toBe("4 failed passes (JVM build failed)");
+    expect(failureSummary(row({ tier: "jvm", kind: "jvm_dependency" }))).toBe(
+      "4 failed passes (JVM dependency unavailable)",
+    );
   });
 });

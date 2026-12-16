@@ -156,6 +156,25 @@ async def test_repositories_go_oldest_lag_first(
     assert follow["order"] == ["r2", "r3", "r1"]
 
 
+async def test_a_workers_pod_follows_only_the_repositories_of_its_shard(
+    follow: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In Postgres mode another workers pod holds the other repositories' mirrors."""
+    from server.code.app.index import shards
+
+    asked: list[list[tuple[str, str]]] = []
+
+    async def owned_namespaces(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        asked.append(list(pairs))
+        return [p for p in pairs if p[1] == "r2"]
+
+    monkeypatch.setattr(shards, "owned_namespaces", owned_namespaces)
+    await anchor_pass.follow_all(AnchorPassResult(), until=float("inf"))
+    assert follow["order"] == ["r2"]
+    assert sorted(asked[0]) == [(ORG, "r1"), (ORG, "r2"), (ORG, "r3")]
+    assert set(follow["written"]) == {(ORG, "r2")}
+
+
 async def test_no_mirror_records_skipped_and_takes_no_lease(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

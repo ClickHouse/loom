@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -416,6 +417,30 @@ def _judge(cits: list[cit.Citation], idx: _Index, cfg: Any) -> None:
 
 def _pending(cits: list[cit.Citation]) -> list[cit.Citation]:
     return [c for c in cits if c.verdict == "unresolved" and c.reason in _RETRY_REASONS]
+
+
+async def verify_index_citations(
+    repo: CodeRepo,
+    org: str,
+    namespaces: Sequence[str],
+    citations: list[cit.Citation],
+    *,
+    cfg: Any,
+) -> list[cit.Citation]:
+    """The verifier's index leg, public so a drafted document's citations resolve as
+    `code.verify_citations` resolves them: judges `citations` in place against the index
+    of the first of `namespaces` that resolves each (a branch's namespace, then its
+    base) and returns them. No git leg and no line-reference pass."""
+    pending = list(citations)
+    for ns in namespaces:
+        if not pending:
+            break
+        with code_span("verify_citations.reads", namespace=ns, seeds=len(pending)) as sp:
+            idx = await _read_ns(repo, org, ns, pending)
+            span_attrs(sp, results=len(idx.files) + len(idx.items) + len(idx.names))
+        _judge(pending, idx, cfg)
+        pending = _pending(pending)
+    return citations
 
 
 class _GitBudget:
@@ -949,15 +974,7 @@ async def handle_code_verify_citations(input: Any) -> Any:
     cfg = repo_for_namespace(org, ns)
     ex = cit.extract(input.text, limit=input.limit)
     namespaces = await _readable_namespaces(org, ns, input.base_namespace.strip())
-    pending = list(ex.citations)
-    for ns_i in namespaces:
-        if not pending:
-            break
-        with code_span("verify_citations.reads", namespace=ns_i, seeds=len(pending)) as sp:
-            idx = await _read_ns(repo, org, ns_i, pending)
-            span_attrs(sp, results=len(idx.files) + len(idx.items) + len(idx.names))
-        _judge(pending, idx, cfg)
-        pending = _pending(pending)
+    await verify_index_citations(repo, org, namespaces, ex.citations, cfg=cfg)
     await _judge_line_refs(repo, org, namespaces, cfg, ex)
     ex.citations = cit.fold_shorthands(ex.citations)
     as_of = await index_as_of(repo, org, ns)

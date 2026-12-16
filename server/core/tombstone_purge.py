@@ -23,10 +23,10 @@ async def purge_tombstones(
     ch: _CHClient, table: str, key: Sequence[tuple[str, str]], keys: list[tuple[Any, ...]]
 ) -> int:
     """Delete every version of those of `keys` (rows of `table` by its sort key `key`, as
-    (column, ClickHouse type) pairs such as ("edge_id", "UUID") or ("cause",
-    "Enum8('code' = 1, 'source' = 2)")) whose newest row is a tombstone older than
-    TOMBSTONE_DAYS, up to that tombstone; a row written since the read stays. Returns the
-    keys purged."""
+    (column, ClickHouse type) pairs such as ("edge_id", "UUID") or an enum column with
+    every value its table declares, as `document_purge._CAUSE` binds `cause`) whose newest
+    row is a tombstone older than TOMBSTONE_DAYS, up to that tombstone; a row written
+    since the read stays. Returns the keys purged."""
     if not keys:
         return 0
     names = [c for c, _ in key]

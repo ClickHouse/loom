@@ -30,8 +30,8 @@ ORG = unique_org("audit-list")
 
 @pytest.fixture
 def admin_tok(mint_test_token):
-    """audit.list requires ADMIN; mint a wildcard-namespace admin token for
-    the read side of every test in this module."""
+    """audit.list needs the viewer role and scopes itself; the tests read with an org
+    admin's token that claims every namespace."""
     return mint_test_token(org=ORG, namespaces=["*"], roles=["admin", "writer"])
 
 

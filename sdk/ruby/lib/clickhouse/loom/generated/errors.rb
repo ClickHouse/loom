@@ -360,7 +360,7 @@ module ClickHouse
       CODE = "CURSOR_VERSION_UNKNOWN"
     end
 
-    # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document: swap the two bounds.
+    # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document or memory row: swap the two bounds.
     class DateRangeEmpty < Error
       CODE = "DATE_RANGE_EMPTY"
     end
@@ -405,7 +405,7 @@ module ClickHouse
       CODE = "DOMAIN_CLAIMED"
     end
 
-    # `DRAFT_LIMIT`: HTTP 409. 409 — an agent's text write under Agent drafts that would hold one draft too many: 20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in the namespace…
+    # `DRAFT_LIMIT`: HTTP 409. 409 — an agent's text write under Agent drafts, or a one-path `code.draft_doc` call by anyone under any review policy (a tree's answers `stopped`), that would hold one draft too many: 20 waiting…
     class DraftLimit < Error
       CODE = "DRAFT_LIMIT"
     end
@@ -700,6 +700,11 @@ module ClickHouse
       CODE = "NAMESPACE_TAKEN"
     end
 
+    # `NOTHING_TO_SET`: Server code
+    class NothingToSet < Error
+      CODE = "NOTHING_TO_SET"
+    end
+
     # `NOT_A_QUESTION_INBOX`: HTTP 422. 422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with `questions-`.
     class NotAQuestionInbox < Error
       CODE = "NOT_A_QUESTION_INBOX"
@@ -718,6 +723,11 @@ module ClickHouse
     # `NOT_A_TRACKER_NAMESPACE`: Server code
     class NotATrackerNamespace < Error
       CODE = "NOT_A_TRACKER_NAMESPACE"
+    end
+
+    # `NOT_A_WORKSTREAM`: Server code
+    class NotAWorkstream < Error
+      CODE = "NOT_A_WORKSTREAM"
     end
 
     # `NOT_FOUND`: Server code
@@ -1305,7 +1315,7 @@ module ClickHouse
       CODE = "VALIDATION"
     end
 
-    # `VALIDATION_FAILED`: HTTP 422.
+    # `VALIDATION_FAILED`: HTTP 422. 422 — the body fails the op's input model, or the handler refuses a value it was sent, with `detail.reason` where the op names one.
     class ValidationFailed < Error
       CODE = "VALIDATION_FAILED"
     end
@@ -1476,10 +1486,12 @@ module ClickHouse
       "NAMESPACE_NOT_ACCESSIBLE" => NamespaceNotAccessible,
       "NAMESPACE_NOT_FOUND" => NamespaceNotFound,
       "NAMESPACE_TAKEN" => NamespaceTaken,
+      "NOTHING_TO_SET" => NothingToSet,
       "NOT_A_QUESTION_INBOX" => NotAQuestionInbox,
       "NOT_A_REPO" => NotARepo,
       "NOT_A_SOURCE" => NotASource,
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
+      "NOT_A_WORKSTREAM" => NotAWorkstream,
       "NOT_FOUND" => NotFound,
       "NOT_IN_LEDGER" => NotInLedger,
       "NO_CELL" => NoCell,

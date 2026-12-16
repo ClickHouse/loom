@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -521,8 +521,10 @@ _EMPTY: dict[str, Any] = {
         ({}, {"memory": {"error": "X", "results": []}, "knowledge": {}}, "", False),
         ({}, {**_EMPTY, "conversations": {"results": [{}]}}, "", False),
         ({}, {**_EMPTY, "profile": {"results": [{}]}}, "", False),
-        # Tags narrow the search; a later page was judged with the first.
+        # Tags and a date window narrow the search; a later page was judged with the first.
         ({"tags": ["x"]}, _EMPTY, "", False),
+        ({"since": datetime(2026, 11, 2, tzinfo=UTC)}, _EMPTY, "", False),
+        ({"until": datetime(2026, 11, 9, tzinfo=UTC)}, _EMPTY, "", False),
         ({"page": "p2"}, _EMPTY, "", False),
         ({}, {**_EMPTY, "tracker": {"verdict": "duplicate"}}, "", False),
         ({}, {**_EMPTY, "namespaces_skipped": ["other"]}, "", False),
@@ -744,6 +746,8 @@ def test_memory_search_records_a_miss_only_of_a_namespace_wide_read(
     output._record_gap_miss(q(legs=["memory"]), out(True, "abstain"))  # the Memories page
     # Rows nobody reviewed may answer the query: the namespace has no gap.
     output._record_gap_miss(q(reviewed_only=True), out(True, "abstain"))
+    # Nor may rows dated outside a window.
+    output._record_gap_miss(q(since=datetime(2026, 11, 2, tzinfo=UTC)), out(True, "abstain"))
     output._record_gap_miss(q(), out(True, "abstain", pending_extraction=2))
     output._record_gap_miss(q(), out(True, "abstain", namespaces_skipped=["x"]))
     output._record_gap_miss(q(), out(True, "abstain", stale_dropped=1))

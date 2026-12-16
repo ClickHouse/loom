@@ -509,6 +509,7 @@ class EdgesMixin(CodeRepoBase):
         sites_per_caller: int = 1,
         first_paths: Sequence[str] = (),
         own_first: bool = False,
+        outside: tuple[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """One hop of live edges. Both tiers returned with tier marked; the
         service layer prefers scip edges per (from,to) pair.
@@ -551,7 +552,10 @@ class EdgesMixin(CodeRepoBase):
         edges at one revision and keeps up to `sites_per_caller` per caller ID.
         With `tests_only`, that read also excludes fixture and data paths.
         `production_only` is the inverse: the test paths are left out before LIMIT, so a
-        read capped there was cut among production call sites.
+        read capped there was cut among production call sites. `outside` (exact,
+        prefix) leaves out the call sites at the file `exact` or under `prefix` before
+        LIMIT too: a module's callers from outside it. Both predicates are on `path`,
+        which follows the symbol id in either key.
 
         `first_paths` are call-site paths ordered ahead of tier and confidence, so
         `limit` cuts the other paths' sites first: the test modules named after the
@@ -573,6 +577,8 @@ class EdgesMixin(CodeRepoBase):
             raise ValueError("tests_only and production_only exclude each other")
         if own_first and direction != "callees":
             raise ValueError("own_first reads callees")
+        if outside and not outside[1]:
+            raise ValueError("outside takes a prefix: nothing is outside the root")
         if caller_revision and (direction != "callers" or per_match or not with_revision):
             raise ValueError(
                 "Revision-scoped caller reads require incoming revisioned edges without per_match"
@@ -590,6 +596,10 @@ class EdgesMixin(CodeRepoBase):
             tests_sql = "AND NOT match(path, {test_path_pattern:String})"
         if tests_only and caller_revision:
             tests_sql += " AND NOT match(path, {payload_path_pattern:String})"
+        if outside:
+            tests_sql += (
+                " AND NOT (path = {out_exact:String} OR startsWith(path, {out_prefix:String}))"
+            )
         current_sql = "AND indexed_commit = {source_revision:String}" if caller_revision else ""
         first_sql = "has({first_paths:Array(String)}, path) DESC," if first_paths else ""
         own_sql = f", {_OWN_TARGET_SQL} AS own" if own_first else ""
@@ -638,6 +648,7 @@ class EdgesMixin(CodeRepoBase):
                 ),
                 **({"per_match": int(per_match)} if per_match else {}),
                 **({"first_paths": list(first_paths)} if first_paths else {}),
+                **({"out_exact": outside[0], "out_prefix": outside[1]} if outside else {}),
             },
         )
         return rows
@@ -732,6 +743,43 @@ class EdgesMixin(CodeRepoBase):
             }
             for r in rows
         }
+
+    async def callee_site_counts(
+        self, org: str, ns: str, source_ids: list[str], *, min_confidence: float, limit: int
+    ) -> dict[str, int]:
+        """The call sites of live `calls` edges at `min_confidence` or above, either tier,
+        from the first EDGE_READ_IDS_MAX `source_ids`, per target id: the `limit` most
+        called targets, most first. A site both tiers record, at one file and line,
+        counts once. Callees match `from_symbol_id` on the `by_from` projection, as
+        `edges_for_symbols` reads them: no FINAL and no predicate ahead of the id."""
+        if not source_ids:
+            return {}
+        rows = await self._ch.query_all(
+            """
+            SELECT to_symbol_id, uniqExact(path, line) AS sites
+            FROM (
+                SELECT tier, to_symbol_id, from_symbol_id, path, line,
+                       argMax(tombstoned_at IS NULL, version) AS is_live,
+                       argMax(confidence, version) AS confidence
+                FROM loom.code_edges
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND from_symbol_id IN {ids:Array(String)} AND edge_kind = 'calls'
+                GROUP BY tier, to_symbol_id, from_symbol_id, path, line
+                HAVING is_live = 1 AND confidence >= {minc:Float32}
+            )
+            GROUP BY to_symbol_id
+            ORDER BY sites DESC, to_symbol_id
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "ids": source_ids[:EDGE_READ_IDS_MAX],
+                "minc": float(min_confidence),
+                "limit": int(limit),
+            },
+        )
+        return {str(r["to_symbol_id"]): int(r["sites"]) for r in rows}
 
     async def test_files_calling(
         self, org: str, ns: str, definitions: dict[str, str], *, limit: int

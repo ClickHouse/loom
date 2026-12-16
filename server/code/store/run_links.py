@@ -184,13 +184,14 @@ async def markers_for_runs(
     ch: Any, org: str, repo_id: str, pairs: Sequence[tuple[str, str]]
 ) -> list[dict[str, Any]]:
     """The PR markers (`sha = ''`) of the `(namespace, run_id)` pairs in the repository,
-    with the merge time a trailer marker carries: a trailer marker an explicit one
-    replaced reads as the explicit one. The pairs are bound a slice at a time, and each
-    row depends on one pair."""
+    with the merge time a trailer marker carries and when the run first linked the PR:
+    a trailer marker an explicit one replaced reads as the explicit one, with the
+    trailer's `recorded_at`. The pairs are bound a slice at a time, and each row depends
+    on one pair."""
     return await query_all_sliced(
         ch,
         f"""
-        SELECT pr_number, namespace, run_id, branch, source, merged_at
+        SELECT pr_number, namespace, run_id, branch, source, merged_at, recorded_at
         FROM loom.code_run_links FINAL
         PREWHERE org = {{org:String}} AND repo_id = {{repo_id:String}}
         WHERE (namespace, run_id) IN {{pairs:Array(Tuple(String, String))}}

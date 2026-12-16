@@ -14,6 +14,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import identity as identity_app
+from server.memory.app.search import date_window
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import (
@@ -275,9 +276,10 @@ async def _floor_and_computed_evidence(
     #   1. Deterministic date-difference — correct for date-diff shapes;
     #      suppresses the single-predicate span aggregate when it fires.
     #   2. Derived aggregate (count / sum / single-predicate span).
-    # Under `reviewed_only` neither runs: a computed row is no memory row, and one placed
-    # in the window would hold a reviewed row's place until the last guard dropped it.
-    computes = not getattr(input, "reviewed_only", False)
+    # Under `reviewed_only` or a date window neither runs: a computed row is no memory row,
+    # and one placed in the window would hold a checked row's place until the last guard
+    # dropped it.
+    computes = not getattr(input, "reviewed_only", False) and not date_window.asked(input)
     temporal_diff = await _maybe_temporal_diff(ctx) if computes else None
     derived_aggregate = (
         await _maybe_derived_aggregate(ctx) if computes and not temporal_diff else None

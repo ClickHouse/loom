@@ -981,6 +981,7 @@ List the source turns a memory was extracted from, with the supporting span and 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
+| `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
 | `found` | `bool` | False when no live row has the key under the caller's identity (or a wildcard lookup). |
 | `memory_key` | `str` | The requested key, echoed; empty when not found. |
@@ -1125,7 +1126,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `path` | `str` | The path matched, normalised to repo-relative form. |
 | `total` | `int` | Number of `hits` returned (after the `top_k` cut, with the taken-up rows). |
 | `hits` | `list[_MemoryForFileHit]` | Matching rows: `constraint`-tagged first, then pinned, then by confidence, then newest; a row the conflict check linked to an older one of its namespace is placed above it (two typed decisions keep their order). |
-| `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget; a row the caller wrote in another of their namespaces on one capped line, in the room the others left; a taken-up namespace's row on one capped line… |
+| `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows (a refuted or set-aside decision or constraint among them) cut at token_budget; a row the caller wrote in another of their namespaces on one capped line, in the room the… |
 | `tokens_estimate` | `int` | Size of `rendered` at 4 chars per token; 0 when it is empty. |
 | `truncated` | `bool` | True when `token_budget` or the decision ceiling left rows out of `rendered`; `hits` still lists them. |
 | `printed` | `list[_MemoryForFilePrintedRow]` | The rows `rendered` prints, in its order, each with its line there: a reader that was already given that line removes it, unless the row is `binding`. |
@@ -1167,10 +1168,13 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start was not stated by its writer (the answer is `no_recorded_assertion` and the coverage counts it). |
 | `fields` | `list[str]` | *(computed)* | A whitelist of output field names (`value`, `tags`, `status`, `memory_type`, `recall_count`, `created_at`, …). |
 | `follow` | `bool` | `False` | Serve the live canonical a `status='duplicate'` row points to (its `duplicate_of`, same org and namespace, up to three hops) instead of the exact row; the response then carries `resolved_from` = the key asked for and `canonical_key` = the… |
+| `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
+| `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
@@ -1216,6 +1220,13 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
+| `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
+| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, withdraw (your own confirmation). |
+| `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
+| `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
+| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation the decision was mined from. |
+| `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
+| `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
@@ -1259,10 +1270,13 @@ Fetch a memory by its UUID (not memory_key).
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
 | `omit_high_value` | `bool` | `False` | True answers a 'high' row without its value or hash, and audits no sensitive read. |
+| `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
+| `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
@@ -1310,6 +1324,13 @@ Fetch a memory by its UUID (not memory_key).
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
+| `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
+| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, withdraw (your own confirmation). |
+| `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
+| `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
+| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation the decision was mined from. |
+| `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
+| `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 
 ## `memory.health`
 
@@ -1613,7 +1634,7 @@ Author an explicit edge between two memories (or two entities).
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `from_key` | `str` | required | Typically memory_keys, but bare entity strings work too; graph_mode SQL treats both endpoints uniformly. |
 | `to_key` | `str` | required | The edge's object endpoint (a memory key or an entity string). |
-| `relation` | `str` | `''` | Relation verb, canonicalized on write (memory/domain/edge_relations.py): supports, depends_on, caused, contradicts, refines, implements, validates, supersedes, blocks, fixes, derived_from, related_to. |
+| `relation` | `str` | `''` | Relation verb, canonicalized on write (memory/domain/edge_relations.py): supports, refutes, tests, depends_on, caused, influenced, contradicts, refines, implements, validates, supersedes, blocks, fixes, derived_from, precedes, related_to. |
 | `label` | `str` | `''` | Free-text label stored on the edge and returned by memory.provenance. |
 | `explanation` | `str` | `''` | Why this edge exists, in one human-readable sentence, and the concrete observations that support it. |
 | `evidence` | `list[str]` | *(computed)* | Up to 10 supporting observations; each is trimmed to 500 chars, blanks dropped. |
@@ -2196,7 +2217,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `redacted_at` | `datetime \| None` | UTC time of the scrub; None when nothing was redacted. |
 | `cache_rows_deleted` | `int` | The cached answers (the model response cache and code.ask's) whose window or quoted memory keys held the redacted key, a profile key the redact reached or a shared copy's key, deleted with it: the stored text that quoted the value. |
 | `precedent_rows_deleted` | `int` | Stored `memory.ask` precedents that quoted the redacted key, a profile key the redact reached or a shared copy's key, deleted with it, across the org for a profile key. |
-| `records_deleted` | `int` | The typed records of a decision deleted with the redacted versions they were written with: records, not rows. 0 for any other memory and on a repeat. |
+| `records_deleted` | `int` | The typed records of a decision, requirement, hypothesis or experiment deleted with the redacted versions they were written with: records, not rows. 0 for any other memory and on a repeat. |
 
 ## `memory.reindex`
 
@@ -2328,7 +2349,7 @@ Semantic search over the agent's own memory.
 | `agent` | `str` | `'*'` | Defaults to "*" = read ALL agents in the accessible namespaces: membership is the read boundary, agent is authorship metadata. |
 | `render` | `Literal['', 'reader']` | `''` | render="reader": also return `reader_block` + `reader_instructions`, the hits rendered and instructed the way memory.ask reads them. |
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
-| `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
+| `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
 | `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
 | `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = per-agent rows (narrowed to `agent` when it names one), "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine', 'taken_up'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. "taken_up" reads input.namespace as "this" does and answers up to three hits of the… |
@@ -2403,6 +2424,8 @@ Semantic search over the agent's own memory.
 | `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), keep the hits whose content held on that date. |
 | `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
+| `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
+| `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2467,7 +2490,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `agent` | `str` | `'*'` | Defaults to "*" = read ALL agents in the accessible namespaces: membership is the read boundary, agent is authorship metadata. |
 | `render` | `Literal['', 'reader']` | `''` | render="reader": also return `reader_block` + `reader_instructions`, the hits rendered and instructed the way memory.ask reads them. |
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
-| `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
+| `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
 | `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
 | `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = per-agent rows (narrowed to `agent` when it names one), "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. |
@@ -2542,6 +2565,8 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), keep the hits whose content held on that date. |
 | `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
+| `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
+| `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2755,6 +2780,31 @@ The current status of some memories, by id: which automatic retirements still st
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[MemoryStatus]` | One entry per id the namespace holds inside the read scope. |
+
+## `memory.suggestions`
+
+Pending link and kind suggestions in the caller's read scope, newest first.
+
+`POST /v1/memory.suggestions` · MCP `loom_memory_suggestions` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `mine` | `bool` | `False` | Only suggestions from captures of the caller's own sessions (the person behind the credential is among the suggestion's owners); default false lists every suggestion. |
+| `since` | `datetime \| None` | `None` | Only suggestions made or refreshed after this instant (UTC); None (the default) sets no bound. |
+| `memory_keys` | `list[str]` | *(computed)* | Only suggestions naming one of these keys at either end; empty (the default) filters no key. |
+| `workstream` | `str` | `''` | Only suggestions from captures on this workstream (the value of their `work:` tag); "" (the default) lists every workstream. |
+| `count_only` | `bool` | `False` | Answer `total` alone, with no suggestion read; default false. |
+| `limit` | `int` | `20` | At most this many suggestions returned; default 20. |
+| `cursor` | `str` | `''` | The `next_cursor` of the answer before, sent with the same filters, to read the page after it; "" (the default) reads the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `suggestions` | `list[Suggestion]` | The page, newest first. |
+| `total` | `int` | The pending suggestions the filters match, whether or not the caller can read their rows, so `since` or `workstream` tells a token narrowed to one user whether other users' captures made such suggestions. |
+| `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
+| `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one whose text changed since the suggestion was made; they are never named. |
 
 ## `memory.sweep_expired`
 

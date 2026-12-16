@@ -291,7 +291,12 @@ async def handle_knowledge_source_worker_assign(
             # A new source starts with a full listing, never on the stamp an earlier
             # source of this name left; reset before the row goes active.
             await store.write_state(
-                input.org, input.namespace, plan.name, state_value="", detail={}
+                input.org,
+                input.namespace,
+                plan.name,
+                source_id=plan.row.source_id,
+                state_value="",
+                detail={},
             )
         if plan.changed:
             await store.insert_assigned_source(plan.row)

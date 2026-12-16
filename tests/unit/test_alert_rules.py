@@ -28,7 +28,8 @@ ALERTS_PAGE = ROOT / "docs" / "operations" / "alerts.md"
 
 SEVERITIES = {"critical", "high", "warning", "info"}
 # The labels a rule may select by, group by or let through to its alert: each takes a
-# closed set of values, `instance` one per process, `replica` one per ClickHouse server.
+# closed set of values, `instance` one per process, `replica` one per ClickHouse server,
+# `heir` one per workers pod.
 CLOSED = {
     "job",
     "tier",
@@ -52,6 +53,8 @@ CLOSED = {
     "pod",
     "index",
     "replica",
+    "heir",
+    "scope",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another

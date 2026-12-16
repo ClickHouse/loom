@@ -30,6 +30,7 @@ class CodeIndexStatusInput(_CodeIdentity):
         default_factory=list,
         description="With `commit`: the PR's changed paths; the answer lists those a later "
         "merge changed.",
+        fail_fast=True,
     )
     # A compact answer (identity, watermarks, lags, tiers, commit_coverage) without
     # `state`, the op catalogue and the workers — ~116 KB → ~2 KB on a large repository.
@@ -98,12 +99,14 @@ class CodeCompilerTier(BaseModel):
     configured for; the others are tiers whose watermark is set (a C++ tree with a
     Python tier)."""
 
-    producer: str  # clang | typescript | go | python
-    tool: str  # scip-clang | scip-typescript | scip-go | scip-python
+    producer: str  # clang | typescript | go | python | jvm
+    tool: str  # scip-clang | scip-typescript | scip-go | scip-python | scip-java
     label: str  # "C++", "TypeScript / JavaScript", …
     watermark_key: str  # the code_index_state key the producer advances
     commit: str = ""
     lag: int = -1
+    # When the watermark advanced; for jvm, when the fast tier reached `commit` (the time the
+    # harness's upload names, so a file the fast tier rewrote since reads as stale)
     updated_at: str = ""
     primary: bool = False
     workers: list[str] = Field(default_factory=list)
@@ -117,15 +120,20 @@ class CodeTierHealth(BaseModel):
     entry. `state` is `failing` from the first failed pass until the next pass that
     succeeds; `kind` classifies the error and `fix` is the one action that clears it."""
 
-    # fetch | ingest | clang | typescript | go | python | clang_full (the weekly C++ full run)
+    # fetch | ingest | clang | typescript | go | python | jvm | clang_full (the weekly C++ full run)
     tier: str
-    state: str = "ok"  # ok | failing | unavailable (left out for a dependency it cannot fetch)
+    # ok | failing | unavailable (a note: left out for a dependency it cannot fetch, or no
+    # build root built, or some sources left out)
+    state: str = "ok"
     # credential | pin_missing | submodule_url | egress | network | timeout | file_refused |
     # disk | git_lock | permission | harness | module | dependency_unavailable | cmake |
-    # unknown
+    # jvm_build | jvm_dependency | jvm_not_built | jvm_partly_built | unknown
     kind: str = ""
     error: str = ""  # the end of the error output, credentials redacted
     fix: str = ""
+    # for a failing record, the line of error that says why (the compiler's first error, a
+    # fetch's refusal); "" otherwise
+    error_line: str = ""
     failing_since: str = ""  # ISO-8601 UTC of the first failed pass in the current run
     last_failed_at: str = ""
     failed_passes: int = 0  # failed passes in a row
@@ -162,8 +170,8 @@ class CodeIndexStatusOutput(BaseModel):
     scip_commit: str = ""
     # The scip-python watermark by name, whatever the entry's primary tier; '' when unset.
     scip_commit_py: str = ""
-    # The primary compiler tier's producer (clang | typescript | go | python); '' when no tier has
-    # a watermark.
+    # The primary compiler tier's producer (clang | typescript | go | python | jvm); '' when
+    # no tier has a watermark.
     scip_producer: str = ""
     # Every compiler tier with a watermark or configured for the entry, the primary first.
     compiler_tiers: list[CodeCompilerTier] = Field(default_factory=list)
@@ -171,8 +179,9 @@ class CodeIndexStatusOutput(BaseModel):
     # tiers and the weekly C++ full run): a failing tier names its error kind, since
     # when, and the fix.
     tier_health: list[CodeTierHealth] = Field(default_factory=list)
-    # The PR-history poller's cursor: the newest `updated_at` (ISO-8601) of the merged PRs it
-    # fetched; '' before its first pass.
+    # The PR-history poller's cursor, the newest `updated_at` (ISO-8601) of the merged PRs it
+    # fetched from GitHub or a Forgejo host ('' before its first pass), which an entry read
+    # from its git history (`forge: git`) never moves.
     pr_cursor: str = ""
     # Set when the request named a `commit`.
     commit_coverage: CodeCommitCoverage | None = None
@@ -207,7 +216,8 @@ class CodeIndexStatusOutput(BaseModel):
     # Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty
     # in the brief answer.
     counts: dict[str, int] = Field(default_factory=dict)
-    # Every code_index_state row: {key: {value, detail, updated_at}}.
+    # Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode
+    # without the document sources' sync rows, which `knowledge.source.*` serve.
     state: dict[str, dict[str, str]] = Field(default_factory=dict)
     # Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer.
     workers: dict[str, CodeWorkerStatus] = Field(default_factory=dict)
@@ -311,7 +321,7 @@ class CodeCoverageGaps(BaseModel):
 
 class CodeTextLanguage(BaseModel):
     """A source language whose files the index holds as `lang='text'` line windows,
-    found by code.search and code.grep, with no symbols or edges."""
+    found by code.search and code.grep, with no parser symbols or edges."""
 
     # The display name, such as "Dart", or "C# (not re-read yet)" for the rows a language
     # this build parses still holds as text from before its lane.
@@ -320,6 +330,8 @@ class CodeTextLanguage(BaseModel):
     extensions: list[str]
     # Live files with these extensions that the index holds as text.
     files: int = 0
+    # text_search_only, or compiler once a compiler tier's upload holds symbols for some of
+    # these files (Scala, through the JVM tier).
     tier: str = "text_search_only"
     # For a language this build parses whose files are still text rows from before its
     # lane: the operator command that re-reads them; '' otherwise.

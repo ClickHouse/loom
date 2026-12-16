@@ -348,7 +348,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
             content_sha256="d" * 64,
         )
 
-    async def _scope(org, ns, role, *, hides_answer=True):
+    async def _scope(org, ns, role, *, hides_answer=True, files_row=False):
         return True
 
     redacted: list[tuple[Any, ...]] = []

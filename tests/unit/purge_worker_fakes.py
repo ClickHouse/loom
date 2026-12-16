@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store.document_purge import PurgeResult
@@ -184,6 +185,25 @@ class FakePurge:
 
 
 @dataclass
+class FakeHolds:
+    """The legal holds of each namespace and the head tags the purge reads them with."""
+
+    holds: dict[tuple[str, str], HeldSet] = field(default_factory=dict)
+    unreadable: set[tuple[str, str]] = field(default_factory=set)
+    tags: dict[str, list[str]] = field(default_factory=dict)  # uri -> head tags
+    reads: int = 0
+
+    async def held_set(self, org: str, ns: str) -> HeldSet:
+        self.reads += 1
+        if (org, ns) in self.unreadable:
+            raise HoldsUnreadable("ReadTimeout")
+        return self.holds.get((org, ns), HeldSet({}, {}))
+
+    async def head_facts(self, org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        return {u: SimpleNamespace(tags=self.tags[u]) for u in uris if u in self.tags}
+
+
+@dataclass
 class Ran:
     outcome: dict[str, Any]
     ctx: pass_context.PassContext
@@ -228,8 +248,12 @@ def install(
     purge: FakePurge,
     clock: FakeClock,
     deadline_s: float = 900,
+    holds: FakeHolds | None = None,
 ) -> Any:
     """Patch the worker's names; answers an async `run_pass(cursor="")` driver."""
+    holds = holds or FakeHolds()
+    monkeypatch.setattr(worker.legal_holds, "held_set", holds.held_set)
+    monkeypatch.setattr(worker.document_state, "head_facts", holds.head_facts)
     monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=clock.monotonic, time=clock.time))
     monkeypatch.setattr(worker.removals_store, "due_for_purge", removals.due_for_purge)
     monkeypatch.setattr(

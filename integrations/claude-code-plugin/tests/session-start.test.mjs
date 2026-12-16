@@ -43,9 +43,19 @@ import {
   unfitBundleLine,
   wantsRuns,
 } from "../lib/session-start.mjs";
-import { HEADER, WEEK_MS, compose, endedScopeAttention, questionAsked, tokensOf } from "../lib/attention.mjs";
+import {
+  HEADER,
+  MAX_TOKENS,
+  WEEK_MS,
+  compose,
+  endedScopeAttention,
+  questionAsked,
+  tokensOf,
+} from "../lib/attention.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { teamRulesLine } from "../lib/file-context.mjs";
+import { ASKED_DECISIONS_LINE } from "../lib/asked-decisions.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
 import { IDLE_MS, eventId } from "../lib/code-events.mjs";
@@ -64,6 +74,10 @@ import { askedStatePath, checkoutDir, repoIdentity, tokenId, writePrivateFile } 
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
+import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
+import { autoBriefKey } from "../lib/session-brief.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
+import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: [] };
 
@@ -866,13 +880,16 @@ test("the switches notice and line are told only where the client's wiring appli
   const loom = await fakeLoom();
   t.after(loom.close);
   const notice = /Keep the rest of a session out of Loom/;
-  // Cline runs the start and the recall, but no prompt hook that applies a switch.
-  const cline = await startSession(loom.url, dir, home, { client: "cline", shown: false });
-  assert.doesNotMatch(cline, notice);
-  assert.ok(!cline.includes(SWITCHES_LINE), cline);
+  // A hand-wired client that names itself runs the start alone, no prompt hook that applies a switch.
+  const other = await startSession(loom.url, dir, home, { client: "my-agent", shown: false });
+  assert.doesNotMatch(other, notice);
+  assert.ok(!other.includes(SWITCHES_LINE), other);
   const codex = await startSession(loom.url, dir, home, { client: "codex", shown: false });
   assert.match(codex, notice);
   assert.ok(codex.includes(`\n\n${SWITCHES_LINE}\n`), codex);
+  // Cline's prompt hook applies one too.
+  const cline = await startSession(loom.url, dir, home, { client: "cline", shown: false });
+  assert.ok(cline.includes(`\n\n${SWITCHES_LINE}\n`), cline);
   // The notice is said once per machine; the agent hears the line at every start.
   const again = await startSession(loom.url, dir, home, { shown: false });
   assert.doesNotMatch(again, notice);
@@ -1164,6 +1181,24 @@ test("a stalled mirror is said on a connection that carries the checkout, with t
       `^${SCOPE_OWN} Its mirror was last fetched at 2026-09-24T13:17:00Z, so commits since then are not in the index[^\n]*\n$`,
     ),
   );
+});
+
+test("a session whose connection carries a branch of the checkout is told the trunk, where team rules and decisions go", async (t) => {
+  const { home, dir } = checkout(t);
+  const branch = { ...REPOS.repos[0], namespace: "code-x-feat", primary_namespace: "code-x" };
+  const loom = await fakeLoom({ repos: { repos: [branch] } });
+  t.after(loom.close);
+  const started = async (mode) => {
+    const endpoint = pluginEndpoint(loom.url, mode);
+    noteHeaderScope(receiptKey(endpoint), { indexed: true, org: "o", namespace: "code-x-feat" }, { tmp: home });
+    return startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint, LOOM_NAMESPACE: "me" },
+      source: "startup",
+    });
+  };
+  assert.equal(await started("both"), `${teamRulesLine("code-x")}\n\n${SWITCHES_LINE}\n`);
+  // Without the memory plane nothing is written there.
+  assert.equal(await started("code"), "");
 });
 
 /** The headers the plugin's MCP headers helper gives the entry at `endpoint`,
@@ -1934,6 +1969,8 @@ const PERSONAL_TOKEN_STATE = {
   own_with_personal_token: true,
 };
 const TOKEN_NOTICE = /^Loom: this token writes as itself, so in code-x it finds only the sessions it wrote\. /;
+const CAPTURE_NOTICE =
+  /^Loom records the answers you give to an agent's questions in your sessions as team decisions every reader of code-x sees, also while conversation recording is off\. Turn this off with the plugin option capture_asked_decisions\.$/;
 
 /** The Claude Code plugin's session in memory mode, on the coding toolset (no conversation tools). */
 const memoryPlugin = (url) => ({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(url, "memory") });
@@ -1946,9 +1983,10 @@ test("namespace state read without conversation tools: the personal-token notice
   const first = JSON.parse(await startSession(loom.url, claude.dir, claude.home, { env }));
   assert.match(first.systemMessage, TOKEN_NOTICE);
   assert.doesNotMatch(first.hookSpecificOutput.additionalContext, /needs attention|records this conversation/);
-  // Once on this machine.
+  // Once on this machine: the next start tells what recording off leaves recorded.
   const again = await startSession(loom.url, claude.dir, claude.home, { env });
-  assert.doesNotMatch(again, /systemMessage|writes as itself/);
+  assert.doesNotMatch(again, /writes as itself/);
+  assert.match(JSON.parse(again).systemMessage, CAPTURE_NOTICE);
   // Codex reads only text: the notice is the section's first line.
   const codex = checkout(t);
   const text = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
@@ -2103,7 +2141,7 @@ test("record_sessions in a shared namespace is told once that its admin sets rec
     "Loom: record_sessions turns recording on only in a namespace you own; code-x's recording is set by its admin.",
   );
   assert.ok(!loom.ops.includes("conversation.set_logging"));
-  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /systemMessage/);
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /record_sessions turns/);
 });
 
 test("a shared namespace's recording line does not offer the stop call", async (t) => {
@@ -3003,13 +3041,405 @@ test("Codex is told who sees its runs in the section's first line, with the vari
   assert.doesNotMatch(off, /active Loom runs/);
 });
 
-test("a client whose wiring begins no run (Cline) is not told who sees its runs, and the notice stays to show", async (t) => {
+test("a client whose wiring begins no run is not told who sees its runs, and the notice stays to show", async (t) => {
   const loom = await fakeLoom({ answers: { health: () => ({ run_presence_scope: "maintainers" }) } });
   t.after(loom.close);
   const { home, dir } = checkout(t);
-  assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "cline" }), /active Loom runs/);
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "my-agent" }), /active Loom runs/);
   assert.match(
     await startSession(loom.url, dir, home, { client: "codex" }),
     /Tell the user once: Maintainers of x\/y see your active Loom runs on it: /,
+  );
+});
+
+test("Cline's wiring begins runs, so its start tells who sees them, with the variable that turns that off", async (t) => {
+  const loom = await fakeLoom({ answers: { health: () => ({ run_presence_scope: "maintainers" }) } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  assert.match(
+    await startSession(loom.url, dir, home, { client: "cline" }),
+    /Tell the user once: Maintainers of x\/y see your active Loom runs on it: [^\n]*Turn this off with LOOM_RUN_PRESENCE=off\./,
+  );
+});
+
+// The questions agents asked the person (lib/task-inbox.mjs) and the capture
+// of the answers the person gives in a session (lib/asked-decisions.mjs).
+
+const QUESTION_COUNTS = {
+  counts: [
+    { inbox: "code-x-bot", status: "todo", blocked_on: "", for_me: true, n: 1, oldest: null },
+    { inbox: "questions-code-x", status: "blocked", blocked_on: "human", for_me: true, n: 2, oldest: null },
+    // A teammate's questions in the same namespace.
+    { inbox: "questions-code-x", status: "blocked", blocked_on: "human", for_me: false, n: 3, oldest: null },
+  ],
+};
+const SHARED_OFF = { found: true, conversation_logging_enabled: false, own: false, own_with_personal_token: false };
+
+test("the questions waiting for the person are told to the person after the presence notice, then the capture once", async (t) => {
+  const loom = await fakeLoom({
+    answers: {
+      health: () => ({ status: "ok", run_intent_hook: true, run_presence_scope: "maintainers" }),
+      "task.counts": () => QUESTION_COUNTS,
+      "namespace.get": () => SHARED_OFF,
+    },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  // A start with a notice for the person prints JSON, one without the context alone.
+  const starts = [];
+  for (let i = 0; i < 4; i++) {
+    const out = await startSession(loom.url, dir, home, { env });
+    const json = out.startsWith("{") ? JSON.parse(out) : null;
+    starts.push({ notice: json?.systemMessage, context: json ? json.hookSpecificOutput.additionalContext : out });
+  }
+  assert.match(starts[0].notice, PRESENCE_NOTICE);
+  assert.equal(
+    starts[1].notice,
+    "2 agent questions for you in questions-code-x: answer them in the Loom dashboard or with `loom questions`.",
+  );
+  assert.match(starts[2].notice, CAPTURE_NOTICE);
+  // The questions' notice waits a day; the capture's was told once.
+  assert.equal(starts[3].notice, undefined);
+  for (const { context } of starts) {
+    // The agent's line counts its own inbox only: a question is the person's to answer.
+    assert.match(context, /Loom task inbox: 1 to do in code-x-bot /);
+    assert.doesNotMatch(context, /questions-|agent question/);
+  }
+  // One task.counts a minute: the later starts read the cached counts.
+  assert.equal(loom.ops.filter((op) => op === "task.counts").length, 1);
+});
+
+test("an out-of-date memory keeps its place before the questions' notice", async (t) => {
+  // A trailer that fills the section to its budget: the memory fits alone, and a
+  // notice line beside it no longer does.
+  const room = MAX_TOKENS * 4 - [HEADER, OUT_OF_DATE_LINE, ""].join("\n").length;
+  const ask = OUT_OF_DATE_ASK.padEnd(room, " Ask it once.");
+  let listed = true;
+  const loom = await fakeLoom({
+    pack: () => (listed ? { out_of_date: { ...listedPack().out_of_date, instruction: ask } } : {}),
+    answers: { "task.counts": () => QUESTION_COUNTS },
+  });
+  t.after(loom.close);
+  const slotOne = `\n${HEADER}\n${OUT_OF_DATE_LINE}\n${ask}\n`;
+  // Claude Code tells the person outside the agent's section: the same start shows both.
+  const claude = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  const both = JSON.parse(await startSession(loom.url, claude.dir, claude.home, { env }));
+  assert.match(both.systemMessage, /^2 agent questions for you in questions-code-x: /);
+  assert.ok(both.hookSpecificOutput.additionalContext.includes(slotOne));
+  // Codex relays the notice as the section's first line: it gives way to the memory
+  // and is relayed at the next start with room for it.
+  const codex = checkout(t);
+  const first = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  assert.ok(first.endsWith(slotOne), first);
+  assert.doesNotMatch(first, /agent question/);
+  listed = false;
+  assert.match(
+    await startSession(loom.url, codex.dir, codex.home, { client: "codex" }),
+    new RegExp(`\n${HEADER}\nTell the user once: 2 agent questions for you in questions-code-x: `),
+  );
+});
+
+test("the cached counts are each token's: another token's start in the minute reads its own", async (t) => {
+  const loom = await fakeLoom({ answers: { "task.counts": () => QUESTION_COUNTS } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  const agent = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:bot", jti: "t2" })}.sig`;
+  await startSession(loom.url, dir, home, { env: { ...env, LOOM_API_KEY: agent } });
+  await startSession(loom.url, dir, home, { env });
+  await startSession(loom.url, dir, home, { env });
+  assert.equal(loom.ops.filter((op) => op === "task.counts").length, 2);
+});
+
+test("with the run ledger off nothing is captured, so no start tells of the capture", async (t) => {
+  const loom = await fakeLoom({ answers: { "namespace.get": () => SHARED_OFF } });
+  t.after(loom.close);
+  const told = async (extra) => {
+    const { home, dir } = checkout(t);
+    const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url), ...extra };
+    const starts = [];
+    for (let i = 0; i < 3; i++) starts.push(await startSession(loom.url, dir, home, { env }));
+    return starts.some((out) => /Loom records the answers/.test(out));
+  };
+  assert.equal(await told({}), true);
+  assert.equal(await told({ LOOM_RUN_LEDGER: "off" }), false);
+});
+
+test("the agent is told an answered AskUserQuestion is recorded from the start that lets the capture send", async (t) => {
+  const starts = async (state, { client, extra = {}, n = 1, answers = {} } = {}) => {
+    const loom = await fakeLoom({ answers: { "namespace.get": () => state, ...answers } });
+    t.after(loom.close);
+    const { home, dir } = checkout(t);
+    const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url), ...extra };
+    const outs = [];
+    for (let i = 0; i < n; i++) outs.push(await startSession(loom.url, dir, home, client ? { client } : { env }));
+    return outs;
+  };
+  const SHARED_ON = { ...SHARED_OFF, conversation_logging_enabled: true };
+  const [on] = await starts(SHARED_ON);
+  assert.ok(on.includes(ASKED_DECISIONS_LINE), on);
+  // The capture or the run ledger off, or Codex, which asks no question in the session: nothing records it.
+  for (const extra of [{ LOOM_CAPTURE_ASKED_DECISIONS: "off" }, { LOOM_RUN_LEDGER: "off" }]) {
+    assert.ok(!(await starts(SHARED_ON, { extra }))[0].includes(ASKED_DECISIONS_LINE), JSON.stringify(extra));
+  }
+  assert.ok(!(await starts(SHARED_ON, { client: "codex" }))[0].includes(ASKED_DECISIONS_LINE));
+  // Recording off: the capture waits for its notice, here after the presence notice, and the line comes with it.
+  const health = () => ({ status: "ok", run_presence_scope: "maintainers" });
+  const off = await starts(SHARED_OFF, { n: 3, answers: { health } });
+  assert.match(JSON.parse(off[0]).systemMessage, PRESENCE_NOTICE);
+  assert.match(JSON.parse(off[1]).systemMessage, CAPTURE_NOTICE);
+  assert.deepEqual(
+    off.map((out) => out.includes(ASKED_DECISIONS_LINE)),
+    [false, true, true],
+  );
+});
+
+test("Codex relays the questions' notice with the dashboard alone, is not told of the capture, and its run line says where to ask", async (t) => {
+  const loom = await fakeLoom({
+    answers: { "task.counts": () => QUESTION_COUNTS, "namespace.get": () => SHARED_OFF },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const text = await startSession(loom.url, dir, home, { client: "codex" });
+  assert.match(
+    text,
+    /\n## Loom: needs attention\nTell the user once: 2 agent questions for you in questions-code-x: answer them in the Loom dashboard\.\n/,
+  );
+  assert.match(
+    text,
+    /# Loom: this session's run id is cx-s1; pass it as run_id to run\.complete, run\.progress, run\.intent and decision\.record\. Pass it to question\.ask only in a headless run; when your person is in this conversation, ask them here\./,
+  );
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "codex" }), /Loom records the answers/);
+  // An unattended run asks with question.ask.
+  const other = checkout(t);
+  const ci = await startSession(loom.url, other.dir, other.home, { client: "codex", env: { CI: "true" } });
+  assert.match(ci, /run\.intent and decision\.record\. This run is unattended: ask with question\.ask, passing it\./);
+});
+
+test("no question notice from a server that marks no row for the person, nor with the inbox line off", async (t) => {
+  const unmarked = {
+    counts: QUESTION_COUNTS.counts.map(({ for_me, ...row }) => row),
+  };
+  const loom = await fakeLoom({ answers: { "task.counts": () => unmarked } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /agent question/);
+  const marked = await fakeLoom({ answers: { "task.counts": () => QUESTION_COUNTS } });
+  t.after(marked.close);
+  const other = checkout(t);
+  const off = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(marked.url), LOOM_TASK_INBOX_LINE: "off" };
+  assert.doesNotMatch(await startSession(marked.url, other.dir, other.home, { env: off }), /agent question/);
+  assert.ok(!marked.ops.includes("task.counts"));
+});
+
+// ---- workstreams at the start ----
+
+const DAY = 24 * 3600 * 1000;
+const isoAt = (ms) => new Date(ms).toISOString().slice(0, 19);
+const AUTO = autoBriefKey("y", "feat/ledger");
+const SCOPE_XY = { org: "o", namespace: "code-x", agent: "claude-code", project: "y", repo: { id: "1", slug: "x/y" } };
+const POINTER_LINE =
+  "Loom: workstream ledger-move was saved from this branch; the user may type loom: work ledger-move to continue it.";
+const POINTER =
+  "Workstream ledger-move was saved from this branch 2 days ago. Type loom: work ledger-move to continue it.";
+
+/** A checkout of x/y with one commit, on `branch` (main is its default), and a home. */
+function branchCheckout(t, branch = "feat/ledger") {
+  const { home, dir } = checkout(t);
+  const git = (...args) => execFileSync("git", args, { cwd: dir });
+  git("checkout", "-q", "-b", "main");
+  git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "start");
+  if (branch !== "main") git("checkout", "-q", "-b", branch);
+  return { home, dir, git };
+}
+
+/** A brief_list item of the workstream `name` saved from the branch `ageMs` ago. */
+const workItem = (name, ageMs, now) => ({
+  brief_key: `work/${name}`,
+  updated_at: isoAt(now - ageMs),
+  branch_saved_at: isoAt(now - ageMs),
+});
+
+/** Write session s1's record under `home` with `fields` over a fresh one. */
+function sessionRecord(home, fields) {
+  writeDurable(durablePath("sessions", "s1", { env: { HOME: home } }), {
+    ...newRecord({ session_id: "s1" }, 1, "claude-code"),
+    ...fields,
+  });
+}
+
+/** The pointer provider for session s1 in `dir`, with the server answering `answer`. */
+async function pointer(
+  dir,
+  home,
+  { answer = null, source = "startup", scope = SCOPE_XY, token = "tok", env = {} } = {},
+) {
+  const sent = [];
+  const now = Date.UTC(2026, 11, 16, 9, 0);
+  const items = await workPointerProvider({
+    scope,
+    token,
+    serverUrl: "http://127.0.0.1:9",
+    payload: { session_id: "s1", cwd: dir, source },
+    post: async (op, body) => {
+      sent.push([op, body]);
+      return typeof answer === "function" ? answer(now) : answer;
+    },
+    env: { HOME: home, ...env },
+    now,
+  });
+  return { items, sent };
+}
+
+test("a new session on a branch with exactly one workstream gets the pointer", async (t) => {
+  const { home, dir } = branchCheckout(t);
+  for (const source of ["startup", "clear"]) {
+    const { items, sent } = await pointer(dir, home, {
+      source,
+      answer: (now) => ({ briefs: [workItem("ledger-move", 2 * DAY, now)] }),
+    });
+    assert.deepEqual(items, [
+      { slot: 6, key: "work-pointer:ledger-move", noun: "workstream", line: POINTER_LINE, person: POINTER },
+    ]);
+    assert.deepEqual(sent, [
+      [
+        "session.brief_list",
+        {
+          org: "o",
+          namespace: "code-x",
+          agent: "claude-code",
+          key_prefixes: ["work/", AUTO],
+          repo: "x/y",
+          branch: "feat/ledger",
+          saved_within_days: 30,
+          state: "open",
+          limit: 3,
+        },
+      ],
+    ]);
+  }
+  // A branch brief saved no later than the workstream's save from the branch still points.
+  for (const ageMs of [3 * DAY, 2 * DAY]) {
+    const { items } = await pointer(dir, home, {
+      answer: (now) => ({
+        briefs: [workItem("ledger-move", 2 * DAY, now), { brief_key: AUTO, updated_at: isoAt(now - ageMs) }],
+      }),
+    });
+    assert.equal(items[0]?.person, POINTER, String(ageMs));
+  }
+  // So does a newer brief whose key only starts with the branch brief's.
+  const prefixed = await pointer(dir, home, {
+    answer: (now) => ({
+      briefs: [workItem("ledger-move", 2 * DAY, now), { brief_key: `${AUTO}-x`, updated_at: isoAt(now) }],
+    }),
+  });
+  assert.equal(prefixed.items[0]?.person, POINTER);
+
+  // The hook as the host runs it: the agent's line in the attention section, the person's notice.
+  let saved = "ledger-move";
+  const loom = await fakeLoom({
+    answers: { "session.brief_list": () => ({ briefs: [workItem(saved, 2 * DAY, Date.now())] }) },
+  });
+  t.after(loom.close);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "memory") };
+  const start = () => startSession(loom.url, dir, home, { env, source: "startup" });
+  const out = JSON.parse(await start());
+  assert.equal(out.systemMessage, POINTER);
+  assert.ok(out.hookSpecificOutput.additionalContext.includes(`\n## Loom: needs attention\n${POINTER_LINE}`));
+  // In the same namespace another workstream's notice is due at once; the same one's waits a day.
+  saved = "eng-123";
+  assert.equal(
+    JSON.parse(await start()).systemMessage,
+    "Workstream eng-123 was saved from this branch 2 days ago. Type loom: work eng-123 to continue it.",
+  );
+  saved = "ledger-move";
+  const again = await start();
+  assert.deepEqual([again.includes(POINTER), again.includes(POINTER_LINE)], [false, true]);
+});
+
+test("no pointer when the branch brief is newer, when two match, on the default branch, off the record, or when bound", async (t) => {
+  const { home, dir, git } = branchCheckout(t);
+  const one = (now) => workItem("ledger-move", 2 * DAY, now);
+  for (const [why, answer] of [
+    ["the branch brief is newer", (now) => ({ briefs: [one(now), { brief_key: AUTO, updated_at: isoAt(now - DAY) }] })],
+    ["two match", (now) => ({ briefs: [one(now), workItem("eng-123", DAY, now)] })],
+    ["none matches", () => ({ briefs: [] })],
+    ["no branch filter applied", (now) => ({ briefs: [{ ...one(now), branch_saved_at: null }] })],
+    ["an older server", (now) => ({ briefs: [one(now)], ignored_args: ["branch", "state"] })],
+    ["a failed request", null],
+  ]) {
+    const { items, sent } = await pointer(dir, home, { answer });
+    assert.deepEqual([items, sent.length], [[], 1], why);
+  }
+  // None of these sends a request.
+  const answer = (now) => ({ briefs: [one(now)] });
+  const quiet = async (why, opts) => {
+    const { items, sent } = await pointer(dir, home, { answer, ...opts });
+    assert.deepEqual([items, sent], [[], []], why);
+  };
+  // "" for a start that names no source.
+  for (const source of ["resume", "compact", "fork", ""]) await quiet(`source ${source}`, { source });
+  await quiet("no token", { token: "" });
+  await quiet("the memory plane off", { env: { LOOM_MODE: "code" } });
+  await quiet("no remote", { scope: { ...SCOPE_XY, repo: null } });
+  sessionRecord(home, { work: { name: "eng-123", org: "o", namespace: "code-x", at_ms: 1 } });
+  await quiet("bound");
+  sessionRecord(home, { off: true, ever_off: true, spans: [[1, null]] });
+  await quiet("off the record");
+  sessionRecord(home, {});
+  git("checkout", "-q", "main");
+  await quiet("the default branch");
+  git("checkout", "-q", "--detach");
+  await quiet("a detached HEAD");
+});
+
+test("a resumed or compacted bound session names its workstream; a fork says how to start a separate one", async (t) => {
+  const work = { name: "ledger-move", org: "o", namespace: "code-x", at_ms: 1 };
+  const own = "This session continues workstream ledger-move.";
+  const fork = "This fork continues workstream ledger-move; for separate work type loom: work new <name>.";
+  const notice = (text) => ({ priority: 3, key: "workstream", always: true, text });
+  for (const source of ["resume", "compact"]) {
+    assert.deepEqual(workStartNotice({ work, forked: false }, source, SCOPE_XY), notice(own), source);
+  }
+  // Claude Code starts --fork-session as a resume; Codex names the source `fork`.
+  for (const source of ["resume", "fork"]) {
+    assert.deepEqual(workStartNotice({ work, forked: true }, source, SCOPE_XY), notice(fork), source);
+  }
+  assert.equal(workStartNotice({ work, forked: false }, "startup", SCOPE_XY), null);
+  assert.equal(workStartNotice({ work, forked: false }, "clear", SCOPE_XY), null);
+  assert.equal(workStartNotice({ work: null, forked: false }, "resume", SCOPE_XY), null);
+  // A binding of another namespace does not apply here.
+  assert.equal(workStartNotice({ work: { ...work, namespace: "other" } }, "resume", SCOPE_XY), null);
+
+  // The hook as the host runs it, at every such start.
+  const { home, dir } = branchCheckout(t);
+  sessionRecord(home, { work });
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "memory") };
+  for (const source of ["resume", "compact", "resume"]) {
+    const out = JSON.parse(await startSession(loom.url, dir, home, { env, source }));
+    assert.equal(out.systemMessage, own, source);
+  }
+  assert.ok(!loom.ops.includes("session.brief_list"), loom.ops.join(" "));
+});
+
+test("the pointer never writes the record", async (t) => {
+  const { home, dir } = branchCheckout(t);
+  const loom = await fakeLoom({
+    answers: { "session.brief_list": () => ({ briefs: [workItem("ledger-move", 2 * DAY, Date.now())] }) },
+  });
+  t.after(loom.close);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "memory") };
+  const out = JSON.parse(await startSession(loom.url, dir, home, { env, source: "startup" }));
+  assert.equal(out.systemMessage, POINTER);
+  // Only the person binds: the record holds no workstream, and nothing was saved or closed.
+  assert.equal(readDurable(durablePath("sessions", "s1", { env: { HOME: home } })).value.work, null);
+  assert.deepEqual(
+    loom.ops.filter((op) => op.startsWith("session.")),
+    ["session.brief_list"],
   );
 });

@@ -877,7 +877,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    directory database (`LOOM_ROUTER_PG_DSN`)
    ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
-   the upgrade procedure until it lists no holder. A router runs `loom router migrate` and
+   the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
+   also copies the document sources' sync states into Postgres, which a boot would do under
+   the startup probe's budget, and no sync state is read before that copy ends
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 322, gives the
+   query that sizes it). A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
    new build's fingerprint of its unchanged configuration, which no longer lists its
@@ -1528,6 +1532,34 @@ misattributes:
 SELECT namespace, source_uri, draft_id, published_revision FROM loom.document_drafts FINAL
 WHERE org = {org:String} AND state = 'published' AND published_revision = base_revision
 ```
+
+Nothing is turned off before or after rolling back to a build without decision review
+records ([rolling upgrades](../architecture/rolling-upgrades.md), rule 318). Once the
+newer build serves alone, repeat the revokes, the `correction_requested` and
+`needs_evidence` stewardship reviews, and the confirmations a later attestation
+overwrote, that the previous build made on decisions that have review records: its audit
+log's `memory.verify` and `stewardship.review` rows since the rollback name them. Run
+`loom erasure-re-verify --completed-since <rollback start> --resume` for the namespace and
+user erasures it ran. Then delete the records of the decisions it purged. A decision keeps
+its records while any row of it is left, and a deleted one keeps its tombstoned head, so
+only the records of a decision purged whole match:
+
+```sql
+DELETE FROM loom.decision_reviews
+WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'
+  AND (org, namespace, memory_id) NOT IN (
+      SELECT org, namespace, memory_id FROM loom.memory
+      WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'
+      UNION ALL
+      SELECT org, namespace, memory_id FROM loom.memory_versions
+      WHERE agent = 'loom-decisions' AND user_id = '-' AND session_id = '-')
+```
+
+A rollback to a build without the review's extractor guards (before rule 318) can let its
+extractor revive a decision a person marked wrong, or delete it, while it serves alone.
+Once the newer build serves again, its review worker rejects a revived decision again
+within six hours, and a deleted one stays deleted with its quote refused. Nothing is done
+by hand ([rolling upgrades](../architecture/rolling-upgrades.md), rule 332).
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

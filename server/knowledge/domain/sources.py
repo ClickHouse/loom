@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -57,6 +58,11 @@ RECORDING_ID_RE = {
     "zoom": re.compile(r"[0-9]{9,12}"),
 }
 MAX_RECORDING_IDS = 20  # not a setting: the add op's wire contract (1 to 20 ids)
+# The title a recording turn gives a transcript from its listing (source_sync_recording),
+# which names the meeting: "Meeting <id> <YYYY-MM-DD HH:MM> UTC".
+LISTING_TITLE_RE = re.compile(
+    r"^Meeting ([0-9]{9,12}) [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC$"
+)
 
 # A Slack source's channels: public ones only, by id (C…); an old private (G…) or a
 # direct (D…) conversation is never read.
@@ -128,8 +134,20 @@ SOURCE_METADATA_OWNERS = {
     REPO_DOCUMENTS_ACTOR: "the code index, from a repository's Markdown file",
 }
 
-# The sync state of a source lives in loom.code_index_state under this key.
+# The sync state of a source lives in loom.code_index_state under this key, and in
+# Postgres mode in loom.cursors (`server/core/pg_cursors.py`) under this consumer.
 STATE_KEY_PREFIX = "knowledge_source:"
+SYNC_STATE_CONSUMER = "knowledge_source"
+# The record of the copy of the ClickHouse sync rows into loom.cursors, which in Postgres
+# mode every read, write and erasure of the state waits for
+# (`server/knowledge/app/source_states_boot.py`).
+SYNC_STATE_COPY = "knowledge_source_copy"
+# The maps of a sync state keyed by document, which grow with the source: in Postgres mode
+# each entry is a row of loom.cursor_entries, so a write changes only the entries that
+# changed. The other fields stay in the head's `detail`.
+DOCUMENT_MAPS = frozenset(
+    {"mined", "extract_waits", "file_waits", "pictures_checked", "child_pages", "worker_copies"}
+)
 
 
 # `KnowledgeSource.access`: who a source's documents are shown to.
@@ -281,6 +299,19 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
     if not src.mirror:
         raise ValueError("a mirrored source's mirror is not known")
     return src.mirror, source_id_tag(src.source_id)
+
+
+BACKFILL_KEY_PREFIX = "discussion_turn_backfill:"
+
+
+def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
+    """The namespace and `loom.code_index_state` key of the turn backfill's state for
+    `src`: under its namespace by name, or for a mirrored source under its mirror by id,
+    as its sync state, since its cursor and failures name mirror addresses. ValueError as
+    `home`."""
+    namespace, _tag = home(src)
+    who = src.source_id if src.access == MIRRORED_ACCESS else src.name
+    return namespace, BACKFILL_KEY_PREFIX + who
 
 
 def source_tags(tags: list[str]) -> set[str]:
@@ -526,6 +557,12 @@ def _project_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     return {"type": "project", "id": value}
 
 
+def channel_ids(values: Iterable[str]) -> list[str]:
+    """Slack channel ids as a source's items hold them: stripped, upper-cased, each once,
+    in the order given."""
+    return list(dict.fromkeys(v.strip().upper() for v in values))
+
+
 def _channel_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     """A Slack channel by its id, upper-cased; a `read_from` sent back as list answers it
     is dropped."""
@@ -726,6 +763,17 @@ def mirror_synced(src: KnowledgeSource) -> bool:
     )
 
 
+def turn_mapped(src: KnowledgeSource) -> bool:
+    """Whether `src`'s meeting and chat documents get turn maps, from its sync
+    (`discussion_writes.write_item`) or, for the transcripts an older build wrote, from
+    the turn backfill: a Zoom recording source's transcripts, a Drive source's Meet
+    exports and a Slack source's threads and channel-days. A recording source of a
+    removed provider keeps transcripts that never get one."""
+    if src.kind == "recording":
+        return src.config.get("provider") == "zoom"
+    return src.kind in {"gdrive", "slack"}
+
+
 # `AccessRule.reader_policy`: who reads the copies a source stores
 # (docs/features/knowledge.md, Who reads a source's copies).
 POLICY_COLLECTION_WIDE = "collection_wide"  # every reader of the namespace or collection
@@ -896,7 +944,24 @@ SYNC_FIELDS: dict[str, type] = {
     "extract_error": str,
     "checks_held": list,
     "checks_held_total": int,
+    # A Slack source's: when its next request may go out after Slack limited it, and
+    # up to when its follow-the-store legs reflect Slack's changes.
+    "next_due_at": str,
+    "slack_changes_reflected_at": str,
+    "slack_reply_edits_reflected_at": str,
+    "slack_old_reply_edits_reflected_at": str,
 }
+
+
+def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
+    """A stored recording transcript's meeting id: `metadata["source_meeting_id"]` when it
+    is a string `RECORDING_ID_RE["zoom"]` accepts, else the id in a listing title
+    (`LISTING_TITLE_RE`), else ''. A title a speaker erasure rewrote names none."""
+    stated = metadata.get("source_meeting_id")
+    if isinstance(stated, str) and RECORDING_ID_RE["zoom"].fullmatch(stated):
+        return stated
+    found = LISTING_TITLE_RE.match(title or "")
+    return found.group(1) if found else ""
 
 
 def sync_of(detail: str) -> dict[str, Any]:
@@ -914,6 +979,11 @@ def sync_of(detail: str) -> dict[str, Any]:
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
         shown.pop("cut_reason", None)
     shown.update(checks_held_shown(state))
+    # Governed state Loom could not read blocks the source whatever its last turn did:
+    # governance can block a source whose sync is off.
+    blocked = state.get("blocked")
+    if isinstance(blocked, list) and (reasons := [r for r in blocked if isinstance(r, str)]):
+        shown["status"], shown["reason"] = "blocked", reasons[0]
     return shown
 
 
@@ -1001,6 +1071,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
+    "BACKFILL_KEY_PREFIX",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
     "CUT_DOCUMENTS",
@@ -1009,10 +1080,12 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
+    "LISTING_TITLE_RE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
     "LIMIT_SELECTED_GROUPS_ONLY",
@@ -1043,11 +1116,15 @@ __all__ = [
     "SLACK_SOURCE_MIGRATION",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
+    "SYNC_STATE_CONSUMER",
+    "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
     "AccessRule",
     "KnowledgeSource",
     "WorkerSourceHistory",
     "access_rule",
+    "backfill_state_at",
+    "channel_ids",
     "check_filters",
     "config_from_items",
     "fits_id_list",
@@ -1061,6 +1138,7 @@ __all__ = [
     "item_key",
     "items_from_config",
     "json_object",
+    "meeting_id_of",
     "max_items",
     "mines",
     "mirror_synced",
@@ -1084,6 +1162,7 @@ __all__ = [
     "sync_of",
     "sync_shown",
     "takes_later_matches",
+    "turn_mapped",
     "unique_items",
     "unknown_keys",
     "unread_file_note",

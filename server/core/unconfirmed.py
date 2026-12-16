@@ -53,7 +53,7 @@ _UNCARRIED: dict[str, Spec] = {
     ),
 }
 # Every table a marker may name: the two a delivery publishes for search, and those a
-# direct write stamps (`write_stamps.direct_pairs`).
+# direct write marks (`write_stamps.direct_rows`).
 TABLES = ("memory", "memory_embeddings", "shared", "session_summaries", *_UNCARRIED)
 
 

@@ -141,7 +141,7 @@ describe("Library delete Undo", () => {
     ).toBeInTheDocument();
   });
 
-  it("says a document deleted for good for privacy can't be restored, and when it went", async () => {
+  it("says a document deleted for good for privacy can't be restored, what removed it and when", async () => {
     api.restoreKnowledge.mockResolvedValue({
       restored: false,
       reason: "purged",
@@ -154,7 +154,9 @@ describe("Library delete Undo", () => {
     });
     await userEvent.click(await deleteRow());
     expect(
-      await screen.findByText("Refund escalation was deleted for good on Dec 3, 2026, so it can't be restored."),
+      await screen.findByText(
+        "Refund escalation was deleted for good by the source's retention on Dec 3, 2026, so it can't be restored.",
+      ),
     ).toBeInTheDocument();
   });
 

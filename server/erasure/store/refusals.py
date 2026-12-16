@@ -167,13 +167,15 @@ async def _predicates(
     return [(UID, {})]
 
 
-# The tables a delivery's send writes: memory rows (through `memory_versions_mv`) and
-# search documents.
-_DELIVERED = ("loom.memory_versions", "loom.memory_embeddings")
+# The tables a delivery's send writes: memory rows (through `memory_versions_mv`), search
+# documents and verified session digests (`summary_sources`). Under Postgres the two
+# captures split the tables: the second reads these once nothing a removed delivery sent can
+# still land, the first reads the rest.
+_DELIVERED = ("loom.memory_versions", "loom.memory_embeddings", "loom.session_summaries")
 
 
 async def _drain(org: str, kind: str, value: str) -> None:
-    """Wait out the sends admitted under the scope's Keeper fences; the ledger already
+    """Wait out the sends admitted under the scope's fences; the ledger already
     blocks new intake, and a capture can outlast a send lease."""
     policy = current_policy()
     fence = policy.fence(org, kind, value)
@@ -200,7 +202,10 @@ async def _record_sources(
 
 async def _capture(org: str, kind: str, value: str) -> int:
     await _drain(org, kind, value)
-    return await _record_sources(org, kind, value, _sources(), "erasure.memory_refusals")
+    sources = _sources()
+    if pg.enabled():
+        sources = [s for s in sources if s[0] not in _DELIVERED]
+    return await _record_sources(org, kind, value, sources, "erasure.memory_refusals")
 
 
 async def _capture_delivered(org: str, kind: str, value: str) -> int:
@@ -360,15 +365,18 @@ async def _by_namespace(
 
 
 async def capture_user(org: str, user_id: str) -> int:
+    """Refusals from the user's rows, once the sends admitted under the scope's fences
+    have ended; under Postgres, not from the tables a delivery writes (`_DELIVERED`)."""
     return await _capture(org, "user_id", user_id)
 
 
 async def capture_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """As `capture_user`, for each namespace."""
     return await _by_namespace(_capture, org, namespace)
 
 
 async def capture_delivered_by_user(org: str, user_id: str) -> int:
-    """Refusals from the user's memory rows and search documents, read again once
+    """Refusals from the user's memory rows, search documents and session digests, read once
     `pg_memory.delete` has waited out the publishers of the deliveries it removed."""
     return await _capture_delivered(org, "user_id", user_id)
 

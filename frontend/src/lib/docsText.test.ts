@@ -201,19 +201,24 @@ const REVIEW: Record<string, string> = {
   "ui.review.tree_drafts_named": "In {place}, agent edits wait as drafts",
   // The draft review, its rows and filter, the Document drafts tab and the Tokens hint.
   "ui.review.draft_waiting": "Draft waiting",
-  "ui.review.draft_waiting_sr": ", an agent's draft waits for review",
+  "ui.review.draft_waiting_sr": ", a draft waits for review",
+  "ui.review.new_document": "New document, draft waiting",
+  "ui.review.new_document_sr": ", a new document: its first draft waits for review",
   "ui.review.has_draft": "Has draft",
-  "ui.review.has_draft_hint": "Only the documents with an agent's draft waiting for review",
+  "ui.review.has_draft_hint": "Only the documents with a draft waiting for review",
   "ui.review.has_draft_ignored": "The Has draft filter is not available on this deployment yet.",
   "ui.review.title": "Draft of {uri}",
   "ui.review.draft_loading": "Loading the draft",
   "ui.review.gone": "This draft is gone: decided more than 30 days ago, or erased",
+  "ui.review.gone_trunk": "This draft is gone, or only maintainers of {repository} can review it.",
   "ui.review.draft_not_served": "This server does not review document drafts; update it to publish or reject one here.",
   "ui.review.changed": "The draft changed since you read it: read it again, then decide.",
   "ui.review.change_note": "Change note",
   "ui.review.byline": "Draft by {author}, {age} ago, builds on revision {base}",
   "ui.review.byline_live": " · published revision {revision} by {author}",
   "ui.review.byline_new": "Draft by {author}, {age} ago, of a new document",
+  "ui.review.byline_code_new": "Drafted from code by Loom at {author}'s request, {age} ago; a new document",
+  "ui.review.byline_code": "Redrafted from code by Loom at {author}'s request, {age} ago, builds on revision {base}",
   "ui.review.source": "Source",
   "ui.review.side_draft": "Draft",
   "ui.review.side_published": "Published revision {revision}",
@@ -233,6 +238,7 @@ const REVIEW: Record<string, string> = {
   "ui.review.whole_document": "The whole document",
   "ui.review.mark.code": "{section}: its code changed",
   "ui.review.mark.source": "{section}: a source changed",
+  "ui.review.mark.decision": "{section}: a decision it rests on changed",
   "ui.review.outdates_one": "Publishing outdates 1 other open draft ({authors})",
   "ui.review.outdates": "Publishing outdates {n} other open drafts ({authors})",
   "ui.review.replace_outdates_one": "Replacing the content outdates the open draft by {authors}",
@@ -256,8 +262,10 @@ const REVIEW: Record<string, string> = {
   "ui.review.rejected_toast": "Draft rejected; its author is told why",
   "ui.review.drafts_title": "Drafts",
   "ui.review.drafts_row": "{author}, {age} ago: {state}",
+  "ui.review.drafts_row_code": "Loom, from code at {author}'s request, {age} ago: {state}",
   "ui.review.open": "Review",
   "ui.review.open_label": "Review the draft by {author}, {age} ago",
+  "ui.review.open_label_code": "Review the code draft asked for by {author}, {age} ago",
   "ui.review.state.open": "waiting for review",
   "ui.review.state.outdated": "outdated",
   "ui.review.state.published": "published",
@@ -268,6 +276,7 @@ const REVIEW: Record<string, string> = {
   "ui.review.queue_intro":
     "Agents' edits of this namespace's documents that wait for a person. A draft opens in the Library, where it is published or rejected.",
   "ui.review.queue_line": "Review the draft by {author}",
+  "ui.review.queue_line_code": "Review the code draft of {uri}, asked for by {author}",
   "ui.review.queue_age": "{age} ago",
   "ui.review.queue_new": "A new document; publishing marks {uris} replaced",
   "ui.review.queue_clears_one": "clears 1 stale section",
@@ -285,10 +294,55 @@ const REVIEW: Record<string, string> = {
     "For your own Claude Code or Codex, on any machine. Its sessions count as yours, as when you sign in. For document review it is an agent: Agent drafts and protection hold its writes, and a person publishes its drafts.",
 };
 
+// Explore's Draft a document, each key with its wording; the `degraded` lines are
+// the words `loom docs from-code` prints for the same codes.
+const DRAFT_FROM_CODE: Record<string, string> = {
+  "ui.covering.targets_loading": "Checking whether a document can be drafted here…",
+  "ui.covering.targets_failed": "Couldn't check whether a document can be drafted here: {error}",
+  "ui.covering.draft_dir": "Draft a document for {path} ({files})",
+  "ui.covering.draft_module": "…or for all of {path} ({files})",
+  "ui.covering.files_one": "1 file",
+  "ui.covering.files": "{n} files",
+  "ui.covering.root": "the repository root",
+  "ui.covering.draft_needs": "{needs} Or draft it into a namespace you write: {command} --namespace <yours>",
+  "ui.covering.drafting": "Drafting {path}… (up to a minute when a model writes the purpose)",
+  "ui.covering.draft_waiting": "A draft of the document for {path} waits for review.",
+  "ui.covering.review": "Review",
+  "ui.covering.draft_unchanged": "The document for {path} is up to date with the index.",
+  "ui.covering.open_document": "Open document",
+  "ui.covering.draft_skipped": "{by} rejected the draft for {path} on {date}: {note}",
+  "ui.covering.draft_skipped_no_note": "{by} rejected the draft for {path} on {date}.",
+  "ui.covering.draft_anyway": "Draft it anyway",
+  "ui.covering.draft_edited": "People edited the document for {path} after Loom drafted it.",
+  "ui.covering.redraft_anyway": "Redraft anyway",
+  "ui.covering.redraft_confirm_title": "Redraft over the edits?",
+  "ui.covering.redraft_confirm_body":
+    "The redraft waits for review; publishing it replaces the edits people made since the last draft, and its change note says so.",
+  "ui.covering.draft_stopped": "Not drafted: too many drafts wait for review here. Publish or reject some first.",
+  "ui.covering.document_drafts": "Document drafts",
+  "ui.covering.draft_not_supported": "This server does not draft documents from code yet.",
+  "ui.covering.draft_timeout":
+    "Drafting {path} is taking longer than expected; it may still finish. Reload this file to see whether a draft waits.",
+  "ui.covering.retry": "Retry",
+  "ui.covering.degraded.purpose_model_skipped":
+    "purpose: no model wrote it this time (the namespace's daily cost cap is reached, or the model call failed); the next run asks again.",
+  "ui.covering.degraded.files_truncated": "files: only the first 5,000 files under the path were read.",
+  "ui.covering.degraded.called_by_unread": "Called by: the code index did not answer; redraft to fill it.",
+  "ui.covering.degraded.calls_into_unread": "Calls into: the code index did not answer; redraft to fill it.",
+  "ui.covering.degraded.tests_unread": "Tests: the code index did not answer; redraft to fill it.",
+  "ui.covering.degraded.decisions_truncated":
+    "Decisions: more decided decisions touch these files than one draft reads; the newest 200 were read.",
+};
+
 describe("DOCS_TEXT", () => {
   it("holds every catalogue row of this dashboard with its template", () => {
     const served = Object.fromEntries(Object.keys(CATALOGUE).map((k) => [k, DOCS_TEXT[k as DocsTextKey]]));
     expect(served).toEqual(CATALOGUE);
+  });
+
+  it("holds Explore's draft keys, each with its wording", () => {
+    const served = Object.fromEntries(Object.keys(DRAFT_FROM_CODE).map((k) => [k, DOCS_TEXT[k as DocsTextKey]]));
+    expect(served).toEqual(DRAFT_FROM_CODE);
   });
 
   it("holds the ui.links group, each key with its wording and no key past it", () => {

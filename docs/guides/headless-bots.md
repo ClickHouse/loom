@@ -8,7 +8,9 @@ process), what the bot writes, and how to diagnose a bot that has gone quiet.
 ## 1. Give the bot an identity
 
 The `loom` CLI ships in the server image and installs from a clone with `pip install -e .`.
-The SDK package (`clickhouse-loom`) has no CLI.
+The SDK package (`clickhouse-loom`) installs no `loom` executable:
+`python -m loom <command>` runs its client commands, and the commands of this section are
+the server package's.
 
 **With self-signup.** On a server with `LOOM_SELF_SIGNUP=open` the bot signs itself up:
 

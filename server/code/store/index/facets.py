@@ -137,6 +137,32 @@ class FacetsMixin(CodeRepoBase):
                 out.setdefault(str(r["path"]), []).append(r)
         return out
 
+    async def facets_in_scope(
+        self, org: str, ns: str, *, prefix: str, exact: str, kinds: list[str], limit: int = 500
+    ) -> list[dict[str, Any]]:
+        """The live facets of `kinds` in a draft's scope (the file at `exact`, or the
+        files under `prefix`), by path, at most `limit`. One range of the (org,
+        namespace, path) key prefix."""
+        return await self._ch.query_all(
+            """
+            SELECT facet_kind, name, path, ordinal, line
+            FROM loom.code_test_facets FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND (path = {exact:String} OR startsWith(path, {prefix:String}))
+              AND facet_kind IN {kinds:Array(String)} AND tombstoned_at IS NULL
+            ORDER BY path, facet_kind, name, ordinal
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "exact": exact,
+                "prefix": prefix,
+                "kinds": kinds,
+                "limit": int(limit),
+            },
+        )
+
     async def live_dialect_facets(self, org: str, ns: str) -> list[dict[str, Any]]:
         """Every live file-level `dialect` facet of a namespace (the folder
         vote's input): `[{path, name, confidence}]`. Every file carries one,
@@ -380,6 +406,30 @@ class FacetsMixin(CodeRepoBase):
             LIMIT {limit:UInt32}
             """,
             {"org": org, "ns": ns, "paths": paths[:50], "limit": limit, "coverage": coverage},
+        )
+
+    async def test_map_in_scope(
+        self, org: str, ns: str, *, prefix: str, exact: str, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """`test_map_for` over a draft's scope (the file at `exact`, or the files under
+        `prefix`) in place of a path list: the strongest `limit` (src_path, test_path)
+        rows in the same total order. A test file inside the scope counts: a module's
+        own tests test it. One range of the (org, namespace, src_path) key prefix."""
+        return await self._ch.query_all(
+            """
+            SELECT src_path, test_path, max(confidence) AS confidence,
+                   arraySort(groupUniqArray(method)) AS methods
+            FROM loom.code_test_map FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND (src_path = {exact:String} OR startsWith(src_path, {prefix:String}))
+              AND tombstoned_at IS NULL
+            GROUP BY src_path, test_path
+            ORDER BY countIf(method = 'pr_cooccurrence') > 0 DESC,
+                     countIf(method != 'coverage') > 0 DESC,
+                     confidence DESC, src_path, test_path
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "exact": exact, "prefix": prefix, "limit": int(limit)},
         )
 
     async def test_map_detail(

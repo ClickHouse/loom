@@ -43,7 +43,9 @@ import {
   installMode,
   installNative,
   installPointers,
+  installPrDecisions,
   installRecall,
+  prDecisionsSetting,
   ranAsPlugin,
   sameServer,
   savedServerLabel,
@@ -112,6 +114,10 @@ export async function clientStatus({
   // The native memory beside Loom (`nativeStatusLine`), in the doctor's
   // words; "" where it cannot be read.
   native = "",
+  // Whether the decisions block is offered after `gh pr create` and `gh pr
+  // edit`, and which switch says so (`prDecisionsSetting`); unset, the check
+  // is left out.
+  prDecisions,
   // Capture review's switch and this namespace's entry, `{ key, env, config }`
   // (lib/capture-review.mjs), where the memory plane runs; unset, the check
   // is left out.
@@ -267,6 +273,7 @@ export async function clientStatus({
   const syncGap = syncGapLine(instructionsSync);
   if (syncGap) add("repository rules", "WARN", syncGap);
   if (native) add("native memory", "PASS", native);
+  if (prDecisions) add("decisions block offers", "PASS", `${prDecisions.on ? "on" : "off"} (${prDecisions.source})`);
   const required = ["server", "token", "auth", "namespace"];
   return {
     ok: required.every((name) => checks.some((check) => check.name === name && check.grade === "PASS")),
@@ -360,6 +367,14 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
       // this process name the hooks' server, which keys it.
       instructionsSync: memory && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
       native: nativeLine(fixed ? "codex" : "claude-code"),
+      // The option reaches hooks alone: the one the last SessionStart saved stands in.
+      prDecisions: prDecisionsSetting(
+        {
+          ...process.env,
+          CLAUDE_PLUGIN_OPTION_PR_DECISIONS: process.env.CLAUDE_PLUGIN_OPTION_PR_DECISIONS || installPrDecisions(),
+        },
+        config,
+      ),
       // The entry the hooks keyed by their server; the plugin option the last
       // SessionStart saved stands in for the one that reaches hooks alone.
       captureReview: memory

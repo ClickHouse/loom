@@ -159,6 +159,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.knowledge_heads", (("namespace", "text"), ("source_uri", "text"))),
     Batch("loom.knowledge_jobs", (("namespace", "text"), ("ingestion_id", "text"))),
+    Batch("loom.knowledge_uploads", (("namespace", "text"), ("upload_id", "uuid"))),
     Batch(
         "loom.knowledge_datasets",
         (
@@ -199,6 +200,16 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.jobs", (("id", "uuid"),)),
     Batch("loom.job_users", (("user_id", "text"), ("job_id", "uuid"))),
     Batch("loom.job_memories", (("namespace", "text"), ("memory_id", "uuid"), ("job_id", "uuid"))),
+    Batch(
+        "loom.learning_supporters",
+        (
+            ("namespace", "text"),
+            ("candidate_id", "uuid"),
+            ("user_id", "text"),
+            ("session_id", "text"),
+        ),
+    ),
+    Batch("loom.learning_candidates", (("namespace", "text"), ("candidate_id", "uuid"))),
     # After every table a sealed row lives in.
     Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
     Batch("loom.org_admins", (("subject", "text"),)),
@@ -209,6 +220,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
     Batch("loom.budget_warning_claims", (("day", "date"), ("event_id", "uuid"))),
+    Batch("loom.run_claims", (("namespace", "text"), ("run_id", "text"))),
     Batch(
         "loom.suite_revisions", (("namespace", "text"), ("suite", "text"), ("revision", "integer"))
     ),
@@ -233,6 +245,21 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         ),
     ),
     Batch("loom.suite_sends", (("namespace", "text"), ("token", "uuid"))),
+    Batch("loom.cursors", (("consumer", "text"), ("namespace", "text"), ("scope", "text"))),
+    Batch(
+        "loom.cursor_entries",
+        (
+            ("consumer", "text"),
+            ("namespace", "text"),
+            ("scope", "text"),
+            ("map", "text"),
+            ("entry", "text"),
+        ),
+    ),
+    Batch(
+        "loom.summary_deliveries", (("namespace", "text"), ("user_id", "text"), ("token", "uuid"))
+    ),
+    Batch("loom.chunk_vector_state", (("namespace", "text"), ("slot", "text"))),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )
@@ -240,6 +267,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
 # The org-keyed Postgres tables whose rows stay, and why.
 PG_ORG_KEPT: dict[str, str] = {
     "loom.scope_generations": "a counter per (org, scope); no content.",
+    "loom.cache_generations": (
+        "a counter per (org, kind); no content; kept so a generation never climbs back to a "
+        "value a process has seen."
+    ),
     "loom.tenancy": "the cell holds the org's name, so it never comes free for another cell.",
     "loom.orgs": "the org's tombstone, which the gate refuses.",
     "loom.erasure_ledger": "the erasures a restore runs again; swept after its days.",
@@ -421,8 +452,9 @@ async def delete_pg_batch(
     conn: Any, org: str, batch: Batch, after: Sequence[str] | None, limit: int
 ) -> tuple[int, float | None, list[str] | None]:
     """One batch of `org`'s rows in `batch`'s table on `conn`, inside the caller's
-    transaction: the rows deleted, the largest lease a removed delivery had left (None for
-    none), and the last key deleted, the next batch's `after` (None once none was)."""
+    transaction, which `election_fence.transaction()` opened: the rows deleted, the largest
+    lease a removed delivery had left (None for none), and the last key deleted, the next
+    batch's `after` (None once none was)."""
     args: list[Any] = [org, limit, *(after or [])]
     if batch.table == "loom.memory_revisions":
         args.append(pg.insert_bound_s())

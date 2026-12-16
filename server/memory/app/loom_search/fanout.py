@@ -19,6 +19,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
@@ -420,6 +421,22 @@ def _conversations_section(conv_result: Any) -> dict[str, Any]:
     return {**conv_dump, "results": conv_hits}
 
 
+def _fatal(results: tuple[Any, ...], *, reviewed_only: bool) -> BaseException | None:
+    """The first leg result that is the call's answer rather than its section's error: a
+    query too long to embed, a refusal of the memory leg under `reviewed_only`, or a
+    cancellation."""
+    return next(
+        (
+            result
+            for result in results
+            if isinstance(result, VectorInputTooLargeError)
+            or (reviewed_only and isinstance(result, ValidationError))
+            or (isinstance(result, BaseException) and not isinstance(result, Exception))
+        ),
+        None,
+    )
+
+
 async def search_sections(
     *,
     org: str,
@@ -440,6 +457,8 @@ async def search_sections(
     phrase: str | None = None,
     include_scoped: bool = False,
     include_turns: bool = False,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> dict[str, Any]:
     """The assembled loom_search payload for `query` addressed to
     (`org`, `namespace`); every leg reads the namespaces `namespaces_to_search`
@@ -460,7 +479,9 @@ async def search_sections(
     section error would read as an empty filtered answer.
 
     The memory rows kept for a session, branch or person off the request's line are left
-    out unless `include_scoped` (`serve_line.drop_off_line_search_hits`)."""
+    out unless `include_scoped` (`serve_line.drop_off_line_search_hits`). `since` and
+    `until` reach the memory leg, its repository decisions and the knowledge leg; the
+    profile, conversation and tracker legs take no date."""
     from server.auth.fanout import namespaces_to_search
     from server.knowledge.api.models_conversations import ConversationSearchInput
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -490,6 +511,8 @@ async def search_sections(
         # excerpts), rebuilt below from the rows kept; this render gives its instructions.
         render="reader",
         reviewed_only=reviewed_only,
+        since=since,
+        until=until,
     )
     know_input = KnowledgeSearchInput(
         org=org,
@@ -499,6 +522,8 @@ async def search_sections(
         tags=tags,
         namespace_scope=namespace_scope,
         include_turns=include_turns,
+        since=since,
+        until=until,
     )
     exact_text = phrase is not None or recipe == "verbatim"
     conv_input = (
@@ -542,17 +567,8 @@ async def search_sections(
             return_exceptions=True,
         )
 
-        fatal = next(
-            (
-                result
-                for result in (mem_result, know_result, profile_rows, conv_result, t_section)
-                if isinstance(result, VectorInputTooLargeError)
-                or (reviewed_only and isinstance(result, ValidationError))
-                or (isinstance(result, BaseException) and not isinstance(result, Exception))
-            ),
-            None,
-        )
-        if fatal is not None:
+        results = (mem_result, know_result, profile_rows, conv_result, t_section)
+        if (fatal := _fatal(results, reviewed_only=reviewed_only)) is not None:
             raise fatal
 
         # The QA verdict leads when the question is a defect report.

@@ -302,6 +302,7 @@ def _drop_read_caches() -> None:
         facts,
         namespace_health,
         namespace_retrieval_defaults,
+        scan_ceiling,
     )
     from server.memory.app.retrieval import key_axis
 
@@ -316,6 +317,7 @@ def _drop_read_caches() -> None:
     aliases._CACHE.clear()
     key_axis._KEY_AXIS_AUTO.clear()
     copy_freshness.reset()
+    scan_ceiling.reset()
 
 
 async def run_case(case: Case) -> CaseRun:

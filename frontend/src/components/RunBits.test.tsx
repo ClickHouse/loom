@@ -55,7 +55,7 @@ describe("RunStateChip", () => {
 });
 
 describe("ChecksLine and RequirementList", () => {
-  it("lists each check's latest result, and nothing for none", () => {
+  it("lists each check's latest result, and nothing for none or only skipped ones", () => {
     const { container, rerender } = render(
       <ChecksLine
         checks={[
@@ -66,6 +66,8 @@ describe("ChecksLine and RequirementList", () => {
     );
     expect(container).toHaveTextContent("pytest failing, 2 in a row; ruff passing");
     rerender(<ChecksLine checks={[]} />);
+    expect(container).toBeEmptyDOMElement();
+    rerender(<ChecksLine checks={[{ name: "mypy", latest: "skipped", streak: 1 }]} />);
     expect(container).toBeEmptyDOMElement();
   });
 

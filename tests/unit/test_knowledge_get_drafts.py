@@ -116,6 +116,7 @@ def _open_row(n: int) -> OpenRow:
         namespace="team",
         source_uri=URI,
         draft_id=f"00000000-0000-4000-8000-00000000000{n}",
+        agent="ci-bot",
         actor="process:ci-bot",
         session_id="s1",
         base_revision=3,

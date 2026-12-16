@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 from tests.integration._resources import unique_org
+from tests.integration._source_states import stored_detail
 from tests.integration.test_worker_source_controls import (
     RESOURCES,
     TEAM,
@@ -47,18 +48,8 @@ def _refreshed(org: str) -> Any:
     return row
 
 
-def _state(ch_client: Any, org: str, namespace: str, key: str) -> dict[str, Any]:
-    """The sync state `detail` stored under `key` of the namespace, {} when none is."""
-    rows = ch_client.query(
-        "SELECT detail FROM loom.code_index_state FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",
-        parameters={"org": org, "ns": namespace, "key": key},
-    ).result_rows
-    return dict(json.loads(rows[0][0])) if rows else {}
-
-
 def _hinted(ch_client: Any, org: str) -> str:
-    return str(_state(ch_client, org, TEAM, "knowledge_source:handbook").get("hinted_at") or "")
+    return str(stored_detail(ch_client, org, TEAM, "handbook").get("hinted_at") or "")
 
 
 async def _passes(org: str, n: int = 1) -> None:
@@ -175,7 +166,7 @@ def test_the_hint_time_is_shown_to_the_owner_and_an_admin_only(
         if declared:
             request_work.begin()
         held = await sources.get_source(org, TEAM, "handbook")
-        state = (await sources.read_states(org, TEAM, ["handbook"])).get("handbook")
+        state = (await sources.read_states(org, TEAM, {"handbook": held.source_id})).get("handbook")
         return (await source_ops._worker_registration(held, viewer, state)).worker
 
     theirs = asyncio.run(_connected(lambda: shown(owner=True, declared=True)))
@@ -214,15 +205,18 @@ def test_the_hint_time_survives_a_turn_without_a_notice_and_is_dropped_by_an_old
 
     mirror = asyncio.run(_connected(quiet_pass))
     assert _hinted(ch_client, org) == first
-    assert _state(ch_client, org, mirror, f"knowledge_source:{row.source_id}")["hinted_at"] == first
+    assert stored_detail(ch_client, org, mirror, row.source_id)["hinted_at"] == first
 
     # The namespace's row as a build without the field writes it: its four keys alone.
     async def older_write() -> None:
-        kept = _state(ch_client, org, TEAM, "knowledge_source:handbook")
+        held = await sources.read_states(org, TEAM, {"handbook": row.source_id})
+        kept = json.loads(held["handbook"]["detail"])
         detail = {
             k: kept[k] for k in ("requested_at", "full", "last_synced_at", "status") if k in kept
         }
-        await sources.write_state(org, TEAM, "handbook", state_value="", detail=detail)
+        await sources.write_state(
+            org, TEAM, "handbook", source_id=row.source_id, state_value="", detail=detail
+        )
         await _pass(org)
 
     asyncio.run(_connected(older_write))

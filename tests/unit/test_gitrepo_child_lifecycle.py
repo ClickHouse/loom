@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import sys
 from typing import Any
 
 import pytest
@@ -53,6 +54,26 @@ def test_a_timed_out_read_kills_and_reaps_its_git(monkeypatch: pytest.MonkeyPatc
     _sleeping_git(monkeypatch, started)
     with pytest.raises(gitrepo.GitTimedOut, match="timed out"):
         asyncio.run(gitrepo.run("/tmp/none.git", "log", timeout_s=0.1))
+    [proc] = started
+    assert proc.returncode is not None
+
+
+def test_a_timed_out_git_still_writing_is_reaped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cut read stops draining the pipe, so the reader pauses; the reap reads it
+    out, or `wait` never sees the pipe close."""
+    real = asyncio.create_subprocess_exec
+    started: list = []
+    flood = "import sys\nwhile True: sys.stdout.buffer.write(b'x' * 65536)"
+
+    async def _exec(*argv, **kw):
+        kw.pop("env", None)
+        started.append(proc := await real(sys.executable, "-c", flood, **kw))
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec)
+    read = gitrepo.run("/tmp/none.git", "rev-list", timeout_s=0.3)
+    with pytest.raises(gitrepo.GitTimedOut):
+        asyncio.run(asyncio.wait_for(read, 10))
     [proc] = started
     assert proc.returncode is not None
 

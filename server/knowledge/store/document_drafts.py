@@ -9,13 +9,14 @@ version would let FINAL serve an older `open` one.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.drafts import DraftRow, OpenCounts, OpenRow
+from server.knowledge.domain.drafts import CODE_DRAFT_AGENT, DraftRow, OpenCounts, OpenRow
 from server.knowledge.store.documents import excluded_sql
 
 TABLE = "loom.document_drafts"
@@ -64,11 +65,23 @@ _IDS_MAX = 1000  # not a setting: the ids one expiry statement deletes
 _WRITE = {"async_insert": 0, "wait_for_async_insert": 1}
 _DELETE = {"lightweight_deletes_sync": 2}
 
+# Formatted into `_HOLDS`: a code constant, never input, which no edit may give a quote.
+assert re.fullmatch(r"[a-z-]+", CODE_DRAFT_AGENT)
+# Whether an open draft `o` still holds over the head `h` of its document, the SQL twin of
+# `drafts.effective_state`: the base revision is live; a draft at a new address
+# (`drafts.creates`: it replaces others, or the code drafter wrote it) has nothing live
+# there; any other base-0 draft, of a document no write numbered, has it live at
+# revision 0.
+_HOLDS = f"""((o.base_revision > 0 AND h.live = 1 AND h.revision = o.base_revision)
+   OR (o.base_revision = 0 AND (notEmpty(o.replaces) OR o.agent = '{CODE_DRAFT_AGENT}')
+       AND h.live = 0)
+   OR (o.base_revision = 0 AND empty(o.replaces) AND o.agent != '{CODE_DRAFT_AGENT}'
+       AND h.live = 1 AND h.revision = 0))"""
+
 # The effective-open drafts of the namespaces `{dns}`: stored `open` and still on their
-# base, as `drafts.effective_state` reads it (the live head's revision, or for a draft at
-# a new address that replaces others no live document there). `org` names the org's
-# parameter, so a list statement can bind its own; `detail` adds what a lister serves (the
-# stored dry run and both sizes); `docs` keeps the drafts of `{docs}` only; `excluded`
+# base (`_HOLDS`). `org` names the org's parameter, so a list statement can bind its own;
+# `detail` adds what a lister serves (the author's agent, the stored dry run and both
+# sizes); `docs` keeps the drafts of `{docs}` only; `excluded`
 # (`documents.excluded_sql`) leaves out the drafts at the addresses its term leaves out.
 # The head is ClickHouse's: under the Postgres memory authority it trails the committed
 # head by the revision's publication, and for that long a count or a list reads a draft
@@ -76,9 +89,9 @@ _DELETE = {"lightweight_deletes_sync": 2}
 # and the lists read this join; a decision on a draft reads the head itself.
 _DETAIL_INNER = ", draft_id, session_id, change_note, content.size AS bytes, clears, keeps_open"
 _DETAIL_OUTER = (
-    ", o.draft_id AS draft_id, o.session_id AS session_id, o.base_revision AS base_revision,"
-    " o.change_note AS change_note, o.bytes AS bytes, o.clears AS clears,"
-    " o.keeps_open AS keeps_open, h.live_bytes AS live_bytes"
+    ", o.draft_id AS draft_id, o.agent AS agent, o.session_id AS session_id,"
+    " o.base_revision AS base_revision, o.change_note AS change_note, o.bytes AS bytes,"
+    " o.clears AS clears, o.keeps_open AS keeps_open, h.live_bytes AS live_bytes"
 )
 _LIVE_BYTES = ", content.size AS live_bytes"
 
@@ -93,7 +106,7 @@ def _effective_open(
 SELECT o.namespace AS namespace, o.source_uri AS source_uri, o.actor AS actor,
        o.created_at AS created_at{_DETAIL_OUTER if detail else ""}
 FROM (
-    SELECT namespace, source_uri, actor, base_revision, replaces,
+    SELECT namespace, source_uri, agent, actor, base_revision, replaces,
            created_at{_DETAIL_INNER if detail else ""}
     FROM loom.document_drafts FINAL
     WHERE org = {{{org}:String}} AND namespace IN {{dns:Array(String)}} AND state = 'open'{kept}
@@ -108,9 +121,7 @@ LEFT JOIN (
             AND state = 'open'{kept})
       AND superseded_at IS NULL
 ) AS h ON o.namespace = h.namespace AND o.source_uri = h.source_uri
-WHERE (o.base_revision > 0 AND h.live = 1 AND h.revision = o.base_revision)
-   OR (o.base_revision = 0 AND notEmpty(o.replaces) AND h.live = 0)
-   OR (o.base_revision = 0 AND empty(o.replaces) AND h.live = 1 AND h.revision = 0)
+WHERE {_HOLDS}
 """
 
 
@@ -325,6 +336,7 @@ async def open_rows(
             namespace=str(r["namespace"]),
             source_uri=str(r["source_uri"]),
             draft_id=str(r["draft_id"]),
+            agent=str(r["agent"]),
             actor=str(r["actor"]),
             session_id=str(r["session_id"]),
             base_revision=int(r["base_revision"]),
@@ -492,7 +504,7 @@ async def expired(org: str, cutoff: datetime, *, ch: _CHClient | None = None) ->
     )
     stale = await client.query_all(
         "SELECT o.draft_id AS draft_id FROM ("
-        " SELECT namespace, source_uri, draft_id, base_revision, replaces"
+        " SELECT namespace, source_uri, draft_id, agent, base_revision, replaces"
         f" FROM {TABLE} FINAL WHERE org = {{org:String}}"
         " AND state = 'open' AND updated_at < {cutoff:DateTime64(3)}) AS o"
         " LEFT JOIN ("
@@ -502,10 +514,7 @@ async def expired(org: str, cutoff: datetime, *, ch: _CHClient | None = None) ->
         f" FROM {TABLE} WHERE org = {{org:String}} AND state = 'open'"
         " AND updated_at < {cutoff:DateTime64(3)})"
         ") AS h ON o.namespace = h.namespace AND o.source_uri = h.source_uri"
-        " WHERE h.changed_at < {cutoff:DateTime64(3)}"
-        " AND NOT ((o.base_revision > 0 AND h.live = 1 AND h.revision = o.base_revision)"
-        " OR (o.base_revision = 0 AND notEmpty(o.replaces) AND h.live = 0)"
-        " OR (o.base_revision = 0 AND empty(o.replaces) AND h.live = 1 AND h.revision = 0))"
+        f" WHERE h.changed_at < {{cutoff:DateTime64(3)}} AND NOT {_HOLDS}"
         " LIMIT {n:UInt32} SETTINGS join_use_nulls = 0",
         params,
     )

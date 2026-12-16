@@ -22,6 +22,8 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.core.cell_probe import Listener
     from server.core.leases import Lease
+    from server.core.mode_steps import Step
+    from server.erasure.domain.scopes import Unfinished
 
 # What a process that skipped the boot step is serving without — the pending migration files
 # named at boot, carried by /v1/health.
@@ -402,15 +404,21 @@ async def refresh_instance_state(ch: Any) -> None:
 async def start_postgres(ch: Any) -> None:
     """Under the Postgres authority, refuse a Postgres that is not the deployment
     ClickHouse records (`pg_profile.check_recorded_deployment`), then open it, apply its
-    migrations and check its commit durability (`pg_profile.start`). Before the ClickHouse
-    migrations: their fence, the provider configuration lock, is a `loom.leases` row, and
-    Postgres's own migrations take no lease."""
+    migrations, check its commit durability (`pg_profile.start`) and add the memory
+    journal's partitions ahead (`pg_journal.prepare`). Before the ClickHouse migrations:
+    their fence, the provider configuration lock, is a `loom.leases` row, and Postgres's
+    own migrations take no lease."""
     from server.core import pg, pg_profile
 
     global SKIPPED_PG_MIGRATIONS
     if pg.enabled():
+        from server.memory.store import pg_journal
+
         await pg_profile.check_recorded_deployment(ch)
         SKIPPED_PG_MIGRATIONS = tuple(f"pg:{name}" for name in await pg_profile.start())
+        # Each commit writes its journal row into its hour's partition: the hours ahead
+        # exist before this process's first commit, whether a worker keeps them or not.
+        await pg_journal.prepare()
 
 
 async def require_storage_authority(ch: Any) -> None:
@@ -434,14 +442,76 @@ async def require_storage_authority(ch: Any) -> None:
 
 
 async def carry_clickhouse_only_rows(ch: Any) -> None:
-    """The regression suites and instance transfers a ClickHouse-only deployment left,
-    moved into Postgres before this process or a worker it leads serves them from Postgres
-    alone. Under ClickHouse-only each returns before any statement."""
+    """The rows an earlier build kept in ClickHouse, moved into Postgres before this
+    process or a worker it leads serves them from Postgres alone: the regression suites
+    and instance transfers a ClickHouse-only deployment left, the document sources' sync
+    rows, which 1.4 kept in ClickHouse under the Postgres authority too, the KeeperMap
+    mirror latch an earlier build left, then each one-time step's copy. Under
+    ClickHouse-only each returns before any statement. Runs before
+    `require_session_protection`, whose `ensure` reads the Postgres latch alone."""
     from server.identity.app import transfers_boot
-    from server.knowledge.app import suites_boot
+    from server.knowledge.app import latch_boot, source_states_boot, suites_boot
 
     await suites_boot.copy_at_boot(ch)
     await transfers_boot.carry_at_boot(ch)
+    await source_states_boot.copy_at_boot(ch)
+    await latch_boot.copy_at_boot(ch)
+    await carry_moved_queues(ch)
+
+
+def _carry_delete_version_checks(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import delete_checks_boot
+
+    return delete_checks_boot.mode_step(ch, unfinished)
+
+
+def _run_claims_copied(ch: Any, unfinished: Unfinished) -> Step:
+    from server.tasks.app import run_claims_boot
+
+    return run_claims_boot.mode_step(ch, unfinished)
+
+
+def _carry_knowledge_uploads(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import uploads_boot
+
+    return uploads_boot.mode_step(ch, unfinished)
+
+
+# The one-time steps of the first boot under the Postgres authority, in the order they run:
+# each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
+# client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
+# to run a saga until each has passed (`server.cli._ch.check_mode_steps`).
+MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
+    "queue_carried:delete_version_checks": _carry_delete_version_checks,
+    # The run-id claims Keeper holds, then the KeeperMap emptied.
+    "run_claims_copied": _run_claims_copied,
+    "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
+}
+
+
+async def carry_moved_queues(ch: Any) -> None:
+    """Under the Postgres authority, each step of `MODE_STEPS` that has not passed, before
+    this process or a workers child it starts serves: a step carries the rows still owed of
+    a table this build moved to Postgres, and may then empty that table. The erasure
+    ledger's sagas not completed are read once and handed to each step, which leaves their
+    scopes' rows out unless it orders itself against erasure another way. Under the
+    ClickHouse authority, nothing."""
+    from server.core import mode_steps, pg
+    from server.core.ch import query_tag
+
+    if not pg.enabled() or not MODE_STEPS:
+        return
+    with query_tag("boot.mode_steps"):
+        pending = await mode_steps.open_steps(list(MODE_STEPS))
+        if not pending:
+            return
+        from server.erasure.domain.scopes import unfinished
+        from server.erasure.store import pg_ledger
+
+        left_out = unfinished(await pg_ledger.uncompleted_scopes())
+    for name in pending:
+        with query_tag(f"boot.{name}"):
+            await mode_steps.run_once(name, MODE_STEPS[name](ch, left_out))
 
 
 async def open_storage_authority() -> None:
@@ -892,19 +962,25 @@ async def start_token_state() -> list[asyncio.Task[None]]:
     signing keyring and the grant watermark at boot and re-reads them on their cadence.
     An issuer's keys are fetched at their first use (`server.auth.issuer_keys`)."""
     from server.auth import keyring, revocation
-    from server.core import grant_cache
+    from server.core import grant_cache, pg, pg_listen
     from server.core.ch import query_tag
 
     with query_tag("revocation.refresh"):
         await revocation.load_at_boot()
     with query_tag("auth.keyring_refresh"):
         await keyring.refresh()
-    with query_tag("grant_cache.poll"):
-        await grant_cache.poll()
+    # Under Postgres the grant watermark is the cache generations' listener.
+    if pg.enabled():
+        await pg_listen.poll()
+        watermark = pg_listen.start()
+    else:
+        with query_tag("grant_cache.poll"):
+            await grant_cache.poll()
+        watermark = grant_cache.start_poll_loop(settings.acl_watermark_poll_seconds)
     return [
         revocation.start_refresh_loop(settings.jwt_revocation_cache_ttl_seconds),
         keyring.start_refresh_loop(),
-        grant_cache.start_poll_loop(settings.acl_watermark_poll_seconds),
+        watermark,
     ]
 
 
@@ -982,6 +1058,26 @@ async def _apply_retention_overrides(ch: Any) -> None:
         await retention_overrides.apply(settings, ch=ch, leader=bool(settings.deployment))
 
 
+def start_mirror_loops() -> list[asyncio.Task[None]]:
+    """Start this process's mirror loops: the warm-up and host loop, and on a workers pod
+    in Postgres mode its code shard presence, which joins once the warm-up is done."""
+    from server.code.app.index import mirrors, shards
+
+    return [t for t in (mirrors.start_warmup(), shards.start_presence()) if t is not None]
+
+
+def start_sharded_workers() -> bool:
+    """On a workers pod that does not lead (`leader.runs_shards`), start the code passes
+    over the entries it owns and return True; False elsewhere."""
+    from server.workers import leader as _leader
+    from server.workers.supervisor import get_supervisor
+
+    if not _leader.runs_shards():
+        return False
+    get_supervisor().start_all(sharded_only=True)
+    return True
+
+
 def start_lease_loop(lease: Any, supervisor: Any, ch: Any) -> asyncio.Task[None] | None:
     """In `auto` mode keep the supervisor lease: the workers start where it is
     acquired (another process's holder died or exited) and stop where it is
@@ -1005,7 +1101,12 @@ def start_lease_loop(lease: Any, supervisor: Any, ch: Any) -> asyncio.Task[None]
         publish_deployment_config(ch)
 
     async def _on_lost() -> None:
-        await supervisor.stop_all(drain_timeout_s=_leader.drain_timeout_s())
+        drain_s = _leader.drain_timeout_s()
+        if _leader.runs_shards():
+            # A workers pod (in-process workers) keeps the code passes over its own entries.
+            await supervisor.stop_all(drain_timeout_s=drain_s, keep_sharded=True)
+        else:
+            await supervisor.stop_all(drain_timeout_s=drain_s)
 
     return asyncio.create_task(
         _leader.keep_lease(lease, _on_acquired, _on_lost), name="loom-supervisor-lease"
@@ -1038,10 +1139,6 @@ async def drain_writes() -> None:
     from server.memory.app import after_write as _after_write
 
     await _after_write.drain(timeout_s=10.0)
-    # Send the queued publications; what misses its lease is the delivery worker's.
-    from server.memory.store import pg_batch
-
-    await pg_batch.drain(timeout_s=5.0)
     # The point-write intents those follows finished, resolved in one flush.
     from server.memory.app import intent_marks as _intent_marks
 

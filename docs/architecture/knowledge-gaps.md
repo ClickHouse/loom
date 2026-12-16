@@ -61,8 +61,8 @@ No miss is recorded:
 
 A miss is one of these, with no field set that narrows the search to part of the namespace
 (`_HARD_FILTERS` beside the `memory.search` and `knowledge.search` handlers; for
-`loom_search`, its `tags`; a value a namespace's retrieval defaults filled, and soft tags
-such as a `role`'s, do not count):
+`loom_search`, its `tags`, `since` and `until`; a value a namespace's retrieval defaults
+filled, and soft tags such as a `role`'s, do not count):
 
 - `memory.search` that abstained or answered with `retrieval_risk` `high` or `abstain`,
   under a token that reads the whole namespace, and not degraded, not with writes waiting
@@ -77,8 +77,8 @@ such as a `role`'s, do not count):
   scope's repository namespace) and whose other sections (knowledge, profile,
   conversations) came back empty, with no memory, knowledge or conversations leg failed (a
   failed profile or tracker leg reads as empty), no tracker verdict, no namespace skipped,
-  no `tags` and nothing withheld because an answer led (`withheld` reason
-  `home_fact_leads` or `tracker_verdict_leads`), no section degraded, waiting on
+  no `tags`, `since` or `until` and nothing withheld because an answer led (`withheld`
+  reason `home_fact_leads` or `tracker_verdict_leads`), no section degraded, waiting on
   extraction or with hits dropped, under a token that reads the whole namespace. Its own
   memory and knowledge searches record nothing, so a question knowledge answers is not a
   gap because memory abstained.

@@ -35,10 +35,15 @@ SITES: dict[tuple[str, str], str] = {
         "no insert, and no chunk made live: the purge deletes the supersession rows of "
         "versions whose chunk rows its statement before deleted, so no index row is owed"
     ),
+    ("server/knowledge/store/document_purge.py", "_purge_slice"): (
+        "no insert, and no chunk made live: a removed document's purge deletes the "
+        "supersession rows of versions whose chunk rows the step before deleted"
+    ),
 }
 # The one caller of each listed function.
 CALLERS = {name: WRITES for _, name in SITES} | {
-    "delete_supersessions": "server/knowledge/workers/retired_purge.py"
+    "delete_supersessions": "server/knowledge/workers/retired_purge.py",
+    "_purge_slice": "server/knowledge/store/document_purge.py",
 }
 
 _INSERT = re.compile(r"\bINSERT\s+INTO\s+loom\.chunks\b")

@@ -46,7 +46,7 @@ class _SagaCH:
         return {"n": 0, "term_rows": 0}
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        assert sql == steps._USER_CHUNK_ROWS, sql
+        assert sql == steps._user_chunk_rows(), sql
         self.events.append(("user_rows", dict(params or {})))
         return []
 

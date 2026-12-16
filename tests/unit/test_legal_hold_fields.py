@@ -91,6 +91,9 @@ def test_a_source_reads_its_holds_and_documents(
         return {(NS, "source:a"): 31}
 
     monkeypatch.setattr(store, "on_hold_by_source", counts)
+    held.defer("docs://a/1", "a", "source_retired")
+    held.defer("docs://a/2", "a", "retention")
+    held.defer("docs://a/3", "a", "retention")
     entries = [SimpleNamespace(name="a"), SimpleNamespace(name="b")]
     asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
     assert vars(entries[0]) == {
@@ -98,13 +101,27 @@ def test_a_source_reads_its_holds_and_documents(
         "on_hold": True,
         "hold_ids": ["H-7"],
         "documents_on_hold": 31,
+        "deferred_deletions": {"retention": 2, "source_retired": 1},
     }
     assert vars(entries[1]) == {
         "name": "b",
         "on_hold": False,
         "hold_ids": [],
         "documents_on_hold": 0,
+        "deferred_deletions": {},
     }
+
+
+def test_an_unread_deferred_count_is_left_out(
+    held: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def down(org: str, namespaces: list[str]) -> dict[tuple[str, str, str], int]:
+        raise ConnectionError
+
+    monkeypatch.setattr(store, "deferred_counts", down)
+    entries = [SimpleNamespace(name="a")]
+    asyncio.run(legal_holds.fill_sources(ORG, NS, entries))
+    assert entries[0].on_hold is True and entries[0].deferred_deletions is None
 
 
 def test_an_unread_count_is_left_out_not_zero(

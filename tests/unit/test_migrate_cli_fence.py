@@ -272,7 +272,8 @@ def test_loom_migrate_applies_postgres_files_after_the_clickhouse_preflight(
 ) -> None:
     """After the preflight, which creates a missing database and refuses a server the
     files cannot run on; whether a ClickHouse file is pending or not, as a release may
-    add a Postgres file alone. ClickHouse-only has no Postgres step."""
+    add a Postgres file alone. The copy of the document source sync states runs once
+    every file applied. ClickHouse-only has no Postgres step."""
     from server.core import pg
 
     mig_dir, applied, _, order = runner
@@ -283,6 +284,10 @@ def test_loom_migrate_applies_postgres_files_after_the_clickhouse_preflight(
         order.append("postgres")
         return 0
 
+    def copy() -> int:
+        order.append("copy")
+        return 0
+
     def fenced(apply, **_) -> int:
         order.append("fence")
         return apply()
@@ -290,12 +295,14 @@ def test_loom_migrate_applies_postgres_files_after_the_clickhouse_preflight(
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(_ch, "run_postgres_migrations", postgres_files)
     monkeypatch.setattr(_ch, "run_fenced_migrations", fenced)
+    monkeypatch.setattr(_ch, "run_source_states_copy", copy)
     assert serve._cmd_migrate(_migrate_args(migrations_dir=str(mig_dir))) == 0
     assert order == [
         "preflight",
         "client",
         *(["postgres"] if postgres else []),
         *(["fence", "files"] if pending else []),
+        *(["copy"] if postgres else []),
     ]
 
 

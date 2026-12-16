@@ -11,15 +11,14 @@ documents", describes the tables and the order.
 
 from __future__ import annotations
 
-import base64
 import time
 from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import org_quota, org_registry, pg, pg_lease, usage_counts
+from server.core import election_fence, org_quota, org_registry, pg, pg_lease, usage_counts
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
-from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core.errors import NotFoundError, PreconditionFailedError
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.serving import Serving
 from server.observability import pg_pipeline
@@ -71,23 +70,16 @@ class Delivery(NamedTuple):
 # The columns the heads and deliveries also keep as Postgres text (the keys a lock, an
 # erasure and the census read): one holding text Postgres cannot store is refused.
 _KEY_COLUMNS = ("org", "namespace", "source_uri", "user_id")
-# A value the jsonb row holds in place of text Postgres cannot store (a NUL character, a
-# lone surrogate): the text's UTF-8 bytes, surrogates kept, in base64.
-_ENCODED = "$loom_base64"
 
 
 def refuse_unstorable_keys(row: Mapping[str, Any]) -> None:
     """ValidationError (422) when a key column of `row` holds text Postgres cannot store."""
-    for col in _KEY_COLUMNS:
-        if pg.unstorable(row.get(col)):
-            raise ValidationError(
-                f"{col} holds a NUL character or a lone surrogate, which Postgres cannot store"
-            )
+    pg.refuse_unstorable({col: row.get(col) for col in _KEY_COLUMNS})
 
 
 def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """A loom.documents row as JSON values (the pool's jsonb codec encodes them), every
-    value kept exactly: text Postgres cannot store goes in base64 (`_ENCODED`), so any row
+    value kept exactly: text Postgres cannot store goes in base64 (`pg.ENCODED`), so any row
     ClickHouse holds can be written again. A key column holding such text is refused."""
     refuse_unstorable_keys(row)
     out: dict[str, Any] = {}
@@ -95,36 +87,18 @@ def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
         # Whole seconds, as ClickHouse's DateTime keeps them: the head serves what a read
         # of the published row would.
         out[col] = (
-            to_naive_utc_second(val).isoformat() if isinstance(val, datetime) else keep_text(val)
+            to_naive_utc_second(val).isoformat() if isinstance(val, datetime) else pg.keep_text(val)
         )
     return out
 
 
 def decode_row(stored: Mapping[str, Any]) -> dict[str, Any]:
     """The insertable loom.documents row back from its JSON."""
-    out = {col: restore_text(val) for col, val in stored.items()}
+    out = {col: pg.restore_text(val) for col, val in stored.items()}
     for col in _DATETIME_COLS:
         if isinstance(out.get(col), str):
             out[col] = datetime.fromisoformat(out[col])
     return out
-
-
-def keep_text(val: Any) -> Any:
-    """`val` as JSON Postgres can store: text it cannot goes in base64 (`_ENCODED`)."""
-    if isinstance(val, str) and pg.unstorable(val):
-        return {_ENCODED: base64.b64encode(val.encode("utf-8", "surrogatepass")).decode()}
-    if isinstance(val, list):
-        return [keep_text(v) for v in val]
-    return val
-
-
-def restore_text(val: Any) -> Any:
-    """`keep_text`'s value back."""
-    if isinstance(val, dict) and set(val) == {_ENCODED}:
-        return base64.b64decode(val[_ENCODED]).decode("utf-8", "surrogatepass")
-    if isinstance(val, list):
-        return [restore_text(v) for v in val]
-    return val
 
 
 _LOCK_HEADS = (
@@ -360,7 +334,7 @@ async def head_lists(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
         namespace,
         sorted(set(uris)),
     )
-    return {str(r["source_uri"]): str(restore_text(r["access_json"]) or "") for r in got}
+    return {str(r["source_uri"]): str(pg.restore_text(r["access_json"]) or "") for r in got}
 
 
 class HeadRevision(NamedTuple):
@@ -379,7 +353,7 @@ async def head_revisions(
     read without the rest of the row. `held` gives the version ClickHouse holds of each
     source (0 for none): the text is measured, in UTF-8 bytes as Postgres stores it,
     only for a head newer than that, and is 0 otherwise. Text kept in base64
-    (`keep_text`) is measured in that form, so larger than it is."""
+    (`pg.keep_text`) is measured in that form, so larger than it is."""
     uris = sorted(u for u in held if not pg.unstorable(u))
     if not uris or pg.unstorable([org, namespace]):
         return {}
@@ -708,6 +682,25 @@ async def owed_heads(
     return [str(r["source_uri"]) for r in rows]
 
 
+async def owed_heads_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
+    """(address, revision, deleted) of the namespace's heads, live and tombstone, any
+    writer, whose own delivery is owed or parked, in address order and at most `limit`:
+    the deliveries in primary-key order, and for each the head at its address."""
+    if pg.unstorable([org, namespace]):
+        return []
+    rows = await pg.fetch(
+        "SELECT d.source_uri, h.revision, h.deleted FROM loom.knowledge_deliveries d "
+        "CROSS JOIN LATERAL (SELECT h.revision, h.deleted FROM loom.knowledge_heads h "
+        "WHERE NOT d.settled AND h.org = d.org AND h.namespace = d.namespace "
+        "AND h.source_uri = d.source_uri AND h.version = d.version LIMIT 1) h "
+        "WHERE d.org = (SELECT $1::text) AND d.namespace = $2 ORDER BY d.source_uri LIMIT $3",
+        org,
+        namespace,
+        limit,
+    )
+    return [(str(r["source_uri"]), int(r["revision"]), bool(r["deleted"])) for r in rows]
+
+
 async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
     """Which of `uris`, in address order, have a live head `actor` wrote whose own
     delivery is owed or parked (`owed_heads`). Reads deliveries from the first of the
@@ -765,17 +758,19 @@ async def sweep_erasure_evidence(
 ) -> tuple[int, datetime | None]:
     """Delete up to `limit` erased documents' ids older than LOOM_PG_ERASURE_EVIDENCE_HOURS,
     oldest first from `after` (the retention worker's cursor). Returns how many, and the
-    latest erasure time deleted."""
+    latest erasure time deleted. Leader-only: fenced by the workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.erased_documents WHERE ctid IN ("
         "  SELECT ctid FROM loom.erased_documents "
         "  WHERE erased_at < now() - make_interval(hours => $1) "
         "  AND erased_at >= coalesce($3::timestamptz, '-infinity') "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING erased_at) "
         "SELECT count(*), max(erased_at) FROM gone",
         settings.pg_erasure_evidence_hours,
         limit,
         after,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 
@@ -804,15 +799,17 @@ _SETTLED = (
 async def sweep_settled(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` settled deliveries (`complete`) past the insert bound, oldest
     lease first from `after` (the retention worker's cursor). Returns how many, and the
-    latest lease deleted."""
+    latest lease deleted. Leader-only: fenced by the workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.knowledge_deliveries WHERE ctid IN ("
         f"  SELECT ctid FROM loom.knowledge_deliveries WHERE {_SETTLED} "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY lease_until LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING lease_until) "
         "SELECT count(*), max(lease_until) FROM gone",
         pg.insert_bound_s(),
         after,
         limit,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 

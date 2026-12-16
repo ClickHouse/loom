@@ -92,11 +92,24 @@ const BINARY_EXT = new Set([
   ".ttf",
 ]);
 
-/** owner/name from any git remote URL shape, lower-cased, without a trailing
- *  `/` or `.git`; "" if unparseable. */
-export function repoSlug(remoteUrl) {
-  const u = String(remoteUrl || "")
+// The user info of a URL with a scheme: its authority up to the last `@`, after any
+// remote-helper prefixes (`<helper>::`) too. `user@host:path` has no scheme and holds an
+// SSH login name alone.
+const USER_INFO = /^((?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i;
+
+/** A git remote as the plugin's reductions read it (`repoSlug`, `repoIdentity`
+ *  in lib/loom-client.mjs, the candidates of lib/repo-scope.mjs): trimmed, and
+ *  without the user info of a URL with a scheme, which can be a credential. */
+export function withoutUserInfo(remoteUrl) {
+  return String(remoteUrl || "")
     .trim()
+    .replace(USER_INFO, "$1");
+}
+
+/** owner/name from any git remote URL shape, read without its user info,
+ *  lower-cased, without a trailing `/` or `.git`; "" if unparseable. */
+export function repoSlug(remoteUrl) {
+  const u = withoutUserInfo(remoteUrl)
     .replace(/\/+$/, "")
     .replace(/\.git$/, "");
   const m = u.match(/[:/]([^/:]+)\/([^/]+)$/);

@@ -107,7 +107,7 @@ describe("GroupConfirmDialog", () => {
 
   it("stays in view with why when the caller writes none of the documents", () => {
     const { dialog } = open([item("ops", "Runbook", "Deploy")], () => "Needs writer on ops.");
-    expect(within(dialog).getByText("Left out, needs writer: Runbook")).toBeInTheDocument();
+    expect(within(dialog).getByText("Left out: Runbook. Needs writer on ops.")).toBeInTheDocument();
     const confirm = within(dialog).getByRole("button", { name: TITLE });
     expect(confirm).toHaveAttribute("aria-disabled", "true");
     expect(confirm).toHaveAccessibleDescription("None of these documents is one you can write.");

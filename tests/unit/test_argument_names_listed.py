@@ -429,7 +429,7 @@ def _live_refusal_rows(
     bound = current_auth_var.set(auth)
     try:
         with pytest.raises(HTTPException) as refused:
-            http._checked_body(op, "r", dict(arguments), auth)
+            http._checked_body(op, "r", dict(arguments))
         # MCP reads the call's `consumer` before validation (`_bind_caller_identity`).
         consumer.bind_current_consumer(arguments, auth)
         over_mcp = mcp_call._validated_input(1, op, dict(arguments), "r")

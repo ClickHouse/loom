@@ -795,3 +795,13 @@ def test_no_module_that_makes_an_instrument_names_a_tenant_label_outside_a_span(
     assert modules >= 5
     assert found == []
     assert all((root / rel).is_file() for rel in _SPAN_ONLY)
+
+
+def test_governance_removals_count_by_kind_and_cause_only(monkeypatch) -> None:
+    removed, deferred = _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_governance_removed", removed)
+    monkeypatch.setattr(m, "_governance_deferred", deferred)
+    m.record_governance_removals(kind="recording", cause="retention", removed=497, deferred=3)
+    m.record_governance_removals(kind="gdrive", cause="retention", removed=0, deferred=0)
+    attrs = {"kind": "recording", "cause": "retention"}
+    assert removed.calls == [(497, attrs)] and deferred.calls == [(3, attrs)]

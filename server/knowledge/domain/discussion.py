@@ -176,6 +176,35 @@ def discussion_kind(doc_metadata: Mapping[str, Any]) -> Kind | Literal[""]:
     return ""
 
 
+# `discussion_kind` as a SQL condition on a stored document row's `metadata`.
+DISCUSSION_DOC_SQL = (
+    "(JSONExtractString(metadata, 'ingested_format') = 'transcript' "
+    "OR JSONExtractString(metadata, 'source_kind') = 'slack')"
+)
+
+
+def loom_titled(doc_metadata: Mapping[str, Any]) -> bool:
+    """Whether Loom wrote the document's title: a Zoom transcript of a recording source,
+    old or new, never notes by its title (`section_value.is_noise`). A Drive Meet export
+    and a Slack document keep the title their store or source chose."""
+    return (
+        doc_metadata.get("source_kind") == "recording"
+        and doc_metadata.get("ingested_format") == "transcript"
+    )
+
+
+def link_source_of(namespace: str, doc_metadata: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The `(namespace, source name)` whose `recording_links` switch gates the recording
+    link of a document stored in `namespace`: a recording source's document, which is
+    always of namespace access. None for any other document, whose link is served as
+    stored. A recording document that names no source gates on a name no source has, so
+    its link is never served."""
+    if doc_metadata.get("source_kind") != "recording":
+        return None
+    name = doc_metadata.get("source_name")
+    return namespace, name if isinstance(name, str) else ""
+
+
 def normalize_name(value: str) -> str:
     """A person's name as Loom compares it: NFKC, case-folded, every run of whitespace one
     space, the ends trimmed."""
@@ -269,6 +298,10 @@ class CitedSpan:
     title: str
     source_link: str | None  # the document's served link at its source
     item_time: datetime | None  # the document's source date
+    # (namespace, source name) of the recording source whose switch gates the map's
+    # recording link; None for any other document (an upload's link is served as stored).
+    # No default: a span built without it would serve a link its switch turned off.
+    link_source: tuple[str, str] | None
 
 
 # A word of a text: what the compared form keeps between two of its spaces.
@@ -327,6 +360,7 @@ def raw_span(text: str, canonical_start: int, canonical_len: int) -> tuple[int, 
 
 
 __all__ = [
+    "DISCUSSION_DOC_SQL",
     "ITEM_TYPES",
     "KINDS",
     "MAX_HIT_TURNS",
@@ -347,6 +381,8 @@ __all__ = [
     "TurnMap",
     "clock_text",
     "discussion_kind",
+    "link_source_of",
+    "loom_titled",
     "normalize_name",
     "offset_text",
     "raw_index",

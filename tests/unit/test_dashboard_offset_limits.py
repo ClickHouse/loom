@@ -6,7 +6,8 @@ ids are what code.agent_sessions and code.session_timeline take, its worklist ca
 kind in full at the largest `limit` namespace.worklist takes, its audit card's Over time
 windows are days namespace.findings_history answers, its bulk label takes as many tags as
 memory.apply, a report's reason and a report id are cut to what knowledge.reports.update
-and knowledge.corrections.list take, a request id is cut to what run.reliance takes, a
+and knowledge.corrections.list take, a request id is cut to what run.reliance takes, its
+Active board and Runs badge keep to run.active's bounds, a
 served key is one run.list takes, its Served revisions panel asks for no more revisions
 than run.revision_runs lists, a hit it names in a report's search reference has a key
 knowledge.reports.submit takes, its passage search's folder is one `uri_prefix` entry
@@ -14,8 +15,11 @@ knowledge.search takes, its add dialog sends a document date only inside the ran
 stores, its Curator tab asks for the most findings curator.status lists a section, its
 confirms keep to the note and entry bounds of knowledge.update_metadata, a skill's note
 and cited entries are within what skill.save takes, its Fetches windows are days
-skill.usage reports, and a question's own answer and note are what question.answer takes.
-Each constant in frontend/src/api, the session id pattern in frontend/src/lib/sessionId.ts,
+skill.usage reports, a question's own answer and note are what question.answer takes, its
+Catch up tab asks for the most PRs code.catch_up lists, and its Why panel asks about no more
+lines than code.why reads.
+Each constant in frontend/src/api, the fleet's limit in frontend/src/lib/fleet.ts,
+the session id pattern in frontend/src/lib/sessionId.ts,
 the folder's length in frontend/src/views/LibraryPassageFilters.tsx and the date range in
 frontend/src/flows/AddDocumentDialog.tsx must equal the server's bound, or the request is
 a 422."""
@@ -34,7 +38,9 @@ from server.code.api.models_agent_use import (
     CodeAgentUseInput,
     CodeSessionTimelineInput,
 )
+from server.code.api.models_history import CodeCatchUpInput
 from server.code.domain.clients import ID_RE
+from server.code.domain.index.blame_range import MAX_LINES as BLAME_MAX_LINES
 from server.identity.api.models_findings_history import NamespaceFindingsHistoryInput
 from server.identity.api.models_skills import SkillEvidence, SkillSaveInput, SkillUsageInput
 from server.identity.api.models_worklist import NamespaceWorklistInput
@@ -52,7 +58,7 @@ from server.memory.api.models_apply import ApplyLabel
 from server.memory.api.models_curator import CuratorStatusInput
 from server.tasks.api.models_question import QuestionAnswerInput
 from server.tasks.api.models_revision import RunRevisionRunsInput
-from server.tasks.api.models_run import RunListInput, RunRelianceInput
+from server.tasks.api.models_run import RunActiveInput, RunListInput, RunRelianceInput
 
 FRONTEND_API = Path(__file__).resolve().parents[2] / "frontend/src/api"
 
@@ -64,10 +70,12 @@ def _bound(model: type, field: str, bound: str) -> int:
     raise AssertionError(f"{model.__name__}.{field} has no {bound} bound")
 
 
-def _constant(file: str, name: str) -> int:
-    src = (FRONTEND_API / file).read_text()
+def _constant(file: str | Path, name: str) -> int:
+    """`name`'s value in `file`: a module of frontend/src/api, or the path given."""
+    path = file if isinstance(file, Path) else FRONTEND_API / file
+    src = path.read_text()
     m = re.search(rf"export const {name} = ([0-9_]+);", src)
-    assert m, f"{name} not found in frontend/src/api/{file}"
+    assert m, f"{name} not found in {path}"
     return int(m.group(1).replace("_", ""))
 
 
@@ -93,6 +101,23 @@ def test_a_request_id_and_a_served_key_are_within_the_ops_bounds() -> None:
     assert _constant("runs.ts", "RUN_LIST_MAX_SERVED_KEY") == _bound(
         RunListInput, "served_key", "max_length"
     )
+
+
+def test_the_active_runs_reads_are_within_run_active_bounds() -> None:
+    # Pydantic applies every max_length a field carries: the smallest is the bound.
+    names = min(
+        int(m.max_length)
+        for m in RunActiveInput.model_fields["namespaces"].metadata
+        if hasattr(m, "max_length")
+    )
+    assert _constant(FRONTEND_API.parent / "lib/fleet.ts", "FLEET_LIMIT") == names
+    assert _constant("runsNeedYou.ts", "RUN_ACTIVE_MAX_LIMIT") == _bound(
+        RunActiveInput, "limit", "le"
+    )
+    assert _constant("runs.ts", "RUN_ACTIVE_MAX_CLOSED_WITHIN") == _bound(
+        RunActiveInput, "closed_within_seconds", "le"
+    )
+    assert _constant("runs.ts", "PR_NUMBER_MAX") == _bound(RunActiveInput, "pr_number", "le")
 
 
 def test_the_served_revisions_limit_is_run_revision_runs_limit_le() -> None:
@@ -251,3 +276,10 @@ def test_the_curator_tab_asks_for_the_most_findings_curator_status_lists() -> No
     assert _constant("curator.ts", "CURATOR_FINDINGS_MAX") == _bound(
         CuratorStatusInput, "limit", "le"
     )
+
+
+def test_catch_up_and_why_ask_within_their_ops_bounds() -> None:
+    assert _constant("code.ts", "CATCH_UP_MAX_LIMIT") == _bound(CodeCatchUpInput, "limit", "le")
+    # code.why cuts a longer range to these lines from its first: asking for more would
+    # show a range the answer does not cover.
+    assert _constant("code.ts", "CODE_WHY_MAX_LINES") == BLAME_MAX_LINES

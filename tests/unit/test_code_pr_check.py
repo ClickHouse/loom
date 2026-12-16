@@ -16,6 +16,7 @@ import server.code.app.pr_check as h
 from server.code.api.models_review import CodePrCheckInput
 from server.code.domain import pr_check as pc
 from server.core.errors import ValidationError
+from server.memory.domain import pr_block
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -39,6 +40,18 @@ def test_draft_collects_tokens_paths_and_issue_numbers_from_text_and_input() -> 
     assert "quotastore" in d.title_tokens and "reserve" in d.title_tokens
     assert not d.empty()
     assert pc.Draft.build(title="", body="", paths=[], symbols=[], issues=[]).empty()
+
+
+def test_a_reference_in_the_decisions_block_is_no_issue_of_the_draft() -> None:
+    entry = pr_block.BlockEntry(
+        "decision:" + "1" * 16, "decided", "Retry uploads", "Retries", "", ()
+    )
+    block = pr_block.render([entry], (), more=0, private=0, run_ids=[]).text
+    typed = block.replace("**Loom key:**", "fixes #13, see #14\n**Loom key:**")
+    d = pc.Draft.build(
+        title="Retry", body=f"Fixes #120\n\n{typed}\n", paths=[], symbols=[], issues=[]
+    )
+    assert d.issues == [120] and "13" not in d.body
 
 
 def _cand(**kw: Any) -> pc.Candidate:

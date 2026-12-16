@@ -266,8 +266,9 @@ error or on Ctrl-C keeps its own exit code and prints the same line.
 An import that wrote a turn ends with its `undo:` line, and so does one that stops on a
 turn the server may have stored (no answer, an error, or an answer that ignored `ts` or
 `source_class`) or that Ctrl-C stops after it sent a turn. The line names the server the
-import wrote to, the `--profile` it was given and, when it is not the token's, the
-`--org`, so the command reaches the batch from any shell. It carries no token: run it
+import wrote to, the `--profile` it was given and the `--org`, when it is not the
+token's or when the import was given a `--token` that names an org, so the command
+reaches the batch from any shell. It carries no token: run it
 signed in as you were for the import. `--undo` with the batch id removes the turns that
 run wrote. Alone it counts them and the sessions it changes, which include up to 10 that
 a stopped `--apply` emptied but left titled; `--apply` removes them and blanks every such

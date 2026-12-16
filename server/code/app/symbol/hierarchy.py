@@ -14,8 +14,11 @@ from server.observability import degradations
 logger = logging.getLogger(__name__)
 
 
-# a Swift extension declares the conformances it adds to its type
-_HIERARCHY_KINDS = frozenset({"class", "struct", "interface", "enum", "trait", "type_extension"})
+# a Swift extension declares the conformances it adds to its type, and a Java record the
+# interfaces it implements
+_HIERARCHY_KINDS = frozenset(
+    {"class", "struct", "interface", "enum", "trait", "type_extension", "record"}
+)
 
 
 _HIERARCHY_LIMIT = 60

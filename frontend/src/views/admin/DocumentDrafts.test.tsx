@@ -139,6 +139,7 @@ describe("The Review queue's Document drafts tab", () => {
           source_uri: "docs/runbook-v2.md",
           title: "Runbook v2",
           base_revision: 0,
+          creates: true,
           replaces: ["docs/runbook.md"],
           bytes: 300,
           change_note: "split the runbook",
@@ -155,6 +156,43 @@ describe("The Review queue's Document drafts tab", () => {
     expect(screen.getByText("Runbook v2")).toBeInTheDocument();
     expect(screen.getByText("A new document; publishing marks docs/runbook.md replaced")).toBeInTheDocument();
     expect(screen.getByText(/1 h ago · \+300 bytes/)).toBeInTheDocument();
+    expect(screen.getByText("New document, draft waiting")).toBeInTheDocument();
+  });
+
+  // Fails if a code draft names the agent kind instead of Loom's requester, or its new
+  // document is not marked one or reads as replacing documents it does not name.
+  it("names the requester of a code draft", async () => {
+    const at = new Date(Date.now() - 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
+    stubFetch(
+      [],
+      [],
+      [
+        {
+          namespace: "team",
+          draft_id: "d3",
+          source_uri: "code-doc:src",
+          title: "src",
+          author: "human:alice",
+          author_kind: "person",
+          session_id: "-",
+          content_sha256: "e".repeat(64),
+          state: "open",
+          created_at: at,
+          updated_at: at,
+          base_revision: 0,
+          creates: true,
+          drafted_from: "code",
+          replaces: [],
+        },
+      ],
+    );
+    seed("writer");
+    const { container } = render(<DocumentDraftsPanel />);
+    const link = await screen.findByRole("link", { name: "Review the code draft of code-doc:src, asked for by alice" });
+    expect(link.getAttribute("href")).toContain("draft=d3");
+    expect(screen.getByText("New document, draft waiting")).toBeInTheDocument();
+    expect(screen.queryByText(/publishing marks/)).not.toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("says none waits", async () => {

@@ -200,20 +200,37 @@ describe("Transport", () => {
     expect(calls.length).toBe(sent);
   });
 
-  it.each(["localhost:7777", "not a url", "ftp://loom.test", "http://u:p@loom.test", "http://"])(
-    "refuses baseUrl %s when it is built",
-    (baseUrl) => {
-      let err: unknown;
-      try {
-        new Transport({ baseUrl });
-      } catch (e) {
-        err = e;
-      }
-      expect(err).toBeInstanceOf(LoomError);
-      expect([(err as LoomError).category, (err as LoomError).retryable]).toEqual(["input", false]);
-      expect((err as LoomError).message).not.toContain("u:p");
-    },
-  );
+  it.each([
+    ["localhost:7777", ""],
+    ["not a url", ""],
+    ["ftp://loom.test", ""],
+    ["http://u:p@loom.test", ""],
+    ["http://", ""],
+    ["http://loom.test/base?key=word", ""],
+    ["http://loom.test/base#frag", ""],
+    ["http://loom.test/base?", ""],
+    ["http://loom.test/@team", "; an @ in its path is written %40"],
+    ["http://ci/made-up@loom.test", "; an @ in its path is written %40"],
+  ])("refuses baseUrl %s when it is built, with a text that holds no part of it", (baseUrl, advice) => {
+    let err: unknown;
+    try {
+      new Transport({ baseUrl });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(LoomError);
+    expect([(err as LoomError).category, (err as LoomError).retryable]).toEqual(["input", false]);
+    expect((err as LoomError).message).toBe(
+      `Transport: baseUrl must be an http(s) URL without user:password@, query or fragment${advice}`,
+    );
+  });
+
+  it("builds on a baseUrl whose path writes an @ as %40 and keeps it in every request", async () => {
+    const { t, calls } = transport([{ status: 200, body: {} }], { baseUrl: "http://loom.test/%40team" });
+    await t.post("memory.get", {});
+    expect(t.baseUrl).toBe("http://loom.test/%40team");
+    expect(calls[0].url).toBe("http://loom.test/%40team/v1/memory.get");
+  });
 
   it("surfaces BackendUnavailable after the last 5xx and never retries a 4xx", async () => {
     const { t, calls } = transport([

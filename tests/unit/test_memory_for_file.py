@@ -201,6 +201,51 @@ async def test_printed_names_each_row_of_the_block_with_its_line(
     }
 
 
+@pytest.mark.asyncio
+async def test_a_set_aside_decision_prints_on_one_capped_line_and_is_not_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision the team set aside states nothing that holds for the file: it is held to
+    the budget on one capped line under its label, never whole, and a reader may take its
+    line out; a current decision still prints whole and binding."""
+    stated = "Ingest through Kafka so a replay is cheap. " + "x" * 900
+    aside = _row(
+        "dec_kafka",
+        json.dumps(stated),
+        memory_type="decision",
+        namespace="ns",
+        tags=["decision", "set-aside:constraint", "set-aside-on:2026-12-15"],
+    )
+    current = _row(
+        "dec_batch",
+        json.dumps("Ingest in batches of ten thousand rows."),
+        memory_type="decision",
+        namespace="ns",
+        tags=["decision"],
+    )
+
+    async def merged(*_: Any, **__: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [aside, current], False, 0
+
+    async def others(*_: Any) -> tuple[list[dict[str, Any]], int]:
+        return [], 0
+
+    monkeypatch.setattr(mff, "_merged_rows", merged)
+    monkeypatch.setattr(mff, "_own_rows", others)
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    )
+    assert [(p.memory_key, p.binding) for p in out.printed] == [
+        ("dec_kafka", False),
+        ("dec_batch", True),
+    ]
+    lead = "- dec_kafka: (set aside: a constraint, 15 Dec) "
+    assert out.printed[0].line.startswith(lead + "Ingest through Kafka")
+    assert len(out.printed[0].line) <= len(lead) + mff._LINE_CHARS
+    assert out.printed[1].line == "- dec_batch [decision]: Ingest in batches of ten thousand rows."
+    assert served_label.SET_ASIDE_PART in out.rendered
+
+
 def test_render_block_folds_a_value_to_one_capped_line() -> None:
     value = "first line\nsecond line " + "y" * 600
     text, _, truncated = mff.render_block("a.py", [_row("long", value)], 10_000)
@@ -433,6 +478,37 @@ def test_an_extracted_decision_is_served_as_it_is() -> None:
         f"- Decision (by cli:decisions, 3 days ago): Decided X because Y. — source: {_SOURCE} "
         "[id: design/x]"
     )
+
+
+def _read_back(source_class: str, tags: list[str]) -> dict[str, Any]:
+    """A decision read back from a merged PR description, undecided, at its PR citation."""
+    return _row(
+        "decision:abc",
+        json.dumps("Proposed retry with backoff because a fixed delay overloaded the store."),
+        memory_type="decision",
+        tags=tags,
+        pinned=0,
+        namespace="code-repo",
+        agent="loom-decisions",
+        actor="worker:code-pr-decisions",
+        source_class=source_class,
+        source_resource_id="pr:github.com/acme/shop#7",
+        updated_at=datetime(2026, 9, 22, 12),
+    )
+
+
+def test_an_external_read_back_row_names_its_author_unverified() -> None:
+    tagged = ["decision", "decision:proposed", "source-kind:pr_description"]
+    unverified = "(undecided, from an unverified PR author) Retry with backoff"
+    text, _, _ = mff.render_block(
+        "src/a.cpp", [_read_back("external", tagged)], 10_000, home="me", now=_NOW
+    )
+    assert f"): {unverified}" in text
+    assert served_label.UNVERIFIED_PR_PART in text
+    for row in (_read_back("derived", tagged), _read_back("external", tagged[:2])):
+        text, _, _ = mff.render_block("src/a.cpp", [row], 10_000, home="me", now=_NOW)
+        assert "): (undecided) Retry with backoff" in text
+        assert served_label.UNVERIFIED_PR_PART not in text
 
 
 def test_a_row_that_is_not_a_decision_gets_no_decision_marks() -> None:

@@ -50,6 +50,7 @@ from server.knowledge.store import ingestions
 from server.knowledge.store import sources as sources_repo
 from server.settings import settings
 from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._source_states import stored_detail
 from tests.integration._sources import CONFIG as SOURCE_CONFIG
 from tests.integration._sources import seed_source
 from tests.integration._suite_reads import SuiteReads
@@ -606,13 +607,7 @@ def test_an_assigned_sources_status_lists_the_put_a_suite_holds(
 
 def _source_state(ch_client: Any, org: str, name: str) -> dict[str, Any]:
     """The stored sync detail of the worker namespace's source `name`."""
-    rows = ch_client.query(
-        "SELECT detail FROM loom.code_index_state FINAL WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND state_key = {key:String}",
-        parameters={"org": org, "ns": WORKER_HOME, "key": f"knowledge_source:{name}"},
-    ).result_rows
-    detail: dict[str, Any] = json.loads(rows[0][0]) if rows else {}
-    return detail
+    return stored_detail(ch_client, org, WORKER_HOME, name)
 
 
 def test_a_document_that_leaves_the_listing_leaves_the_record(

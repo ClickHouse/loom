@@ -89,6 +89,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/pass_fetch.py::_FETCHED_THIS_PASS": "in-flight: emptied at each pass's start",
     "server/code/app/index/pass_fetch.py::_PR_HEADS_FETCHED_AT": _PER_MIRROR,
     "server/code/app/index/pass_fetch.py::_UNPINNED": _PER_MIRROR,
+    "server/code/app/index/shards.py::_unkept_since": "code-keyed: a configured entry's mirror, pruned to them at each sweep",
     "server/code/app/index/tier_health.py::_HELD": "per-mirror: a not-due tier of an entry this host indexes, dropped when the entry is forgotten",
     "server/code/app/index/pr_overlay.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index_status.py::_ledger_passes_inflight": _IN_FLIGHT,
@@ -118,6 +119,8 @@ UNBOUNDED: dict[str, str] = {
     "server/core/namespace_write_marks.py::_pending": _OWED,
     "server/core/org_quota.py::_limits": "per-org: an org's own limits, rebuilt from each override snapshot",
     "server/core/org_quota.py::_unusable": _CODE_KEYED,
+    "server/core/pg_cursors.py::_done": "code-keyed: one entry per copy record the code names, never dropped",
+    "server/core/pg_listen.py::_warned": _CODE_KEYED,
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
@@ -150,10 +153,14 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/workers/org_usage_recount.py::_passed_over": "per-org: an org's recount that timed out, dropped when its retry is due",
     "server/insights/app/analysis.py::_running": _PER_ORG,
     "server/insights/app/provider_barrier.py::_sweep_stale": "in-flight: a sweep pass's blockers, emptied when the pass ends",
+    "server/insights/workers/usage_cost_rollup.py::_retry_at": "owed: an hour still to roll up, dropped once rolled up or past LOOKBACK",
+    "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,
     "server/knowledge/app/copy_freshness.py::_reading": _IN_FLIGHT,
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
     "server/knowledge/app/grep.py::_ORG_SLOTS": "in-flight: an org's running knowledge.grep calls, deleted when the count returns to 0",
+    "server/knowledge/app/hold_release.py::_EVALUATORS": "code-keyed: a (kind, cause) each module of EVALUATOR_MODULES registers at import",
+    "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
     "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
@@ -180,6 +187,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/worklist.py::_running": _IN_FLIGHT,
     "server/memory/app/worklist.py::_waiting": _IN_FLIGHT,
     "server/memory/store/usage.py::_IN_FLIGHT": _IN_FLIGHT,
+    "server/memory/workers/observe_extract.py::_backoff": _PRUNED,
     "server/memory/workers/structured_profile.py::_backoff": _PRUNED,
     "server/memory/workers/structured_profile.py::_namespace_backoff": _PRUNED,
     "server/memory/workers/structured_profile.py::_refused": _PRUNED,
@@ -194,6 +202,8 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_repair_walk_started": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_code_tier_sweeps": "code-keyed: one per compiler tier and scope",
+    "server/observability/metrics_gauges.py::_code_mirror_bytes": "code-keyed: one per other workers pod, replaced whole each host round",
+    "server/observability/metrics_gauges.py::_lineage_lags": "code-keyed: one per decision cascade gauge",
     "server/observability/provider_health.py::_state": _CODE_KEYED,
     "server/observability/usage_meter.py::_totals": "per-org: a total per (org, day, meter), dropped after its day once flushed",
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,
@@ -205,6 +215,8 @@ UNBOUNDED: dict[str, str] = {
     "server/tasks/workers/webhook_deliver.py::_warned_missing_secret": _CODE_KEYED,
     "server/tracker/app/similar.py::_BACKGROUND": _IN_FLIGHT,
     "server/tracker/domain/sources.py::_warned": _CODE_KEYED,
+    "server/workers/pg_publish_jobs.py::_after": "code-keyed: one org per publish kind",
+    "server/workers/pg_publish_jobs.py::_partitions": "code-keyed: one entry per projection",
     "source_worker/loom_source_worker/sync.py::_claim_failed_logged_at": _CODE_KEYED,
 }
 
@@ -219,6 +231,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/memory/app/decision_cascade.py::_SEEN": (
         "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"
         " one costs one extra backfill"
+    ),
+    "server/knowledge/app/turn_backfill.py::state.failures": (
+        "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"
+        " a dropped one starts its tries again"
     ),
 }
 

@@ -40,12 +40,15 @@ from server.core.key_range import key_range_where
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tombstone_purge import TOMBSTONE_DAYS, purge_tombstones
 from server.core.vectors.index import state as index_state
+from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import blobs, chunks, documents, pg_documents
 
 _S = "String"
-_KIND = "Enum8('derived_from' = 1, 'replaces' = 2)"
+# the enum columns' types, as the tables declare them, so a keyed delete matches
+_KIND = "Enum8('derived_from' = 1, 'replaces' = 2, 'rests_on' = 3)"
+_CAUSE = "Enum8('code' = 1, 'source' = 2, 'decision' = 3)"
 # each table's sort key with its ClickHouse types, org first
 DOCUMENT_KEYS: dict[str, tuple[tuple[str, str], ...]] = {
     "loom.document_parses": (("org", _S), ("namespace", _S), ("source_uri", _S)),
@@ -63,7 +66,7 @@ DOCUMENT_KEYS: dict[str, tuple[tuple[str, str], ...]] = {
         ("namespace", _S),
         ("source_uri", _S),
         ("section_key", _S),
-        ("cause", "Enum8('code' = 1, 'source' = 2)"),
+        ("cause", _CAUSE),
     ),
     "loom.document_links": (
         ("org", _S),
@@ -87,16 +90,26 @@ PAGE_KEYS = 10_000  # not a setting: tombstoned keys one page reads
 
 
 async def purge_page(
-    org: str, table: str, after: tuple[Any, ...] | None, *, ch: _CHClient | None = None
+    org: str,
+    table: str,
+    after: tuple[Any, ...] | None,
+    *,
+    held_ns: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> tuple[tuple[Any, ...] | None, int]:
     """Purge one page of `org`'s keys of `table` holding a tombstone older than
     TOMBSTONE_DAYS, after `after` (the key below org; None from the start): the next
-    page's start (None once a page came back short) and the keys purged."""
+    page's start (None once a page came back short) and the keys purged. In the
+    namespaces `held_ns` (those with an active legal hold) a held document's keys stay;
+    a hold target of a kind this build does not know fails the statement."""
     ch = ch or _default_client()
     key = DOCUMENT_KEYS[table]
     names = [c for c, _ in key]
     params: dict[str, Any] = {"days": TOMBSTONE_DAYS, "lim": PAGE_KEYS}
     since = key_range_where(names[1:], org, after, None, params, types=[t for _, t in key[1:]])
+    if held_ns:
+        since += f" AND (namespace, source_uri) NOT IN ({HELD_DOCUMENTS_SQL})"
+        params |= {"org": org, "held_ns": list(held_ns)}
     rows = await ch.query_all(
         f"SELECT {', '.join(names)} FROM {table}"
         f" WHERE tombstoned_at < now64(3) - INTERVAL {{days:UInt32}} DAY{since}"
@@ -147,6 +160,10 @@ NOT_DOCUMENT_CONTENT: Final = {
         " purged document, and purge_decisions scrubs their edges"
     ),
     "loom.document_removals": "the removal's own record: an address and a cause, no text",
+    "loom.erasure_hold_waits": (
+        "an erasure's wait on a held document: an address and hold numbers, no text; the"
+        " release leg marks it done, and a done row is deleted 90 days after it finished"
+    ),
 }
 # The floor of a whole purge: every version. Fits UInt64 and a Postgres bigint.
 FULL: Final = pg_documents.WHOLE
@@ -693,7 +710,8 @@ async def unfinished_mutations(*, postings: bool = True, ch: _CHClient | None = 
     caller sent its own unwaited postings delete."""
     tables = [*_MUTATED, "chunk_terms"] if postings else list(_MUTATED)
     row = await (ch or _default_client()).query_one(
-        "SELECT count() AS n FROM system.mutations WHERE database = 'loom' AND is_done = 0"
+        "SELECT count() AS n FROM system.mutations WHERE database = currentDatabase()"
+        " AND is_done = 0"
         " AND table IN {tables:Array(String)}",
         {"tables": tables},
     )

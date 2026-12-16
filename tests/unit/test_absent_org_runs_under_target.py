@@ -449,7 +449,7 @@ def test_a_padded_org_or_namespace_runs_stripped(seen: list[tuple[str, str, str]
 def test_the_ledger_records_a_padded_name_stripped() -> None:
     from server.transport._common import ledger_identity
 
-    row = ledger_identity({"org": " globex ", "namespace": " ns1 "})
+    row = ledger_identity("memory.set", {"org": " globex ", "namespace": " ns1 "})
     assert (row["org"], row["namespace"]) == ("globex", "ns1")
 
 

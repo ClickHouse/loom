@@ -91,6 +91,15 @@ def test_codex_wiring_matches_on_codex_tool_names() -> None:
     assert not any(m in {"Read", "Grep", "Read|Grep|Bash"} for m in pre)
 
 
+def test_session_start_matcher_takes_every_source() -> None:
+    """Codex matches a SessionStart group on the start's `source`, and starts a forked
+    thread with `fork`: a matcher without it never runs the start hook for a fork, which
+    then inherits neither the off spans nor the workstream of the session it copied."""
+    (group,) = _hooks(CODEX / "hooks" / "hooks.json")["SessionStart"]
+    for source in ("startup", "resume", "clear", "compact", "fork"):
+        assert re.fullmatch(group["matcher"], source), source
+
+
 def test_codex_session_end_runs_only_fire_and_forget_scripts() -> None:
     """Codex gives SessionEnd hooks one second; the conversation hook (which
     waits for a settle and reads a file) does its work at Stop."""
@@ -384,12 +393,14 @@ def test_skills_find_the_codex_plugin_root_under_the_loom_marketplace() -> None:
         assert glob.startswith(".codex/plugins/cache/loom/loom/*/"), f"{path}: {glob}"
 
 
-def test_loom_switch_skill_is_user_only() -> None:
-    """No model invokes the switch skill on its own, under either host: Claude
-    Code reads `disable-model-invocation`, Codex reads `agents/openai.yaml`.
-    A switch is the person's, never the agent's."""
+@pytest.mark.parametrize("name", ["loom-switch", "loom-runs"])
+def test_user_only_skills_are_user_only(name: str) -> None:
+    """No model invokes these skills on its own, under either host: Claude Code
+    reads `disable-model-invocation`, Codex reads `agents/openai.yaml`. A switch
+    is the person's, never the agent's, and the runs listing puts other runs'
+    data into the context only when the person asks for it."""
     for root in (CLAUDE, CODEX):
-        skill = root / "skills" / "loom-switch"
+        skill = root / "skills" / name
         text = (skill / "SKILL.md").read_text()
         front = text.split("\n---\n", 1)[0]
         assert re.search(r"^disable-model-invocation: true$", front, re.MULTILINE), root.name

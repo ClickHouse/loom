@@ -114,3 +114,13 @@ def test_a_definition_is_refused_by_the_retirements_its_rule_covers() -> None:
     assert refuses_retirement(shared) and not refuses_retirement(private)
     assert refuses_cross_key_retirement(shared) and refuses_cross_key_retirement(private)
     assert not refuses_cross_key_retirement(_row("g"))
+
+
+@pytest.mark.parametrize("kind", ["requirement", "hypothesis", "experiment"])
+def test_a_kind_row_refuses_cross_key_retirement(kind: str) -> None:
+    # Judged against no row under another key: no supersede, value update, closed-triple
+    # retirement, consolidation or capture review retires it, though a retirement of its
+    # own key still may.
+    row = _row("h").model_copy(update={"memory_type": kind})
+    assert refuses_cross_key_retirement(row) and not refuses_retirement(row)
+    assert not refuses_cross_key_retirement(row.model_copy(update={"memory_type": "decision"}))

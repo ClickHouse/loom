@@ -9,7 +9,7 @@ import logging
 from collections.abc import Awaitable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 import server.memory.store as memory_repo
 from server.core import scan_slots, usage_counters
@@ -19,10 +19,18 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_search_proofs import SearchProofs
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.app.code_link_reads import guidance_code_states
-from server.memory.app.decision_trust import apply_page_trust
+from server.memory.app.decision_trust import (
+    GUIDANCE_WIRE,
+    TrustFields,
+    apply_trust,
+    facts_of,
+    skipped,
+    trust_fields,
+)
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
@@ -30,7 +38,7 @@ from server.memory.app.serve_line import current_serve_line, line_scope_label
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.upstream import row_flags
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import fact_scope, memory_stage, served_label
+from server.memory.domain import fact_scope, memory_stage, record_kinds, served_label
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import (
     UseGuidance,
@@ -75,22 +83,34 @@ async def recall_guidance_for_rows(
 ) -> list[UseGuidance]:
     """Project guidance from the authorized revisions whose bodies supply recall. Reads
     no event and no upstream note: for procedures, which are never out of date by one."""
-    guidance, _, _ = await _recall_guidance(org, rows, procedure_statuses, _none(rows), _none(rows))
-    return guidance
+    read = await _recall_guidance(
+        org, rows, procedure_statuses, _none(rows), _none(rows), skipped({})
+    )
+    return read.guidance
 
 
-async def recall_guidance_with_events(
-    org: str, rows: list[dict[str, Any]]
-) -> tuple[list[UseGuidance], list[EventFlag | None], list[UpstreamFlag | None]]:
+class RecallGuidance(NamedTuple):
+    """Each listed row's use guidance, event flag, upstream change and trust fields (None
+    for a row that is no decision), aligned with the rows."""
+
+    guidance: list[UseGuidance]
+    flags: list[EventFlag | None]
+    upstream: list[UpstreamFlag | None]
+    trust: list[TrustFields | None]
+
+
+async def recall_guidance_with_events(org: str, rows: list[dict[str, Any]]) -> RecallGuidance:
     """`recall_guidance_for_rows`, the event flag of each row that is out of date
-    (`guidance_event_flags`) and the newest change of each row a memory it rests on
-    changed (`upstream.row_flags`), aligned with `rows`."""
+    (`guidance_event_flags`), the newest change of each row a memory it rests on changed
+    (`upstream.row_flags`), and each decision's trust fields, read beside them, which
+    its guidance is decided with and its listed line serves."""
     return await _recall_guidance(
         org,
         rows,
         None,
         guidance_event_flags(org, rows),
         row_flags(org, rows, op="memory.stack"),
+        trust_fields(org, rows, want=GUIDANCE_WIRE),
     )
 
 
@@ -105,12 +125,14 @@ async def _recall_guidance(
     procedure_statuses: list[str] | None,
     event_read: Awaitable[list[EventFlag | None]],
     upstream_read: Awaitable[list[tuple[str, UpstreamFlag | None]] | list[None]],
-) -> tuple[list[UseGuidance], list[EventFlag | None], list[UpstreamFlag | None]]:
-    code_states, source_states, flags, upstream = await asyncio.gather(
+    trust_read: Awaitable[dict[str, TrustFields]],
+) -> RecallGuidance:
+    code_states, source_states, flags, upstream, trust = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         event_read,
         upstream_read,
+        trust_read,
     )
     statuses = (
         procedure_statuses
@@ -118,6 +140,7 @@ async def _recall_guidance(
         else [procedure_status_for_row(row) for row in rows]
     )
     notes = [u or ("not_applicable", None) for u in upstream]
+    trusted = [trust.get(str(row.get("memory_id") or "")) for row in rows]
     guidance = [
         guidance_for_row(
             row,
@@ -126,12 +149,16 @@ async def _recall_guidance(
             procedure_status=status,
             event_state="closed" if flag else "not_applicable",
             upstream_state=note[0],
+            pursuit=record_kinds.state_value(
+                str(row.get("memory_type") or ""), row.get("tags") or ()
+            ),
+            discussion=facts_of(t),
         )
-        for row, code, source, status, flag, note in zip(
-            rows, code_states, source_states, statuses, flags, notes, strict=True
+        for row, code, source, status, flag, note, t in zip(
+            rows, code_states, source_states, statuses, flags, notes, trusted, strict=True
         )
     ]
-    return guidance, flags, [note[1] for note in notes]
+    return RecallGuidance(guidance, flags, [note[1] for note in notes], trusted)
 
 
 @dataclass
@@ -253,6 +280,9 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
           )
           AND ({FILE_LISTING_VISIBLE})
           AND status IN ('active', 'conflicted')
+          -- a pin keeps a row in the stack, but a refuted or set-aside one is no current
+          -- context: it stays findable by search
+          AND NOT {record_kinds.NOT_CURRENT_SQL}
           AND {fact_scope.in_line_sql()}
           {scope}
         ORDER BY version DESC
@@ -266,17 +296,19 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     pinned_rows, dropped = await current_file_rows(input.org, pinned_rows)
     fill.stale_dropped += dropped
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
-    guidance, flags, upstream = await recall_guidance_with_events(input.org, pinned_rows)
-    for r, use_guidance, flag, changed in zip(pinned_rows, guidance, flags, upstream, strict=True):
+    guidance, flags, upstream, trust = await recall_guidance_with_events(input.org, pinned_rows)
+    listed = zip(pinned_rows, guidance, flags, upstream, trust, strict=True)
+    for r, use_guidance, flag, changed, t in listed:
         # A pin decides an undecided row: its idea prints the option alone.
         val = _served_value(r.get("value"))
         cost = _est_tokens(val)
         if not fill.fits(cost):
             break
+        memory_type = str(r.get("memory_type") or "")
         entry = _StackEntry(
             section="pinned",
             memory_key=r["memory_key"],
-            memory_type=str(r.get("memory_type") or ""),
+            memory_type=memory_type,
             value=val,
             tokens=cost,
             pinned=True,
@@ -285,16 +317,18 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
             actor=str(r.get("actor") or ""),
             use_guidance=use_guidance,
             event=flag,
+            kind_state=kind_state(memory_type, r.get("tags") or ()),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._upstream_change = changed
+        apply_trust(entry, t)
         fill.add(entry, r)
 
 
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
-    """Section 3: recent recall (excludes pinned, already returned, and undecided rows,
-    which are standing context in no mode). Returns the most recent recalled excerpt, the
-    knowledge section's fallback query."""
+    """Section 3: recent recall (excludes pinned, already returned, and undecided, refuted
+    or set-aside rows, which are standing context in no mode). Returns the most recent
+    recalled excerpt, the knowledge section's fallback query."""
     pinned_keys = {e.memory_key for e in fill.entries if e.section == "pinned"}
     # Recent recall is query-independent: it replays whatever was recalled
     # lately into every pack. A `medium` row (a contact detail) recalled by an
@@ -337,6 +371,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND (sensitivity != 'medium' OR {{medium_ok:UInt8}} = 1)
           AND pinned = 0
           AND NOT {memory_stage.UNDECIDED_SQL}
+          AND NOT {record_kinds.NOT_CURRENT_SQL}
           AND {fact_scope.in_line_sql()}
           AND {usage_counters.RECALL_COUNT} > 0
           {scope}
@@ -351,8 +386,9 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     recent_rows, dropped = await current_file_rows(input.org, recent_rows)
     fill.stale_dropped += dropped
     note_selected(input.namespace, recent_rows)  # past the head filter: the rows served
-    guidance, flags, upstream = await recall_guidance_with_events(input.org, recent_rows)
-    for r, use_guidance, flag, changed in zip(recent_rows, guidance, flags, upstream, strict=True):
+    guidance, flags, upstream, trust = await recall_guidance_with_events(input.org, recent_rows)
+    listed = zip(recent_rows, guidance, flags, upstream, trust, strict=True)
+    for r, use_guidance, flag, changed, t in listed:
         if r["memory_key"] in pinned_keys:
             continue
         val = _served_value(r.get("value"))
@@ -361,10 +397,11 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             break
         if not most_recent_excerpt:
             most_recent_excerpt = val[:200]
+        memory_type = str(r.get("memory_type") or "")
         entry = _StackEntry(
             section="recent_recall",
             memory_key=r["memory_key"],
-            memory_type=str(r.get("memory_type") or ""),
+            memory_type=memory_type,
             value=val,
             tokens=cost,
             recall_count=int(r.get("recall_count") or 0),
@@ -372,9 +409,11 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             actor=str(r.get("actor") or ""),
             use_guidance=use_guidance,
             event=flag,
+            kind_state=kind_state(memory_type, r.get("tags") or ()),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._upstream_change = changed
+        apply_trust(entry, t)
         fill.add(entry, r)
     return most_recent_excerpt
 
@@ -556,15 +595,13 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
             most_recent_excerpt = await _stack_recent(ch, input, fill)
             seed = (input.seed_query or "").strip() or most_recent_excerpt
             # The procedures fill the stack and the knowledge is rendered after them; the
-            # two read nothing of each other, so they are collected together, beside the
-            # trust fields of the memory rows already in. Both search: under the Postgres
-            # authority their reads share one claim on the org's scan slots, in a pack the
-            # pack's.
+            # two read nothing of each other, so they are collected together. Both search:
+            # under the Postgres authority their reads share one claim on the org's scan
+            # slots, in a pack the pack's.
             with scan_slots.counting(input.org):
-                _, knowledge, _ = await asyncio.gather(
+                _, knowledge = await asyncio.gather(
                     _stack_procedures(input, fill),
                     _stack_knowledge(input, seed, plan),
-                    apply_page_trust(input.org, list(fill.rows)),
                 )
         # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))

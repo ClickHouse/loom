@@ -1,7 +1,15 @@
-"""Lineage backfill: gives each standing mined decision with no lineage edge of its own the
-edge its citation names. A pass backfills a namespace after a write there, after a pass
-that stopped at its row bound, or every six hours (`server.memory.app.decision_cascade`;
-docs/architecture/decision-lineage.md)."""
+"""Lineage backfill, decision cascade and review reconcile: gives each standing mined
+decision with no lineage edge of its own the edge its citation names, retires, deletes or
+keeps the decisions whose document left every read and brings back those whose document
+is back, and repairs each decision whose attestation disagrees with its review records.
+A pass backfills a namespace after a write there, after a pass that stopped at its row
+bound, or every six hours, and sweeps it with the cascade after a write, a change to the
+documents its edges cite or a sweep that left work, or every six hours;
+`decision_cascade_enabled` off stops the cascade. Its review leg reads the decisions with
+a review record written since its last pass, and stores the record of each attestation
+no record explains (`review_records_backfilled`) (`server.memory.app.decision_cascade`;
+docs/architecture/decision-lineage.md, docs/architecture/memory-architecture.md
+"Decision reviews")."""
 
 from __future__ import annotations
 

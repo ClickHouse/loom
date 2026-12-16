@@ -241,4 +241,7 @@ async def test_pr_history_skips_every_github_leg_for_other_providers(
 
     result = w.CodePrHistoryResult()
     await w._run(result)
-    assert result.note == "PR history is not available for git remotes"
+    assert result.note == (
+        "PR history is not available for git remotes; "
+        "on a server whose #N names a pull request, set the entry's forge to git"
+    )

@@ -18,6 +18,7 @@ import { errorLine } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isWorkerSource, type KnowledgeSource } from "../lib/knowledgeSources";
+import { conflictsLine } from "../lib/legalHolds";
 
 const REASON_MAX = 500;
 
@@ -285,6 +286,7 @@ export function PlaceLegalHoldDialog({
         )}
         <p className="text-sm text-text-muted">{PLACE_BODY}</p>
         {coverage && <p className="text-sm">{coverageLine(coverage)}</p>}
+        {coverage && conflictsLine(coverage) && <Alert role="status" state="warning" text={conflictsLine(coverage)} />}
         {line && <Alert role="alert" state="danger" text={line} />}
         {blocked && <Alert role="status" state="warning" text={blocked} />}
         <ModalFooter>

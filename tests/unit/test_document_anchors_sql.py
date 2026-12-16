@@ -807,3 +807,16 @@ async def test_the_section_index_of_a_page_reads_live_records(ch: KeptCH) -> Non
     )
     assert (row["scope_via"], row["scope_ref"]) == (record["scope_via"], record["scope_ref"])
     assert row["sections"] == record["sections"]
+    assert "fm_links" not in row and "link_warnings" not in row
+
+
+async def test_the_section_index_of_a_get_reads_its_frontmatter_links(ch: KeptCH) -> None:
+    """A get's record carries its frontmatter links and link warnings, as stored."""
+    links = [("decisions", "code-shop/decision:" + "a" * 16), ("replaces", "docs/old.md")]
+    warned = '[{"code":"unknown","key":"decisions","declared":"decision:x","detail":""}]'
+    record = {**_record(), "fm_links": links, "link_warnings": warned}
+    await document_parses.insert([record], ch=ch)  # type: ignore[arg-type,list-item]
+    key = ("docs", "doc://guide.md")
+    row = (await document_parses.section_index("acme", [key], links=True, ch=ch))[key]  # type: ignore[arg-type]
+    assert (row["fm_links"], row["link_warnings"]) == (links, warned)
+    assert row["sections"] == record["sections"]

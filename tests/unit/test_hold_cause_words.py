@@ -46,3 +46,24 @@ def test_every_cause_has_words_and_a_store_reads_by_its_kind() -> None:
     assert hold_causes.cause_words("something_new") == "something_new"
     assert set(cli_holds.CAUSE_BY) <= set(hold_causes.CAUSE_WORDS)
     assert set(hold_causes.RESTORE_WINDOW_CAUSES) <= set(hold_causes.CAUSE_WORDS)
+
+
+def test_restore_window_causes_are_the_restorable_causes_the_leg_runs() -> None:
+    """A copy the retirement queue deletes once released is no restorable retirement of
+    the leg's; every other restorable cause is."""
+    from server.knowledge.domain import removals
+
+    assert set(hold_causes.RESTORE_WINDOW_CAUSES) == set(removals.RESTORABLE_CAUSES) - {
+        "copy_expired"
+    }
+
+
+def test_cause_word_keys_are_the_removal_causes() -> None:
+    """Every removal cause has words in each copy, and the by-clauses name the privacy
+    causes `knowledge.restore` answers in `purge_cause`."""
+    from server.knowledge.domain import removals
+
+    causes = set(removals.PRIVACY_CAUSES) | set(removals.RESTORABLE_CAUSES)
+    assert set(hold_causes.CAUSE_WORDS) == set(cli_holds.CAUSE_WORDS) == causes
+    assert set(_ts_record("CAUSE_WORDS")) == causes
+    assert set(cli_holds.CAUSE_BY) == set(_ts_record("CAUSE_BY")) == set(removals.PRIVACY_CAUSES)

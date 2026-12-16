@@ -255,6 +255,23 @@ External harnesses with loom plugged in live in their own folders:
   tools and instructions, an optional Loom Python SDK code binding, and separate
   external patch grading. [Protocol and artifact schema](../docs/benchmarks/sdk-issue-resolution.md).
 
+- **`issue_fix_long/preregistration.txt`** — what a paired long-task issue-fix comparison
+  (a coding agent with the Loom plugin against the same agent without it) fixed before any
+  session ran: tasks, arms, server settings, measures and decision rule. Committed byte for
+  byte; its last line is the SHA-256 of the full text published with the results. The sentences
+  of it that its last check found wrong are corrected in `issue_fix_long/preregistration-errata.txt`.
+  `issue_fix_long/preregistration-full.txt` is the full text with the prediction made before the
+  run, `issue_fix_long/tasks.json` the task list, and `issue_fix_long/read.py` prints every
+  figure and verdict from `results/issue_fix_long_sessions.tsv`.
+  `results/issue_fix_long_hook_text.tsv` counts what the plugin's hooks put into each session.
+  `results/issue_fix_long.txt` is the result as the run's own reader printed it.
+  [Protocol](../docs/benchmarks/issue-fix-long.md).
+- **`issue_fix_timeline/preregistration.txt`** — what a paired issue-fix comparison over repository
+  timelines fixed before its first session: 153 real issues of eight repositories, worked through
+  in each repository in the order of their base commits, with one memory namespace a repository;
+  the rules and the predictions. `issue_fix_timeline/tasks.json` is the task list. The benchmark
+  has not run yet.
+
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
   store in the right state? Tasks in `fixtures/op_planning_tasks.jsonl`, or
@@ -269,6 +286,8 @@ External harnesses with loom plugged in live in their own folders:
 - **`skill_eval.py`** — the memory guidance is graded by the namespace it
   produces: an agent runs a scripted investigation with the skill loaded and
   `namespace.audit` grades what it left behind (tasks in `skill_eval/tasks/`).
+  Its question tasks grade where a Codex agent asks a person, from the
+  session's calls and reply (`--codex-mode exec` or `app-server`).
 - **`procedure_replay.py`**, **`procedure_match_axes.py`**,
   **`procedure_explore_readout.py`** — the procedure plane: trace replay with
   the utility term, two-axis matching on real embeddings, and what showing a

@@ -916,9 +916,9 @@ async def test_deep_sources_retire_inside_the_request_and_the_pass(
     pages: list[tuple[int, float]] = []
     listed = cleanup.retire_listed
 
-    async def timed(item: Any, uris: list[str]) -> None:
+    async def timed(item: Any, uris: list[str], **kw: Any) -> None:
         started = time.monotonic()
-        await listed(item, uris)
+        await listed(item, uris, **kw)
         pages.append((len(uris), round(time.monotonic() - started, 2)))
 
     async with _in_process():

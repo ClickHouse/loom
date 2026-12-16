@@ -107,6 +107,7 @@ def add_parser(sub: Any) -> None:
     p.add_argument("--until", default="", help="a date, a date and time or a commit (default: now)")
     p.add_argument(
         "--repo",
+        type=_checkout.without_user_info,
         help="the repository: owner/name, host/owner/name, a remote URL or a code namespace "
         "(default: the checkout's origin)",
     )
@@ -188,14 +189,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         # the canonical remote, never a URL `--repo` named: it can hold a credential
         repo = checkout.remote
     else:
-        repo = _checkout.canonical_remote(repo) or repo
+        try:
+            repo = _checkout.repo_reference(repo)
+        except ValueError as e:
+            return _usage(str(e))
     if not repo and not args.namespace:
-        where = (
-            "this checkout has no origin that names a repository"
-            if checkout is not None
-            else "this directory is not a checkout of a repository"
-        )
-        return _usage(f"pass --repo; {where}")
+        return _usage(_checkout.no_repository(checkout))
     remember = person_at_terminal() if args.remember is None else bool(args.remember)
     guessed = args.kind is None and kind == "path" and not in_checkout
     ask = _Ask(kind, scope, repo, remember, guessed_path=guessed)

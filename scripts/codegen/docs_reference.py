@@ -468,17 +468,32 @@ def render_workers() -> str:
 # --- cli ----------------------------------------------------------------------
 
 CLI_SNAPSHOT = ROOT / "tests" / "unit" / "snapshots" / "cli_tree.json"
+# The section of the CLI page that says how an operation's fields are written.
+CLI_FIELDS_ANCHOR = "#operation-fields"
 
 
 def _flags(node: dict) -> str:
     names = []
     for a in node.get("arguments", []):
         opts = a.get("option_strings") or []
-        if a.get("action") in ("_HelpAction", "_SubParsersAction", "_VersionAction"):
+        # `--help` by its spelling: a parser may declare a help action of its own.
+        if "--help" in opts or a.get("action") in ("_SubParsersAction", "_VersionAction"):
             continue
-        # The last spelling, the long one; a BooleanOptionalAction switch by its `--x`.
-        flag = (opts[0] if a.get("action") == "BooleanOptionalAction" else opts[-1]) if opts else ""
-        names.append(f"`{flag}`" if flag else f"`<{a.get('metavar') or a['dest']}>`")
+        if not opts:
+            # A positional of several values may name each one: it is shown by its dest.
+            metavar = a.get("metavar")
+            name = metavar if metavar and isinstance(metavar, str) else a["dest"]
+            names.append(_code(f"<{name}>"))
+            continue
+        # The last long spelling, or the last one of an option that has no long one; a
+        # BooleanOptionalAction switch by its `--x`.
+        long = [o for o in opts if o.startswith("--")]
+        flag = opts[0] if a.get("action") == "BooleanOptionalAction" else (long or opts)[-1]
+        names.append(f"`{flag}`")
+    # The op whose other fields the command takes as `name=value` tokens.
+    op = (node.get("defaults") or {}).get("tokens_op")
+    if op:
+        names.append(f"`name=value` [fields]({CLI_FIELDS_ANCHOR}) of `{op}`")
     return ", ".join(names)
 
 

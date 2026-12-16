@@ -194,6 +194,23 @@ describe("the tabs", () => {
     expect([...nav.children].map((e) => e.textContent?.trim())).toEqual(["Memories", "Library", "Runs", "More"]);
     expect(nav.querySelector('[data-focus-key="assistant-launcher"]')).toBeNull();
   });
+
+  // Fails when a phone, where Runs is a tab and not in the sidebar, never says a run needs
+  // its person.
+  it("the Runs tab counts the viewer's runs that need them, by name", () => {
+    useStore.setState({ runsNeedYou: 2 });
+    try {
+      const { unmount } = render(<MobileNav />);
+      const runs = screen.getByRole("link", { name: /^Runs/ });
+      expect(within(runs).getByRole("img", { name: "2 runs need you" })).toHaveTextContent("2");
+      unmount();
+      useStore.setState({ runsNeedYou: 0 });
+      render(<MobileNav />);
+      expect(screen.getByRole("link", { name: "Runs" })).not.toHaveTextContent(/\d/);
+    } finally {
+      useStore.setState({ runsNeedYou: null });
+    }
+  });
 });
 
 describe("the More sheet's New", () => {
@@ -223,6 +240,17 @@ describe("the More sheet's New", () => {
     expect(group).toHaveTextContent(/writer/i);
     await userEvent.setup().click(memory);
     expect(useNewDialogs.getState().memory).toBe(false);
+  });
+
+  // Fails if the sheet offers a repository's namespace a memory or a document, which the
+  // header's New leaves out there.
+  it("is left out on a code namespace", async () => {
+    useStore.setState({ whoami: writer, myNamespaces: [{ ...row("admin"), kind: "code" }] });
+    render(<MobileNav />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
+    const sheet = await screen.findByRole("dialog", { name: "More" });
+    expect(within(sheet).queryByRole("region", { name: "New" })).toBeNull();
+    expect(within(sheet).queryByRole("button", { name: "New memory" })).toBeNull();
   });
 
   it("offers no Document while the Library shows a collection", async () => {

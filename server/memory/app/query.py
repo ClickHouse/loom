@@ -35,6 +35,7 @@ from server.memory.api.models_crud import (
     _MemoryListEntry,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import (
     MemoryAggregateInput,
     MemoryAggregateOutput,
@@ -144,9 +145,7 @@ async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     if at is not None:
         out = await past_time_list.list_at(input, *at)
     else:
-        await pg_validation.admit(
-            input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, stamps=False
-        )
+        await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
         with own_write_reads():
             out = await _handle_memory_list(input)
     _record_read_exposure("memory.list", input, [e.memory_key for e in out.entries])
@@ -457,6 +456,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         entries=[
             _MemoryListEntry(
                 memory_key=r.memory_key,
+                memory_id=str(r.memory_id),
                 memory_type=r.memory_type,
                 confidence=r.confidence,
                 version=r.version,
@@ -478,6 +478,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                 last_recalled_at=r.last_recalled_at,
                 sensitivity=r.sensitivity,
                 tags=list(r.tags or []),
+                kind_state=kind_state(r.memory_type, r.tags),
                 # A row labelled high after the extractor ran keeps entities mined from
                 # its value.
                 entities=[] if r.sensitivity == "high" else public_entities(r.entities),
@@ -703,7 +704,7 @@ async def _list_by_score(
             created_at, expires_at, valid_at, pinned, status,
             evidence_count, recall_count, last_recalled_at,
             tags, entities, source_trace, sensitivity,
-            verified_by, verified_sha256, content_sha256,
+            verified_by, verified_sha256, verified_at, content_sha256,
             agent, user_id, session_id, actor, redacted_at,
             value_preview AS value,
             value_len > 2048 AS value_truncated
@@ -796,6 +797,7 @@ def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEn
     high = r.get("sensitivity") == "high"
     return _MemoryListEntry(
         memory_key=r["memory_key"],
+        memory_id=str(r.get("memory_id") or ""),
         memory_type=r["memory_type"],
         confidence=float(r.get("confidence") or 0.0),
         version=int(r.get("version") or 0),
@@ -809,6 +811,7 @@ def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEn
         recall_count=int(r.get("recall_count") or 0),
         last_recalled_at=r.get("last_recalled_at"),
         tags=list(r.get("tags") or []),
+        kind_state=kind_state(r["memory_type"], r.get("tags") or ()),
         entities=[] if high else public_entities(r.get("entities")),
         agent=r.get("agent") or "",
         user_id=r.get("user_id") or "",

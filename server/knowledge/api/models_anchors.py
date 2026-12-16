@@ -11,7 +11,11 @@ from pydantic import BaseModel, Field
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.knowledge.domain.anchor_grammar import AnchorKind, AutoOffBy, Channel, WarningCode
+from server.knowledge.domain.decision_links import ChangeKind
+from server.knowledge.domain.document_links import ReplacesKey, ReplacesWarningCode
+from server.knowledge.domain.drafts import DraftedFrom
 from server.knowledge.domain.marks import CloseHow, PartState
+from server.memory.domain.decision_schema import Stage
 
 AnchorState = Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]
 CoverageOnly = Literal["", "glob", "file_no_names", "auto_off"]
@@ -132,7 +136,8 @@ class DocumentRulesOut(BaseModel):
 
 
 class DraftOut(BaseModel):
-    """A draft of a document: an agent's edit held for a person under Agent drafts."""
+    """A draft of a document: an agent's edit held for a person under Agent drafts, or a
+    document Loom drafted from code, held for a person whoever asked."""
 
     draft_id: str
     namespace: str
@@ -143,7 +148,7 @@ class DraftOut(BaseModel):
     author_kind: Literal["person", "agent"]
     session_id: str
     # The revision the draft builds on; 0 for a document no write numbered, or for a new
-    # document that replaces others (`replaces`).
+    # document (`creates`).
     base_revision: int
     # Send as approved_sha256 to publish it, or as expected_draft_sha256 to build on it.
     content_sha256: str
@@ -173,6 +178,13 @@ class DraftOut(BaseModel):
     # What publishing it does, for a person reviewing it: only with knowledge.get
     # `draft_id`, to writers of the namespace.
     review: DraftReviewOut | None = None
+    # True when publishing the draft creates its document: a draft at an address with no
+    # live document, a new page that replaces others or the first version of a document
+    # Loom drafted from code. Its review compares it with nothing ("Not published").
+    creates: bool = False
+    # "code" for a draft Loom's code drafter wrote (agent loom-code-docs) at the request of
+    # `author`, which only a person publishes. "" for any other draft.
+    drafted_from: DraftedFrom = ""
 
 
 class LastDecisionOut(BaseModel):
@@ -214,7 +226,9 @@ class CloseOut(BaseModel):
 
     # When it closed, how (text_changed, anchor_changed, auto_anchors_off, confirmed,
     # replaced, section_removed, document_deleted, source_dropped, rebuilt, moved,
-    # scope_changed: the document stopped naming the repository; interrupted: a write that
+    # scope_changed: the document stopped naming the repository; decision_dropped: it no
+    # longer names the decision; decision_returned: the decision is back as the document
+    # last saw it; decision_gone: the decision holds no row; interrupted: a write that
     # would have closed it was cut off and a later state of the section holds), who (an
     # actor), their kind (person, agent, worker; '' with interrupted, which names no one),
     # the channel they stated (dashboard, cli, cli_unattended, http, mcp, worker) and their
@@ -288,12 +302,44 @@ class LinkWarningOut(BaseModel):
     # worker wrote it and the next save by a person or an agent links it), bad_syntax
     # (not a document address; detail says why) or limit_exceeded (detail: how many were
     # declared).
-    code: Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]
+    code: ReplacesWarningCode
     # The frontmatter key that declared it.
-    key: Literal["replaces", "supersedes"]
+    key: ReplacesKey
     # The entry as written; '' for limit_exceeded.
     declared: str
     detail: str = ""
+    # The sentence to show.
+    message: str
+
+
+DecisionWarningCode = Literal[
+    "unknown",
+    "not_live",
+    "not_a_key",
+    "not_linked_yet",
+    "own_namespace_only",
+    "still_names_changed",
+    "decision_key_in_supersedes",
+    "limit_exceeded",
+    "not_merged",
+]
+
+
+class DecisionWarningOut(BaseModel):
+    """A `decisions:` entry that was stored but not linked, or stays linked to a decision
+    that left; or an item of the `decisions` argument that was not merged."""
+
+    # The entry as written; '' for limit_exceeded.
+    key: str
+    # unknown (not in that namespace, or you cannot read it), not_live (superseded,
+    # withdrawn or expired before it was named), not_a_key, not_linked_yet (links start
+    # when the server upgrade finishes), own_namespace_only (a repository or synced
+    # document links only its own namespace's decisions), still_names_changed (still
+    # named after its decision left; the link stays), decision_key_in_supersedes (a
+    # decision key under replaces or supersedes), limit_exceeded, or not_merged (the
+    # argument could not be merged: the frontmatter is unreadable, decisions: is a single
+    # value, or one of its entries spans lines).
+    code: DecisionWarningCode
     # The sentence to show.
     message: str
 
@@ -322,18 +368,112 @@ class SeenSource(BaseModel):
     deleted: bool = False
 
 
+class SeenDecision(BaseModel):
+    """The version of a changed decision you read before confirming a document that
+    rests on it."""
+
+    # The decision's namespace and key, as the part names them.
+    namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
+    key: str = Field(pattern=r"^decision:[0-9a-f]{16}$")
+    # The version you read: the part's version_now.
+    version: int = Field(ge=0)
+
+
+class DecisionPartOut(BaseModel):
+    """The decision a decision part names, as you may know of it.
+
+    With readable false every other field is empty, change_kind included: a decision you
+    cannot read is named nowhere, and neither is the kind of its change. The part's own
+    state (deleted: it left; revised: it changed in place) reaches every reader of the
+    document, as the stale list serves it."""
+
+    readable: bool
+    # True when the decision could not be read just now: not a matter of access, so try
+    # again. readable is then false and every other field empty.
+    unread: bool = False
+    namespace: str = ""
+    key: str = ""
+    # superseded, revised, outcome_recorded, retired (withdrawn) or expired; '' unless
+    # readable.
+    change_kind: ChangeKind | Literal[""] = ""
+    # When the decision changed (UTC).
+    changed_at: datetime | None = None
+    scenario: str = ""
+    # Its outcome now (revised), or the recorded result (outcome_recorded), cut at 100
+    # characters; and whether it worked (null: not said).
+    outcome: str = ""
+    worked: bool | None = None
+    # The decision that superseded it, as <namespace>/decision:<hex>; '' when none or
+    # unreadable. successor_scenario is "a decision you cannot read" for an unreadable one.
+    successor: str = ""
+    successor_readable: bool = False
+    successor_scenario: str = ""
+    # The version this document was written or confirmed against, and the version now:
+    # a confirm sends version_now as seen_decision.version.
+    version_seen: int = 0
+    version_now: int = 0
+    # Who made the change, as notes name a writer ("alice (person)"): for superseded the
+    # successor's writer, for revised and outcome_recorded the decision's; '' unless
+    # readable, for withdrawn and expired, and when the successor is unreadable.
+    changed_by: str = ""
+
+
+class RestsOnOut(BaseModel):
+    """One decision the document's frontmatter names, as you may know of it."""
+
+    # current; changed (an open part of the decision mark names it); kept (confirmed
+    # after the decision left: its changes do not mark the document); not_linked;
+    # not_linked_yet (links start when the server upgrade finishes); unread (it could not
+    # be read just now: try again); unreadable (you may not read it).
+    state: Literal[
+        "current", "changed", "kept", "not_linked", "not_linked_yet", "unread", "unreadable"
+    ]
+    readable: bool
+    # The decision's namespace and key: '' for a linked entry you may not read or that
+    # could not be read just now (unreadable, unread), and for an entry that names no key;
+    # a not_linked or not_linked_yet entry names the address its frontmatter declares.
+    namespace: str = ""
+    key: str = ""
+    # The entry as the frontmatter writes it when a warning names it, else its address as
+    # a note prints it (bare in the document's namespace); '' when unreadable or unread,
+    # and for limit_exceeded.
+    declared: str = ""
+    scenario: str = ""
+    # decided or proposed (shown as Undecided); '' unless readable.
+    stage: Stage | Literal[""] = ""
+    # changed: how and when (UTC) it changed; kept, not_linked: how it left.
+    changed_kind: ChangeKind | Literal[""] = ""
+    changed_at: datetime | None = None
+    # The decision that superseded it, as <namespace>/decision:<hex> ('' when none or
+    # unreadable), and its scenario ("a decision you cannot read" for an unreadable one).
+    successor: str = ""
+    successor_scenario: str = ""
+    # kept: who confirmed the document after the decision left (an actor), and when (UTC).
+    kept_by: str = ""
+    kept_at: datetime | None = None
+    # not_linked: why, as the write's warning code.
+    reason: Literal[
+        "", "unknown", "not_live", "own_namespace_only", "not_a_key", "limit_exceeded"
+    ] = ""
+    # The state in one line. A changed entry's message names the change only.
+    message: str
+
+
 class PartOut(BaseModel):
-    """One anchor of a code mark, or one source of a built-from mark. `key` is opaque: it
-    matches a part across reads."""
+    """One anchor of a code mark, one source of a built-from mark, or one decision of a
+    decision mark. `key` is opaque: it matches a part across reads."""
 
     key: str
-    kind: Literal["symbol", "file", "glob", "derived_from"]
+    kind: Literal["symbol", "file", "glob", "derived_from", "decision"]
     # How the anchor was declared and the declaration as the text writes it.
     channel: Literal["frontmatter", "inline", "automatic", ""] = ""
     declared: str = ""
     # For a frontmatter anchor, the key that declared it (paths, globs, applyTo,
     # fileMatchPattern, covers); '' otherwise.
     declared_in: str = ""
+    # A code part's state, or a source's or a decision's: revised, deleted (a decision
+    # superseded, withdrawn or expired) or gone. A decision part's state reaches every
+    # reader of the document; how the decision changed only a reader of it (decision).
     state: PartState
     # The part's repository, and whether you can read the change behind this part.
     repo: str = ""
@@ -358,13 +498,18 @@ class PartOut(BaseModel):
     closed: CloseOut | None = None
     # A built-from part: the source as you may know of it; null for a code part.
     source: DerivedFromOut | None = None
+    # A decision part: the decision as you may know of it; null for another part.
+    decision: DecisionPartOut | None = None
+    # A closed decision part's line in the stale history (decision_gone,
+    # decision_returned), worded for you; '' otherwise.
+    note: str = ""
 
 
 class MarkOut(BaseModel):
     """One stale episode of one section for one cause."""
 
     mark_id: str
-    cause: Literal["code", "source"]
+    cause: Literal["code", "source", "decision"]
     # The section's address (its heading, or the heading path joined with " > ", with [n]
     # for a repeated sibling); '' for the document level. `section_path` is the heading
     # path.
@@ -376,8 +521,8 @@ class MarkOut(BaseModel):
     # marks of a stale list (every open part moved, or a body change a repository labels).
     demotes: bool
     sorts_last: bool
-    # The repositories of a code mark's open parts (of all its parts once closed), and
-    # whether you can read the change behind every part.
+    # The repositories of a code mark's open parts (of all its parts once closed; a
+    # decision mark names none), and whether you can read the change behind every part.
     repos: list[str] = Field(default_factory=list)
     change_readable: bool
     # The commit that first marked it, the latest one and that commit's author; '' for a
@@ -443,12 +588,13 @@ class CheckStateOut(BaseModel):
 
 
 class ConfirmIn(BaseModel):
-    """One section to confirm still holds after its code changed, or one source of a page
-    built from other documents after that source changed."""
+    """One section to confirm still holds after its code changed, one source of a page
+    built from other documents after that source changed, or one decision a document
+    rests on after that decision changed."""
 
     # The section to confirm: its heading text when unique, else the heading path joined
     # with " > " (" › " accepted), "[2]" for a second duplicate; "" for the document level
-    # (always "" with seen_source or mark_id).
+    # (always "" with seen_source, seen_decision or mark_id).
     section: str = Field(max_length=1024)
     # The mark's latest commit as you read it (full sha or 7+ hex characters); the confirm
     # is refused as a conflict when the code changed again since.
@@ -457,9 +603,14 @@ class ConfirmIn(BaseModel):
     # refused as a conflict when the source changed again since.
     seen_source: SeenSource | None = None
     # A built-from page: the mark whose parts naming no source (a source no longer
-    # available) to close; send it after the seen_source entries of the same mark. An entry
-    # names one of seen_commit, seen_source and mark_id (422 forms_combined otherwise).
+    # available) to close; send it after the seen_source entries of the same mark. A
+    # document resting on decisions: the mark whose readable parts to close.
     mark_id: str = Field(default="", max_length=36)
+    # A document resting on decisions: a changed decision and its version you read; the
+    # confirm is refused 409 decision_changed when it changed again since. An entry names
+    # one of seen_commit, seen_source, seen_decision and mark_id (422 forms_combined
+    # otherwise).
+    seen_decision: SeenDecision | None = None
 
 
 class MarkRef(BaseModel):
@@ -468,7 +619,7 @@ class MarkRef(BaseModel):
     mark_id: str
     # The section's address; "" for the document level.
     section: str
-    cause: Literal["code", "source"]
+    cause: Literal["code", "source", "decision"]
     # The anchors this write settled (marks_cleared) or that stay open (marks_open), as
     # declared.
     parts: list[str] = Field(default_factory=list)
@@ -492,6 +643,8 @@ class OpenDraftOut(BaseModel):
     base_revision: int = 0
     # The draft's size in bytes minus the live revision's.
     bytes_delta: int = 0
+    # "code" for a draft Loom's code drafter wrote at `author`'s request; "" otherwise.
+    drafted_from: DraftedFrom = ""
 
 
 class DraftReviewOut(BaseModel):

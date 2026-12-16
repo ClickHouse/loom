@@ -33,7 +33,10 @@ const DefaultBaseURL = "http://localhost:7777"
 
 // Config describes the server and the identity a Client acts as.
 type Config struct {
-	// BaseURL is the server; blank reads LOOM_BASE_URL, then DefaultBaseURL.
+	// BaseURL is the server, an http or https URL with a host; blank reads
+	// LOOM_BASE_URL, then DefaultBaseURL. On any other address every call returns an
+	// error before a request is sent, which names this option and holds no part of
+	// the address.
 	BaseURL string
 	// APIKey is the bearer token; blank reads LOOM_API_KEY, then a matching
 	// loom login session. Legacy CLI tokens must be supplied explicitly.
@@ -395,7 +398,9 @@ func (c *clientTransport) postOnce(
 	ctx = context.WithValue(ctx, redirectStateKey{}, redirects)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/"+op, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("%s: %w", op, err)
+		// The op is a constant, so the address is what did not parse. The error names
+		// the option and holds no part of the address.
+		return fmt.Errorf("%s: %w", op, errBaseURL)
 	}
 	c.setRequestHeaders(req, requestID, key, sent, "application/json", "application/json")
 

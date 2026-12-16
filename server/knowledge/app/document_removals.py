@@ -16,9 +16,10 @@ from datetime import datetime
 from typing import Any
 
 from server.core.datetimes import utc_now
+from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
-from server.knowledge.app import document_state, writes
+from server.knowledge.app import document_state, legal_holds, writes
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import (
     DEFERRED,
@@ -27,7 +28,7 @@ from server.knowledge.app.removal_audit import (
     address_sha256,
     audit_removed,
 )
-from server.knowledge.domain.legal_holds import source_names_of
+from server.knowledge.domain.legal_holds import HoldsUnreadable, source_names_of
 from server.knowledge.domain.removals import (
     NIL_DOC_ID,
     OPEN_STATES,
@@ -176,10 +177,11 @@ async def privacy_remove(
 ) -> RemoveResult:
     """Record first, then tombstone through the document funnel, which takes the
     documents out of every read at once; the purge worker then deletes every version and
-    copy. A held document gets a `deferred` record and stays. Writes over the open record
-    of the same cause, or a `removed` one of the same document. Idempotent per (change or
-    pass, address). Writes the `knowledge.document.removed` and `.deferred` audit
-    rows."""
+    copy. A held document gets a `deferred` record and stays, and so does one whose
+    tombstone a hold placed since `held` was read refuses (`_defer_refused`). Writes over
+    the open record of the same cause, or a `removed` one of the same document.
+    Idempotent per (change or pass, address). Writes the `knowledge.document.removed`
+    and `.deferred` audit rows."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
@@ -232,7 +234,12 @@ async def privacy_remove(
         (result.deferred if holds else result.removed).append(uri)
     await store.insert(rows)
     live = [u for u in result.removed if (h := heads.get(u)) is not None and not h.deleted]
-    await _tombstone(org, namespace, live, actor)
+    if refused := await _tombstone(org, namespace, live, actor):
+        deferred = await _defer_refused(
+            org, namespace, refused, rows, hashes, pass_id=pass_id, actor=actor
+        )
+        result.removed = [u for u in result.removed if u not in deferred]
+        result.deferred += [u for u in refused if u in deferred]
     await audit_removed(
         [_audit_row(r) for r in rows if r["state"] == "removed"],
         event_type=REMOVED,
@@ -248,19 +255,72 @@ async def privacy_remove(
     return result
 
 
-async def _tombstone(org: str, namespace: str, uris: Sequence[str], actor: str) -> None:
+async def _tombstone(org: str, namespace: str, uris: Sequence[str], actor: str) -> list[str]:
     """A tombstone for each address through the document funnel, as `knowledge.bulk_delete`
-    writes one, a page at a time. A publication still pending is committed."""
+    writes one, a page at a time. A publication still pending is committed. Answers the
+    addresses of the pages a legal hold refused (or holds that could not be read): they
+    were not deleted."""
+    refused: list[str] = []
     for start in range(0, len(uris), TOMBSTONE_PAGE):
         page = list(uris[start : start + TOMBSTONE_PAGE])
-        with pipeline_actor(actor):
-            try:
-                await writes.handle_knowledge_bulk_delete(
-                    KnowledgeBulkDeleteInput(org=org, namespace=namespace, source_uris=page),
-                    review_route=REVIEW_ROUTE,
-                )
-            except PublicationPending:  # the tombstones are committed; the worker publishes them
-                pass
+        if not await _deleted(org, namespace, page, actor):
+            refused += page
+    return refused
+
+
+async def _deleted(org: str, namespace: str, page: list[str], actor: str) -> bool:
+    """One bulk delete of `page`: False when a legal hold refused it, which deletes
+    nothing of the page."""
+    with pipeline_actor(actor):
+        try:
+            await writes.handle_knowledge_bulk_delete(
+                KnowledgeBulkDeleteInput(org=org, namespace=namespace, source_uris=page),
+                review_route=REVIEW_ROUTE,
+            )
+        except PublicationPending:  # the tombstones are committed; the worker publishes them
+            pass
+        except (LegalHoldError, HoldsUnreadableError):
+            return False
+    return True
+
+
+async def _held_now(org: str, namespace: str, uris: Sequence[str]) -> dict[str, tuple[int, ...]]:
+    """The holds covering each of `uris` read fresh; every address with no number when
+    the holds cannot be read (the release leg judges it once they read again)."""
+    try:
+        return await legal_holds.held_documents(org, namespace, uris)
+    except HoldsUnreadable:
+        return {u: () for u in uris}
+
+
+async def _defer_refused(
+    org: str,
+    namespace: str,
+    refused: Sequence[str],
+    rows: list[dict[str, Any]],
+    hashes: Mapping[str, str],
+    *,
+    pass_id: str,
+    actor: str,
+) -> set[str]:
+    """The records of tombstones a hold placed after the caller's read refused, written
+    `deferred` (the row of `rows` rewritten in place, so its audit row reads deferred):
+    the held ones with their hold numbers, the others with none once a second delete is
+    refused too. Answers the addresses deferred."""
+    now = await _held_now(org, namespace, refused)
+    if unheld := [u for u in refused if u not in now]:
+        now.update({u: () for u in await _tombstone(org, namespace, unheld, actor)})
+    by_hash = {hashes[u]: u for u in now}
+    deferred = []
+    for i, row in enumerate(rows):
+        uri = by_hash.get(row["address_sha256"])
+        if uri is not None and row["state"] == "removed":
+            rows[i] = store.rewritten(
+                row, state="deferred", hold_ids=list(now[uri]), pass_id=pass_id, actor=actor
+            )
+            deferred.append(rows[i])
+    await store.insert(deferred)
+    return set(now)
 
 
 async def record_candidates(
@@ -467,7 +527,10 @@ async def tombstone_again(
     """The repair of a purge's `unremoved` addresses: a tombstone for each live head that
     still carries the `doc_id` its record removed, as `privacy_remove` writes one, and
     its `knowledge.document.removed` audit row. A head with another `doc_id`, or deleted,
-    is left. Answers the addresses tombstoned."""
+    is left. A page a legal hold refused (one placed since the caller read the holds)
+    deleted nothing: its records are written `deferred` with the holds covering each,
+    and its addresses are left out of the answer and the audit. Answers the addresses
+    tombstoned."""
     wanted = _unique([r.source_uri for r in removals], MAX_ADDRESSES, "tombstone_again")
     heads = await document_state.head_facts(org, namespace, wanted)
     # An address may hold several records (two causes, two doc_ids): the one that
@@ -480,7 +543,15 @@ async def tombstone_again(
         and not h.deleted
         and (r := removed_by.get((uri, record_doc_id(h.doc_id)))) is not None
     }
-    await _tombstone(org, namespace, list(live), actor)
+    if refused := await _tombstone(org, namespace, list(live), actor):
+        now, kept = await _held_now(org, namespace, refused), set(refused)
+        by_holds: dict[tuple[int, ...], list[Removal]] = {}
+        for r in removals:
+            if r.source_uri in kept:
+                by_holds.setdefault(now.get(r.source_uri, ()), []).append(r)
+        for nos, records in by_holds.items():
+            await set_state(org, namespace, records, "deferred", hold_ids=nos, pass_id=pass_id)
+        live = {u: r for u, r in live.items() if u not in kept}
     await audit_removed(
         [
             RemovedRow(

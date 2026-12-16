@@ -14,9 +14,9 @@ client, the Postgres pool, code spans, the ask service, the provider clients and
 guard write into it. `event_args` flattens it onto the ledger row. It also carries one
 authorization outcome the row's `status_class` reads: `answered_unverified`, set by
 `server.auth.fail_closed` when the request hid a row because a read the check needed failed.
-Like the cost accumulator, nothing is recorded when no bag is bound (the publication flush,
-a test) — a long-lived task never accumulates across requests. A worker pass binds a fresh
-bag of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
+Like the cost accumulator, nothing is recorded when no bag is bound (a publication lane, a
+test) — a long-lived task never accumulates across requests. A worker pass binds a fresh bag
+of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
 marked-event claim refuses without a marked logical call and a live required request tail.
 """
 
@@ -100,6 +100,10 @@ class RequestWork:
     # resolved (a code op naming none runs in the code namespace): the ledger
     # row's tenant where the request named none.
     admitted: tuple[str, str] | None = None
+    # The (org, namespace) a handler's check admitted the caller on as the namespace
+    # of the row the call acts on (`note_row_namespace`); None again once the call
+    # answers that the row is not there (`drop_row_namespace`).
+    row_namespace: tuple[str, str] | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
@@ -294,6 +298,32 @@ def admitted_scope() -> tuple[str, str] | None:
     return bag.admitted if bag is not None else None
 
 
+def note_row_namespace(org: str, namespace: str) -> None:
+    """Note the (org, namespace) a handler's check just admitted the caller on as the
+    namespace of the row this call acts on. Called only where that check passed
+    (`authz.row_in_scope`, `id_namespace.namespace_for_id` and the past-time lookup of
+    `memory.get_by_id`); a later note replaces an earlier one."""
+    bag = _current.get()
+    if bag is not None:
+        bag.row_namespace = (org, namespace)
+
+
+def drop_row_namespace() -> None:
+    """Drop the pair `note_row_namespace` kept. Called where a call addressed by a row's
+    id answers that the row is not there after a check noted the namespace that holds
+    the id: its ledger row is filed as the row of an id no namespace holds."""
+    bag = _current.get()
+    if bag is not None:
+        bag.row_namespace = None
+
+
+def row_namespace() -> tuple[str, str] | None:
+    """The pair `note_row_namespace` kept for this request; None when no handler check
+    noted one, when `drop_row_namespace` dropped it, or outside a request."""
+    bag = _current.get()
+    return bag.row_namespace if bag is not None else None
+
+
 def mark_replayed() -> None:
     """Note that the call is answered from a stored idempotent result."""
     bag = _current.get()
@@ -446,7 +476,7 @@ def note_pg_wait(ms: float) -> None:
 
 def next_query_seq() -> tuple[int, str] | None:
     """The request's next statement number and its nonce, or None when no bag is
-    bound (the publication flush, a test)."""
+    bound (a publication lane, a test)."""
     bag = current()
     if bag is None:
         return None
@@ -527,6 +557,7 @@ __all__ = [
     "admitted_scope",
     "begin",
     "current",
+    "drop_row_namespace",
     "mark_stage",
     "next_query_seq",
     "note_ch_refused",
@@ -536,8 +567,10 @@ __all__ = [
     "note_lowered_hit",
     "note_pg_statement",
     "note_pg_wait",
+    "note_row_namespace",
     "note_schema_skipped",
     "note_served_hits",
     "note_share_held",
     "note_share_wait",
+    "row_namespace",
 ]

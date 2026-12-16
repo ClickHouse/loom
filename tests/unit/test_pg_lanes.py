@@ -16,7 +16,7 @@ import pytest
 
 from server.core import ch_writes, leases, pg, pg_profile
 from server.memory.app import pg_delivery, pg_lanes
-from server.memory.store import pg_memory, pg_publish
+from server.memory.store import pg_memory
 from server.observability import pg_pipeline
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
@@ -138,8 +138,8 @@ async def test_a_held_lane_passes_and_a_lane_given_back_stops(
 async def test_a_lane_with_no_flush_interval_still_pauses_between_passes(
     table: _Leases, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """LOOM_PG_PUBLISH_INTERVAL_MS 0 sends a request's flush at once; a lane still waits
-    `MIN_PAUSE_S` between passes rather than claiming back to back."""
+    """LOOM_PG_PUBLISH_INTERVAL_MS 0 asks for no pause; a lane still waits `MIN_PAUSE_S`
+    between passes rather than claiming back to back."""
     passes: list[bool] = []
 
     async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
@@ -270,7 +270,7 @@ async def test_the_check_reports_dropped_standbys_only_under_synchronous_durabil
     assert _lane_check() == pg_pipeline.LaneCheck(0.0, dropped)
 
 
-async def test_clickhouse_only_delivery_off_and_workers_off_run_no_lanes(
+async def test_clickhouse_only_and_delivery_off_run_no_lanes_and_a_web_replica_runs_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def forbidden(*_: Any, **__: Any) -> Any:
@@ -283,11 +283,20 @@ async def test_clickhouse_only_delivery_off_and_workers_off_run_no_lanes(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(settings, "pg_delivery_enabled", False)
     assert pg_lanes.start() is None
-    # A pure web replica runs none.
+    # A replica that runs no background work runs them: they send what its requests commit.
+    ran: list[bool] = []
+
+    async def run(self: pg_lanes.Lanes) -> None:
+        ran.append(True)
+
+    monkeypatch.setattr(pg_lanes.Lanes, "run", run)
     monkeypatch.setattr(settings, "pg_delivery_enabled", True)
     monkeypatch.setattr(settings, "background_workers", "off")
-    assert pg_lanes.start() is None
+    task = pg_lanes.start()
+    assert task is not None
+    await task
     await pg_lanes.stop()
+    assert ran == [True]
 
 
 def _claim(seq: int) -> Any:
@@ -348,14 +357,14 @@ def test_a_send_goes_in_blocks_of_at_most_100_partitions() -> None:
     rows = [
         {"created_at": datetime(2000 + i // 12, i % 12 + 1, 1), "org": f"o{i}"} for i in range(150)
     ]
-    sent = pg_publish.blocks(rows, month)
+    sent = ch_writes.partition_blocks(rows, month)
     assert [len(b) for b in sent] == [100, 50]
     assert all(len({month(r) for r in b}) <= 100 for b in sent)
     # Rows of one month go in one insert, whatever else differs.
     same = [{"created_at": f"2026-12-{d:02d}T00:00:00", "org": f"o{d}"} for d in range(1, 29)]
-    assert pg_publish.blocks(same, month) == [same]
+    assert ch_writes.partition_blocks(same, month) == [same]
     # A key over columns: each value its own partition; no key: one insert.
     by_org = ch_writes.partition_of("cityHash64(org, namespace) % 16")
-    assert by_org is not None and len(pg_publish.blocks(rows, by_org)) == 2
+    assert by_org is not None and len(ch_writes.partition_blocks(rows, by_org)) == 2
     assert ch_writes.partition_of("tuple()") is None
-    assert pg_publish.blocks(rows, None) == [rows]
+    assert ch_writes.partition_blocks(rows, None) == [rows]

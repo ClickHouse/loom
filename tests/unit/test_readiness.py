@@ -778,7 +778,8 @@ def test_the_lifespan_starts_the_mirror_warm_up_itself() -> None:
 
     from server import main
 
-    assert "start_warmup()" in inspect.getsource(main.lifespan)
+    assert "boot.start_mirror_loops()" in inspect.getsource(main.lifespan)
+    assert "start_warmup()" in inspect.getsource(boot.start_mirror_loops)
     assert "start_warmup" not in inspect.getsource(boot.start_tracker_sources_refresher)
 
 

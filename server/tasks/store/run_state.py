@@ -93,6 +93,7 @@ _FLEET_FILTERS = {
     "clients": "AND client IN {clients:Array(String)}",
     "actors": "AND actor IN {actors:Array(String)}",
     "repo_ids": "AND repo_id IN {repo_ids:Array(String)}",
+    "branches": "AND branch IN {branches:Array(String)}",
 }
 
 
@@ -143,19 +144,21 @@ async def namespace_states(
     clients: Sequence[str] = (),
     actors: Sequence[str] = (),
     repo_ids: Sequence[str] = (),
+    branches: Sequence[str] = (),
 ) -> list[RunStateRow]:
     """The live-state rows of the namespaces' active runs, and of the runs closed in the
     last `closed_within_s` seconds, newest activity first, at most `FLEET_ROWS` + 1. Each
-    filter given keeps the runs of that task, those clients, those actors or those
-    repository ids. Status and close time are a row's newest, so both apply after FINAL:
-    a run closed and begun again reads active. Every list is bounded by its wire field (20
-    namespaces, 10 clients, 20 actors or the caller's spellings, 10 repository ids), so
-    each binds as one field."""
+    filter given keeps the runs of that task, those clients, those actors, those
+    repository ids or those branches. Status and close time are a row's newest, so both
+    apply after FINAL: a run closed and begun again reads active. Every list is bounded by
+    its wire field (20 namespaces, 10 clients, 20 actors or the caller's spellings, 10
+    repository ids, 1 branch), so each binds as one field."""
     given: dict[str, Any] = {
         "task_id": task_id,
         "clients": list(clients),
         "actors": list(actors),
         "repo_ids": list(repo_ids),
+        "branches": list(branches),
     }
     bound = {name: value for name, value in given.items() if value}
     filters = "\n".join(_FLEET_FILTERS[name] for name in bound)

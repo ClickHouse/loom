@@ -10,6 +10,7 @@ internal writer that names a route the table does not hold."""
 from __future__ import annotations
 
 import ast
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -63,12 +64,15 @@ def test_every_review_route_a_writer_passes_is_routed() -> None:
     assert [(f, name) for f, name in sorted(passed) if name not in ROUTED] == []
 
 
-@pytest.mark.parametrize("name", ["knowledge.upsert", "knowledge.add", "knowledge.bulk_add"])
+@pytest.mark.parametrize(
+    "name", ["knowledge.upsert", "knowledge.add", "knowledge.bulk_add", "internal:code_draft"]
+)
 def test_text_outcomes_on_repository_documents_are_mirrored(name: str) -> None:
     assert dr.decide(name, actor="process:ci-bot", owner_kind="repository").decision == "mirrored"
     assert dr.decide(name, actor="human:dana", owner_kind="repository").decision == "mirrored"
+    stored = "draft" if dr.route(name).outcome == "always_draft" else "publish"
     for kind in ("loom", "source", "file"):
-        assert dr.decide(name, actor="process:ci-bot", owner_kind=kind).decision == "publish"
+        assert dr.decide(name, actor="process:ci-bot", owner_kind=kind).decision == stored
 
 
 def test_an_ingest_onto_a_repository_document_is_mirrored() -> None:
@@ -107,3 +111,70 @@ def test_metadata_and_delete_routes_are_not_mirrored(name: str) -> None:
 def test_an_unknown_route_raises() -> None:
     with pytest.raises(KeyError):
         dr.decide("knowledge.nothing", actor="process:ci-bot", owner_kind="repository")
+
+
+_PREFIX = dr.ProtectedPrefix("code-doc:", "human:bob", datetime(2026, 1, 2))
+
+
+@pytest.mark.parametrize(
+    ("actor", "rules", "exists"),
+    [
+        ("human:alice", dr.NO_RULES, False),  # a person's write, Agent drafts off
+        ("human:alice", dr.ReviewRules(document_review="agent_drafts"), True),
+        ("process:bot", dr.NO_RULES, False),  # an agent's new document, Agent drafts off
+        ("process:bot", dr.NO_RULES, True),
+        # a person drafts under a protected prefix: protection refuses agents only
+        ("human:alice", dr.ReviewRules(protected_prefixes=(_PREFIX,)), False),
+    ],
+)
+def test_the_code_draft_route_holds_every_write_as_a_draft(
+    actor: str, rules: dr.ReviewRules, exists: bool
+) -> None:
+    """Every document drafted from code waits for a person, whoever asks and whatever the
+    policy; fails when a person's write or an agent's new document publishes."""
+    verdict = dr.decide(
+        "internal:code_draft",
+        actor=actor,
+        owner_kind="loom",
+        uri="code-doc:src",
+        exists=exists,
+        rules=rules,
+    )
+    assert verdict.decision == "draft"
+
+
+def test_the_code_draft_route_lets_a_person_draft_a_protected_document() -> None:
+    verdict = dr.decide(
+        "internal:code_draft",
+        actor="human:alice",
+        owner_kind="loom",
+        uri="code-doc:src",
+        exists=True,
+        protected_by="human:bob",
+    )
+    assert verdict.decision == "draft"
+
+
+def test_the_code_draft_route_refuses_an_agent_on_a_protected_address() -> None:
+    """A protection refuses an agent's code draft as it does any agent's write."""
+    under = dr.decide(
+        "internal:code_draft",
+        actor="process:bot",
+        owner_kind="loom",
+        uri="code-doc:src",
+        rules=dr.ReviewRules(protected_prefixes=(_PREFIX,)),
+    )
+    assert (under.decision, under.protected_by, under.prefix) == (
+        "locked",
+        "human:bob",
+        "code-doc:",
+    )
+    one = dr.decide(
+        "internal:code_draft",
+        actor="process:bot",
+        owner_kind="loom",
+        uri="code-doc:src",
+        exists=True,
+        protected_by="human:bob",
+    )
+    assert one.decision == "locked"

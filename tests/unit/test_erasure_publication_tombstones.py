@@ -1,9 +1,11 @@
 """Delayed retirement cannot recreate plaintext or marker rows after erasure."""
 
+import time
 from datetime import datetime
 
 import pytest
 
+from server.core import pg_lease
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import sha256_value
 from server.memory.domain.refusals import fingerprint
@@ -152,7 +154,8 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
 
     async def publish():
         ch = CH(None)
-        assert await insert_memory_versions(rows, ch=ch, published=True) == 1
+        with pg_lease.leased(time.monotonic() + 30):  # a delivery's send
+            assert await insert_memory_versions(rows, ch=ch, published=True) == 1
         assert ch.inserts == rows
 
     if scope in {"", "identity"}:

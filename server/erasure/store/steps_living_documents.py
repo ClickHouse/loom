@@ -13,7 +13,10 @@ An edge declared outside the scope that names a document inside it is scrubbed f
 new version names nothing (no address, key, owner or hash), so the page keeps its edge
 and the links leg finds it gone. Every version that still names an erased document or
 was declared by one goes. The pages whose edges were scrubbed are returned, for the
-caller to have them observed.
+caller to have them observed. A page of the user's scope that a legal hold keeps keeps
+its edges until the release scrubs them; a namespace erasure scrubs the edges other
+namespaces' pages declare into it whatever holds those pages, since a hold reaches no
+further than its own namespace (docs/architecture/legal-holds.md).
 
 A namespace's rows go with it. A user's rows go by whole key: every version of a row
 shares its key, so deleting only the versions the user wrote would let FINAL serve an
@@ -44,10 +47,13 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import ERASED
+from server.erasure.store import steps_held
 from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
     count_then_mutate,
+    current_doc_filter,
     delete_scoped,
+    doc_filter_sql,
     ns_list_predicate,
     run_lightweight_delete,
 )
@@ -104,7 +110,7 @@ _INDEX_STATE = "loom.code_index_state"
 # merged into a repository's documents options: their setter's name and client blank
 _SETTER_UNSET = json.dumps({"auto_anchors_set_by": "", "auto_anchors_channel": ""})
 # an edge's key, typed: `kind` is an enum and `edge_id` a UUID
-_EDGE_KEY = "Tuple(String, String, Enum8('derived_from' = 1, 'replaces' = 2), UUID)"
+_EDGE_KEY = "Tuple(String, String, Enum8('derived_from' = 1, 'replaces' = 2, 'rests_on' = 3), UUID)"
 _EDGE_KEY_IN = f"(namespace, source_uri, kind, edge_id) IN {{keys:Array({_EDGE_KEY})}}"
 # a link table's rows in a namespace's scope: the edges its documents declare and every
 # version naming one of them
@@ -139,15 +145,18 @@ async def scrub_link_targets(
     params: dict[str, Any],
     *,
     before: datetime | None,
+    kept: str = "",
 ) -> set[tuple[str, str]]:
     """S9: each live derived_from edge that names a document in the scope (`targets`, a
     predicate both link tables take) and is not declared in it (`declared`) gets a
     version that names nothing; with `before`, only an edge last written before that
-    time. The pages whose edges were scrubbed."""
+    time. `kept`, the legal-hold filter's fragment on the declaring page (bound in
+    `params`), leaves a held page's edges or keeps to a released page's. The pages whose
+    edges were scrubbed."""
     cut = f" AND {_BEFORE}" if before is not None else ""
     where = (
         "org = {org:String} AND kind = 'derived_from' AND tombstoned_at IS NULL"
-        f" AND {targets} AND NOT ({declared}){cut}"
+        f" AND {targets} AND NOT ({declared}){cut}{kept}"
         " AND (org, namespace, source_uri, kind, edge_id) IN ("
         f"SELECT org, namespace, source_uri, kind, edge_id FROM {LINK_TARGETS}"
         f" WHERE org = {{org:String}} AND {targets})"
@@ -179,15 +188,29 @@ async def delete_by_namespace(
     params: dict[str, Any] = {"ns": namespace}
     if before is not None:
         params["cut"] = before
-    scrubbed = await scrub_link_targets(
-        ch, org, _TARGET_NS_IN, NS_IN, {**params, "ns": namespaces}, before=before
+    f = current_doc_filter()
+    # A release runner or an erasable page changes only its documents' rows: the
+    # erasure's own run scrubbed the edges into the namespace, and the filter keeps every
+    # rule (`doc_filter_sql`). That run scrubs a held page of another namespace too: the
+    # scope's holds are its own namespaces', and the edge names an erased address.
+    released = f is not None and f.mode == "include"
+    scrubbed = (
+        set()
+        if released
+        else await scrub_link_targets(
+            ch, org, _TARGET_NS_IN, NS_IN, {**params, "ns": namespaces}, before=before
+        )
     )
     n = 0
     for table in (*LIVING_TABLES, *LINK_TABLES, RULES):
         scope = _LINKS_NS if table in LINK_TABLES else NS_EQ
         where = scope if before is None else f"{scope} AND {_before(table)}"
         n += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
-    await scrub_anchor_cursors(org, set(namespaces), set(), ch=ch)
+    if released:
+        assert f is not None
+        await scrub_anchor_cursors(org, set(), set(f.docs), ch=ch)
+    else:
+        await scrub_anchor_cursors(org, set(namespaces), set(), ch=ch)
     return n, scrubbed
 
 
@@ -226,8 +249,13 @@ async def delete_by_user(
     if before is not None:
         params["cut"] = keyed["cut"] = before
 
+    # A held document's keys are never read, so its rows stay and it is not `touched`.
+    kept, kept_params = doc_filter_sql(PARSES)
+    params |= kept_params
+    keyed |= kept_params
+
     def cut(table: str) -> str:
-        return f" AND {_before(table)}" if before is not None else ""
+        return (f" AND {_before(table)}" if before is not None else "") + kept
 
     user = f"org = {{org:String}} AND {_USER_IN}"
     n = 0
@@ -244,12 +272,18 @@ async def delete_by_user(
     n += await _delete_rows(ch, MARK_EVENTS, user + cut(MARK_EVENTS), params)
     touched |= {_document(OPEN_MARKS, k) for k in open_keys}
     touched |= {_document(MARKS, k) for k in episodes}
-    links, declared, scrubbed, targets = await _delete_user_links(ch, org, params, keyed, before)
+    links, declared, scrubbed, targets = await _delete_user_links(
+        ch, org, params, keyed, before, kept=kept
+    )
     n += links
     touched |= declared
     await scrub_anchor_cursors(org, set(), touched, targets=targets, ch=ch)
-    await scrub_rules(org, spellings, before=before, ch=ch)
-    await scrub_repository_setters(org, spellings, before=before, ch=ch)
+    f = current_doc_filter()
+    # A release runner or an erasable page rewrites no setter: the erasure's own run
+    # scrubbed the names it found, and a later setter row is not the erasure's.
+    if f is None or f.mode != "include":
+        await scrub_rules(org, spellings, before=before, ch=ch)
+        await scrub_repository_setters(org, spellings, before=before, ch=ch)
     return n, touched | scrubbed
 
 
@@ -259,14 +293,20 @@ async def _delete_user_links(
     params: dict[str, Any],
     keyed: dict[str, Any],
     before: datetime | None,
+    *,
+    kept: str = "",
 ) -> tuple[int, set[tuple[str, str]], set[tuple[str, str]], set[tuple[str, int]]]:
     """The user's rows of both link tables: the edges other writers' pages hold to the
     user's documents are scrubbed, then every edge the user wrote a version of, or whose
     newest version still names one of the user's documents, goes whole (so no older
     version serves again), and every version still naming one of the user's documents
     goes. The rows deleted, the pages whose edges went, the pages scrubbed and the user's
-    documents' target keys (a hash of their address, which a purge cursor may hold)."""
-    scrubbed = await scrub_link_targets(ch, org, _TARGET_USER, _USER_IN, params, before=before)
+    documents' target keys (a hash of their address, which a purge cursor may hold).
+    `kept` (the legal-hold filter's fragment, bound in `params` and `keyed`) leaves a held
+    page's edges, the scrubbed ones too, until its release scrubs and deletes them."""
+    scrubbed = await scrub_link_targets(
+        ch, org, _TARGET_USER, _USER_IN, params, before=before, kept=kept
+    )
     cut = f" AND {_BEFORE}" if before is not None else ""
     with sequential_reads():
         named = await query_all_sliced(
@@ -277,15 +317,17 @@ async def _delete_user_links(
             "uids",
         )
     targets = {(str(r["target_namespace"]), int(r["target_key"])) for r in named}
-    wrote = await _user_keys(ch, LINKS, f"org = {{org:String}} AND {_USER_IN}{cut}", params)
-    still = f"org = {{org:String}} AND {_TARGET_USER}{cut}"
+    wrote = await _user_keys(ch, LINKS, f"org = {{org:String}} AND {_USER_IN}{cut}{kept}", params)
+    still = f"org = {{org:String}} AND {_TARGET_USER}{cut}{kept}"
     keys = sorted({*wrote, *await _user_keys(ch, LINKS, still, params, final=True)})
     n = 0
-    where = f"org = {{org:String}} AND {_EDGE_KEY_IN}{cut}"
+    where = f"org = {{org:String}} AND {_EDGE_KEY_IN}{cut}{kept}"
     for table in LINK_TABLES:
         for part in chunks(keys):
             n += await _delete_rows(ch, table, where, keyed | {"keys": part})
-        n += await _delete_rows(ch, table, f"org = {{org:String}} AND {_TARGET_USER}{cut}", params)
+        n += await _delete_rows(
+            ch, table, f"org = {{org:String}} AND {_TARGET_USER}{cut}{kept}", params
+        )
     return n, {_document(LINKS, k) for k in keys}, scrubbed, targets
 
 
@@ -398,9 +440,11 @@ async def delete_drafts_by_user(
     written before that time of the drafts one of those names the user. The rows
     deleted."""
     ch = ch or _default_client()
-    cut = f" AND {_BEFORE}" if before is not None else ""
-    params: dict[str, Any] = {"org": org, "spellings": list(spellings)}
-    keyed: dict[str, Any] = {"org": org}
+    # A held document's drafts are never read, so their ids are never bound.
+    kept, kept_params = doc_filter_sql(DRAFTS)
+    cut = (f" AND {_BEFORE}" if before is not None else "") + kept
+    params: dict[str, Any] = {"org": org, "spellings": list(spellings), **kept_params}
+    keyed: dict[str, Any] = {"org": org, **kept_params}
     if before is not None:
         params["cut"] = keyed["cut"] = before
     with sequential_reads():
@@ -436,10 +480,13 @@ async def count_drafts_before(
     else:
         where, params = DRAFT_PERSON, {"spellings": list(spellings)}
     params |= {"org": org, "cut": verified_at}
+    # The drafts a legal hold keeps are not the erasure's to have deleted.
+    await steps_held.bind_held(params, org, scope_type, scope, ch=ch)
     with _count_deadline(scope_type), sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM {DRAFTS}"
-            f" WHERE org = {{org:String}} AND {where} AND {_BEFORE}",
+            f" WHERE org = {{org:String}} AND {where} AND {_BEFORE}"
+            + steps_held.held_exclusion(DRAFTS, scope_type, params.get("held_ns")),
             params,
         )
     return int((row or {}).get("n") or 0)
@@ -490,12 +537,15 @@ async def count_document_people_before(
     org: str, spellings: Sequence[str], *, verified_at: datetime, ch: _CHClient | None = None
 ) -> int:
     """The document versions that name the user in one of `PERSON_COLUMNS` set before a
-    completed user erasure's census (`verified_at`)."""
-    params = {"org": org, "spellings": list(spellings), "cut": verified_at}
+    completed user erasure's census (`verified_at`), but those a legal hold keeps."""
+    params: dict[str, Any] = {"org": org, "spellings": list(spellings), "cut": verified_at}
+    # A user's held namespaces are every held namespace of the org: no scope value is read.
+    await steps_held.bind_held(params, org, "user_id", "", ch=ch)
     with _count_deadline("user"), sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM {DOCUMENTS}"
-            f" WHERE org = {{org:String}} AND ({' OR '.join(_people(verified_at).values())})",
+            f" WHERE org = {{org:String}} AND ({' OR '.join(_people(verified_at).values())})"
+            + steps_held.held_exclusion(DOCUMENTS, "user_id", params.get("held_ns")),
             params,
         )
     return int((row or {}).get("n") or 0)
@@ -680,12 +730,15 @@ async def count_before(
         scopes = {t: links_user if t in LINK_TABLES else _USER_IN for t in _COUNTED}
         params = {"uids": list(spellings)}
     params |= {"org": org, "cut": verified_at}
+    # The rows a legal hold keeps are not the erasure's to have deleted.
+    await steps_held.bind_held(params, org, scope_type, scope, ch=ch)
     n = 0
     with _count_deadline(scope_type):
         for table, where in scopes.items():
             row = await (ch or _default_client()).query_one(
                 f"SELECT count() AS n FROM {table}"
-                f" WHERE org = {{org:String}} AND {where} AND {_before(table)}",
+                f" WHERE org = {{org:String}} AND {where} AND {_before(table)}"
+                + steps_held.held_exclusion(table, scope_type, params.get("held_ns")),
                 params,
             )
             n += int((row or {}).get("n") or 0)

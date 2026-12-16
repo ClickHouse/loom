@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
-from loom.ops import CodeLink, DerivedFromOut, PartOut, TextOwner, UseGuidance
+from loom.ops import (
+    CodeLink,
+    DecisionChangeOut,
+    DerivedFromOut,
+    PartOut,
+    TextOwner,
+    UseGuidance,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -68,6 +75,10 @@ class SearchHit:
     # The live document that replaces this one, as you may know of it ({"readable",
     # "namespace", "source_uri", "title"}): read that one instead. None when none does.
     replaced_by: dict[str, Any] | None = None
+    # The decisions this document rests on that changed since it was written or confirmed
+    # ({"key", "kind", "successor", "readable"}); key, kind and successor '' for a
+    # decision you cannot read.
+    decision_changes: list[DecisionChangeOut] = field(default_factory=list)
     # Who said the cited text and when, for a chunk of a meeting or chat: its kind,
     # title, item time, time precision, the cited turns (speaker, offset, UTC time, link,
     # char range in `content`), `speakers` and `offset_text`. None for any other document.
@@ -129,6 +140,7 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         hidden=str(payload.get("hidden") or ""),
         derived_from_changes=list(payload.get("derived_from_changes") or []),
         replaced_by=payload.get("replaced_by") or None,
+        decision_changes=list(payload.get("decision_changes") or []),
         discussion=payload.get("discussion") or None,
     )
 
@@ -181,6 +193,13 @@ def _draft_fields(change_note: str | None, expected_draft_sha256: str | None) ->
     return {name: value for name, value in given.items() if value is not None}
 
 
+def _decisions(decisions: list[str] | None) -> dict[str, list[str]]:
+    """The `decisions` of a text write, sent only when it names a key, so a write without
+    them carries no field a server a release behind would name in `ignored_args`: `[]`
+    adds nothing."""
+    return {"decisions": list(decisions)} if decisions else {}
+
+
 def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
     """The `since` and `until` of a search or a list, each sent only when given: a
     datetime as its ISO 8601 text, a text as it is."""
@@ -225,6 +244,7 @@ class KnowledgeClient:
         replaces: list[str] | None = None,
         change_note: str | None = None,
         expected_draft_sha256: str | None = None,
+        decisions: list[str] | None = None,
     ) -> dict[str, Any]:
         """Add a document. `description` is stored with the title in each chunk's
         context; `source_link` is an https link to where it came from;
@@ -232,7 +252,8 @@ class KnowledgeClient:
         `expected_revision=0` stores only when no document is live at `source_uri`.
         `derived_from` names the documents it was built from, each
         `{"source_uri", "revision"}` (and `"namespace"` for another namespace's), and
-        `replaces` the documents it replaces, as `upsert` takes them.
+        `replaces` the documents it replaces, and `decisions` the decisions it rests
+        on, as `upsert` takes them.
         `change_note` says what the write changes and why (up to 500 characters), kept
         on the revision or the draft.
 
@@ -259,6 +280,7 @@ class KnowledgeClient:
         payload.update(_guard(expected_revision))
         payload.update(_links(derived_from, replaces))
         payload.update(_draft_fields(change_note, expected_draft_sha256))
+        payload.update(_decisions(decisions))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -315,6 +337,7 @@ class KnowledgeClient:
         replaces: list[str] | None = None,
         change_note: str | None = None,
         expected_draft_sha256: str | None = None,
+        decisions: list[str] | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
@@ -335,6 +358,13 @@ class KnowledgeClient:
         Their open marks close, and search and `get` point their readers here. Omitted
         keeps the stored list; `[]` ends every link it declared. To rename a document,
         write it at the new address with `replaces=[old]`, then delete the old one.
+
+        `decisions` names up to 20 decisions this document rests on
+        (`decision:<16 hex>` in this namespace, `<namespace>/decision:<16 hex>` or
+        `memory:<namespace>/decision:<16 hex>`, each optionally followed by a `#`
+        comment), merged into the `decisions:` list of its frontmatter: each key once,
+        comments kept. It only adds keys; remove one by editing the text. A key that
+        cannot be linked is stored and named in the answer's `decision_warnings`.
 
         `expected_revision` stores only over that live revision: the `revision` your
         `get` returned (0 creates only), sent with the `title`, `description`, `tags`
@@ -359,6 +389,7 @@ class KnowledgeClient:
         payload.update(_guard(expected_revision))
         payload.update(_links(derived_from, replaces))
         payload.update(_draft_fields(change_note, expected_draft_sha256))
+        payload.update(_decisions(decisions))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -687,6 +718,8 @@ class KnowledgeClient:
         tags_none: list[str] | None = None,
         stale: bool = False,
         repo: str = "",
+        cause: Literal["code", "source", "decision"] | None = None,
+        rests_on: str = "",
         mine: bool = False,
         holds_hidden_text: bool = False,
         hidden_not_checked: bool = False,
@@ -694,6 +727,7 @@ class KnowledgeClient:
         has_open_draft: bool = False,
         my_drafts: bool = False,
         protected: bool = False,
+        deleted_only: bool = False,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -719,12 +753,16 @@ class KnowledgeClient:
         does not combine with `order`, `stale`, `mine` or the hidden-text filters.
 
         `stale=True` keeps the documents with a section that may be stale (its code
-        changed, moved or went, or a document it was built from changed); with it,
-        `order="stale_since"` lists the oldest open mark first, and a page can then hold
-        fewer rows than `limit` while a cursor follows. `repo` (a repository's id,
-        owner/name or code namespace; only with `stale`) lists that repository's stale
-        sections in every namespace you can read, in place of `namespaces`. `mine=True`
-        keeps the documents you are responsible for under stewardship; when none is,
+        changed, moved or went, a document it was built from changed, or a decision it
+        rests on changed); with it, `cause` (`code`, `source` or `decision`) keeps only
+        those whose open mark has that cause, and `order="stale_since"` lists the oldest
+        open mark first, and a page can then hold fewer rows than `limit` while a cursor
+        follows. `repo` (a repository's id, owner/name or code namespace; only with
+        `stale`) lists that repository's stale sections in every namespace you can read,
+        in place of `namespaces`. `rests_on` keeps the documents that rest on one
+        decision: `decision:<16 hex>` in the list's one namespace, or
+        `<namespace>/decision:<16 hex>`. `mine=True` keeps the documents you are
+        responsible for under stewardship; when none is,
         `mine_note` says why. Every row carries its `text_owner` (where its text is
         changed) and open `marks`, and with `stale` or `mine` its `steward` and
         `responsible`. `checked` holds the check state of each repository the rows name
@@ -741,10 +779,21 @@ class KnowledgeClient:
         those you hold a draft of from the last 30 days; either answers the drafts in
         `drafts`, and neither combines with `delimiter`. `protected=True` keeps the
         protected documents: those a person protected one by one and those under a
-        protected prefix; it does not combine with `delimiter`. Raises `NotAppliedError`
-        when the server that answered does not know `delimiter`, `stale`, `repo`, `mine`,
-        `holds_hidden_text`, `hidden_not_checked`, `exclude_replaced`, `has_open_draft`,
-        `my_drafts` or `protected`."""
+        protected prefix; it does not combine with `delimiter`.
+
+        `deleted_only=True` lists this namespace's deleted documents a restore can still
+        bring back, newest deletion first; with `uri_prefix`, `limit`, `cursor` and
+        `fields` only. Each row adds `deleted_at`, `deleted_reason` (`person`, `moved`,
+        `excluded`, `source_retired`, `store_retired`, `copy_expired`, or ''),
+        `deleted_source`, `deleted_by` and the decisions a restore brings back
+        (`decisions_retired`, `decisions_restorable`, `decisions_restorable_until`,
+        `decisions_restorable_ids`). An `excluded` document is let back in through
+        `knowledge.source.exclude` `remove`, not restored.
+
+        Raises `NotAppliedError` when the server that answered does not know `delimiter`,
+        `stale`, `repo`, `cause`, `rests_on`, `mine`, `holds_hidden_text`,
+        `hidden_not_checked`, `exclude_replaced`, `has_open_draft`, `my_drafts`,
+        `protected` or `deleted_only`."""
         payload = self._scope()
         payload.update(
             {
@@ -773,6 +822,10 @@ class KnowledgeClient:
             payload["stale"] = True
         if repo:
             payload["repo"] = repo
+        if cause is not None:
+            payload["cause"] = cause
+        if rests_on:
+            payload["rests_on"] = rests_on
         if mine:
             payload["mine"] = True
         if holds_hidden_text:
@@ -787,6 +840,8 @@ class KnowledgeClient:
             payload["my_drafts"] = True
         if protected:
             payload["protected"] = True
+        if deleted_only:
+            payload["deleted_only"] = True
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 

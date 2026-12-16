@@ -27,8 +27,10 @@ from fastapi import HTTPException
 from server.auth import authz
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import request_work
 from server.core.errors import LoomServerError
 from server.core.naming import not_reserved_sql
+from server.core.principals import COLLECTION_PREFIX
 from server.erasure.api.erasure import (
     ErasureExportInput,
     ErasureListInput,
@@ -312,6 +314,51 @@ async def test_erasure_list_matrix(world: Any, who: str) -> None:
     assert await _list(world) == LIST[who]
 
 
+@pytest.mark.parametrize(
+    ("who", "scope", "answer", "filed"),
+    [
+        ("viewer", "ns_own", "ok", ("o", "A")),
+        ("viewer", "ns_other", "hidden", None),
+        ("org_admin", "user_id", "ok", None),
+        ("viewer", "ns_list", "ok", None),
+    ],
+)
+async def test_the_status_of_a_namespaces_erasure_notes_that_namespace_for_its_row(
+    world: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    who: str,
+    scope: str,
+    answer: str,
+    filed: tuple[str, str] | None,
+) -> None:
+    """Fails when reading the status of the erasure of a namespace the caller reads does
+    not note that namespace for the call's ledger row, or when a status answered as for
+    an unknown id, the erasure of a user or the erasure of a list of namespaces notes
+    one."""
+    set_current_auth(PRINCIPALS[who])
+    request_work.begin()
+    assert await _status(scope, monkeypatch) == answer
+    assert request_work.row_namespace() == filed
+
+
+async def test_a_status_read_that_no_namespace_check_admitted_notes_none_for_its_row(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the status of a namespace's erasure notes that namespace for the call's
+    ledger row although no check admitted the caller on it: an org admin reads the status
+    of a collection's erasure as the org's admin, which admits to the org and not to the
+    collection, and a server that verifies no token checks no namespace."""
+    monkeypatch.setitem(SCOPES, "collection", ("namespace", f"{COLLECTION_PREFIX}handbook"))
+    set_current_auth(PRINCIPALS["org_admin"])
+    request_work.begin()
+    assert await _status("collection", monkeypatch) == "ok"
+    assert request_work.row_namespace() is None
+    set_current_auth(None)
+    request_work.begin()
+    assert await _status("ns_own", monkeypatch) == "ok"
+    assert request_work.row_namespace() is None
+
+
 async def test_no_auth_context_passes_every_handler(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -535,7 +582,8 @@ async def test_status_of_session_saga_requester_or_namespace_admin(
 ) -> None:
     """The requester reads its own session delete while it may read the namespace, and so
     does an admin of the namespace; a flat member of the org and an org admin without a
-    restricted namespace's grant are answered as for an unknown id."""
+    restricted namespace's grant are answered as for an unknown id. A status that is read
+    notes the session's namespace for the call's ledger row, and a hidden one notes none."""
 
     async def _restricted(org: str, namespace: str) -> bool:
         return namespace == "R"
@@ -567,3 +615,11 @@ async def test_status_of_session_saga_requester_or_namespace_admin(
     assert await status("writer", "A", "human:bob") == "hidden"  # a member, not the requester
     assert await status("org_admin", "R", "human:bob") == "hidden"  # no grant on R
     assert await status("viewer", "B", "human:alice") == "hidden"  # requester, no longer a reader
+    for who, requester, filed in (
+        ("viewer", "human:alice", ("o", "A")),
+        ("admin", "human:bob", ("o", "A")),
+        ("writer", "human:bob", None),
+    ):
+        request_work.begin()
+        assert await status(who, "A", requester) == ("ok" if filed else "hidden")
+        assert request_work.row_namespace() == filed

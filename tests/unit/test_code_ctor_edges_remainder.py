@@ -571,8 +571,8 @@ def test_span_rule_shapes() -> None:
         "  DB::Widget>();",
     ]
     ends = [(0, len("auto w = std::make_shared")), (3, len("auto p = make_unique"))]
-    assert f(lines, [1, 4, 10], ends) == 0
-    assert f(lines, [4, 6, 12], ends) == 3  # qualifier and cv across the break
+    assert f(lines, [1, 4, 10], ends) == ends[0]
+    assert f(lines, [4, 6, 12], ends) == ends[1]  # qualifier and cv across the break
     assert f(lines, [2, 0, 1], ends) is None  # nothing factory-shaped between
     assert f(None, [1, 4, 10], ends) is None and f(lines, [1, 4, 10], []) is None
     # a factory whose own line already closed the template list: not this token's

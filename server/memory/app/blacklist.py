@@ -303,7 +303,7 @@ async def handle_blacklist_remove(
             return BlacklistRemoveOutput(removed=False)
         from server.auth.authz import Role, row_in_scope
 
-        if not await row_in_scope(row_org, row_ns, Role.ADMIN):
+        if not await row_in_scope(row_org, row_ns, Role.ADMIN, files_row=True):
             return BlacklistRemoveOutput(removed=False)
     else:
         if scope == "org" and row_org != input.org:

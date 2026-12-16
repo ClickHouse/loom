@@ -354,6 +354,20 @@ def test_help_with_a_key_beside_op_and_query_is_refused(
     assert '"query"' in sc["hint"]
 
 
+def test_help_with_a_query_past_the_bound_of_a_listed_name_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Answered with the whole catalog, help would answer for a query it never read.
+    named: list[str] = []
+    monkeypatch.setattr(mcp_op.invocation, "name_call", named.append)
+    _, early = mcp_op.route(_call("help", query="memory " * 300), toolset=None, auth=None)
+    assert early is not None and early["result"]["isError"] is True
+    sc = early["result"]["structuredContent"]
+    assert (sc["code"], sc["error"]) == ("VALIDATION_FAILED", mcp_op.HELP_QUERY_ERROR)
+    assert '"query"' in sc["hint"] and "ops" not in sc and sc["retryable"] is False
+    assert named == []  # a refused query is no catalog read (`loom_op.help`)
+
+
 def test_the_other_kinds_key_sent_empty_is_no_stray_key() -> None:
     # A client that sends every listed property sends the other kind's key empty.
     for empty in (None, "", {}):

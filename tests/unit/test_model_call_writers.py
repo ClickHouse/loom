@@ -54,6 +54,20 @@ def test_a_pipelines_own_actor_names_no_principal() -> None:
     assert trust.subject_of("sa:cell-t1:agent-8") == ""  # no kind: not an actor string
 
 
+def test_a_question_stamp_leaves_a_service_account_of_its_name_its_writer() -> None:
+    """The question task's stamps are no token's actor, so a service account whose
+    subject spells one's name is still its rows' writer, and no pipeline that
+    `session_writers` passes over."""
+    from server.tasks.domain.questions import ANSWER_ACTOR, QUESTION_INBOX_CREATOR
+
+    for stamp in (QUESTION_INBOX_CREATOR, ANSWER_ACTOR):
+        assert trust.subject_of(stamp) == ""
+        name = stamp.partition(":")[2]
+        actor = trust.actor_for(name, is_service_account=True)
+        row = {"org": "acme", "namespace": NS_8, "actor": actor}
+        assert model_attribution.attribution_for(row, {}).subject == name
+
+
 def test_every_process_actor_the_server_writes_is_a_registered_pipeline() -> None:
     root = Path(__file__).resolve().parents[2] / "server"
     found = set()

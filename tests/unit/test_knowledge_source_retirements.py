@@ -20,6 +20,7 @@ from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
 from server.knowledge.app import source_push, sources
 from server.knowledge.app import source_retirements as cleanup
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.sources import MIRRORED_ACCESS, WorkerSourceHistory, turn_lease_name
 from server.knowledge.store import documents
@@ -584,6 +585,7 @@ def test_a_removed_sources_owed_copy_is_retired_in_the_request(work: Any) -> Non
                 "source_name": item.name,
                 "documents": 1,
                 "reason": queue.REMOVED,
+                "address_sha256s": [address_sha256(late[0])],
             },
         )
     ]

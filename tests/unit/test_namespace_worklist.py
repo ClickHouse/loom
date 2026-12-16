@@ -45,13 +45,14 @@ from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain.drafts import OpenCounts, OpenDraft, OpenRow
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import reports as reports_store
+from server.memory.api.models_kinds import KindState
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,
     DefinitionDispute,
     MemoryDefinitionsDisputesOutput,
 )
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
-from server.memory.api.models_trust import CheckFlagOut, Origin
+from server.memory.api.models_trust import CheckFlagOut, Confirmation, Origin
 from server.memory.app import curator_citing, upstream_worklist, user_corrections_worklist
 from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import stewardship as stewardship_app
@@ -410,6 +411,7 @@ def _open_row(n: int) -> OpenRow:
         namespace="n",
         source_uri=f"guides/{n}.md",
         draft_id=str(uuid.UUID(int=n)),
+        agent="ci-bot",
         actor="process:ci-bot",
         session_id="s-1",
         base_revision=6,
@@ -1232,6 +1234,7 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
         source_uri="guides/1.md",
         draft_id=str(uuid.UUID(int=1)),
         author="process:ci-bot",
+        drafted_from="",
         session_id="s-1",
         age_s=7200,
         base_revision=6,
@@ -1254,6 +1257,7 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
             "change_note": "Says the new retry limit",
             "base_revision": 6,
             "bytes_delta": 312,
+            "drafted_from": "",
         }
     ]
     assert waiting_drafts.asked == [[("n", "guides/1.md")]]
@@ -2177,6 +2181,8 @@ def test_a_row_item_keeps_every_field_it_had_and_none_is_null() -> None:
         "memory_type": (str, ""),
         "origin": (Origin | None, None),
         "check_flags": (list[CheckFlagOut] | None, None),
+        "confirmation": (Confirmation | None, None),
+        "kind_state": (KindState | None, None),
     }
     fields = WorklistItem.model_fields
     assert set(fields) == set(required) | set(optional)

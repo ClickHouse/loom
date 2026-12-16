@@ -157,7 +157,14 @@ async def _add(
         async with source_ops.sources_lease(org, input.namespace):
             await access.check()
             await source_ops._require_free(org, input.namespace, name, owner_subject=owner)
-            await source_store.write_state(org, input.namespace, name, state_value="", detail={})
+            await source_store.write_state(
+                org,
+                input.namespace,
+                name,
+                source_id=source.source_id,
+                state_value="",
+                detail={},
+            )
             await source_store.insert_source(source)
     return out
 

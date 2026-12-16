@@ -350,12 +350,19 @@ _HEAD_LABELS = ("source_uri", "version", "superseded_at", "revision", "title", "
 
 
 async def head_labels(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    include_superseded: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Each live source's newest row as `get_many_by_uris` finds it, `_HEAD_LABELS` only;
-    a deleted head is left out. Under the Postgres authority the newer of the head and the
-    ClickHouse row (`_newest`)."""
-    newest = await _newest(org, namespace, source_uris, False, ch, _HEAD_LABELS)
+    """Each source's newest row as `get_many_by_uris` finds it, `_HEAD_LABELS` only; a
+    deleted head is left out unless `include_superseded`. Under the Postgres authority the
+    newer of the head and the ClickHouse row (`_newest`)."""
+    newest = await _newest(org, namespace, source_uris, include_superseded, ch, _HEAD_LABELS)
+    if include_superseded:
+        return newest
     return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
 
 
@@ -999,6 +1006,20 @@ async def copies_owed(
     )
 
 
+async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
+    """(address, revision, deleted) of the namespace's heads, any writer, whose newest
+    commit still waits on its publication to ClickHouse under the Postgres authority
+    (`pg_documents.owed_heads_in`); none under the ClickHouse authority, where a write
+    lands before it answers."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.store import pg_documents
+
+    return await pg_documents.owed_heads_in(org, namespace, limit=limit)
+
+
 async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
     """Which of `uris`, in address order, have a live newest commit written by `actor`
     that still waits on its publication to ClickHouse under the Postgres authority
@@ -1024,13 +1045,16 @@ class DocumentOwnerRow(TypedDict):
     # '' for none: unchecked, so a read serves them through `source_fields.served`.
     source_link: str
     source_modified_at: str
-    # Who wrote it and how: `metadata`'s `source_name` and `repo_path` ('' for none)
-    # stand for its metadata.
+    # Who wrote it and how: `metadata`'s `source_name` and `repo_path` ('' for none), and
+    # its `loom_code_doc` object as JSON ('' for none), stand for its metadata; with the
+    # hash of its text they say whether its live text is the text Loom drafted from code.
     actor: str
     format: str
     ingestion_id: str
     source_name: str
     repo_path: str
+    code_doc_meta: str
+    content_sha256: str
     # Who protected the document; '' for no one.
     protected_by: str
     # A source's copy listed at the address it is served at: the address it is stored at,
@@ -1063,9 +1087,14 @@ class DocumentListRow(DocumentOwnerRow):
     # When the document was protected; None for never.
     protected_at: datetime | None
     chunk_count: int
-    # Internal, never served: what the row's parse record must match to be current.
+    # Internal, never served: what the row's parse record must match to be current, with
+    # `content_sha256`.
     version: int
-    content_sha256: str
+    # Internal, never served: the revision whose turn map names a transcript's topic.
+    revision: NotRequired[int]
+    # Internal, never served: a source's copy's `ingested_format` where it is stored; its
+    # `ingested_format` is '', as text no extraction checks.
+    stored_format: NotRequired[str]
 
 
 # What `DocumentOwnerRow` reads of loom.documents.
@@ -1073,7 +1102,9 @@ _OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags, source_link,
                JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
                actor, toString(format) AS format, ingestion_id,
                JSONExtractString(metadata, 'source_name') AS source_name,
-               JSONExtractString(metadata, 'repo_path') AS repo_path, protected_by"""
+               JSONExtractString(metadata, 'repo_path') AS repo_path,
+               JSONExtractRaw(metadata, 'loom_code_doc') AS code_doc_meta, content_sha256,
+               protected_by"""
 # What a knowledge.list row reads of loom.documents (DocumentListRow without chunk_count).
 # The preview is the stored `content_preview`, never a substring of `content`: ClickHouse
 # reads a column to take a substring of it, so one page would read every document's text
@@ -1084,7 +1115,7 @@ _LIST_COLUMNS = f"""{_OWNER_COLUMNS},
                content_preview, hidden_json,
                hidden_checked, hidden_visible, hidden_visible_by, hidden_reviewed,
                JSONExtractString(metadata, 'ingested_format') AS ingested_format,
-               version, content_sha256, protected_at"""
+               version, protected_at, revision"""
 
 # A hidden-text filter of a list: `holds` keeps the documents holding a detected hidden
 # passage, `not_checked` those of a checked format whose latest extraction did not check.
@@ -1346,6 +1377,50 @@ async def list_with_chunk_counts(
         params=params,
     )
     return await _with_chunk_counts(org, page, ch)
+
+
+async def list_deleted(
+    org: str,
+    namespace: str,
+    *,
+    window_start: datetime,
+    before: tuple[datetime, str] | None,
+    uri_prefixes: Sequence[str] = (),
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    limit: int = 50,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's deleted documents deleted since `window_start`, newest deletion
+    first (then address, descending), from past `before` (deleted_at, source_uri); a
+    mirrored copy is left out. `exclude` as `list_with_chunk_counts` takes it. No text and
+    no preview is read."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "window_start": window_start,
+        "lim": int(limit),
+    }
+    where = prefixes_sql(params, uri_prefixes)
+    if before is not None:
+        params["c_at"], params["c_uri"] = before
+        where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
+    where += excluded_sql(params, exclude)
+    return await (ch or _default_client()).query_all(
+        f"""SELECT namespace, source_uri, title, description, tags, ingested_at,
+               superseded_at AS deleted_at, toString(doc_id) AS doc_id,
+               blob_path != '' AS has_blob, blob_size,
+               toString(blob_content_type) AS blob_content_type, original_filename,
+               source_link, JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
+               JSONExtractString(metadata, 'source_item_type') AS source_item_type,
+               JSONExtractString(metadata, 'ingested_format') AS ingested_format
+        FROM loom.documents FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND superseded_at IS NOT NULL AND superseded_at >= {{window_start:DateTime}}
+          AND NOT arrayExists(t -> startsWith(t, 'source-id:'), tags){where}
+        ORDER BY superseded_at DESC, source_uri DESC
+        LIMIT {{lim:UInt32}}""",
+        params=params,
+    )
 
 
 class DirectoryEntry(NamedTuple):

@@ -333,13 +333,18 @@ def _inbox_name(value: str) -> str:
     return value
 
 
-def _session_options(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--org", help="its org (default: the token's)")
+def _session_options(p: argparse.ArgumentParser, **keywords: Any) -> None:
+    """`--org`, `--server` and `--profile`, each declared with `keywords` too (such as a
+    default)."""
+    p.add_argument("--org", help="its org (default: the token's)", **keywords)
     p.add_argument(
         "--server",
         help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        **keywords,
     )
-    p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
+    p.add_argument(
+        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')", **keywords
+    )
 
 
 @contextlib.asynccontextmanager

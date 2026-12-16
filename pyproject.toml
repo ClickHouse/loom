@@ -23,7 +23,7 @@ classifiers = [
 dependencies = [
   "fastapi>=0.118",
   "uvicorn[standard]>=0.50", # ssl_context_factory, and a worker exiting 3 stops all (server/core/tls.py)
-  "pydantic>=2.9",
+  "pydantic>=2.14", # an object (dict) takes fail_fast
   "pydantic-settings>=2.5",
   # The YAML settings file (server/settings/_file.py); uvicorn[standard] pulls it in too.
   "pyyaml>=6.0",
@@ -159,13 +159,14 @@ code = [
   "tree-sitter-go>=0.23",
   "tree-sitter-java>=0.23",
   "tree-sitter-ruby>=0.23",
-  # C#, Kotlin, Swift and PHP (lane parsers outside the extractor stamp)
+  # C#, Kotlin, Swift, PHP and Scala (lane parsers outside the extractor stamp)
   "tree-sitter-c-sharp>=0.24",
   "tree-sitter-kotlin>=1.1",
   "tree-sitter-swift>=0.7",
   "tree-sitter-php>=0.25",
+  "tree-sitter-scala>=0.26.15",
 ]
-# scripts/scip_harness only (protobuf parse of scip-clang output). Never a
+# scripts/scip_harness only (protobuf parse of scip-clang and SemanticDB output). Never a
 # server dep — the server ingests the normalized JSON delta.
 scip = [
   "protobuf>=7.35.1",
@@ -243,6 +244,7 @@ markers = [
   "review_rules: a unit test that runs the review gate's reads of rules and protected documents (off by default in unit)",
   "document_drafts: a unit test that runs the reads of loom.document_drafts (off by default in unit)",
   "legal_holds: a unit test that runs the read of a namespace's active legal holds (off by default in unit)",
+  "source_controls: a unit test that runs the statements of a source's retention, change and governance rows (off by default in unit)",
   "authority_copy: a unit test of an erasure or a redaction reaching a `loom authority migrate` pre-copy (off by default in unit)",
   "overtaken_check: a unit test that runs a document write's check for a delete that overtook it, and a delete's second look for that write's chunks (both off by default in unit)",
   "copy_stamps: a unit test that runs the withhold check's stamp read (off by default in unit)",

@@ -59,6 +59,8 @@ BASELINE = {
     "server/code/app/index/risk_fit.py": 1,
     "server/code/app/index/sandbox.py": 1,
     "server/code/app/index/seatbelt_exec.py": 1,
+    # the second git clean's failure keeps one path git printed, relative to the checkout
+    "server/code/app/index/tier_checkout.py": 1,
     "server/code/app/memory_links.py": 1,
     "server/code/app/repo_admin.py": 7,
     "server/code/app/search/handler.py": 1,
@@ -103,6 +105,7 @@ BASELINE = {
     "server/knowledge/app/source_sync.py": 5,
     "server/knowledge/app/source_sync_notion.py": 2,
     "server/knowledge/app/source_sync_recording.py": 4,
+    "server/knowledge/app/source_sync_slack.py": 1,
     "server/knowledge/app/sources.py": 4,
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,

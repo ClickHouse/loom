@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from types import TracebackType
 from typing import Any, Literal
 
-from loom._address import server_shown
+from loom._address import op_path, server_shown
 from loom._logging import logger
 from loom.account import AccountClient
 from loom.assistant import AssistantClient
@@ -34,6 +34,7 @@ from loom.cost import CostClient
 from loom.credentials import (
     DEFAULT_SERVER,
     StoredLogin,
+    login_command,
     same_server,
     signed_in_server,
     stored_login,
@@ -61,7 +62,7 @@ from loom.session_protection import SessionProtection
 from loom.tasks import TasksClient
 from loom.tools import AgentTools
 from loom.tracker import TrackerClient
-from loom.transport import CallResult, Transport, token_from_file
+from loom.transport import CallResult, Transport, first_key, token_from_file
 from loom.working_memory import WorkingMemoryClient
 
 ANONYMOUS_AGENTS = frozenset({"", "-", "*"})
@@ -88,19 +89,22 @@ def _credentials(
     credential, first found wins: `api_key=`, LOOM_API_KEY, a bot's
     LOOM_CLIENT_ID (loom.machine), the session of
     LOOM_PROFILE (else `default`) for that server, `~/.loom/token` (what
-    `loom mint-token --save` writes)."""
+    `loom mint-token --save` writes); an `api_key=` or a LOOM_API_KEY that
+    is empty or only whitespace counts as not given."""
     if profile:
         server = signed_in_server(profile)
         if server is None:
-            raise AuthInvalid(f"not signed in (profile {profile!r}); run `loom login`")
-        if api_key or (base_url and not same_server(base_url, server)):
+            raise AuthInvalid(
+                f"not signed in (profile {profile!r}); run `{login_command(profile, base_url)}`"
+            )
+        if first_key(api_key) or (base_url and not same_server(base_url, server)):
             raise ValueError(
                 f"profile {profile!r} is a session for {server_shown(server)}; "
                 "pass one or the other"
             )
         return server, None, StoredLogin(profile, server)
     base_url = base_url or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER
-    api_key = api_key or os.environ.get("LOOM_API_KEY")
+    api_key = first_key(api_key, os.environ.get("LOOM_API_KEY"))
     if api_key:
         return base_url, api_key, None
     bot = machine_login(base_url)
@@ -305,6 +309,7 @@ class Agent:
         fields: dict[str, Any],
     ) -> tuple[str, dict[str, Any], str | None]:
         """(path, payload, idempotency key) for `call` / `call_with_meta`."""
+        path = op_path(op)
         from loom.ops import spec as _spec
 
         payload: dict[str, Any] = {
@@ -314,7 +319,6 @@ class Agent:
             **(body or {}),
             **fields,
         }
-        path = f"/v1/{op}"
         stamp_write(path, payload, current_run_id())
         s = _spec(op)
         key = idempotency_key
@@ -348,6 +352,10 @@ class Agent:
         `Idempotency-Key` unless you supply one. `loom.ops.OPS` names every served op and
         `loom.ops.<Op>Input` its fields, for completion and type checking.
         `call_with_meta` is the same call returning the response metadata.
+
+        An op name is two or more parts joined by a dot, each an ASCII letter
+        followed by ASCII letters, digits and underscores: any other value
+        raises `ValueError` and nothing is sent.
         """
         path, payload, key = self._prepare_call(
             op,

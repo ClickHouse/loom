@@ -46,8 +46,9 @@ class CodeReposInput(_CodeIdentity):
     repos: list[str] = Field(default_factory=list, max_length=8)
     # The output fields the caller reads (a whitelist resolved against the row model; an
     # unknown name is a 422); unset, every field. `namespace`, `tier_health`, `groups`,
-    # `default_branch` and `documents` are always returned. Every list operation is projectable.
-    fields: list[str] | None = None
+    # `default_branch`, `documents` and `pr_decisions` are always returned. Every list
+    # operation is projectable.
+    fields: list[str] | None = Field(default=None, fail_fast=True)
 
     @field_validator("repos")
     @classmethod
@@ -100,6 +101,28 @@ class CodeRepoDocuments(BaseModel):
     enable_effects: str = ""
 
 
+class CodeRepoPrDecisionsEffects(BaseModel):
+    # What decision offers do for this repository when on, and what off changes, one sentence.
+    offers: str = ""
+
+
+class CodeRepoPrDecisions(BaseModel):
+    """The repository's PR decision switches, served to its maintainers only."""
+
+    # The trunk code namespace that holds the switches.
+    namespace: str
+    # Whether coding agents are offered decisions blocks and `loom pr decisions` prints one.
+    offers: bool = True
+    # Each switch's effect sentence, worded for the repository's forge.
+    effects: CodeRepoPrDecisionsEffects = Field(default_factory=CodeRepoPrDecisionsEffects)
+    # Live undecided trunk decisions read back from merged PRs; null when the count could
+    # not be read.
+    undecided: int | None = None
+    # When the switches were last set, ISO-8601 UTC to the millisecond; empty before the
+    # first set.
+    set_at: str = ""
+
+
 class CodeRepoSummary(ProjectedRow):
     org: str
     namespace: str
@@ -123,7 +146,7 @@ class CodeRepoSummary(ProjectedRow):
     fast_tier_lag: int = -1
     scip_lag: int = -1  # the entry's own compiler tier
     scip_py_lag: int = -1
-    scip_producer: str = ""  # which tier scip_lag is: clang | typescript | go | python
+    scip_producer: str = ""  # which tier scip_lag is: clang | typescript | go | python | jvm
     # Each tier's last recorded outcome, as code.index_status reports it
     tier_health: list[CodeTierHealth] = Field(default_factory=list)
     indexed_at: str = ""  # git_head watermark's updated_at
@@ -201,6 +224,9 @@ class CodeRepoSummary(ProjectedRow):
     # on every branch row; None (absent) on a row the caller may not read, and on a
     # branch row whose trunk the caller may not read.
     documents: CodeRepoDocuments | None = None
+    # The repository's PR decision switches (`code.repo.set_pr_decisions`), the same on
+    # every row of the repository; only for a caller that operation admits on the trunk.
+    pr_decisions: CodeRepoPrDecisions | None = None
     # Set only when the call named `repos` candidates. `candidate` = the row's
     # repository is one of them; `fork_of` = a candidate is a GitHub fork of the row's
     # repository. `checkout_slug` is the candidate (lower-case owner/name) that led to
@@ -250,17 +276,17 @@ class CodeRepoAddInput(BaseModel):
     )
     # Path prefixes to index (`src/`, `lib/`); blank entries are dropped, [] indexes the
     # whole tree.
-    path_prefixes: list[str] = Field(default_factory=list)
+    path_prefixes: list[str] = Field(default_factory=list, fail_fast=True)
     # Globs never indexed for this repository (`vendor/`, `*.generated.go`); [] keeps the
     # deployment's default exclude list.
-    exclude: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list, fail_fast=True)
     # Refuse generated content (Go's `// Code generated … DO NOT EDIT.` header, the
     # `@generated` marker, the repository's `.gitattributes` linguist rules) — on unless
     # the maintainer says otherwise
     exclude_generated: bool = True
     # The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go,
     # tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject →
-    # python)
+    # python, a root pom.xml → jvm)
     scip_producer: Literal["", "go", "typescript", "clang", "python"] = ""
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity and paths; per-branch refusals come
@@ -485,6 +511,32 @@ class CodeRepoSetDocumentsOutput(BaseModel):
     previous_body_marks: BodyMarks = "demote"
 
 
+class CodeRepoSetPrDecisionsInput(BaseModel):
+    """A maintainer turns decision offers on or off for one repository. `namespace` is the
+    repository's trunk code namespace; `code.repos` names it in `pr_decisions.namespace`.
+    Off, `decision.pr_block` answers no block for the repository's PRs."""
+
+    org: str
+    namespace: str
+    # True offers decisions blocks for this repository's PRs; false stops; null keeps the
+    # stored value.
+    offers: bool | None = None
+
+
+class CodeRepoSetPrDecisionsOutput(BaseModel):
+    org: str
+    namespace: str
+    # Whether offers are on, as stored.
+    offers: bool
+    # Whether offers were on before this call.
+    previous_offers: bool
+    # Each switch's effect sentence.
+    effects: CodeRepoPrDecisionsEffects
+    # When the switches were last set, ISO-8601 UTC to the millisecond: this call's time
+    # when it changed them, else the stored one (empty before the first set).
+    set_at: str = ""
+
+
 class CodeRepoRemoveOutput(BaseModel):
     org: str
     namespace: str
@@ -507,6 +559,10 @@ class CodeRepoRemoveOutput(BaseModel):
     # The document sources registered on the namespace (knowledge.source.add), now inactive
     # with their credentials cleared.
     sources_deactivated: list[str] = Field(default_factory=list)
+    # True when a legal hold became active on the namespace during the removal: the
+    # namespace stays with its held documents, everything else is erased; release the hold,
+    # then delete the namespace with namespace.delete.
+    namespace_under_legal_hold: bool = False
 
 
 class CodeRepoRemoveAllInput(BaseModel):

@@ -84,7 +84,8 @@ class _World(_CrawlWorld, _PublicationWorld):
         assert (org, mirror, tag) == ("team", _MIRROR, "source-id:" + self.source.source_id)
         return []
 
-    async def read_states(self, org: str, namespace: str, names: list[str]):
+    async def read_states(self, org: str, namespace: str, sources: dict[str, str], **_: Any):
+        names = list(sources)
         assert self.source is not None and org == "team"
         assert (namespace, names) in (
             (_MIRROR, [self.source.source_id]),

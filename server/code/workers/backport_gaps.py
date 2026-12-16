@@ -129,6 +129,7 @@ async def _run(
     runner: Any = None,
 ) -> None:
     from server.code.app.backport import run_backport_gap
+    from server.code.app.index import shards
     from server.code.app.index.bootstrap import awaits_first_index
     from server.code.domain.index.repos import derived_once
     from server.code.store.backport_gaps import CodeBackportGapsRepo
@@ -141,7 +142,10 @@ async def _run(
     # each trunk is asked for its tracker, each fix for its release branches
     refused = await org_registry.work_refused()
     with derived_once():
-        for cfg, sibs in org_registry.taken(trunks(), refused, lambda t: t[0].org):
+        # A workers pod in Postgres mode reports the trunks its shard owns: it holds their
+        # mirrors, which the history leg reads.
+        owned = await shards.owned(trunks(), key=lambda t: shards.mirror_key(t[0]))
+        for cfg, sibs in org_registry.taken(owned, refused, lambda t: t[0].org):
             try:
                 if await awaits_first_index(cfg, code_repo):
                     continue

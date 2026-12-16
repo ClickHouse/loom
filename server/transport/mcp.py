@@ -33,6 +33,7 @@ one-directional modules (none import back into this one):
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
@@ -45,13 +46,19 @@ from server.auth.context import caller_org
 from server.core import admission, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
 from server.core.errors import LoomServerError, RateLimitedError, classified
+from server.core.ttl_cache import TtlCache
 from server.observability import invocation, otel
-from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.consumer import (
+    ASSISTANT_CONSUMER,
+    STARTUP_RECALL_CONSUMER,
+    mark_startup_recall,
+)
 from server.observability.run_context import clean_run_id, set_claimed_run
 from server.operations.base import Operation
+from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
-from server.transport.arg_check import unencodable_identity
+from server.transport.arg_check import quoted_name, shown_name, unencodable_identity
 from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
     _echo_request_id,
@@ -89,22 +96,26 @@ from server.transport.mcp_config import (
 )
 from server.transport.mcp_identity import (
     _MCP_AGENT_BY_SESSION,
+    _caller_defaults,
     _client_name_to_agent,
     _remember_client_for_session,
     _resolve_client_name,
+    client_name_of,
     new_session_id,
+    session_id_of,
 )
 from server.transport.mcp_ledger import emit_token_refusal
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
-    PRIVATE_REQUEST_ID_ERROR,
-    invalid_private_request_id,
+    REQUEST_ID_ERROR,
+    invalid_request_id,
     op_of,
     private_op_name,
 )
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
     _emit_initialize_event,
+    _fenced,
     _get_prompt,
     _initialize_instructions,
     _prompts_descriptor,
@@ -145,8 +156,9 @@ def answer_run_of(request: Any, toolset: str | None, auth: Any) -> str:
 
 def claimed_run_of(request: Any, toolset: str | None) -> str:
     """The run the `X-Loom-Run-Id` header claims, which an op that takes its run from it
-    resolves (`resolve_run`); '' on the assistant toolset, where the header is an
-    answer's id, never a run."""
+    resolves (`resolve_run`) and a `decision.record` naming no run takes
+    (`mcp_call._input_with_claimed_run`); '' on the assistant toolset, where the header
+    is an answer's id, never a run."""
     if assistant_connection(toolset):
         return ""
     return request.headers.get("X-Loom-Run-Id") or ""
@@ -210,16 +222,18 @@ async def _gate_and_observe(
     dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
     auth: Any,
 ) -> dict[str, Any] | None:
-    """Refuse an unsupported protocol version first, then dispatch; a
-    `tools/call` runs in its own call span."""
+    """A message with no `id` runs nothing; then refuse an id no answer can return, then
+    an unsupported protocol version, then dispatch; a `tools/call` runs in its own call
+    span."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
-    # A notification gets no answer, and a read nobody receives is not run.
-    if "id" not in payload and private_op_name(payload) is not None:
+    # A message with no `id` is a notification whatever its method: it gets no answer,
+    # and what nobody receives is not run.
+    if "id" not in payload:
         return None
-    # Before any refusal that echoes the id: a private op's id is bounded first.
-    if invalid_private_request_id(payload):
-        return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, PRIVATE_REQUEST_ID_ERROR)
+    # Before anything runs and any answer that repeats the id: an id no answer can return.
+    if invalid_request_id(payload):
+        return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
     refusal = _version_refusal(payload)
     if payload.get("method") != "tools/call":
         return refusal if refusal is not None else await dispatch(payload)
@@ -280,11 +294,18 @@ async def _dispatch_request(
     if params is None:
         params = {}
     elif not isinstance(params, dict):
-        return _err(req_id, INVALID_PARAMS, f"{method} 'params' must be an object")
+        return _err(
+            req_id,
+            INVALID_PARAMS,
+            f"{shown_name(method) or 'The request'} 'params' must be an object",
+        )
 
     if method == "server/discover":
         return _ok(
-            req_id, await _discover_result(auth, params, toolset, schema_profile=schema_profile)
+            req_id,
+            await _discover_result(
+                auth, params, toolset, schema_profile=schema_profile, client_name=client_name
+            ),
         )
 
     if method == "initialize":
@@ -301,7 +322,7 @@ async def _dispatch_request(
         }
         try:
             instructions = await _initialize_instructions(
-                auth, toolset, schema_profile=schema_profile
+                auth, toolset, schema_profile=schema_profile, client_name=client_name
             )
         except Exception as e:  # noqa: BLE001 — the handshake must not fail on a primer render
             # Enhancement only — the handshake must not fail on a render hiccup.
@@ -320,7 +341,8 @@ async def _dispatch_request(
                 await _emit_initialize_event(auth, client_name)
         return _ok(req_id, result)
 
-    # Notifications (no response by JSON-RPC spec)
+    # These two methods get no answer with or without an `id`; a message with no `id`
+    # is dropped before it reaches here (`_gate_and_observe`).
     if method == "notifications/initialized":
         return None
     if method == "notifications/cancelled":
@@ -360,7 +382,7 @@ async def _dispatch_request(
     if method == "resources/read":
         return await _read_resource(req_id, params, auth, toolset, schema_profile)
 
-    return _err(req_id, METHOD_NOT_FOUND, f"Method not found: {method!r}")
+    return _err(req_id, METHOD_NOT_FOUND, f"Method not found: {quoted_name(method)}")
 
 
 async def _list_result(
@@ -406,6 +428,7 @@ async def _discover_result(
     toolset: str | None = None,
     *,
     schema_profile: str | None = None,
+    client_name: str | None = None,
 ) -> dict[str, Any]:
     """`server/discover` (2026-07-28): the versions this
     transport serves, its capabilities and identity, and the same primer the
@@ -422,20 +445,15 @@ async def _discover_result(
         **cache_hints(LIST_TTL_MS, "private"),
     }
     try:
-        instructions = await _initialize_instructions(auth, toolset, schema_profile=schema_profile)
+        instructions = await _initialize_instructions(
+            auth, toolset, schema_profile=schema_profile, client_name=client_name
+        )
     except Exception as e:  # noqa: BLE001 — discover must not fail on a primer render
         log.warning("discover instructions render failed (non-fatal): %s", e)
         instructions = ""
     if instructions:
         result["instructions"] = instructions
     return result
-
-
-def _initialize_client_name(req: dict[str, Any]) -> str | None:
-    params = req.get("params")
-    info = params.get("clientInfo") if isinstance(params, dict) else None
-    name = info.get("name") if isinstance(info, dict) else None
-    return name if isinstance(name, str) else None
 
 
 def _accepted(response: Response) -> Response:
@@ -454,7 +472,8 @@ _TIMED_METHODS = ("tools/call", "prompts/get")
 async def _dispatch_batch(
     payload: list[Any], dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]]
 ) -> list[dict[str, Any]]:
-    """Each entry of a JSON-RPC batch in turn, its answers in order.
+    """Each entry of a JSON-RPC batch in turn, its answers in order; an entry with no
+    `id` has none.
 
     One span per entry: a call's tenant identity is stamped on the span it
     runs under, so without an entry span every entry's namespace would land
@@ -469,16 +488,19 @@ async def _dispatch_batch(
     responses: list[dict[str, Any]] = []
     with one_refusal_row_each():
         for i, req in enumerate(payload):
+            if isinstance(req, dict) and "id" not in req:
+                # It runs nothing and files no row, so it holds none of the request's
+                # time: the clock is not restarted after it.
+                continue
             private = private_op_name(req) if len(payload) > 1 and isinstance(req, dict) else None
             if private is not None:
-                # Refused for its framing before any dispatch, so like a single live
-                # notification or bad request id it writes no ledger row.
-                if "id" in req:
-                    req_id = _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else req["id"]
-                    responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
+                # Refused for its framing before any dispatch, so like a bad request id
+                # it writes no ledger row.
+                req_id = _TRANSPORT_ERROR_ID if invalid_request_id(req) else req["id"]
+                responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
             request_work.begin()
-            method = str(req.get("method", "") or "") if isinstance(req, dict) else ""
+            method = (shown_name(req.get("method")) or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:
                 with otel.traced("mcp.batch.entry", rpc_method=method, batch_index=i):
                     resp = await dispatch(req)
@@ -527,9 +549,9 @@ async def _admitted_entry(
 
 def _busy_answer(req: Any, e: ServerBusyError) -> dict[str, Any] | None:
     """An entry the process could not admit: a tool result for a `tools/call`, which MCP
-    hosts show the model, a JSON-RPC error frame for any other method, nothing for a
-    notification."""
-    if not isinstance(req, dict) or "id" not in req:
+    hosts show the model, a JSON-RPC error frame for any other method, nothing for an
+    entry that is no object."""
+    if not isinstance(req, dict):
         return None
     if req.get("method") == "tools/call":
         return classify_tool_errors(_ok(req["id"], refusal_result(e)))
@@ -538,23 +560,22 @@ def _busy_answer(req: Any, e: ServerBusyError) -> dict[str, Any] | None:
 
 
 def _tool_name(req: dict[str, Any], op: Operation | None) -> str:
-    """The name a `tools/call` refusal is ledgered under: its op's, else the tool's."""
+    """The name a `tools/call` refusal is ledgered under: its op's, else the call's label
+    (`_call_label`). Never the caller's text: a tool no op answers to is `tools/call`."""
     if op is not None:
         return op.name
     params = req.get("params")
-    return str(params.get("name") or "") if isinstance(params, dict) else ""
+    return _call_label(params if isinstance(params, dict) else {})
 
 
 def _early_refused(
     req: dict[str, Any], op: Operation | None, auth: Any, error: LoomServerError
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     """A `tools/call` refused at its early rate charge, for its org's in-flight slots, or
     for an identity field UTF-8 cannot encode: a tool result at once, with no server-side
     wait (the entry holds a process slot, and sleeping refusals would fill the pool),
     ledgered with the token's identity and no body."""
     emit_token_refusal(_tool_name(req, op), auth, error_code=error.code)
-    if "id" not in req:
-        return None
     return classify_tool_errors(_ok(req["id"], refusal_result(error)))
 
 
@@ -581,7 +602,7 @@ async def _charged_call(
     op, args = op_of(req)
     charge = gates.charge_call(op.name if op is not None else "", auth, args)
     if charge.refused:
-        name = _tool_name(req, op) or "tools/call"
+        name = _tool_name(req, op)
         error = RateLimitedError(f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s)
         return _early_refused(req, op, auth, error)
     with ExitStack() as slots:
@@ -597,6 +618,121 @@ async def _charged_call(
         return await routed()
 
 
+def _startup_recall_call() -> dict[str, Any]:
+    """The `tools/call` an `initialize` runs for its startup recall: the default
+    workspace's pinned and newest memories, as a pack the caller could have asked for
+    itself. A new dict each time: the call fills its arguments in place."""
+    return {
+        "jsonrpc": "2.0",
+        "id": STARTUP_RECALL_CONSUMER,
+        "method": "tools/call",
+        "params": {
+            "name": "loom_context_pack",
+            "arguments": {
+                "mode": "startup",
+                "top_k": 5,
+                "token_budget": 800,
+                "only_sections": ["memories"],
+                # From the pack's start: still listing at three quarters of a second, it
+                # renders what it has.
+                "deadline_ms": 1000,
+                "consumer": STARTUP_RECALL_CONSUMER,
+            },
+        },
+    }
+
+
+# The toolsets that list the memory loop. A coding connection keeps its fixed-wording
+# instructions and a plugin's hook prints its own recall; a tracker or task inbox entry,
+# often registered beside a coding one, reads no memory.
+_RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
+# What the recall may add to the handshake, its gates included.
+_RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it
+# (org, subject, token, agent, default namespace) of the recalls this process answered
+# lately: a client that opens a session for every tool call pays one pack, not one per
+# call, while the agent of another client or a token of another read scope is another
+# key. A refused or failed recall gives its key back. It holds no memory content.
+# ponytail: per process, so each replica may run one; share it if that ever matters.
+_RECALLED: TtlCache[tuple[str, str, str, str, str], bool] = TtlCache(
+    300.0, name="transport.mcp_startup_recalls", maxsize=4096
+)
+
+
+async def _with_startup_recall(
+    method: str,
+    answer: dict[str, Any] | None,
+    auth: Any,
+    toolset: str | None,
+    client_name: str | None,
+    call: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]],
+) -> dict[str, Any] | None:
+    """Every answer but a `tools/call`'s passes here. `initialize`'s ``answer`` gains the
+    default workspace's pinned and newest memories after its instructions, so a connection
+    with no session-start hook starts its first turn from what earlier sessions saved.
+    ``call`` runs `_startup_recall_call()` through the charge and gates of the
+    client's own `tools/call`, in a copy of this context so nothing it binds outlives it:
+    the token reads only what it may. A refusal, an error or a recall still running after
+    `_RECALL_WAIT_S` leaves the instructions as they were."""
+    from server.memory.domain.request_repo import current_request_client
+    from server.settings import settings
+
+    result = (answer or {}).get("result")
+    # A coding plugin's connection names its client (`X-Loom-Client: claude-code` or
+    # `codex`), and the plugin's hook prints its own recall.
+    if method != "initialize" or auth is None or current_request_client():
+        return answer
+    if not isinstance(result, dict) or not result.get("instructions"):
+        return answer
+    parts = set(toolset_parts(resolve_toolset(toolset, settings.mcp_toolset)))
+    if "coding" in parts or not parts & _RECALL_TOOLSETS:
+        return answer
+
+    async def recall() -> str:
+        """The rendered pack, or "" when there is none to add."""
+        request_work.restart_request_clock()  # its budget event times the recall alone
+        mark_startup_recall()  # opens no session run, writes no ledger row, gets no hint
+        namespace = str(((await _caller_defaults(auth)) or {}).get("namespace") or "")
+        key = (
+            str(caller_org(auth) or ""),
+            str(auth.subject),
+            str(auth.token_id or ""),
+            _client_name_to_agent(client_name),
+            namespace,
+        )
+        # With no default namespace the pack would be refused for naming none.
+        if not namespace or _RECALLED.get(key):
+            return ""
+        _RECALLED.put(key, True)
+        answered = False
+        try:
+            reply = await call(_startup_recall_call())
+            got = (reply or {}).get("result")
+            if not isinstance(got, dict) or got.get("isError"):
+                log.info("startup recall left out: the pack call was refused or failed")
+                return ""
+            answered = True
+            content = got.get("structuredContent")
+            return str(content.get("rendered") or "") if isinstance(content, dict) else ""
+        finally:
+            if not answered:
+                _RECALLED.pop(key)
+
+    try:
+        rendered = await asyncio.wait_for(asyncio.create_task(recall()), _RECALL_WAIT_S)
+    except TimeoutError:
+        log.info("startup recall left out: still running after %ss", _RECALL_WAIT_S)
+        return answer
+    except Exception as e:  # noqa: BLE001 — the handshake never fails on its recall
+        log.warning("startup recall left out: %s: %s", type(e).__name__, e)
+        return answer
+    if rendered:
+        result["instructions"] += (
+            "\n\n**Recalled at session start** (this workspace's pinned and newest memories, "
+            "not a search for the task):\n\n" + _fenced(rendered)
+        )
+    return answer
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -608,8 +744,9 @@ def attach(app: FastAPI) -> None:
         # `clientInfo.name`) with later `tools/call` POSTs. Assigned at initialize
         # when the client sent none (in _dispatch_one) and echoed on every answer this
         # endpoint returns, refusals included, so clients keep sending it — that
-        # round-trip drives the provenance cache.
-        session_id = request.headers.get("mcp-session-id")
+        # round-trip drives the provenance cache. A header outside the id's rule
+        # (`session_id_of`) is no header.
+        session_id = session_id_of(request.headers.get("mcp-session-id"))
         if session_id:
             response.headers["Mcp-Session-Id"] = session_id
 
@@ -680,7 +817,7 @@ def attach(app: FastAPI) -> None:
                 # Session ids are server-assigned at initialize; without
                 # issuing one here clients never send the header back and the
                 # session→agent cache can never be read.
-                client = _initialize_client_name(req)
+                client = client_name_of(req)
                 if not session_id:
                     session_id = new_session_id(client)
                 response.headers["Mcp-Session-Id"] = session_id
@@ -691,7 +828,22 @@ def attach(app: FastAPI) -> None:
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
             set_claimed_run(claimed_run_of(request, listing["toolset"]))
             if method != "tools/call":
-                return await _routed(req, client_name, listing)
+                return await _with_startup_recall(
+                    method,
+                    await _routed(req, client_name, listing),
+                    auth,
+                    listing["toolset"],
+                    client_name,
+                    # In a call span of its own, as a client's `tools/call` is.
+                    lambda call: _gate_and_observe(
+                        call,
+                        headers=request.headers,
+                        auth=auth,
+                        dispatch=lambda c: _charged_call(
+                            c, auth, partial(_routed, c, client_name, listing)
+                        ),
+                    ),
+                )
             return await _charged_call(req, auth, partial(_routed, req, client_name, listing))
 
         async def _routed(
@@ -762,7 +914,7 @@ def attach(app: FastAPI) -> None:
             response.headers["Retry-After"] = str(wait)
             msg = f"MCP session end rate limit exceeded (retry in {wait}s)"
             return classified({"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait}, 429)
-        session_id = request.headers.get("mcp-session-id")
+        session_id = session_id_of(request.headers.get("mcp-session-id"))
         closed = await _mcp_runs.close_session(session_id, org, _mcp_runs.subject_of(auth))
         if session_id:
             _MCP_AGENT_BY_SESSION.pop(session_id, None)

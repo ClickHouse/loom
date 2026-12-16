@@ -2,8 +2,8 @@
 
 The two coding-agent plugins differ only in their manifests and hook wiring
 (`hooks/hooks.json`); the hook scripts (`hooks/*.mjs`), the shared library
-(`lib/*.mjs`, with the code hook's client adapters in `lib/adapters/`), the
-`bin/` helpers, the skills (`skills/**`) and the listing
+(`lib/*.mjs` and the data it reads, `lib/*.json`, with the code hook's client
+adapters in `lib/adapters/`), the `bin/` helpers, the skills (`skills/**`) and the listing
 icon (`assets/`) are one source of truth under `integrations/claude-code-plugin/`,
 copied here so each plugin is a self-contained directory a marketplace can
 check out on its own (Codex supports sparse checkouts; a `../` reference would
@@ -83,6 +83,7 @@ MIRRORED: tuple[tuple[str, str], ...] = (
     ("hooks", "*.mjs"),
     ("bin", "*"),  # every bin/ helper
     ("lib", "*.mjs"),
+    ("lib", "*.json"),  # data the library reads: pr-lines.json
     ("lib/adapters", "*.mjs"),  # the code hook's client adapters
     ("skills", "**/*"),
     ("assets", "*"),  # the listing icon

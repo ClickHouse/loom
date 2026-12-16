@@ -583,8 +583,15 @@ export interface DocumentChunks {
 
 export interface DecisionStage {
   total: number;
+  /** A person's confirmation at the current content. */
   confirmed: number;
+  /** Pinned, with no person's confirmation; absent from a server a release behind. */
+  pinned?: number;
+  /** The rest: confirmed + pinned + unconfirmed = total. */
   unconfirmed: number;
+  /** Of the unconfirmed, those a service account checked; absent from a server a release
+   *  behind. */
+  process_checked?: number;
   source_changed: number;
   outcome_known: number;
 }
@@ -752,6 +759,13 @@ export interface PostingsState {
   reset_requested_at: string | null;
 }
 
+/** Decisions the cascade handled after their documents were removed. */
+export interface CascadeCounts {
+  retired: number;
+  deleted: number;
+  kept: number;
+}
+
 /** A section the server could not read is null (or empty) and named in `skipped`. */
 export interface KnowledgeInspection {
   org: string;
@@ -803,6 +817,9 @@ export interface KnowledgeInspection {
   memory_findings: MemoryFindingRef[];
   /** Absent from a server that does not report anchors. */
   anchors?: AnchorTotals;
+  /** The decisions the cascade retired, deleted for good and kept after their document was
+   *  removed; null when unread, absent from a server a release behind. */
+  cascade?: CascadeCounts | null;
   skipped: string[];
   /** Inputs this server does not know (a release behind), named rather than refused. */
   ignored_args?: string[];

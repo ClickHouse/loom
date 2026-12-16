@@ -172,6 +172,27 @@ def test_outside_a_checkout_the_repository_must_be_named(
     assert code == 2 and "pass --repo" in err and not server.sent
 
 
+def test_a_repo_url_that_names_no_repository_is_refused_unsent(
+    monkeypatch, tmp_path, outside, capsys
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    code, out, err = _catch_up(capsys, "src/", "--repo", "https://sam:tok@github.com/acme")
+    assert (code, out) == (2, "") and not server.sent
+    refusal = "--repo names no repository: owner/name, host/owner/name or a URL"
+    assert err == f"loom catch-up: {refusal}\n"
+
+
+def test_a_repo_url_whose_user_name_holds_an_at_sign_is_sent_as_its_host_owner_and_name(
+    monkeypatch, tmp_path, outside, capsys
+) -> None:
+    """Fails when the `repo` sent for a URL holds a part of its user info."""
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    url = "https://sam@corp.example:s3cret@github.com/Acme/Other.git"
+    code, _, err = _catch_up(capsys, "src/", "--repo", url)
+    assert (code, err) == (0, "")
+    assert [sent["repo"] for sent in server.sent] == ["github.com/acme/other"]
+
+
 def test_a_server_without_the_op_exits_2(monkeypatch, tmp_path, outside, capsys) -> None:
     server = _wired(monkeypatch, tmp_path, _Server(LISTED, ops=()))
     code, _, err = _catch_up(capsys, "src/", "--repo", "acme/api")

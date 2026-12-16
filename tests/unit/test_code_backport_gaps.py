@@ -1374,6 +1374,39 @@ async def test_pass_computes_labelled_fixes_writes_rows_in_batches_and_counts(wo
 
 
 @pytest.mark.asyncio
+async def test_a_workers_pod_reports_only_the_trunks_its_shard_owns(
+    worker_cfg, monkeypatch
+) -> None:
+    """In Postgres mode another workers pod holds the trunk's mirror: it reports."""
+    from server.code.app.index import shards
+
+    placed: list[str] = []
+
+    async def theirs(entries, key=shards.mirror_key):
+        placed.extend(key(e) for e in entries)
+        return []
+
+    calls: list[Any] = []
+
+    async def _runner(req):
+        calls.append(req)
+        return _out(req.pr_number)
+
+    monkeypatch.setattr(shards, "owned", theirs)
+    result = wk.BackportGapsResult()
+    await wk._run(
+        result,
+        now=NOW,
+        repo=_GapsRepo(stamps={}),
+        code_repo=_CodeRepo([101]),
+        source_factory=lambda org, ns: _WantedSource([105]),
+        runner=_runner,
+    )
+    assert placed == [_Cfg(NS, "master").git_dir]
+    assert calls == [] and result.namespaces == 0
+
+
+@pytest.mark.asyncio
 async def test_a_trunk_before_its_first_index_computes_nothing(worker_cfg) -> None:
     calls: list[Any] = []
 

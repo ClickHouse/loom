@@ -19,15 +19,18 @@ export function DraftList({ drafts, onOpen }: { drafts: Draft[]; onOpen: (draftI
       <h3 className="m-0 mb-1 text-xs font-semibold text-text-muted">{docsText("ui.review.drafts_title")}</h3>
       <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm">
         {drafts.map((d) => {
-          const named = { author: authorLabel(d.author, d.author_kind), age: ageSince(d.created_at) };
+          // A code draft names Loom, which wrote it, and the person who asked for it.
+          const code = d.drafted_from === "code";
+          const named = { author: authorLabel(d.author, code ? "" : d.author_kind), age: ageSince(d.created_at) };
+          const row = code ? "ui.review.drafts_row_code" : "ui.review.drafts_row";
           return (
             <li key={d.draft_id} className="flex flex-wrap items-center gap-2">
-              <span>{docsText("ui.review.drafts_row", { ...named, state: docsText(STATE_WORDS[d.state]) })}</span>
+              <span>{docsText(row, { ...named, state: docsText(STATE_WORDS[d.state]) })}</span>
               <Button
                 type="secondary"
                 htmlType="button"
                 // Each row's button is named by its draft, not one "Review" among several.
-                aria-label={docsText("ui.review.open_label", named)}
+                aria-label={docsText(code ? "ui.review.open_label_code" : "ui.review.open_label", named)}
                 onClick={() => onOpen(d.draft_id)}
               >
                 {docsText("ui.review.open")}

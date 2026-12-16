@@ -19,6 +19,7 @@ source_worker/chart/templates/
 # Test fixtures are inputs whose exact bytes tests assert on.
 tests/fixtures/
 tests/unit/fixtures/knowledge/
+tests/unit/fixtures/pr_block/
 tests/analyzer/
 # Generated.
 sdk/typescript/src/generated/

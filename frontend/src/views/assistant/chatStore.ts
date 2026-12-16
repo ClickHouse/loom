@@ -18,7 +18,7 @@ import { NOT_CHECKED, supportLabel } from "./Sources";
 import { MAX_MESSAGE_CHARS, withContext, type AskContext, type Asked } from "./pageContext";
 import type { TurnCard } from "./cards/types";
 import { failingKind } from "./readiness";
-import { tokenReadScope } from "./tokenScope";
+import { tokenReadScope } from "../../lib/readScope";
 import {
   ConversationDeleted,
   StorageRefused,

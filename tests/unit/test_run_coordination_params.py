@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -70,15 +71,38 @@ def test_run_heads_binds_every_slice_in_one_field() -> None:
         assert len(params["pairs"]) <= _limit(sql)
 
 
-def test_decision_keys_bind_every_slice_in_one_field() -> None:
-    ch = _Recording()
+# The record ids the field rows of the runs above name: past what one field carries.
+RECORD_IDS = [str(uuid.UUID(int=i)) for i in range(5_000)]
+
+
+def test_decision_keys_for_runs_reads_the_field_rows() -> None:
+    """The run ids bind a slice at a time on their run-id field rows, each run keeping its
+    own newest records under a LIMIT that holds every run's share; the record ids those
+    name bind a slice at a time on the records' states, one row an id, with the PREWHERE
+    on sort-key columns. Neither statement names the record JSON."""
+    ch = (
+        RecordingCH()
+        .on("FROM loom.memory_record_fields", [{"rec": rec, "rid": "r"} for rec in RECORD_IDS])
+        .on("FROM loom.memory_records FINAL", [])
+    )
     asyncio.run(records.decision_keys_for_runs("o", "n", RUN_IDS, per_run=50, ch=ch))
-    assert len(ch.calls) > 1
-    assert sum(len(params["rids"]) for _, params in ch.calls) == len(RUN_IDS)
-    for _, params in ch.calls:
-        assert _fits(params["rids"])
-        # At most `per` keys a run, and the LIMIT holds every run's.
-        assert params["lim"] >= params["per"] * len(params["rids"])
+    fields = ch.statements("FROM loom.memory_record_fields")
+    assert len(fields) > 1
+    assert [rid for s in fields for rid in s.params["rids"]] == RUN_IDS
+    assert all("field_name = 'run_id'" in s.sql for s in fields)
+    for s in fields:
+        assert f"LIMIT {records.RUN_RECORDS_MAX} BY rid" in s.sql
+        assert s.params["lim"] >= records.RUN_RECORDS_MAX * len(s.params["rids"])
+    states = ch.statements("FROM loom.memory_records FINAL")
+    assert len(states) > 1
+    # Every slice's field rows name the same records: each id is read once.
+    assert [rec for s in states for rec in s.params["ids"]] == RECORD_IDS
+    for s in states:
+        assert "PREWHERE" in s.sql and "record_id IN {ids:Array(UUID)}" in s.sql
+        assert len(s.params["ids"]) <= s.params["lim"]
+    assert len(ch.calls) == len(fields) + len(states)
+    assert _widest_field(ch) <= FIELD_BYTES
+    assert not any("record_json" in s.sql for s in ch.calls)
 
 
 def test_the_decision_record_read_slices_its_keys() -> None:

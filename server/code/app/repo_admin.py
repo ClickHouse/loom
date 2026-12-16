@@ -42,11 +42,16 @@ from server.code.api.models_repos import (
     CodeRepoSetAccessOutput,
     CodeRepoSetDocumentsInput,
     CodeRepoSetDocumentsOutput,
+    CodeRepoSetPrDecisionsInput,
+    CodeRepoSetPrDecisionsOutput,
     CodeRepoSetSourceOutput,
 )
+from server.code.app import pr_decisions_state
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
+from server.code.app.repo_scope import trunk_namespace_of
+from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
@@ -54,10 +59,12 @@ from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
 from server.core import org_quota, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
+from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     GrantBusyError,
+    LegalHoldError,
     LoomServerError,
     RepoQuotaError,
     RequestDeadlineError,
@@ -797,6 +804,7 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
     and the retirement goes on, as a retry would find no entry."""
     from server.code.app.index import retire
     from server.core.ch import get_client
+    from server.knowledge.app.legal_holds import assert_namespace_not_held
     from server.knowledge.app.sources import deactivate_namespace_sources, sources_lease
 
     org, namespace = cfg.org, cfg.namespace
@@ -819,6 +827,10 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
     try:
         # set_access's account claim: it cannot write the row back to life; busy refuses.
         async with sources_lease(org, namespace), account_change(org, namespace):
+            # First, under the lock a placement writes under: a namespace under legal hold
+            # keeps its links, sources and registry row, so a retry after the release
+            # still finds the repository.
+            await assert_namespace_not_held(org, namespace, removal="code.repo.remove")
             # Past the registry row a retry finds no repository to purge, so the namespace
             # delete and the purge's registration after it start with about a minute in
             # hand. Checked before the first write, so a refused branch keeps its links
@@ -864,19 +876,30 @@ async def _finish_retirement(
 
     org, namespace = cfg.org, cfg.namespace
     await reg.refresh_db_repos(force=True)
-    directory = await handle_namespace_delete(NamespaceDeleteInput(org=org, namespace=namespace))
+    try:
+        directory = await handle_namespace_delete(
+            NamespaceDeleteInput(org=org, namespace=namespace)
+        )
+    except LegalHoldError:
+        # A hold placed after the lock above was released: the namespace stays with its
+        # held documents, and the erasure the caller starts skips them.
+        logger.info("code repo %s retired; its namespace stays under legal hold", cfg.label)
+        deleted, retired_since, held = False, [], True
+    else:
+        deleted, retired_since, held = bool(directory.deleted), directory.sources_retired, False
     return CodeRepoRemoveOutput(
         org=org,
         namespace=namespace,
         repo=cfg.repo,
         branch=cfg.git_branch,
         registry_deactivated=registry_off,
-        directory_deactivated=bool(directory.deleted),
+        directory_deactivated=deleted,
         purged_tables=purged_tables,
         erasure_id="",
         mirror_removed=False,
         # The namespace delete retires a source added after the lease above was released.
-        sources_deactivated=sorted({*sources_off, *directory.sources_retired}),
+        sources_deactivated=sorted({*sources_off, *retired_since}),
+        namespace_under_legal_hold=held,
     )
 
 
@@ -1302,7 +1325,6 @@ async def handle_code_repo_set_documents(
     retires the documents it wrote once the option is off. A changed switch or exclusion
     has the anchor worker bring the documents in the repository's scope to it."""
     require_code_intel()
-    from server.code.app.repo_scope import trunk_namespace_of
     from server.code.domain.index.repos import repo_for_namespace
     from server.code.store.index import CodeRepo
 
@@ -1368,6 +1390,47 @@ async def handle_code_repo_set_documents(
         previous_auto_anchor_exclude=list(previous.auto_anchor_exclude),
         body_marks=wanted.body_marks,
         previous_body_marks=previous.body_marks,
+    )
+
+
+async def handle_code_repo_set_pr_decisions(
+    input: CodeRepoSetPrDecisionsInput,
+) -> CodeRepoSetPrDecisionsOutput:
+    """The maintainer turns the repository's decision offers on or off: the `pr_decisions`
+    state row of its trunk code namespace. Offers off makes `decision.pr_block` answer no
+    block. The same switch sent again writes nothing."""
+    require_code_intel()
+    _require_same_org(input.org)
+    if input.offers is None:
+        raise ValidationError(
+            "Name a switch to set: an omitted switch keeps its stored value",
+            code="NOTHING_TO_SET",
+        )
+    await reg.refresh_db_repos(force=True)
+    cfg = code_repos.repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    trunk = trunk_namespace_of(input.org, input.namespace)
+    if trunk != input.namespace:
+        raise ValidationError(
+            f"{input.namespace} is a branch index of {cfg.repo}: a repository's PR decisions "
+            f"are set on its trunk code namespace, {trunk}"
+        )
+    with own_write_reads():  # a switch set a moment ago on another replica is the previous one
+        prev = await pr_decisions_state.read_state(input.org, trunk)
+    wanted = pd.switched(prev, input.offers, None, now=naive_utc_now())
+    if pd.same_switches(prev, wanted):
+        wanted = prev  # nothing written: the stored times stay
+    else:
+        await pr_decisions_state.write_state(input.org, trunk, wanted)
+    shown = pr_decisions_state.view(cfg, trunk, wanted, undecided=None)
+    return CodeRepoSetPrDecisionsOutput(
+        org=input.org,
+        namespace=trunk,
+        offers=wanted.offers,
+        previous_offers=prev.offers,
+        effects=shown.effects,
+        set_at=shown.set_at,
     )
 
 

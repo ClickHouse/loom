@@ -5,7 +5,9 @@ and deleted with the pod's ordinal or the StatefulSet; a publish rolls the pods 
 time without a surge; the pods spread over zones and nodes, never strictly, and skip the
 ownership walk on their claims. The web pods keep their cache as `cache` says, a leftover
 `workers.cache` is refused, and the EKS overlay runs two Guaranteed workers pods with or
-without Postgres.
+without Postgres. Under the Postgres authority a single workers pod forms no cell of entry
+shards (`LOOM_CODE_SHARD_FORMING_S` 0) unless `env`, `extraEnv`, `secrets.extra` or
+`settingsFile` sets it.
 
     python -m scripts.gates.helm_workers
 
@@ -33,6 +35,7 @@ SELECTOR = {"app.kubernetes.io/name": "loom", "app.kubernetes.io/instance": "loo
 POD_LABELS = {**SELECTOR, "app.kubernetes.io/component": "workers"}
 PUBLISHED = "loom.clickhouse.com/published"
 CLAIM_REFUSAL = "workers.cache is replaced by workers.claim (storageClassName, size)"
+FORMING = "LOOM_CODE_SHARD_FORMING_S"
 
 
 def template(*args: str, chart: Path = CHART) -> subprocess.CompletedProcess[str]:
@@ -239,6 +242,26 @@ def check_hosted() -> None:
     check_claim(workers(render(*KIND, *WORKERS)), size="10Gi")
 
 
+def check_single_pod_forms_no_cell() -> None:
+    """Under the Postgres authority one workers pod gets the forming window 0, so it clones
+    before it runs; two pods, a ClickHouse-only pod and a value in `env`, `extraEnv`,
+    `secrets.extra` or `settingsFile` get no entry from the chart."""
+
+    def forming(*args: str) -> list[str]:
+        env = loom_container(workers(render(*args))["spec"]["template"])["env"]
+        return [str(e["value"]) for e in env if e["name"] == FORMING]
+
+    one = (*CLOUD, *sets("workers.replicaCount=1"))
+    assert forming(*one) == ["0"], forming(*one)
+    assert forming(*CLOUD) == [], "two workers pods form a cell"
+    assert forming(*WORKERS) == [], "ClickHouse-only has no entry shards"
+    assert forming(*one, *sets(f"env.{FORMING}=60")) == ["60"]
+    assert forming(*one, *sets("settingsFile.code_shard_forming_s=60")) == []
+    assert forming(*one, *sets(f"secrets.extra.{FORMING}=60")) == []
+    extra = sets(f"extraEnv[0].name={FORMING}", "extraEnv[0].value=60")
+    assert forming(*one, *extra) == ["60"]
+
+
 def main() -> None:
     check_statefulset(render(*WORKERS))
     for what, args in (
@@ -263,6 +286,7 @@ def main() -> None:
     check_web_cache_unchanged()
     check_pdb()
     check_hosted()
+    check_single_pod_forms_no_cell()
     print("workers: a StatefulSet with a claim per pod; web cache unchanged; refusals hold")
 
 

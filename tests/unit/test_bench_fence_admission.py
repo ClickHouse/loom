@@ -573,13 +573,11 @@ async def test_the_probes_record_each_refusal_fenced_block_with_its_side_and_wai
     monkeypatch.setattr(erasure_refusals, "_drain", drain)
     _keep_ordered_admission(monkeypatch)
     path = tmp_path / "probe.jsonl"
-    outer: list[tuple[float, str]] = []
     with path.open("a") as out:
         fa.install_probes(fa.emitter(out))
         with query_tag("memory.set_from_messages rid-1"):
-            with lease_writes.counting_admission() as outer:
-                async with write_fence.checked_write([], refuse_values=False):
-                    pass
+            async with write_fence.checked_write([], refuse_values=False):
+                pass
             async with write_fence.checked_write([], refuse_values=True):
                 pass
             await erasure_refusals._drain(ORG, "user_id", "u")
@@ -595,8 +593,6 @@ async def test_the_probes_record_each_refusal_fenced_block_with_its_side_and_wai
         ("drain", "admitted", "1a2b3c4d/9", "rid-1"),
         ("publish", "admission_deadline", "1a2b3c4d/9", "rid-1"),
     ]
-    # A caller's own count still gets the admission it gathered.
-    assert outer == [(0.25, "1a2b3c4d/9")]
     first, forget, drain_record, refused = records
     assert first["waited_s"] == 0.25 and first["released"] >= first["admitted"]
     # A deletion lists the stripes it held, by fence id, with when it took each; a

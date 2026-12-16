@@ -5,6 +5,7 @@ import { Select } from "@clickhouse/click-ui/Select";
 import {
   listMemoryAgents,
   memoryChanges,
+  type Identity,
   type MemoryChange,
   type MemoryChangeKind,
   type MemoryChangesResponse,
@@ -14,7 +15,7 @@ import { humanizeError } from "../lib/errorWords";
 import { displayAgent, SENTINEL_AGENTS } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { AGENT, EVERY_AGENT, noChangeLine, showingLine, UNTIL } from "../lib/pastTimeWords";
-import { setViewParam, useIdentity, useStore } from "../lib/state";
+import { setViewParam, useStore } from "../lib/state";
 import { dayBound } from "./DateRange";
 import { MemoryTabs } from "./MemoryTabs";
 import { ScopeBadge } from "./ScopeBadge";
@@ -69,8 +70,7 @@ const EVERY = "*";
  * list is whole, and beside Load more a sentence says how many of the changed keys are
  * listed.
  */
-export function ChangeList({ since }: { since: string }) {
-  const identity = useIdentity();
+export function ChangeList({ since, identity }: { since: string; identity: Identity }) {
   const inspect = useStore((s) => s.inspect);
   const [read, setRead] = useState<Read>({ state: "loading" });
   const [more, setMore] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
@@ -120,18 +120,20 @@ export function ChangeList({ since }: { since: string }) {
         if (live()) setRead({ state: "failed", message: humanizeError(e, { read: true }) });
       }
     },
-    [identity.org, identity.namespace, since, kinds.join(","), day, agent],
+    [identity.org, identity.namespace, identity.user_id, identity.session_id, since, kinds.join(","), day, agent],
   );
   useAbortableEffect(
     (signal, live) => {
       setWriters([]);
+      // The directory covers the whole namespace. A restricted caller uses the listed writers.
+      if (identity.user_id !== "*") return;
       listMemoryAgents({ org: identity.org, namespace: identity.namespace }, { signal })
         .then((agents) => live() && setWriters(agents))
         .catch(() => {
           // The select needs no answer: it still offers Every agent and the agents of the rows listed.
         });
     },
-    [identity.org, identity.namespace],
+    [identity.org, identity.namespace, identity.user_id],
   );
   // Neither source alone names every agent: a page is in key order with the agent first,
   // so it may hold one agent, and the namespace's writers leave out an agent whose rows
@@ -282,8 +284,15 @@ export function ChangeList({ since }: { since: string }) {
 }
 
 /** The Memories page as a change list: what changed in the namespace after `since`. */
-export function MemoriesChanged({ since }: { since: string }) {
-  const identity = useIdentity();
+export function MemoriesChanged({
+  since,
+  identity,
+  children,
+}: {
+  since: string;
+  identity: Identity;
+  children?: ReactNode;
+}) {
   return (
     <PageContainer className="pb-24">
       <PageHeader title="Memories" description={`The keys that changed after ${since}, without their text.`}>
@@ -292,13 +301,14 @@ export function MemoriesChanged({ since }: { since: string }) {
         </span>
       </PageHeader>
       <MemoryTabs active="memories" />
+      {children}
       <div className="mb-3">
         <Button type="secondary" htmlType="button" onClick={() => showChangedSince(null)}>
           Back to the list
         </Button>
       </div>
       {/* Another namespace or record time starts with no day, no agent and no kind. */}
-      <ChangeList key={`${identity.org}/${identity.namespace}/${since}`} since={since} />
+      <ChangeList identity={identity} key={`${identity.org}/${identity.namespace}/${since}`} since={since} />
     </PageContainer>
   );
 }

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MemoryListEntry, MemoryListResponse, MyNamespaceEntry, WhoAmI } from "../api";
@@ -113,6 +113,52 @@ describe("Memories list chrome", () => {
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+    // The page keeps an Undecided Status in the address (`stage`): the next case starts clean.
+    history.replaceState(null, "", "/");
+  });
+
+  it("explains a page of user profiles and reaches the memory after it", async () => {
+    // Exercise the client that removes profile sections after the server pages the rows.
+    const api = await vi.importActual<typeof import("../api")>("../api");
+    vi.mocked(listMemories).mockImplementation(api.listMemories);
+    const profiles = Array.from({ length: 51 }, (_, i) =>
+      entry("profile/summary", { agent: "-", user_id: `user${i}`, session_id: "-", memory_type: "profile" }),
+    );
+    const all = [...profiles, entry("saved-note")];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const { offset = 0, limit } = JSON.parse(String(init.body));
+      return Response.json({
+        entries: all.slice(offset, offset + limit),
+        total: all.length,
+        today: 0,
+        truncated: true,
+      });
+    });
+    try {
+      render(<Recent />);
+      const pager = await screen.findByRole("navigation", { name: "Memories pages" });
+      expect(screen.queryByText("No memories yet")).toBeNull();
+      expect(screen.getByText(/50 profile sections/)).toBeInTheDocument();
+      expect(toolbar()).toHaveTextContent("1–50 of 52");
+      await userEvent.click(within(pager).getByRole("button", { name: "Next page" }));
+      await screen.findByText("saved-note");
+      expect(screen.queryByText("profile/summary")).toBeNull();
+      expect(screen.getByText(/1 profile section/)).toBeInTheDocument();
+      expect(toolbar()).toHaveTextContent("51–52 of 52");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops the hidden profile count while the next namespace loads", async () => {
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce({ entries: [], hiddenProfiles: 2, total: 2, today: 0, truncated: false })
+      .mockImplementation(() => new Promise<never>(() => {}));
+    render(<Recent />);
+    await screen.findByText(/2 profile sections/);
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
+    expect(await screen.findByText("Loading memories")).toBeInTheDocument();
+    expect(screen.queryByText(/2 profile sections/)).toBeNull();
   });
 
   // A browsed page, then reads held open: a new page size, then a filter cleared.
@@ -782,6 +828,8 @@ describe("Memories status filters over the whole namespace", () => {
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+    // The page keeps an Undecided Status in the address (`stage`): the next case starts clean.
+    history.replaceState(null, "", "/");
   });
 
   it("asks the server for pinned rows and counts them from its total", async () => {
@@ -958,6 +1006,8 @@ describe("Memories instruction-file statuses", () => {
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+    // The page keeps an Undecided Status in the address (`stage`): the next case starts clean.
+    history.replaceState(null, "", "/");
   });
 
   it("asks the server for the memories an instruction file carries, kept lines included", async () => {
@@ -1020,6 +1070,8 @@ describe("Memories list under Verified by another person", () => {
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+    // The page keeps an Undecided Status in the address (`stage`): the next case starts clean.
+    history.replaceState(null, "", "/");
   });
 
   it("with no query the choice asks for a search and shows no row", async () => {

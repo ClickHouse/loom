@@ -53,6 +53,8 @@ def test_the_body_org_follows_flag_then_token_then_dev(
         search_mode="bm25_hybrid",
         namespace_scope=None,
         reviewed_only=False,
+        since=None,
+        until=None,
         tags=None,
         memory_type=None,
         explain=False,
@@ -148,6 +150,8 @@ def _search_args(**more: Any) -> argparse.Namespace:
         "search_mode": "bm25_hybrid",
         "namespace_scope": None,
         "reviewed_only": False,
+        "since": None,
+        "until": None,
         "tags": None,
         "memory_type": None,
         "explain": False,
@@ -308,6 +312,38 @@ def test_memory_search_failures_are_one_line_without_the_body(
     assert "secret query text" not in err[0]
 
 
+@pytest.mark.parametrize(
+    ("answer", "line"),
+    [
+        (None, "  ✗ memory.search: no answer from https://loom.example/base (ConnectError)"),
+        (
+            (200, b"<html>sign in</html>"),
+            "  ✗ memory.search: https://loom.example/base did not answer a JSON object",
+        ),
+    ],
+    ids=["no answer", "no JSON object"],
+)
+def test_a_memory_search_failure_names_the_server_without_a_credential(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: tuple[int, bytes] | None,
+    line: str,
+) -> None:
+    """Fails when the line of a search that got no answer, or no JSON object, holds the
+    `user:password@`, the query or the fragment of the server's address."""
+    import httpx
+
+    async def _post(self: Any, url: str, json: dict[str, Any], headers: Any) -> httpx.Response:
+        if answer is None:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(answer[0], content=answer[1])
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _post)
+    address = "https://robot:s3cret@loom.example/base?key=word#frag"
+    assert shell._cmd_memory_search(_search_args(server_url=address)) == 1
+    assert capsys.readouterr().err == line + "\n"
+
+
 def test_reviewed_only_is_sent(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -322,6 +358,54 @@ def test_reviewed_only_is_sent(
     assert shell._cmd_memory_search(_search_args()) == 0
     assert "reviewed_only" not in sent[1]
     assert "bodies" not in sent[1]
+
+
+def test_a_date_window_is_sent_as_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `--since` or `--until` does not reach the request as typed, or when a
+    search without them sends either field."""
+    sent = _answering(monkeypatch, {"results": []})
+    args = _search_args(since="2026-11-02T00:00:00Z", until="2026-11-09T00:00:00+02:00")
+    assert shell._cmd_memory_search(args) == 0
+    assert (sent[0]["since"], sent[0]["until"]) == (
+        "2026-11-02T00:00:00Z",
+        "2026-11-09T00:00:00+02:00",
+    )
+    assert shell._cmd_memory_search(_search_args(since="2026-11-02T00:00:00Z")) == 0
+    assert "until" not in sent[1]
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert "since" not in sent[2] and "until" not in sent[2]
+    parsed = _parser().parse_args([*_SEARCH, "--since", "2026-11-02T00:00:00Z", "--until", "x"])
+    assert (parsed.since, parsed.until) == ("2026-11-02T00:00:00Z", "x")
+
+
+@pytest.mark.parametrize(
+    ("flags", "ignored", "error"),
+    [
+        ({"since": "2026-11-02T00:00:00Z"}, ["since"], "--since"),
+        (
+            {"since": "2026-11-02T00:00:00Z", "until": "2026-11-09T00:00:00Z"},
+            ["since", "until"],
+            "--since and --until",
+        ),
+        ({"reviewed_only": True, "until": "2026-11-09T00:00:00Z"}, ["until"], "--until"),
+    ],
+)
+def test_an_ignored_date_window_prints_no_hit_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: dict[str, Any],
+    ignored: list[str],
+    error: str,
+) -> None:
+    """A server that does not know `since` or `until` answers unfiltered hits and names
+    them in `ignored_args`. Fails when the command prints a hit or exits 0, or names a
+    flag the server applied."""
+    hit = {"memory_key": "undated", "content_excerpt": "from any time", "similarity": 0.9}
+    _answering(monkeypatch, {"results": [hit], "ignored_args": ignored})
+    assert shell._cmd_memory_search(_search_args(**flags)) == 1
+    printed = capsys.readouterr()
+    assert printed.err.strip() == f"this server did not apply {error}"
+    assert printed.out == ""
 
 
 @pytest.mark.parametrize(
@@ -618,6 +702,43 @@ def test_a_sessions_401_is_refreshed_and_the_hits_print(
     assert shell._cmd_memory_search(_search_args(server_url=None, token=None, org="")) == 0
     assert "kept" in capsys.readouterr().out
     assert seen == [f"Bearer {stale}", "Bearer T2"] and len(asked) == 1
+
+
+def test_a_padded_session_token_is_sent_stripped_and_its_401_is_refreshed(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a search signed by a `loom login` session sends the white space the
+    credentials file holds at the ends of the token, or names the header's text to the
+    refresh after a 401: the SDK compares the refused token with the stored text."""
+    stored = " sk-madeup-key\n"
+    sign_in(empty_home(monkeypatch, tmp_path), default=("http://x", stored))
+    asked = refreshes(monkeypatch, "T2")
+    hit = {"memory_key": "kept", "content_excerpt": "found", "similarity": 0.9}
+    seen = _bearers(monkeypatch, "T2", hit)
+    assert shell._cmd_memory_search(_search_args(server_url=None, token=None)) == 0
+    assert "kept" in capsys.readouterr().out
+    assert seen == ["Bearer sk-madeup-key", "Bearer T2"]
+    assert asked == [{"profile": "default", "refused": stored, "server": "http://x"}]
+
+
+def test_a_session_token_of_white_space_only_searches_as_one_that_found_no_token(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a search whose stored session token is only white space puts a bearer
+    on the request, takes the config file's token or the saved one in its place, or asks
+    a refresh after the 401."""
+    home = empty_home(monkeypatch, tmp_path)
+    sign_in(home, default=("http://x", " \n "))
+    (home / ".loom" / "config.json").write_text(json.dumps({"token": "cfg.tok"}))
+    (home / ".loom" / "token").write_text("file.tok\n")
+    asked = refreshes(monkeypatch, "T2")
+    seen = _bearers(monkeypatch, "T2", {})
+    assert shell._cmd_memory_search(_search_args(server_url=None, token=None)) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "  ✗ memory.search returned HTTP 401 AUTH_INVALID: expired",
+        "not signed in; run `loom login --server http://x`",
+    ]
+    assert seen == [""] and asked == []
 
 
 def test_a_tokenless_401_says_to_sign_in(

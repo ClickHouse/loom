@@ -149,7 +149,9 @@ def test_default_read_path_tables_are_written_synchronously(rel_path: str, table
 
 
 # (module, table, window). "switched": batched_insert_settings(), committed with the switch
-# off; "audit" adds an op's audit row, which nobody waits for (unawaited_insert_settings).
+# off; "audit" adds an op's audit row, which nobody waits for (unawaited_insert_settings);
+# "brief": a deletion's tombstone is batched, and a save under its claim is committed so
+# the next holder's head read sees it (mirrored_insert_settings, for its revisions view).
 # The others are waited async inserts whether or not batching is on
 # (async_insert_settings): "request" takes the short window, "background" the long one,
 # "either" is written with both (a request's flush and the timer's).
@@ -160,7 +162,7 @@ BATCHED_TABLES = [
     ("server/memory/store/refusals.py", "loom.memory_evidence", "switched"),
     ("server/memory/app/evidence.py", "loom.memory_belief_sources", "switched"),
     ("server/identity/store/policy.py", "loom.policy_decisions", "switched"),
-    ("server/memory/store/session_briefs.py", "loom.session_briefs", "switched"),
+    ("server/memory/store/session_briefs.py", "loom.session_briefs", "brief"),
     ("server/memory/app/ops.py", "loom.operator_edges", "switched"),
     ("server/memory/app/digest_chain.py", "loom.operator_edges", "switched"),
     ("server/memory/app/trajectory_notes.py", "loom.operator_edges", "switched"),
@@ -171,7 +173,8 @@ BATCHED_TABLES = [
     ("server/memory/app/projections.py", "loom.entity_triple_rows", "request"),
     ("server/memory/store/entity_type_rows.py", "loom.entity_type_rows", "request"),
     ("server/memory/store/entity_identity.py", "loom.entity_name_keys", "request"),
-    ("server/memory/store/read_receipts.py", "loom.read_receipts", "background"),
+    # The read batch's flush, and the catch-up position a request writes and waits on.
+    ("server/memory/store/read_receipts.py", "loom.read_receipts", "either"),
     ("server/memory/store/exposure_ledger.py", "loom.memory_exposures", "background"),
     ("server/memory/store/served.py", "loom.memory_served_daily", "background"),
     ("server/memory/store/usage.py", "loom.memory_usage_events", "either"),
@@ -197,6 +200,9 @@ def test_tables_written_on_every_request_are_batched(
     elif window == "audit":
         allowed = [batched_insert_settings(), unawaited_insert_settings()]
         expected = "batched_insert_settings() or unawaited_insert_settings()"
+    elif window == "brief":
+        allowed = [batched_insert_settings(), mirrored_insert_settings()]
+        expected = "batched_insert_settings() or mirrored_insert_settings()"
     elif window == "request":
         allowed = [async_insert_settings()]
         expected = "async_insert_settings()"

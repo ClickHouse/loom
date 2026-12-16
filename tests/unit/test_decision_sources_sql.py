@@ -231,3 +231,27 @@ async def test_the_erasure_form_counts_the_keys_left_with_no_edge(ch: KeptCH) ->
     assert n == 2
     left = await ch.query_all("SELECT DISTINCT memory_key FROM loom.decision_sources")
     assert left == [{"memory_key": "decision:j"}]
+
+
+async def test_the_cascade_counts_of_several_sources_come_from_one_read(ch: KeptCH) -> None:
+    """Fails when a source's counts differ from its own `cascade_counts`, or a source
+    with no edge is missing."""
+    rows = [
+        ("calls", "a.md", "retired"),
+        ("calls", "b.md", "retired"),
+        ("calls", "c.md", "deleted"),
+        ("calls", "d.md", "live"),  # not the cascade's
+        ("decks", "e.md", "kept"),
+    ]
+    for n, (source, uri, state) in enumerate(rows):
+        edge = _edge(key=f"decision:{n}", uri=uri, source_name=source, state=state)
+        await _put(ch, replace(edge, key=("docs", *edge.key[1:]), doc_namespace="docs"))
+    # The same source's documents read from another namespace are that namespace's.
+    other = _edge(key="decision:x", uri="z.md", source_name="calls", state="retired")
+    await _put(ch, replace(other, key=("elsewhere", *other.key[1:]), doc_namespace="elsewhere"))
+    names = ["calls", "decks", "notes"]
+    found = await store.cascade_by_sources("o", "docs", names, ch=ch)  # type: ignore[arg-type]
+    assert found == {"calls": {"retired": 2, "deleted": 1}, "decks": {"kept": 1}}
+    for name in names:
+        alone = await store.cascade_counts("o", "docs", source_name=name, ch=ch)  # type: ignore[arg-type]
+        assert found.get(name, {}) == alone

@@ -26,6 +26,7 @@ def _waiting(n: int, *, clears: tuple[tuple[str, str], ...] = ()) -> OpenRow:
         namespace=NS,
         source_uri=URI,
         draft_id=f"00000000-0000-4000-8000-00000000000{n}",
+        agent="ci-bot",
         actor="process:ci-bot" if n == 1 else "human:dana",
         session_id="s-1",
         base_revision=6,
@@ -68,6 +69,7 @@ async def test_a_writers_list_row_names_the_open_drafts_and_the_sections_each_cl
             "change_note": "note 1",
             "base_revision": 6,
             "bytes_delta": 300,
+            "drafted_from": "",
         },
         {
             "draft_id": "00000000-0000-4000-8000-000000000002",
@@ -79,6 +81,7 @@ async def test_a_writers_list_row_names_the_open_drafts_and_the_sections_each_cl
             "change_note": "note 2",
             "base_revision": 6,
             "bytes_delta": 300,
+            "drafted_from": "",
         },
     ]
     assert [m.section for m in row.marks if m.mark_id == "m1"] == ["Auth"]

@@ -15,6 +15,7 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listMemories: vi.fn(),
     memoryChanges: vi.fn(),
+    namespaceHistoryCoverage: vi.fn(async () => ({ coverage: COVERAGE })),
     // The change list's Agent select reads the namespace's agents.
     listMemoryAgents: vi.fn(async (): Promise<string[]> => []),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
@@ -22,7 +23,7 @@ vi.mock("../api", async (importOriginal) => {
     isAuthDisabled: () => false,
   };
 });
-import { listMemories, memoryChanges } from "../api";
+import { listMemories, listMemoryAgents, memoryChanges, namespaceHistoryCoverage } from "../api";
 
 const COVERAGE: Coverage = {
   clock: "record",
@@ -341,6 +342,37 @@ describe("Memories at another time", () => {
     });
     fireEvent.click(live);
     expect(screen.getByLabelText("As recorded at")).toBeInTheDocument();
+  });
+
+  it("keeps the required user and session when moving from a past list to its changes", async () => {
+    vi.mocked(listMemories).mockResolvedValue(page([entry("a/one")]));
+    vi.mocked(memoryChanges).mockResolvedValue({
+      since: "2030-01-01T09:00:00Z",
+      until: "2030-02-01T09:00:00Z",
+      changes: [],
+      counts: { added: 0, revised: 0, retired: 0, deleted: 1, restored: 0 },
+      truncated: false,
+      next_cursor: null,
+      coverage: COVERAGE,
+    });
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    useStore.setState({ whoami: { authenticated: true, read_scope: "own_session", read_user_pinned: false } });
+    render(<Recent />);
+    fireEvent.change(screen.getByLabelText("User id"), { target: { value: "u1" } });
+    fireEvent.change(screen.getByLabelText("Session id"), { target: { value: "s1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show memories" }));
+    await screen.findByText("a/one");
+    const scope = { user_id: "u1", session_id: "s1" };
+    expect(vi.mocked(listMemories).mock.calls[0]?.[0]).toMatchObject(scope);
+    expect(screen.getByText(COVERAGE.summary)).toBeInTheDocument();
+    expect(namespaceHistoryCoverage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Changed since" }));
+    await screen.findByTestId("change-list");
+    expect(vi.mocked(memoryChanges).mock.calls[0]?.[0]).toMatchObject(scope);
+    expect(listMemoryAgents).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Back to the list" }));
+    await screen.findByText("a/one");
+    expect(vi.mocked(listMemories).mock.calls.at(-1)?.[0]).toMatchObject(scope);
   });
 
   it("Changed since lists what changed after the record time, and Back returns to the list", async () => {

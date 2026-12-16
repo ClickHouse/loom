@@ -37,7 +37,13 @@ from server.memory.api.models_common import (
     without_unscoped_fields,
 )
 from server.memory.api.models_instructions import InstructionRef
-from server.memory.api.models_trust import DecisionTrustOptional, QuoteOut, without_unset_trust
+from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_trust import (
+    DecisionTrustOptional,
+    QuoteOut,
+    ReviewEntry,
+    without_unset_trust,
+)
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain import memory_stage
 from server.memory.domain.code_change import CodeState
@@ -53,8 +59,10 @@ from server.memory.domain.graph_quality import (
     fits_entity,
 )
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
+from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
@@ -106,6 +114,10 @@ class MemoryGetInput(_Identity):
     # served. Off by default: the exact row. A duplicate whose
     # canonical is gone, tombstoned or not live is served as itself.
     follow: bool = False
+    # True also answers the decision's review records, oldest first, with a correction's
+    # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
+    # every read carries `confirmation`, and the history is for a person reading it.
+    include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Not on the wire. An in-process read-modify-write (procedure.evolve,
     # record_run, revise) sets this so the point lookup reads with sequential
     # consistency and never sees a previous version as current.
@@ -143,7 +155,7 @@ class CodeLink(BaseModel):
     was_symbol: str = ""
 
 
-class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional):
+class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
     # `_projection` (a ProjectedRow) is the requested field
     # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
@@ -177,6 +189,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional):
         elif self.coverage is None:
             data.pop("coverage", None)
         without_unset_trust(data, self)
+        if self.use_guidance is None:
+            data.pop("use_guidance", None)
         # Then the caller's field whitelist, when one was sent.
         return _project_fields(data, self._projection)
 
@@ -283,6 +297,28 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional):
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
     source_gone: bool = False
+    # A decision's review records, oldest first, with `include_reviews`; left out otherwise
+    # and for a row that is no decision.
+    reviews: list[ReviewEntry] | None = None
+    # The review actions you may take on a decision now (decision.review): confirm,
+    # withdraw (your own confirmation). Left out for a row that is no decision.
+    review_actions: list[str] | None = None
+    # Each review action shown closed to you -> why: writer_required, not_participant,
+    # no_participant_emails or person_required. Left out for a row that is no decision.
+    review_refusals: dict[str, str] | None = None
+    # For each action in review_refusals: the sentence to show beside it, written for you
+    # and for where the decision came from. Names your own verified email when the refusal
+    # is that you are not on the attendee list; never anyone else's.
+    review_refusal_text: dict[str, str] | None = None
+    # True when one of your verified emails is among the recorded emails of the meeting's
+    # attendees or of the people in the Slack conversation the decision was mined from.
+    caller_participant: bool | None = None
+    # Your own standing review of this decision: confirm, correct (your edit, which you
+    # confirmed) or reject (your mark); '' when none of yours stands.
+    caller_review: CallerReview | None = None
+    # For a decision row, how to use it: follow, validate as a lead or recheck its source,
+    # with the reasons. Left out for a row that is no decision.
+    use_guidance: UseGuidance | None = None
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -444,11 +480,11 @@ class MemorySetInput(_Identity):
     value: dict[str, Any] | list[Any] | str | int | float | bool
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Explicit entities for a point write. Stored (lowercased) on the embedding
     # row so memory.timeline / entity_filter can find it without waiting on LLM
     # extraction — which never tags a point write under a fake/keyless provider.
-    entities: list[str] = Field(default_factory=list)
+    entities: list[str] = Field(default_factory=list, fail_fast=True)
     # The (subject, relation, object) facts the value states, written to the fact
     # graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued
     # fact closes the older one it replaces and, under `newest_wins`, retires the rows
@@ -949,7 +985,7 @@ class MemoryListInput(_Identity):
     sort_by: Literal["recency", "score"] = "recency"
     # With `sort_by: score`, the most entries per memory type (`{"principle": 5}`);
     # a type not named, or at 0, is uncapped. Ignored for `recency`.
-    quotas: dict[str, int] | None = None
+    quotas: dict[str, int] | None = Field(default=None, fail_fast=True)
     # Also return tombstoned rows (within the 14d grace window) for recovery views.
     include_tombstoned: bool = False
     # `status='duplicate'` rows are skipped (their canonical is
@@ -1031,7 +1067,7 @@ class MemoryListInput(_Identity):
     known_version: int | str | None = None
 
 
-class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional):
+class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
     # See MemoryGetOutput._projection; `memory_key` always rides.
     @model_serializer(mode="wrap")
     def _omit_past_time_fields_and_project(
@@ -1050,6 +1086,10 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional):
         return _project_fields(data, self._projection)
 
     memory_key: str
+    # The row's id, as memory.get answers it: what knowledge.list `deleted_only` names in
+    # `decisions_restorable_ids`. "" where the list does not read it (a list at another
+    # time that serves no value).
+    memory_id: str = ""
     memory_type: MemoryType
     confidence: float
     version: int
@@ -1225,9 +1265,13 @@ class MemoryGetByIdInput(BaseModel):
     stated_dates_only: bool = False
     # True answers a 'high' row without its value or hash, and audits no sensitive read.
     omit_high_value: bool = False
+    # True also answers the decision's review records, oldest first, with a correction's
+    # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
+    # every read carries `confirmation`, and the history is for a person reading it.
+    include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
-class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional):
+class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -1238,6 +1282,8 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional):
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
+        if self.use_guidance is None:
+            data.pop("use_guidance", None)
         return without_unset_trust(data, self)
 
     # False when no live row carries this id in the org, the caller cannot read its
@@ -1319,6 +1365,28 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional):
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
     source_gone: bool = False
+    # A decision's review records, oldest first, with `include_reviews`; left out otherwise
+    # and for a row that is no decision.
+    reviews: list[ReviewEntry] | None = None
+    # The review actions you may take on a decision now (decision.review): confirm,
+    # withdraw (your own confirmation). Left out for a row that is no decision.
+    review_actions: list[str] | None = None
+    # Each review action shown closed to you -> why: writer_required, not_participant,
+    # no_participant_emails or person_required. Left out for a row that is no decision.
+    review_refusals: dict[str, str] | None = None
+    # For each action in review_refusals: the sentence to show beside it, written for you
+    # and for where the decision came from. Names your own verified email when the refusal
+    # is that you are not on the attendee list; never anyone else's.
+    review_refusal_text: dict[str, str] | None = None
+    # True when one of your verified emails is among the recorded emails of the meeting's
+    # attendees or of the people in the Slack conversation the decision was mined from.
+    caller_participant: bool | None = None
+    # Your own standing review of this decision: confirm, correct (your edit, which you
+    # confirmed) or reject (your mark); '' when none of yours stands.
+    caller_review: CallerReview | None = None
+    # For a decision row, how to use it: follow, validate as a lead or recheck its source,
+    # with the reasons. Left out for a row that is no decision.
+    use_guidance: UseGuidance | None = None
 
 
 class MemoryUpdateByIdInput(BaseModel):
@@ -1333,10 +1401,10 @@ class MemoryUpdateByIdInput(BaseModel):
     # Replace the row's tags / concept keys (None = keep). The whole row is
     # re-emitted either way (ReplacingMergeTree) and its embedding is
     # recomputed.
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, fail_fast=True)
     # Replace the row's code concepts (symbol, library and error names); None keeps
     # them.
-    concepts: list[str] | None = None
+    concepts: list[str] | None = Field(default=None, fail_fast=True)
     # No-clobber precondition; same shape as MemorySetInput.if_match_sha256.
     if_match_sha256: str = ""
     # Char cap, same as MemorySetInput. Write-through: pass back the row's current
@@ -1347,7 +1415,7 @@ class MemoryUpdateByIdInput(BaseModel):
     revive: bool = False
     # Entities the new value names: [] names none, and unset keeps the row's entities the
     # new value still names.
-    entities: list[str] | None = None
+    entities: list[str] | None = Field(default=None, fail_fast=True)
     # The facts the new value states, as MemorySetInput.relations; [] states none.
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
@@ -1471,10 +1539,10 @@ class MemoryUpdateInput(BaseModel):
     # the row's own run_id.
     run_id: str = Field(default="", max_length=128)
     # Replace the row's tags (lowercased); None keeps them, [] clears them.
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, fail_fast=True)
     # Replace the row's code concepts (symbol, library and error names); None keeps
     # them.
-    concepts: list[str] | None = None
+    concepts: list[str] | None = Field(default=None, fail_fast=True)
     # New confidence for the written version (None = keep the row's).
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     # Why the fact changed — lands in the audit row (audit=True), not on the memory.
@@ -1489,7 +1557,7 @@ class MemoryUpdateInput(BaseModel):
     revive: bool = False
     # Entities the new value names: [] names none, and unset keeps the row's entities the
     # new value still names.
-    entities: list[str] | None = None
+    entities: list[str] | None = Field(default=None, fail_fast=True)
     # The facts the new value states, as MemorySetInput.relations; [] states none.
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
@@ -1645,8 +1713,9 @@ class MemoryRedactOutput(BaseModel):
     # redact reached or a shared copy's key, deleted with it, across the org for a
     # profile key.
     precedent_rows_deleted: int = 0
-    # The typed records of a decision deleted with the redacted versions they were
-    # written with: records, not rows. 0 for any other memory and on a repeat.
+    # The typed records of a decision, requirement, hypothesis or experiment deleted with the
+    # redacted versions they were written with: records, not rows. 0 for any other memory
+    # and on a repeat.
     records_deleted: int = 0
 
 
@@ -1761,7 +1830,9 @@ class MemoryVerifyOutput(BaseModel):
     # The row's key; '' when not found.
     memory_key: str = ""
     namespace: str = ""
-    # The attester now on the row; '' after a revoke.
+    # The attester now on the row; '' after a revoke. For a decision, the earliest person
+    # other than its writer whose confirmation stands at this content (else the writer);
+    # `verified_at` is the newest such confirmation, or your repeat of one.
     verified_by: str = ""
     # When the attestation was made; None after a revoke.
     verified_at: datetime | None = None

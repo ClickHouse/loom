@@ -16,6 +16,7 @@ from typing import Any
 from server.code.app import anchor_follow
 from server.code.app import memory_links as code
 from server.code.app.anchor_reads import Cursor, RepoReads
+from server.code.app.index import shards
 from server.code.domain.anchor import Definition, Link, bare_name, path_matches, resolve
 from server.code.domain.anchor_rows import FileRead, Move
 from server.code.domain.index.repos import derived_once, repo_for_namespace
@@ -51,6 +52,8 @@ async def recheck_all(result: link_pass.PassResult) -> None:
         return
     # a repository no longer configured keeps its links as last checked
     repositories = [(o, c) for o, c in await store.code_namespaces() if repo_for_namespace(o, c)]
+    # a workers pod in Postgres mode rechecks the repositories whose mirrors its shard holds
+    repositories = await shards.owned_namespaces(repositories)
     # each pass starts one repository further on: those last in line are not always last
     start = next(_passes) % max(1, len(repositories))
     repositories = repositories[start:] + repositories[:start]

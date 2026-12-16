@@ -10,7 +10,15 @@ import type { RequestOpts } from "../api";
 type Scope = { org: string; namespace: string };
 
 export type UpstreamRelation = "depends_on" | "derived_from";
-export type UpstreamChangeKind = "revised" | "superseded" | "retired" | "expired";
+/** What happened to an upstream; a kind a newer server sends is any other string. */
+export type UpstreamChangeKind =
+  | "revised"
+  | "superseded"
+  | "retired"
+  | "expired"
+  | "refuted"
+  | "set_aside"
+  | (string & {});
 
 /** One row, addressed by its key, id and whole writer identity. */
 export interface RowRef {

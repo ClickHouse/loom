@@ -595,10 +595,14 @@ class MemorySearchHit:
     since: str = field(default="", kw_only=True)
     status_dated: bool | None = field(default=None, kw_only=True)
     withheld: str = field(default="", kw_only=True)
-    # On a decision: where it came from (`meeting`, `chat`, `document`, `recorded`) and the
-    # words to check against its recording. None on any other row, or from a server that
+    # On a decision: where it came from (`meeting`, `chat`, `document`, `recorded`),
+    # whether a person stands behind it at its current content (`confirmation`, with its
+    # `state`: `confirmed`, `corrected`, `unconfirmed`, ...) and the words to check against
+    # its recording. A meeting or chat decision whose state is `unconfirmed` is a lead to
+    # check, not a decision to follow. None on any other row, or from a server that
     # predates them.
     origin: str | None = field(default=None, kw_only=True)
+    confirmation: dict[str, Any] | None = field(default=None, kw_only=True)
     check_flags: list[dict[str, Any]] | None = field(default=None, kw_only=True)
 
 
@@ -852,6 +856,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         status_dated=(None if r.get("status_dated") is None else bool(r.get("status_dated"))),
         withheld=str(r.get("withheld") or ""),
         origin=_opt_str(r.get("origin")),
+        confirmation=None if r.get("confirmation") is None else dict(r["confirmation"]),
         check_flags=None if r.get("check_flags") is None else list(r["check_flags"]),
     )
 
@@ -1116,8 +1121,9 @@ class MemoryClient:
         (`conflict_verdict`: clear | merge | duplicate | conflict | refines),
         the `peers` it was reached against (`memory_id`, `memory_key`,
         `excerpt`, `valid_at`, `similarity`), a `next` hint naming the op to
-        reach for (`memory.update(key)` on a conflict, `memory.pin` on a
-        repeated merge) and `noop` (true when nothing was written).
+        reach for (`memory.update(key)` on a conflict, `memory.set` with
+        `pinned=true`, which is `pin()` here, on a repeated merge) and `noop`
+        (true when nothing was written).
 
         `dry_run=True` runs the check and returns the verdict, peers and
         `next` without writing anything — no row, no embedding, no audit
@@ -2763,6 +2769,8 @@ class MemoryClient:
         known_as_of: datetime | None = None,
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
+        since: datetime | None = None,
+        until: datetime | None = None,
         include_tags: bool = False,
         include_usage: bool = False,
         include_duplicates: bool = False,
@@ -2819,6 +2827,13 @@ class MemoryClient:
         the options only today's state answers are refused (422
         PAST_TIME_UNSUPPORTED).
 
+        `since` and `until` (timezone-aware) keep the rows dated inside the
+        window, both bounds inclusive: a row's date is its `valid_at` (when the
+        fact or decision happened; a meeting decision's said time), else when it
+        was written. `until` earlier than `since` is refused (422
+        DATE_RANGE_EMPTY). Raises `NotAppliedError` when the server names
+        `since` or `until` in `ignored_args`: it answered hits of any date.
+
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or
         `explain=True` keep them, and `explain=False` drops them at any k.
@@ -2862,6 +2877,8 @@ class MemoryClient:
             reinforcement_weight=reinforcement_weight,
             reinforcement_half_life_days=reinforcement_half_life_days,
             as_of=as_of,
+            since=since,
+            until=until,
             bodies=bodies,
             body_budget_tokens=body_budget_tokens,
             include_tags=include_tags,
@@ -2987,15 +3004,16 @@ class MemoryClient:
         obvious ("X drove Y", "this blocks that"). Graph-mode search
         will traverse both legs.
 
-        `relation` is canonicalized server-side (supports, depends_on,
-        caused, contradicts, refines, implements, validates, supersedes,
-        blocks, fixes, derived_from, related_to; synonyms fold onto these).
-        Carry the edge's justification: one sentence of `explanation`, the
-        `evidence` behind it, and `confidence` in the relationship itself.
-        `contradicts` between two live memories also opens a conflict
-        (`conflict_opened` in the response). Pass `tombstone=True` to
-        rescind a prior link. `from` is its own verb, not a synonym of
-        `derived_from`.
+        `relation` is canonicalized server-side (supports, refutes, tests,
+        depends_on, caused, influenced, contradicts, refines, implements,
+        validates, supersedes, blocks, fixes, derived_from, precedes,
+        related_to; synonyms fold onto these). Carry the edge's
+        justification: one sentence of `explanation`, the `evidence` behind
+        it, and `confidence` in the relationship itself. `contradicts`
+        between two live memories also opens a conflict (`conflict_opened`
+        in the response); `refutes` is evidence against `to_key` and opens
+        none. Pass `tombstone=True` to rescind a prior link. `from` is its
+        own verb, not a synonym of `derived_from`.
 
         A `depends_on` or `derived_from` edge raises a note on reads of the
         `from_key` memory when the memory at `to_key` changes. Writing such an

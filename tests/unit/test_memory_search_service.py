@@ -1063,6 +1063,102 @@ async def test_the_fact_statement_names_the_query_vector_once(mode: str, key_axi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key_axis", [False, True])
+async def test_in_a_large_namespace_bm25_hybrid_asks_its_neighbour_test_of_the_nearest_rows(
+    monkeypatch: pytest.MonkeyPatch, codes_first_reads: None, key_axis: bool
+) -> None:
+    """A distance in the fact read's WHERE is the exact distance of every row of the scope,
+    so the read takes nothing from the codes. A search that reads whole a namespace past
+    `memory_search_bm25_codes_min_rows`, on a codes-first read, asks "within 0.6" of the
+    nearest rows, which the codes serve; every other search keeps the distance in the
+    WHERE."""
+    from server.core.vectors import codes_state, patch_parts
+    from server.memory.app import scan_ceiling
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_search_bm25_codes_min_rows", 10)
+    coded = {f"{patch_parts.TABLE}.embedding"}
+    codes_state.set_coded(coded)
+
+    async def statement(vector_rows: int, mode: str = "bm25_hybrid", **narrowed: Any) -> str:
+        filters = {"agent": "*", **narrowed}
+        q = _q(search_mode=mode, key_axis=key_axis, query_text="deploy", **filters)
+        scan_ceiling._keep((q.org, q.namespace), vector_rows)
+        ch = StubCH()
+        await vector_search(q, ch=ch)
+        sql = next(s for s, _ in ch.query_all_calls if "{internal_limit:UInt32}" in s)
+        lines = [ln for ln in sql.splitlines() if not ln.lstrip().startswith("--")]
+        return " ".join(" ".join(lines).split())
+
+    cut = " ORDER BY value_distance ASC LIMIT {internal_limit:UInt32} SETTINGS "
+    in_where = await statement(10)  # at the bound, not past it
+    read, tail = in_where.split(cut)
+    assert read.endswith(
+        "OR hasAnyTokens(e.content_excerpt_lemma, {query_lemma_tokens:Array(String)}) "
+        "OR value_distance < 0.6)"
+    )
+    assert tail.startswith("vector_search_index_fetch_multiplier = ")
+    assert in_where.count("{q:Array(Float32)}") == 1
+
+    # past it: the statement is that one with the distance test replaced by a set, the
+    # rows within 0.6 among the scope's nearest LIMIT rows
+    past = await statement(11)
+    scope, predicate = read.split(" WHERE ", 1)[1].rsplit(" AND (hasAnyTokens(", 1)
+    nearest = (
+        "(e.agent, e.user_id, e.session_id, e.memory_key) IN ( "
+        "SELECT agent, user_id, session_id, memory_key FROM ( "
+        "SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, "
+        "e.memory_key AS memory_key, "
+        "cosineDistance(e.embedding, query_vector) AS value_distance "
+        "FROM loom.memory_embeddings AS e FINAL "
+        "PREWHERE e.org = {org:String} AND e.namespace = {ns:String} AND e.scope = {scope:String} "
+        f"WHERE {scope} "
+        "ORDER BY value_distance ASC LIMIT {internal_limit:UInt32} ) "
+        "WHERE value_distance < 0.6)"
+    )
+    assert "hasAnyTokens(" not in scope and "value_distance" not in scope
+    assert past == in_where.replace("OR value_distance < 0.6)", f"OR {nearest})")
+    # the inner read names the vector the outer statement bound: one copy of it
+    assert past != in_where and past.count("{q:Array(Float32)}") == 1
+
+    # a search narrowed to an agent, a user or a session reads its own rows
+    for narrowed in ({"agent": "bot"}, {"user_id": "u"}, {"session_id": "s"}):
+        assert await statement(11, **narrowed) == await statement(10, **narrowed)
+    # a search at another time ranks the heads of then, not the namespace
+    then = {"as_of_set": ("SELECT 1", {})}
+    assert await statement(11, **then) == await statement(10, **then)
+    # the other modes' fact reads test no distance, and ask for no count of the namespace
+    for mode in ("semantic", "hybrid", "rrf"):
+        assert await statement(11, mode) == await statement(10, mode)
+        scan_ceiling.reset()
+        other = _q(search_mode=mode, agent="*", query_text="deploy")
+        await vector_search(other, ch=StubCH())
+        # no count runs, and none ran: a finished one, failed too, is kept
+        assert not scan_ceiling._refreshing
+        assert scan_ceiling._counts.get((other.org, other.namespace)) is None
+    # the bound at 0 is off
+    monkeypatch.setattr(settings, "memory_search_bm25_codes_min_rows", 0)
+    assert await statement(11) == in_where
+    monkeypatch.setattr(settings, "memory_search_bm25_codes_min_rows", 10)
+    # a column that carries no codes, or one never read: the flag serves nothing there
+    for reading in (set(), None):
+        codes_state.set_coded(reading)
+        assert await statement(11) == in_where
+    codes_state.set_coded(coded)
+    # a patch part on the table under the pinned mode: ClickHouse skips the codes there
+    monkeypatch.setattr(settings, "memory_search_fact_codes_first", "on")
+    patch_parts.set_reading(1)
+    assert await statement(11) == in_where
+    patch_parts.set_reading(0)
+    assert await statement(11) == past
+    # an exact read, whose sort computes every row's distance either way
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
+    exact = await statement(11)
+    assert exact.split(cut)[0] == in_where.split(cut)[0]
+    assert exact.split(cut)[1].startswith("query_plan_direct_read_from_text_index = 0")
+
+
+@pytest.mark.asyncio
 async def test_key_axis_defaults_to_the_setting(monkeypatch) -> None:
     from server.settings import settings
 

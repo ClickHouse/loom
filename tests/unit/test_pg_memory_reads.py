@@ -248,32 +248,30 @@ async def test_head_by_key_of_one_identity(fake: _PG) -> None:
 @pytest.mark.asyncio
 async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> None:
     fake.rows = [{"kind": "behind", "scope": "n", "generation": 4}]
-    seen = await pg_memory.barrier("o", ["n", NUL], pg_memory.SEARCHED, 0.0)
-    assert seen == pg_memory.Barrier({"n": 4}, False)
+    seen = await pg_memory.barrier("o", ["n", NUL], pg_memory.SEARCHED)
+    assert seen == pg_memory.Barrier({"n": 4})
     sql, args = fake.only()
-    assert args[2] == ["n"] and "g.scope = ANY($3::text[])" in sql
-    assert "namespace_write_stamps" not in sql  # no window, no stamps
+    assert args == ("o", pg_memory.SEARCHED, ["n"]) and "g.scope = ANY($3::text[])" in sql
+    assert "namespace_write_stamps" not in sql  # no search reads a write stamp
     fake.calls.clear()
-    await pg_memory.barrier("o", None, pg_memory.SEARCHED, 0.0)
+    await pg_memory.barrier("o", None, pg_memory.SEARCHED)
     sql, args = fake.only()
     assert len(args) == 2 and "ANY(" not in sql
-    # A search's parked probe, with the stamps: the whole org's parked deliveries of live
-    # heads, or for a history search any revision's but one with its payload cleared.
+    # A search's parked probe: the whole org's parked deliveries of live heads, or for a
+    # history search any revision's but one with its payload cleared.
     fake.calls.clear()
     fake.rows = [{"kind": "parked", "scope": None, "generation": None}]
-    seen = await pg_memory.barrier("o", None, pg_memory.SEARCHED, 20.0, parked="heads")
-    assert seen == pg_memory.Barrier({}, False, parked=True)
+    seen = await pg_memory.barrier("o", None, pg_memory.SEARCHED, parked="heads")
+    assert seen == pg_memory.Barrier({}, parked=True)
     sql, args = fake.only()
-    assert "ANY(" not in sql and len(args) == 3
+    assert "ANY(" not in sql and len(args) == 2
     assert "JOIN loom.memory_current c" in sql and pg_memory.PAYLOAD_CLEARED not in sql
     fake.calls.clear()
-    await pg_memory.barrier("o", ["n"], pg_memory.MEMORY_ROW, 0.0, parked="history")
+    await pg_memory.barrier("o", ["n"], pg_memory.MEMORY_ROW, parked="history")
     sql, args = fake.only()
     assert args == ("o", pg_memory.MEMORY_ROW, ["n"]) and "d.namespace = ANY($3" in sql
     assert "memory_current" not in sql and f"<> '{pg_memory.PAYLOAD_CLEARED}'" in sql
-    assert await pg_memory.barrier(NUL, None, pg_memory.SEARCHED, 20.0) == pg_memory.Barrier(
-        {}, False
-    )
+    assert await pg_memory.barrier(NUL, None, pg_memory.SEARCHED) == pg_memory.Barrier({})
     assert len(fake.calls) == 1  # Postgres holds no such org: nothing sent
 
 
@@ -349,7 +347,8 @@ async def test_active_heads_by_ids_pick_among_the_active_copies(fake: _PG) -> No
     assert [(h["memory_id"], h["created_at"]) for h in heads] == [(a, datetime(2026, 1, 1))]
     sql, args = fake.only()
     assert args == ([uuid.UUID(a)], "o", ["n"])
-    assert sql.startswith(f"SELECT DISTINCT ON (namespace, memory_id) {pg_memory._HEAD} FROM")
+    head = pg_memory.HEAD_COLUMNS
+    assert sql.startswith(f"SELECT DISTINCT ON (namespace, memory_id) {head} FROM")
     assert "IS NULL AND coalesce(row->>'status', 'active') = 'active' ORDER BY" in sql
     assert "JOIN" not in sql  # no usage counters: a canonical serves none
 
@@ -435,19 +434,20 @@ async def test_live_versions_by_ids_sends_nothing_it_cannot_store(fake: _PG) -> 
 
 
 @pytest.mark.asyncio
-async def test_erased_ids_and_decision_writers_skip_what_cannot_be_stored(fake: _PG) -> None:
+async def test_erased_ids_and_kind_writers_skip_what_cannot_be_stored(fake: _PG) -> None:
     mid = uuid.uuid4()
     assert await pg_memory.erased_ids("o", NUL, [str(mid)]) == set()
     assert await pg_memory.erased_ids("o", "n", []) == set()
-    assert await pg_memory.live_decision_writers("o", "n", [NUL]) == []
+    assert await pg_memory.live_kind_writers("o", "n", [NUL], memory_type="decision") == []
     assert fake.calls == []
     fake.rows = [{"memory_id": mid}]
     assert await pg_memory.erased_ids("o", "n", [str(mid)]) == {str(mid)}
     fake.calls.clear()
     fake.rows = [{"memory_key": "k", "agent": "a", "user_id": "u", "session_id": "s"}]
-    assert await pg_memory.live_decision_writers("o", "n", ["k", NUL]) == [("k", "a", "u", "s")]
+    writers = await pg_memory.live_kind_writers("o", "n", ["k", NUL], memory_type="hypothesis")
+    assert writers == [("k", "a", "u", "s")]
     _, args = fake.only()
-    assert args == ("o", "n", ["k"])
+    assert args == ("o", "n", ["k"], "hypothesis")
 
 
 @pytest.mark.asyncio

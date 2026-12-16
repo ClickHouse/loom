@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Literal, Self
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     Field,
     SerializerFunctionWrapHandler,
@@ -17,6 +18,7 @@ from server.core.past_time import Coverage
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
+from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
@@ -77,13 +79,24 @@ class MemorySearchInput(BaseModel):
     query: str
     # None = every searchable type except the hidden-by-default ones
     # (reflection). "reflection" = only process lessons (what worked / failed
-    # in past runs), which never surface in an unfiltered search.
+    # in past runs), which never surface in an unfiltered search. Requirement,
+    # hypothesis and experiment rows are development knowledge (`kind_state`).
     memory_type: (
-        Literal["semantic", "procedural", "preference", "reflection", "decision"] | None
+        Literal[
+            "semantic",
+            "procedural",
+            "preference",
+            "reflection",
+            "decision",
+            "requirement",
+            "hypothesis",
+            "experiment",
+        ]
+        | None
     ) = None
     # OR-filter on tags (set semantics). Empty = no tag filter. Prefer tags over
     # memory_type for any discrimination finer than the coarse type enum.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Which rows to read: "private" = per-agent rows (narrowed to `agent` when it names
     # one), "shared" = rows promoted to the namespace's shared scope. Under either, a
     # governed definition whose term or alias the query names is served first.
@@ -176,7 +189,7 @@ class MemorySearchInput(BaseModel):
     # Memories page passes ["memory"]: it renders memory cards and never a
     # session digest. "memory" is always searched; "sessions" gates
     # the session-summary legs. Hidden from the MCP listing.
-    legs: list[Literal["memory", "sessions"]] | None = None
+    legs: list[Literal["memory", "sessions"]] | None = Field(default=None, fail_fast=True)
     # Record append-only recall usage for every returned row (powers recall_count /
     # last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory).
     # Default ON so MCP callers, which wouldn't otherwise set it, still get telemetry.
@@ -279,7 +292,7 @@ class MemorySearchInput(BaseModel):
     # Hard-demote: rows whose `tags` intersect this list are pushed to the
     # bottom of the ranking (large negative term) but NOT dropped — for
     # known-noise markers (e.g. "recurring_false_positive") that still surface.
-    demote_tags: list[str] = Field(default_factory=list)
+    demote_tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Decayed-reinforcement boost overrides (None → server default). weight sizes
     # the boost from reinforcement_count (recall + positive memory.outcome),
     # half_life_days sets how fast it decays since last reinforcement.
@@ -479,6 +492,15 @@ class MemorySearchInput(BaseModel):
     # With a time field: drop a hit whose world start was not stated by its writer (the
     # coverage counts it). Refused without a time field.
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's
+    # date is its valid_at (when the fact or decision happened; a meeting decision's said
+    # time), or its write time when it has none. Chunks, digests, summaries, computed rows
+    # and promoted shared rows are not served. Not combinable with `recent_first`,
+    # `anchor_first` or `scope` "shared". Unset = no lower bound.
+    since: AwareDatetime | None = None
+    # Keep only rows dated at or before this time, by the date `since` compares; one
+    # earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
+    until: AwareDatetime | None = None
     # Internal: 1 inside a pass memory.search re-entered itself (the iterative retry, a
     # read-your-writes re-read after the first pass); such a pass never re-enters again.
     _pass_depth: int = 0
@@ -558,7 +580,7 @@ def _omit_schema_default(schema: dict[str, Any]) -> None:
     schema.pop("default", None)
 
 
-class _MemorySearchHit(DecisionTrustOptional):
+class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     @model_serializer(mode="wrap")
     def _omit_unrequested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `tags` is on the wire only when the request asked for it: None = not
@@ -678,6 +700,9 @@ class _MemorySearchHit(DecisionTrustOptional):
     # A memory it rests on changed and nobody holds it: `code_change.rank_down` moves it as
     # it moves a row whose code changed (under chronological intent the mark is spent).
     _upstream_ranked_down: bool = False
+    # A refuted or set-aside row: `code_change.rank_down` moves it below current rows of
+    # equal relevance as it moves a row whose code changed; it stays findable.
+    _kind_ranked_down: bool = False
     # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
     _code_settled: bool = False
     # Its upstream state (`upstream.notes_for_rows`), which its use guidance reads.
@@ -685,6 +710,10 @@ class _MemorySearchHit(DecisionTrustOptional):
     # Under `reviewed_only`: the review check passed this row on its current head. Never on
     # the wire and not parked: each page checks its rows again.
     _reviewed: bool = False
+    # Under `since` or `until`: the date check found this row's date inside the window
+    # (`date_window.enforce_date_window`). Never on the wire and not parked: a page's tail
+    # holds only rows that passed.
+    _in_window: bool = False
 
     memory_key: str
     memory_type: MemoryType
@@ -1162,7 +1191,7 @@ class MemoryAggregateInput(_Identity):
     # Up to 3 value JSON field names to group by; empty = one row over all matches.
     group_by: list[str] = Field(default_factory=list, max_length=3)
     # Equality filter on JSON-extracted string fields; the identity tuple is always ANDed in.
-    filter: dict[str, str] = Field(default_factory=dict)
+    filter: dict[str, str] = Field(default_factory=dict, fail_fast=True)
     limit: int = Field(default=100, ge=1, le=1000)  # SQL also hardcodes a LIMIT 1000 floor
 
 

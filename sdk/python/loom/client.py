@@ -339,6 +339,23 @@ class CodeOps:
             "_ops.CodeDiagramOutput", await self._agent.call("code.diagram", body, **options)
         )
 
+    async def draft_doc(
+        self, body: _ops.CodeDraftDocBody | None = None, /, **options: Any
+    ) -> _ops.CodeDraftDocOutput:
+        """`code.draft_doc`."""
+        return cast(
+            "_ops.CodeDraftDocOutput", await self._agent.call("code.draft_doc", body, **options)
+        )
+
+    async def draft_targets(
+        self, body: _ops.CodeDraftTargetsBody | None = None, /, **options: Any
+    ) -> _ops.CodeDraftTargetsOutput:
+        """`code.draft_targets`."""
+        return cast(
+            "_ops.CodeDraftTargetsOutput",
+            await self._agent.call("code.draft_targets", body, **options),
+        )
+
     async def edit_context(
         self, body: _ops.CodeEditContextBody | None = None, /, **options: Any
     ) -> _ops.CodeSymbolOutput:
@@ -559,6 +576,15 @@ class CodeOps:
         return cast(
             "_ops.CodeRepoSetDocumentsOutput",
             await self._agent.call("code.repo.set_documents", body, **options),
+        )
+
+    async def repo_set_pr_decisions(
+        self, body: _ops.CodeRepoSetPrDecisionsBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoSetPrDecisionsOutput:
+        """`code.repo.set_pr_decisions`."""
+        return cast(
+            "_ops.CodeRepoSetPrDecisionsOutput",
+            await self._agent.call("code.repo.set_pr_decisions", body, **options),
         )
 
     async def repo_set_source(
@@ -1185,6 +1211,15 @@ class DecisionOps:
             await self._agent.call("decision.outcome", body, **options),
         )
 
+    async def pr_block(
+        self, body: _ops.DecisionPrBlockBody | None = None, /, **options: Any
+    ) -> _ops.DecisionPrBlockOutput:
+        """`decision.pr_block`."""
+        return cast(
+            "_ops.DecisionPrBlockOutput",
+            await self._agent.call("decision.pr_block", body, **options),
+        )
+
     async def precedents(
         self, body: _ops.DecisionPrecedentsBody | None = None, /, **options: Any
     ) -> _ops.DecisionPrecedentsOutput:
@@ -1200,6 +1235,23 @@ class DecisionOps:
         """`decision.record`."""
         return cast(
             "_ops.DecisionRecordOutput", await self._agent.call("decision.record", body, **options)
+        )
+
+    async def review(
+        self, body: _ops.DecisionReviewBody | None = None, /, **options: Any
+    ) -> _ops.DecisionReviewOutput:
+        """`decision.review`."""
+        return cast(
+            "_ops.DecisionReviewOutput", await self._agent.call("decision.review", body, **options)
+        )
+
+    async def review_queue(
+        self, body: _ops.DecisionReviewQueueBody | None = None, /, **options: Any
+    ) -> _ops.DecisionReviewQueueOutput:
+        """`decision.review_queue`."""
+        return cast(
+            "_ops.DecisionReviewQueueOutput",
+            await self._agent.call("decision.review_queue", body, **options),
         )
 
 
@@ -1260,6 +1312,15 @@ class ErasureOps:
         """`erasure.request`."""
         return cast(
             "_ops.ErasureRequestOutput", await self._agent.call("erasure.request", body, **options)
+        )
+
+    async def speaker_preview(
+        self, body: _ops.ErasureSpeakerPreviewBody | None = None, /, **options: Any
+    ) -> _ops.ErasureSpeakerPreviewOutput:
+        """`erasure.speaker_preview`."""
+        return cast(
+            "_ops.ErasureSpeakerPreviewOutput",
+            await self._agent.call("erasure.speaker_preview", body, **options),
         )
 
     async def status(
@@ -2196,6 +2257,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceRotateOutput",
             await self._agent.call("knowledge.source.rotate", body, **options),
+        )
+
+    async def source_set_retention(
+        self, body: _ops.KnowledgeSourceSetRetentionBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceSetRetentionOutput:
+        """`knowledge.source.set_retention`."""
+        return cast(
+            "_ops.KnowledgeSourceSetRetentionOutput",
+            await self._agent.call("knowledge.source.set_retention", body, **options),
         )
 
     async def source_sync_now(
@@ -3210,6 +3280,15 @@ class MemoryOps:
         """`memory.statuses`."""
         return cast(
             "_ops.MemoryStatusesOutput", await self._agent.call("memory.statuses", body, **options)
+        )
+
+    async def suggestions(
+        self, body: _ops.MemorySuggestionsBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestionsOutput:
+        """`memory.suggestions`."""
+        return cast(
+            "_ops.MemorySuggestionsOutput",
+            await self._agent.call("memory.suggestions", body, **options),
         )
 
     async def sweep_expired(
@@ -4286,6 +4365,15 @@ class SessionOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def brief_close(
+        self, body: _ops.SessionBriefCloseBody | None = None, /, **options: Any
+    ) -> _ops.SessionBriefCloseOutput:
+        """`session.brief_close`."""
+        return cast(
+            "_ops.SessionBriefCloseOutput",
+            await self._agent.call("session.brief_close", body, **options),
+        )
+
     async def brief_delete(
         self, body: _ops.SessionBriefDeleteBody | None = None, /, **options: Any
     ) -> _ops.SessionBriefDeleteOutput:
@@ -4759,6 +4847,22 @@ class UiOps:
         return cast("_ops.UiVitalsOutput", await self._agent.call("ui.vitals", body, **options))
 
 
+class UsageOps:
+    """The `usage.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def month(
+        self, body: _ops.UsageMonthBody | None = None, /, **options: Any
+    ) -> _ops.UsageMonthOutput:
+        """`usage.month`."""
+        return cast("_ops.UsageMonthOutput", await self._agent.call("usage.month", body, **options))
+
+
 class WebhookOps:
     """The `webhook.*` operations."""
 
@@ -4918,5 +5022,6 @@ class OpsClient:
         self.task: TaskOps = TaskOps(agent)
         self.tracker: TrackerOps = TrackerOps(agent)
         self.ui: UiOps = UiOps(agent)
+        self.usage: UsageOps = UsageOps(agent)
         self.webhook: WebhookOps = WebhookOps(agent)
         self.working_memory: WorkingMemoryOps = WorkingMemoryOps(agent)

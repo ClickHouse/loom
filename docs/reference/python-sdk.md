@@ -41,9 +41,15 @@ host's, so point `base_url` (or `LOOM_BASE_URL`) at the host it prints.
 Routes outside the operation registry are on `agent.account` (service
 accounts, MCP client setup, the default namespace, the sharing summary) and
 `agent.deployment` (health, workers, model settings, claim release); see
-[use Loom without the dashboard](../guides/without-the-dashboard.md). A blank `LOOM_API_KEY` counts as unset. The key never appears in a
-`repr` or a log line: credential headers are redacted to their scheme and last
-four characters. A server address in the `repr` of a client or of its transport,
+[use Loom without the dashboard](../guides/without-the-dashboard.md). An `api_key` or a `LOOM_API_KEY` that is empty or only whitespace counts as not given, and the next source is read. The key never appears in a
+`repr` or a log line: a credential header (`Authorization`,
+`Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…`
+followed by the last four characters of the last word of its value, and by none
+when that word is eight characters or fewer; `Authorization` and
+`Proxy-Authorization` keep their scheme word when it is `Bearer`, `Basic` or
+`Token` in any letter case (`Bearer …1234`), a `Basic` credential shows no
+character, and a value of one word is all secret. A server address in the
+`repr` of a client or of its transport,
 an error message, the lines `loom.login()` prints and the `server` of
 `loom.whoami()` is written without any `user:password@`, query or fragment.
 `loom.login()` takes the server's address alone, an `@` in its path written
@@ -226,7 +232,12 @@ process.
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
   call), adds a fresh `Idempotency-Key` unless you pass `idempotency_key=`
   (the server honours it only for registry-idempotent ops), and returns the response dict. This is the path for an op or a field the group
-  clients do not cover.
+  clients do not cover. An op name is two or more parts joined by a dot, each an ASCII
+  letter followed by ASCII letters, digits and underscores. Any other value raises
+  `ValueError` and nothing is sent; the message repeats the value only when it is 1 to 64
+  characters of printable ASCII. A route of the server that is no op goes through
+  `bot.transport.request(method, path)`, where `path` is the whole path, such as
+  `/v1/example/route`, and the body goes as given in `json=`.
 - **Response metadata.** `call_with_meta(...)` returns a `CallResult` with
   `data`, `status`, `request_id` (finds the call in the server's ledger),
   `schema_version`, `server_timing_ms`, `rate_limit`, `attempts`, `hint`
@@ -276,7 +287,7 @@ process.
   `conflicts.resolve` takes `"confirm"` and, for it and for an allow of two definitions,
   `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
   `namespaces.register` takes `review_policy=`, `curator_mode=`, `reminder_inbox=`,
-  `proposal_policy=`, `user_corrections=` and `coverage_sweep=`.
+  `proposal_policy=`, `user_corrections=`, `link_suggestions=` and `coverage_sweep=`.
 - **Agent drafts.** `namespaces.register` takes `document_review=` (`"agent_drafts"` or
   `"off"`), and `knowledge.get` takes `draft="mine"` and `draft_id=`, each sent only when
   given: the answer's `draft` holds the draft with its text, and a deleted document's
@@ -419,6 +430,13 @@ What an agent framework holds between turns:
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
   count) cancels credit already posted. See [Runs](../features/runs.md) and
   [taking back a run's credit](../features/runs.md#taking-back-a-runs-credit).
+- `await bot.briefs.save(brief_key, sections=..., events=...)` revises a
+  [session brief](../features/conversations-and-sessions.md#session-briefs) and
+  `await bot.briefs.get(brief_key)` reads it, with `rendered` the text to load. `save`
+  sends the `run_id` you pass, else the run of the `run_scope` it is called in; outside
+  a scope it sends none. The done items and dead ends the save adds join that run's
+  change summary, unless `run.complete` sent one
+  ([a summary from a session brief](../features/runs.md#change-summary-and-requirements)).
 - `await bot.run.active(states=["waiting_on_person", "stuck"])` lists the active runs
   of the agent's namespace and of the `namespaces` named, each with its `state`,
   `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
@@ -566,6 +584,21 @@ whose body has neither, or one the SDK raised itself:
   field, but a write was already made without it;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
   built, with an `input` `LoomError`, not retryable;
+- an `api_key` (the argument, `LOOM_API_KEY`, or the first line of `~/.loom/token`) that
+  holds a character outside printable ASCII once it is stripped, such as a line break
+  inside the argument or a tab inside that first line, is refused the same way when the
+  transport is built, and the message holds no part of it. A token of a stored login or
+  of a bot that holds one once it is stripped raises an `AuthInvalid`, not retryable,
+  that names it (`login:<profile>`, `bot:<client id>`) before the request is built, from
+  a call and from `whoami()`. A CI runner's request token
+  (`ACTIONS_ID_TOKEN_REQUEST_TOKEN`) that holds one raises an `AuthInvalid`, not
+  retryable, that names the variable before the runner is asked; a blank one counts as
+  not set. A token is sent with its ends stripped, and no message holds any part of the
+  value. A key's or a token's ends lose what `str.strip` removes, and `~/.loom/token` is
+  read without a byte order mark at its start. The TypeScript client trims with
+  `String.prototype.trim`, whose set differs: U+001C to U+001F and U+0085 at an end are
+  removed here and kept there, and U+FEFF is kept here and removed there, so a key or a
+  token with one of them at an end is sent by one client and refused by the other;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;

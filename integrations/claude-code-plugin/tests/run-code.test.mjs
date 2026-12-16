@@ -22,7 +22,7 @@ import {
 } from "../lib/run-code.mjs";
 import { completeBody } from "../lib/run-hook.mjs";
 import { lastActionOf, progressBody, progressDue, signalOf } from "../lib/run-progress.mjs";
-import { briefBody, journalEvents } from "../lib/session-brief.mjs";
+import { briefBody, journalEvents, resolveBriefKey } from "../lib/session-brief.mjs";
 import { cdTarget, gitCall } from "../lib/shell-command.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -96,8 +96,11 @@ test("a cd is followed to the one directory it names, a Git Bash drive path as W
   assert.equal(cdTarget(["cd", "/c/work/api"], "win32"), "C:/work/api");
   assert.equal(cdTarget(["cd", "/c/work/api"], "linux"), "/c/work/api");
   assert.equal(cdTarget(["cd", "C:/Users/RUNNER~1/app"], "win32"), "C:/Users/RUNNER~1/app");
-  // A directory the shell works out, an option and no directory: not followed.
-  for (const dir of ["~/api", "a/$X", "`pwd`/x", "-", "-P"]) assert.equal(cdTarget(["cd", dir]), null, dir);
+  assert.equal(cdTarget(["cd", "D:\\work\\api"], "win32"), "D:\\work\\api");
+  // A directory the shell works out, an option and no directory: not followed. A drive-relative
+  // path and a PowerShell drive go where the shell's own location on that drive is.
+  for (const dir of ["~/api", "a/$X", "`pwd`/x", "-", "-P", "D:", "d:src", "env:", "HKLM:\\Software", "Repo:/api"])
+    assert.equal(cdTarget(["cd", dir]), null, dir);
   assert.equal(cdTarget(["cd"]), null);
   assert.equal(cdTarget(["cd", "-P", "pkg"]), null);
 });
@@ -112,6 +115,19 @@ test("a commit, a push and a pull request are read from the command, and only fr
     only({ commit: true, push: true, pr: true }),
   );
   assert.deepEqual(sig("gh pr new --fill"), only({ pr: true }));
+  // A PowerShell call reads the same: the run's report carries the PR it opens, which the PR offer counts on.
+  assert.deepEqual(
+    codeSignalOf("PostToolUse", {
+      ...bash("git commit -m x; git push; gh pr create --fill", { cwd }),
+      tool_name: "PowerShell",
+    }),
+    only({ commit: true, push: true, pr: true }),
+  );
+  // Not after a PowerShell move it does not follow: it may be to another checkout.
+  assert.equal(
+    codeSignalOf("PostToolUse", { ...bash("sl ../wt2; git commit -m x", { cwd }), tool_name: "PowerShell" }),
+    null,
+  );
   // The directory the call ran in: a `cd` before it, git's -C, Codex's workdir.
   assert.equal(sig("cd ../web && git commit -m x").dir, path.resolve(cwd, "../web"));
   assert.equal(sig("git -C sub commit -m x").dir, path.join(cwd, "sub"));
@@ -528,6 +544,7 @@ test("the bodies the wire fixture records for commits, a pull request, the close
     { role: "assistant", content: "Fixed the parser test.", at: "2025-12-14T08:21:00.000Z" },
   ]);
   const built = briefBody(briefScope, {
+    key: resolveBriefKey({ env: {}, view: null, scope: briefScope, branch: brief.branch }),
     sessionId: sid,
     runId: brief.run_id,
     branch: brief.branch,
@@ -535,7 +552,6 @@ test("the bodies the wire fixture records for commits, a pull request, the close
     trigger: brief.trigger,
     events,
     cursor: brief.event_cursor,
-    env: {},
   });
   assert.deepEqual(built, brief);
 });

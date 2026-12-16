@@ -1,5 +1,6 @@
 """`loom docs`: Loom's documents from a terminal, with the stored session (`loom login`).
-`loom knowledge` runs on the server host; `loom docs` reaches any server you signed in to.
+`loom knowledge`, in the server package, manages their sources and schema checks;
+`loom docs` needs only the SDK and reaches any server you signed in to.
 
   loom docs ls docs/adr/
   loom docs cat docs/adr/0001.md --lines 10:40 -n
@@ -13,16 +14,18 @@
   loom docs enable --repo widgets
   loom docs recheck-hidden --namespace team --apply
   loom docs check --changed
+  loom docs from-code services/upload --repo widgets
   loom docs drafts
   loom docs publish --row 1
+  loom docs deleted docs/
 
 Every command acts in `--namespace` (default: the first namespace of your token, as
-`loom call` reads it). `--repo` names a repository by its code namespace, owner/name,
-host/owner/name, remote URL or id. A document is its source_uri, its
-`knowledge:<namespace>/<source_uri>` address, or with `--repo` its path in the
-repository; with neither `--namespace` nor `--repo`, a file of the current checkout is
-that repository's document when the checkout's origin is a repository this server
-indexes.
+`loom call` reads it; for `from-code`, the repository's trunk). `--repo` names a
+repository by its code namespace, owner/name, host/owner/name, remote URL or id. A
+document is its source_uri, its `knowledge:<namespace>/<source_uri>` address, or with
+`--repo` its path in the repository; with neither `--namespace` nor `--repo`, a file of
+the current checkout is that repository's document when the checkout's origin is a
+repository this server indexes.
 
 What the server did not apply or could not read is printed on standard error after the
 output; with `--json`, only when standard output does not hold the answer, which carries
@@ -56,11 +59,15 @@ if TYPE_CHECKING:
 
 EXIT_OK, EXIT_NEGATIVE, EXIT_FAILED = 0, 1, 2
 # Every string a `loom docs` command prints of its own, by key; `loom call` prints
-# `cli.no_terminal` and `cli.declined` too.
+# `cli.no_terminal` and `cli.declined` too, and a command that prints a refusal through
+# `refused_lines` prints `cli.refused_field` and `cli.refused_more` under it.
 CLI_TEXT: Mapping[str, str] = {
     "cli.refused": "loom docs {cmd}: {message} ({reason})",
     # One line a field of a refused request, under the refusal.
     "cli.refused_field": "  {where}: {message}",
+    # After the field lines: how many errors the server counted and did not list. The
+    # server package's commands and the dashboard count in the same words.
+    "cli.refused_more": "  and {n} more not listed",
     # What a command refuses before it sends a request.
     "cli.usage": "loom docs {cmd}: {message}",
     "cli.not_supported": "this server does not support {field}; nothing was {what}",
@@ -108,8 +115,17 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.label.back": "[code back to anchored text]",
     "cli.label.back_source": "[source back to the revision it was built from]",
     "cli.stale_by": "by {author}",
+    # Who changed a decision a document rests on, and the day (UTC) when the server names it.
+    "cli.stale_by_decision": "{kind} by {who} on {date}",
+    "cli.stale_by_decision_undated": "{kind} by {who}",
     "cli.stale_confirm": '{cmd} --note "<why it still holds>"',
     "cli.stale_confirm_source": '{cmd} --note "<why it still holds>"',
+    "cli.stale_confirm_decision": '{cmd} --note "<why it still holds>"',
+    # A decision mark lists under the namespace of the document resting on the decision.
+    "cli.stale_decision_hint": (
+        "No decision marks on {repo}'s documents; for documents in another namespace: loom "
+        "docs stale --namespace <namespace> --cause decision."
+    ),
     "cli.stale_needs_writer": (
         "confirming this needs writer on {namespace}; ask a writer of it, or an admin of it "
         "to grant you writer"
@@ -146,11 +162,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.covering_none.one": "1 changed file has no covering section",
     "cli.covering_none.many": "{m} changed files have no covering section",
     "cli.row_missing": (
-        "loom docs confirm: no row {n} in a listing from this server and org; run loom docs "
-        "stale first"
+        "loom docs confirm: no row {n} in a listing from this server and org; run `{listing}` first"
     ),
     "cli.row_changed": (
-        "row {n}: the mark changed since the listing; run loom docs stale and read the change first"
+        "row {n}: the mark changed since the listing; run `{listing}` and read the change first"
     ),
     "cli.row_changed_note": "  now: {note}",
     "cli.confirm_usage": (
@@ -158,21 +173,25 @@ CLI_TEXT: Mapping[str, str] = {
         "--row <n>, or --commit <commit> with --moved, --body or --returned"
     ),
     "cli.confirm_seen_usage": (
-        "loom docs confirm: name what you read: --seen <commit> for a code mark, or "
+        "loom docs confirm: name what you read: --seen <commit> for a code mark, "
         "--document with --seen-revision <source>@<n> (and --mark <mark_id> for a source no "
-        "longer available) for a built-from mark"
+        "longer available) for a built-from mark, or --document with --seen-decision "
+        "<namespace>/decision:<hex>@<n> for a decision mark"
     ),
     "cli.confirm_bad_seen_revision": (
         "loom docs confirm: --seen-revision takes <source>@<revision>, or "
         "<source>@<revision>:deleted for a deleted source's last revision"
     ),
+    "cli.confirm_bad_seen_decision": (
+        "loom docs confirm: --seen-decision takes <namespace>/decision:<16 hex>@<version>"
+    ),
     "cli.confirm_done": "confirmed {location}",
     "cli.confirm_not_open": (
         "{location}: not confirmed; it has no open mark now (cleared, or its text changed "
-        "since the listing); run loom docs stale"
+        "since the listing); run `{listing}`"
     ),
     "cli.confirm_revision_moved": (
-        "{location}: not confirmed; the document changed since it was read; run loom docs stale"
+        "{location}: not confirmed; the document changed since it was read; run `{listing}`"
     ),
     "cli.confirm_prompt": "{location} is {why}; confirm it as you? [y/N] ",
     "cli.confirm_why.protected": "protected",
@@ -193,13 +212,18 @@ CLI_TEXT: Mapping[str, str] = {
         "[{n}] {uri}  {id} by {author}, {age}, a new document replacing {replaces}, {size}: "
         '"{note}"'
     ),
+    "cli.review.draft_row_code": (
+        '[{n}] {uri}  {id} Loom, from code at {author}\'s request, {age}, {base}, {size}: "{note}"'
+    ),
+    "cli.review.row_base_new": "a new document",
+    "cli.review.row_base": "base revision {base}",
     "cli.review.none": "no document draft waits for review",
     "cli.review.decided_header": "Outdated or decided in the last 30 days:",
     "cli.review.decided_row": "{id} {uri}: {state}{by}{note}",
     "cli.review.usage": "loom docs {cmd}: name a draft id or --row <n>",
     "cli.review.row_missing": (
-        "loom docs {cmd}: no row {n} in a drafts listing from this server and org; run loom "
-        "docs drafts first"
+        "loom docs {cmd}: no row {n} in a drafts listing from this server and org; run "
+        "`{listing}` first"
     ),
     "cli.review.no_draft": (
         "loom docs {cmd}: {id}: no such draft of {address}, or you cannot read it"
@@ -212,6 +236,9 @@ CLI_TEXT: Mapping[str, str] = {
     ),
     "cli.review.change_note": "Change note: {note}",
     "cli.review.authors": "{draft} against {published}",
+    "cli.review.authors_code": (
+        "Drafted from code by Loom at {author}'s request against {published}"
+    ),
     "cli.review.base": "Builds on revision {base}; written {age} ago",
     "cli.review.base_new": "A new document; written {age} ago",
     "cli.review.state": "This draft is {state}: {note}",
@@ -419,6 +446,96 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.check.text_warning": "  {code}  {where}  {text}{status}",
     "cli.check.text_link": "  {code}  {where}  link to `{link}`: no Loom document there{status}",
     "cli.check.text_note": "{code}: {note}",
+    # `loom docs deleted`: why each document was deleted (`deleted_reason`; `person` for
+    # "" too), what a restore brings back, and the lines under it.
+    "cli.deleted.person": "deleted{who}",
+    "cli.deleted.moved": "moved to another namespace{who}",
+    "cli.deleted.source_retired": "deleted{who}; {cause}: {source} was removed",
+    "cli.deleted.store_retired": "deleted; {cause}: {source} no longer lists it",
+    "cli.deleted.copy_expired": "deleted; {cause}: {source}'s connection expired or lost access",
+    "cli.deleted.excluded": "excluded from {source}{who}",
+    "cli.deleted.decisions": "  {n} decisions come back if restored by {until}",
+    "cli.deleted.decisions_one": "  1 decision comes back if restored by {until}",
+    "cli.deleted.decisions_gone": "  its decisions won't come back",
+    "cli.deleted.note_store": "  note: {source}'s next sync may delete it again",
+    "cli.deleted.note_copy": (
+        "  note: {source}'s next sync imports a fresh copy once its access is verified, and "
+        "may delete this one"
+    ),
+    "cli.deleted.restore": "  restore: {command}",
+    "cli.deleted.past_retention": "  past {source}'s {days}-day retention",
+    "cli.deleted.not_restorable": (
+        "  not restorable: a restore would be deleted for good at {source}'s next retention pass"
+    ),
+    "cli.deleted.let_in": "  let back in: {command}",
+    "cli.deleted.more": "more: {command}",
+    # `loom docs from-code`: a drafted document, who publishes it and the review commands;
+    # a tree's rows, why it stopped and the command that goes on; what was left out.
+    "cli.from_code.one": (
+        "{uri} in {namespace}  draft {id}  {facts} facts, {checked} citations checked, "
+        "{dropped} dropped, {purpose}"
+    ),
+    "cli.from_code.held": (
+        "Held as a draft; nobody's search returns it until {publisher} publishes it."
+    ),
+    "cli.from_code.review": "Review:  loom docs diff {id} --uri knowledge:{namespace}/{uri}",
+    "cli.from_code.publish": "Publish: loom docs publish {id} --uri knowledge:{namespace}/{uri}",
+    "cli.from_code.row": "{head} {detail}",
+    "cli.from_code.label.draft": "drafted",
+    "cli.from_code.label.unchanged": "unchanged",
+    "cli.from_code.label.skipped": "skipped",
+    "cli.from_code.label.edited_since_draft": "not drafted",
+    "cli.from_code.detail.draft": "{facts} facts, {purpose}",
+    "cli.from_code.detail.cost": ", model ${cost}",
+    "cli.from_code.detail.index": "the index of the modules",
+    "cli.from_code.detail.skipped": (
+        'rejected by {by} on {date}: "{note}"; to draft it anyway: {command}'
+    ),
+    "cli.from_code.detail.edited": (
+        "edited after it was drafted; update the marked sections by hand, or replace the "
+        "edits: {command}"
+    ),
+    "cli.from_code.stopped.author_drafts_max": (
+        "stopped: {n} drafts by you wait for review in {namespace}, the most one author may have."
+    ),
+    "cli.from_code.stopped.namespace_drafts_max": (
+        "stopped: {n} drafts wait for review in {namespace}, the most one namespace may hold."
+    ),
+    "cli.from_code.stopped_then": (
+        "Publish or reject some (loom docs drafts --namespace {namespace}), then run: {command}"
+    ),
+    "cli.from_code.left": "{n} modules left: {command}",
+    "cli.from_code.index_left": "the index page is left: {command}",
+    "cli.from_code.degraded.purpose_model_skipped": (
+        "purpose: no model wrote it this time (the namespace's daily cost cap is reached, or "
+        "the model call failed); the next run asks again."
+    ),
+    "cli.from_code.degraded.files_truncated": (
+        "files: only the first 5,000 files under the path were read."
+    ),
+    "cli.from_code.degraded.called_by_unread": (
+        "Called by: the code index did not answer; redraft to fill it."
+    ),
+    "cli.from_code.degraded.calls_into_unread": (
+        "Calls into: the code index did not answer; redraft to fill it."
+    ),
+    "cli.from_code.degraded.tests_unread": (
+        "Tests: the code index did not answer; redraft to fill it."
+    ),
+    "cli.from_code.degraded.decisions_truncated": (
+        "Decisions: more decided decisions touch these files than one draft reads; the newest "
+        "200 were read."
+    ),
+    "cli.from_code.degraded.protected_skipped": (
+        "protected: a person protected some of these documents against agents' writes; "
+        "they were passed over."
+    ),
+    "cli.from_code.degraded.paths_refused_skipped": (
+        "paths: some modules' paths cannot be written as a document's paths entry; they were "
+        "passed over."
+    ),
+    "cli.from_code.degraded.other": "{code}: left out this time.",
+    "cli.from_code.not_served": "this server does not draft documents from code yet; update it",
 }
 # The address form that names a document's namespace: namespace names never hold '/'.
 KNOWLEDGE_ADDRESS = "knowledge:"
@@ -434,7 +551,7 @@ not run: no terminal, not an admin, an unknown repository, one whose remote name
 owner and name, or a server that does not support it."""
 
 Runner = Callable[[argparse.Namespace, "Agent"], Awaitable[int]]
-Done = Literal["listed", "printed", "searched", "changed", "checked"]
+Done = Literal["listed", "printed", "searched", "changed", "checked", "confirmed"]
 
 
 class Stop(Exception):
@@ -449,7 +566,9 @@ def add_parser(sub: Any) -> None:
     from loom import (
         cli_docs_check,
         cli_docs_covering,
+        cli_docs_deleted,
         cli_docs_files,
+        cli_docs_from_code,
         cli_docs_hidden,
         cli_docs_marks,
         cli_docs_review,
@@ -459,23 +578,11 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "docs",
         help="read and search Loom's documents with the stored session "
-        "(`loom knowledge` runs on the server host)",
+        "(`loom knowledge`, in the server package, manages their sources and schema checks)",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument(
-        "--namespace", help="the namespace to act in (default: your token's first namespace)"
-    )
-    common.add_argument("--org", help="its org (default: the token's)")
-    common.add_argument(
-        "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
-    )
-    common.add_argument(
-        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"
-    )
-    common.add_argument("--json", action="store_true", help="print the operation's answer")
+    common = common_options("the namespace to act in (default: your token's first namespace)")
     actions = p.add_subparsers(dest="action", required=True)
     cli_docs_files.add_ls_parser(actions, common)
     cli_docs_files.add_cat_parser(actions, common)
@@ -485,9 +592,29 @@ def add_parser(sub: Any) -> None:
     cli_docs_marks.add_confirm_parser(actions, common)
     cli_docs_covering.add_covering_parser(actions, common)
     cli_docs_check.add_check_parser(actions, common)
+    cli_docs_from_code.add_parser(
+        actions, common_options("write into this namespace instead of the repository's trunk")
+    )
     _add_enable_parser(actions, common)
     cli_docs_hidden.add_parser(actions, common)
     cli_docs_review.add_parsers(actions, common)
+    cli_docs_deleted.add_parser(actions, common)
+
+
+def common_options(namespace_help: str) -> argparse.ArgumentParser:
+    """The options every `loom docs` command takes, with what `--namespace` means for it."""
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--namespace", help=namespace_help)
+    common.add_argument("--org", help="its org (default: the token's)")
+    common.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
+    common.add_argument(
+        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"
+    )
+    common.add_argument("--json", action="store_true", help="print the operation's answer")
+    return common
 
 
 def add_command(
@@ -518,7 +645,7 @@ def _add_enable_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         "turn a repository's Markdown files into documents (a person, at a terminal)",
         description=ENABLE_DESCRIPTION,
     )
-    p.add_argument("--repo", required=True, help=REPO_HELP)
+    p.add_argument("--repo", required=True, type=_checkout.without_user_info, help=REPO_HELP)
     p.add_argument(
         "--paths",
         nargs="+",
@@ -590,7 +717,9 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     from loom import (
         cli_docs_check,
         cli_docs_covering,
+        cli_docs_deleted,
         cli_docs_files,
+        cli_docs_from_code,
         cli_docs_hidden,
         cli_docs_marks,
         cli_docs_review,
@@ -606,6 +735,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "confirm": (cli_docs_marks.run_confirm, "changed"),
         "covering": (cli_docs_covering.run_covering, "listed"),
         "check": (cli_docs_check.run_check, "checked"),
+        "from-code": (cli_docs_from_code.run_from_code, "changed"),
         "enable": (run_enable, "changed"),
         "recheck-hidden": (cli_docs_hidden.run_recheck, "changed"),
         "drafts": (cli_docs_review.run_drafts, "listed"),
@@ -615,6 +745,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "protect": (cli_docs_review.run_protect, "changed"),
         "unprotect": (cli_docs_review.run_unprotect, "changed"),
         "review-policy": (cli_docs_review.run_review_policy, "changed"),
+        "deleted": (cli_docs_deleted.run_deleted, "listed"),
     }
     runner, done = commands[args.action]
 
@@ -690,16 +821,32 @@ def print_text(args: argparse.Namespace, text: object) -> None:
 
 def fail(cmd: str, err: LoomError) -> int:
     """Print a refusal of the server, or why it could not be reached, with its reason (the
-    error code when it names none), then each field a refused request names with what
-    is wrong with it; exit 2."""
+    error code when it names none), then the `refused_lines` of its detail; exit 2."""
     message = err.detail.get("message") or str(err)
     reason = err.detail.get("reason") or err.code
     warn("cli.refused", cmd=cmd, message=message, reason=reason)
-    for named in err.detail.get("errors") or []:
+    for named in refused_lines(err.detail):
+        print(named, file=sys.stderr)
+    return EXIT_FAILED
+
+
+def refused_lines(detail: Mapping[str, Any]) -> list[str]:
+    """What a command prints under a refusal's first line, escaped: each error the
+    refusal lists, in the server's order, as its field and what is wrong with it, then how
+    many errors the server counted and did not list (`errors_more`, a whole number of 1 or
+    more). An entry of `errors` that is not an object (a policy refusal lists texts) has
+    no line."""
+    listed = detail.get("errors")
+    lines = []
+    for named in listed if isinstance(listed, list) else []:
         if isinstance(named, Mapping):
             where = ".".join(str(part) for part in named.get("loc") or [])
-            warn("cli.refused_field", where=where, message=named.get("msg") or "")
-    return EXIT_FAILED
+            message = named.get("msg") or ""
+            lines.append(CLI_TEXT["cli.refused_field"].format(where=where, message=message))
+    more = detail.get("errors_more")
+    if isinstance(more, int) and not isinstance(more, bool) and more >= 1:
+        lines.append(CLI_TEXT["cli.refused_more"].format(n=more))
+    return [_escaped(text) for text in lines]
 
 
 def refuse_not_applied(fields: Sequence[str], *, what: Done) -> int:
@@ -740,8 +887,11 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     """The trunk rows of `code.repos` the caller reads that `ref` names. The server matches
     an owner/name, host/owner/name or remote URL by its owner/name, which may name one
     repository on each of several hosts, so the host a reference states is matched here,
-    as are a code namespace and an id."""
+    as are a code namespace and an id. A reference that holds a `/` and names no owner and
+    name names no repository, and nothing is sent for it."""
     named = "/" in ref
+    if named and not _checkout.owner_name(ref):
+        return []
     answer = await agent.call("code.repos", {"repo": ref} if named else {})
     rows = [
         r
@@ -811,15 +961,27 @@ def knowledge_address(target: str) -> tuple[str, str] | None:
     return None
 
 
+async def checkout_repository(agent: Agent, origin: str) -> dict[str, Any] | None:
+    """The trunk row of the repository a checkout's `origin` names, when it names one
+    repository this server indexes. None when it names none or several, or one the server
+    serves an empty id for: its remote names no host, owner and name, so no document is
+    its own, and a command acts as in a checkout of a repository this server does not
+    index. The row of a server that serves no id is returned as it is."""
+    row = await one_repository(agent, origin)
+    if row is None or (row.get("documents") or {}).get("repo_id") == "":
+        return None
+    return row
+
+
 async def _checkout_document(agent: Agent, target: str) -> tuple[str, str] | None:
     """The repository document of `target` when it is a file of the current checkout and
-    the checkout's origin names one repository this server indexes and gives its
-    documents an address; None otherwise."""
+    the checkout's origin names a repository (`checkout_repository`) whose documents have
+    an address; None otherwise."""
     found = _checkout.file_in_checkout(target)
     if found is None:
         return None
     path, origin = found
-    row = await one_repository(agent, origin)
+    row = await checkout_repository(agent, origin)
     if row is None or not _repo_id(row):
         return None
     return row["namespace"], _repo_document_uri(_repo_id(row), path)

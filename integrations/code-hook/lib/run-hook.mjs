@@ -24,7 +24,7 @@ import {
 import { OFF_GOAL } from "./off-record-gate.mjs";
 import { readNamespaceState, readRecording } from "./recording.mjs";
 import { presenceFor } from "./run-presence.mjs";
-import { stripSwitch } from "./session-switches.mjs";
+import { applyPromptSwitch, stripSwitch } from "./session-switches.mjs";
 import { readPrivateFile, readSessionState, sessionStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
 const GOAL_MAX = 2000;
@@ -43,7 +43,7 @@ export function runIdFor(sessionId, client = hookClient()) {
 // fresh one when the derived id is not ours to open). The run hook keeps the
 // answer in the session's `run` state file, next to `begun`, and every hook
 // reads it before deriving.
-const RUN_ID_RE = /^[\w.:-]{1,128}$/;
+export const RUN_ID_RE = /^[\w.:-]{1,128}$/;
 
 /** A full commit id (SHA-1 or SHA-256), the one form of a server-sent commit
  *  passed to git: any other text could read as an option. */
@@ -131,7 +131,9 @@ export function markedBegin(body, view) {
 
 /** What an off switch's confirmation names, read without a request: the
  *  session's run and conversation, the namespace's Record conversations
- *  switch and whether the token owns the namespace, as last cached. */
+ *  switch and whether the token owns the namespace, as last cached. The
+ *  switch is null under Cline, whose hooks record no turn: it has no Stop
+ *  event, so the session has no conversation the switch could keep. */
 export function switchContext(payload, client = hookClient()) {
   const scope = resolveScope(payload.cwd || process.cwd());
   const serverUrl = resolveServerUrl();
@@ -143,9 +145,46 @@ export function switchContext(payload, client = hookClient()) {
     sessionId: String(payload.session_id || ""),
     runId: sessionRunId(payload.session_id, { client }),
     priorPrompt: Boolean(run.begun || run.attempted),
-    recording: state?.on ?? readRecording(serverUrl, scope.org, scope.namespace, { ttlMs: Infinity }),
+    recording:
+      client === "cline"
+        ? null
+        : (state?.on ?? readRecording(serverUrl, scope.org, scope.namespace, { ttlMs: Infinity })),
     shared: state?.own === false,
   };
+}
+
+// What the agent is told to do with the person's line (relayContext).
+const LEAD_ONLY = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
+const LEAD_HELD = "Do not carry out the user's prompt. Reply with this line, word for word, and nothing else: ";
+const LEAD_FIRST = "Start your reply with this line, word for word, then answer the rest of the prompt: ";
+// Cline's agent reads the answer at its next tool call, part way into its reply.
+const LEAD_LATE = "Tell the user this line, word for word: ";
+
+/** The context for the agent where the client's prompt hook cannot block the
+ *  prompt, so the person's line goes through the agent: the agent's line,
+ *  then the person's line with an instruction to reply with it word for word,
+ *  and nothing else when the prompt was only the switch (`sw`) or must not
+ *  run (`block`), then any workstream `briefs` due; "" for none of them. A
+ *  person's line of several lines (the workstream list) is relayed as "these
+ *  lines": told "this line", an agent relays the first alone. */
+export function relayContext({ sw, block, person, agent, briefs = [] }, client) {
+  const lead = sw.kind && !sw.rest ? LEAD_ONLY : block ? LEAD_HELD : client === "cline" ? LEAD_LATE : LEAD_FIRST;
+  const instruction = person.includes("\n") ? lead.replace("this line", "these lines") : lead;
+  const lines = person ? [agent, instruction + person, ...briefs] : [agent, ...briefs];
+  return lines.filter(Boolean).join("\n");
+}
+
+/** Apply a prompt's `loom:` switch (applyPromptSwitch) for a client whose
+ *  prompt hook runs no switch action and cannot block the prompt: `context`,
+ *  relayContext's; `block` and `person`, as applyPromptSwitch gives them, for
+ *  a client that can stop the prompt later. */
+export function promptSwitchAnswer(payload, client = hookClient()) {
+  const switched = applyPromptSwitch(payload, {
+    client,
+    runsActions: false,
+    context: () => switchContext(payload, client),
+  });
+  return { context: relayContext(switched, client), block: switched.block, person: switched.person };
 }
 
 /** LOOM_RUN_LEDGER=off: no run is opened, kept, reported on or closed. */
@@ -155,10 +194,9 @@ export function runLedgerEnabled(env = process.env) {
 
 /** Whether the wiring of `client` runs the prompt hooks, which begin the
  *  session's run (loom-run) and apply a `loom:` switch: Claude Code's
- *  launcher, and the Codex and generic prompt hook. Cline's runs the session
- *  start and the file lookups alone. */
+ *  launcher, and the Codex, generic and Cline prompt hooks. */
 export function promptHookWired(client) {
-  return client === "claude-code" || client === "codex" || client === "generic";
+  return ["claude-code", "codex", "generic", "cline"].includes(client);
 }
 
 /**

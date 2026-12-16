@@ -547,22 +547,12 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
     authorized_at = call.index("await _authorize_call(")
     slot_at = call.index("_hold_tenant_slot(call, slots)")
     admitted_at = call.index("await _admission_refusal(call)")
-    begin_at = call.index("await _bind_session_run(op, defaults, mcp_session_id, run_caller)")
-    held_at = call.index("input_obj = await _input_with_readable_run(call)")
+    begin_at = call.index("input_obj = await _input_with_session_run(call, defaults, run_caller)")
     handler_at = call.index("result = await op.handler(input_obj)")
     # Stamped before validation; a call whose token names no org takes its org's slot once
-    # authorized and before admission; begun only once the call is admitted; a stamp its
-    # handler reads is settled after the begin and before the handler.
-    assert (
-        stamp_at
-        < validate_at
-        < authorized_at
-        < slot_at
-        < admitted_at
-        < begin_at
-        < held_at
-        < handler_at
-    )
+    # authorized and before admission; begun only once the call is admitted, and before
+    # the handler.
+    assert stamp_at < validate_at < authorized_at < slot_at < admitted_at < begin_at < handler_at
     src = inspect.getsource(mcp_call._stamp_session_run)
     assert src.count('arguments["run_id"] =') == 1
     assert "set_ledger_run(session_run_id)" in inspect.getsource(mcp_call._bind_session_run)
@@ -571,6 +561,54 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
     named_at = src.index('if not run_id or named(str(arguments.get("run_id") or "")):')
     guard_at = src.index("if _mcp_runs.stamps_run(op, at_home=")
     assert named_at < guard_at < src.index('arguments["run_id"] = run_id')
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["refused", "admitted"])
+def test_a_decision_reads_its_claimed_run_only_once_admitted(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """A `decision.record` the gates refuse reads no claimed run; an admitted one that
+    names no run hands its handler the run the header claims, in place of the session's."""
+    import dataclasses
+
+    checked: list[str] = []
+    served: list[Any] = []
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return DEFAULTS
+
+    async def _admission(call: Any) -> dict[str, Any] | None:
+        return None if admitted else {"jsonrpc": "2.0", "id": call.req_id, "result": {}}
+
+    async def _claimed(org: str, namespace: str, run_id: str) -> bool:
+        checked.append(run_id)
+        return True
+
+    base = OPERATIONS_BY_NAME["decision.record"]
+
+    async def _handler(inp: Any) -> Any:
+        served.append(inp)
+        return base.output_model.model_construct()
+
+    op = dataclasses.replace(base, handler=_handler)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: DEFAULTS["org"])
+    monkeypatch.setattr(mcp_call, "_admission_refusal", _admission)
+    monkeypatch.setattr(mcp_call, "claimed_active_run", _claimed)
+    decision = {"category": "c", "scenario": "s", "reasoning": "r", "outcome": "o"}
+    params = {"name": op.mcp_tool_name, "arguments": decision}
+
+    async def _run() -> None:
+        run_context.set_claimed_run("cc-1")
+        await mcp_call._call_tool(1, params, mcp_session_id="s")
+        await mcp_runs.drain_ledger_writes()
+
+    asyncio.run(_run())
+    if admitted:
+        assert checked == ["cc-1"] and [inp.run_id for inp in served] == ["cc-1"]
+    else:
+        assert checked == [] and served == []
 
 
 # ---- an op that reads its run in the call's namespace ----

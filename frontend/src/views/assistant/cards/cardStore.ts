@@ -29,7 +29,7 @@ import { useStore } from "../../../lib/state";
 import { PART_MISSING } from "../../../lib/worklistWords";
 import { ask, cardReads, save, useChat } from "../chatStore";
 import { randomId } from "../conversations";
-import { narrowedToken, tokenReadScope } from "../tokenScope";
+import { narrowedToken, tokenReadScope } from "../../../lib/readScope";
 import type { LastCorrectionRead } from "./lastCorrection";
 import { type OverTimeRead, overTime } from "./overTime";
 import { starterOf, starterQuestion } from "./starterCatalog";

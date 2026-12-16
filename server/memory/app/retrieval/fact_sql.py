@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core.vectors import codes_state, patch_parts
 from server.core.vectors.patch_parts import fact_codes_first
 from server.core.vectors.search_settings import vector_search_settings
-from server.memory.app.retrieval.fact_rank import _FactRankTerms
+from server.memory.app import scan_ceiling
+from server.memory.app.retrieval.fact_rank import (
+    NEIGHBOUR_WITHIN,
+    _FactRankTerms,
+    token_or_neighbour,
+)
 from server.memory.app.retrieval.key_axis import resolve_key_axis
+from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.domain.search_types import SearchQuery, _CHClient
 
 
@@ -38,6 +45,57 @@ async def _fact_distance_expr(q: SearchQuery, ch: _CHClient, settings_obj: Any) 
         " AND length(e.memory_key_embedding) = length(query_vector),"
         " e.memory_key_embedding, e.embedding), query_vector))"
     )
+
+
+def _neighbours_from_codes(q: SearchQuery, codes_sql: str, settings_obj: Any) -> bool:
+    """Whether bm25_hybrid's fact read asks its neighbour test of the nearest rows
+    (`_nearest_within_sql`): a search of today's rows that reads its namespace whole, on a
+    read that is codes first (the statement carries the codes settings, the column carries
+    codes, the last reading of the table found no patch part), in a namespace whose kept
+    count is past `memory_search_bm25_codes_min_rows`. Under that size the two reads cost
+    more time than the one exact read. The count comes last, so a search that fails an
+    earlier test starts none."""
+    if not codes_sql or q.as_of_set is not None or not reads_whole_namespace(q):
+        return False
+    if codes_state.is_coded(patch_parts.TABLE, "embedding") is not True:
+        return False
+    if patch_parts.last_reading() != 0:
+        return False
+    return scan_ceiling.past_rows(
+        q.org, q.namespace, int(settings_obj.memory_search_bm25_codes_min_rows)
+    )
+
+
+def _nearest_within_sql(prewhere: list[str], where: list[str]) -> str:
+    """bm25_hybrid's neighbour test, asked of the nearest rows: the row is within 0.6 of
+    the query and among the `internal_limit` rows of the scope nearest to it. `prewhere`
+    and `where` are the fact read's own, without the predicate; they fix the org, the
+    namespace, the scope and the model, so the four columns name one row.
+
+    It keeps the rows the read returns. A row within 0.6 is among the read's LIMIT rows
+    only when fewer than LIMIT rows that pass the predicate are nearer; every row nearer
+    than it is within 0.6 too, and passes; so it is one of the scope's nearest LIMIT rows.
+    The inner read sorts every row of the scope by the bare distance and nothing else,
+    which is the read the codes serve, and the outer read tests no distance. The inner
+    read names the outer statement's `query_vector`, so the vector is bound once."""
+    prewhere_sql = "PREWHERE " + " AND ".join(prewhere) if prewhere else ""
+    where_sql = "WHERE " + " AND ".join(where) if where else ""
+    return f"""(e.agent, e.user_id, e.session_id, e.memory_key) IN (
+            SELECT agent, user_id, session_id, memory_key
+            FROM (
+                SELECT
+                    e.agent AS agent,
+                    e.user_id AS user_id,
+                    e.session_id AS session_id,
+                    e.memory_key AS memory_key,
+                    cosineDistance(e.embedding, query_vector) AS value_distance
+                FROM loom.memory_embeddings AS e FINAL
+                {prewhere_sql}
+                {where_sql}
+                ORDER BY value_distance ASC
+                LIMIT {{internal_limit:UInt32}}
+            )
+            WHERE {NEIGHBOUR_WITHIN})"""
 
 
 async def _fact_leg_sql(
@@ -77,6 +135,35 @@ async def _fact_leg_sql(
 
     from server.settings import settings as _vs_settings
 
+    # use_query_cache is deliberately NOT set — it breaks write-then-read.
+    distance_expr = await _fact_distance_expr(q, ch, _vs_settings)
+    # The codes-first read on the main leg. The codes pass is
+    # lazy materialization and ClickHouse skips the lazy step while the table
+    # carries a patch part, so with patch parts present the
+    # flag reads MORE than the plain scan (304 vs 177 ms on a large tenant).
+    # `fact_codes_first` says yes only under `on`, or under `auto` when the
+    # 60 s probe of system.parts read zero patch parts; the shortlist is then
+    # LIMIT x `memory_search_fact_codes_fetch_multiplier`.
+    # Off, the statement carries no vector settings: an exact scan. No table
+    # has a vector index; the identity PREWHERE keeps the read to the tenant's
+    # granules, and ClickHouse sorts their distances exactly.
+    codes_first = await fact_codes_first(ch, settings_obj=_vs_settings)
+    codes_sql = vector_search_settings(
+        limit=internal_limit,
+        fetch_multiplier=float(_vs_settings.memory_search_fact_codes_fetch_multiplier),
+        quantized=codes_first,
+    )
+    # bm25_hybrid's predicate tests a distance. In the WHERE that is the exact distance of
+    # every row of the scope, so the read takes nothing from the codes: the vector column
+    # whole. Where `_neighbours_from_codes` says so, the test is asked of the nearest rows
+    # instead (`_nearest_within_sql`): two reads the codes serve, for the rows of the one.
+    neighbour = token_or_neighbour()
+    if neighbour in rest_clauses and _neighbours_from_codes(q, codes_sql, _vs_settings):
+        scope_clauses = [w for w in rest_clauses if w != neighbour]
+        rest_clauses[rest_clauses.index(neighbour)] = token_or_neighbour(
+            _nearest_within_sql(prewhere_clauses, scope_clauses)
+        )
+
     # This leg's identity PREWHERE prunes granules
     # before FINAL merges them, so FINAL is the cheaper plan here (42 vs
     # 103 ms on a 148-row namespace, same bytes, identical rows).
@@ -84,8 +171,6 @@ async def _fact_leg_sql(
     prewhere_sql = " PREWHERE " + " AND ".join(prewhere_clauses) if prewhere_clauses else ""
     where_sql = " WHERE " + " AND ".join(rest_clauses) if rest_clauses else ""
 
-    # use_query_cache is deliberately NOT set — it breaks write-then-read.
-    distance_expr = await _fact_distance_expr(q, ch, _vs_settings)
     select_from = f"""
         SELECT
             e.memory_key       AS memory_key,
@@ -134,22 +219,6 @@ async def _fact_leg_sql(
         {prewhere_sql}
         {where_sql}
     """
-    # The codes-first read on the main leg. The codes pass is
-    # lazy materialization and ClickHouse skips the lazy step while the table
-    # carries a patch part, so with patch parts present the
-    # flag reads MORE than the plain scan (304 vs 177 ms on a large tenant).
-    # `fact_codes_first` says yes only under `on`, or under `auto` when the
-    # 60 s probe of system.parts read zero patch parts; the shortlist is then
-    # LIMIT x `memory_search_fact_codes_fetch_multiplier`.
-    # Off, the statement carries no vector settings: an exact scan. No table
-    # has a vector index; the identity PREWHERE keeps the read to the tenant's
-    # granules, and ClickHouse sorts their distances exactly.
-    codes_first = await fact_codes_first(ch, settings_obj=_vs_settings)
-    codes_sql = vector_search_settings(
-        limit=internal_limit,
-        fetch_multiplier=float(_vs_settings.memory_search_fact_codes_fetch_multiplier),
-        quantized=codes_first,
-    )
     settings_head = f"{codes_sql}," if codes_sql else "SETTINGS"
     main_threads_sql = _main_leg_threads_sql(_vs_settings)
     sql = f"""{select_from}

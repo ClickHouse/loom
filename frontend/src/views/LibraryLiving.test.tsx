@@ -32,7 +32,9 @@ describe("StaleHeader", () => {
       row("Setup", [back({ mark_id: "b-1", section: "Install" })]),
       row("Runbook", [back({ mark_id: "u-1", section: "Deploy", repos: ["r-1", "r-9"], ...unreadable })]),
     ];
-    const { container } = render(<StaleHeader org="acme" checks={[check()]} rows={rows} onChanged={() => {}} />);
+    const { container } = render(
+      <StaleHeader org="acme" checks={[check()]} rows={rows} writerReason={() => null} onChanged={() => {}} />,
+    );
     expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Confirm all back to anchored text (1)" })).toBeInTheDocument();
     expect(screen.getByText(`Commit ${COMMIT.slice(0, 12)}`)).toBeInTheDocument();

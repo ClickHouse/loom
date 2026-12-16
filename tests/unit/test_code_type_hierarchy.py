@@ -168,6 +168,16 @@ def test_a_swift_extension_seed_carries_the_conformance_it_declares() -> None:
     ]
 
 
+def test_a_java_record_seed_lists_the_interfaces_it_implements() -> None:
+    from server.code.app.symbol.hierarchy import _symbol_hierarchy
+
+    seeds = [{"symbol_id": "r", "kind": "record", "qualified_name": "m::R"}]
+    ups = [_edge("r", "i", "treesitter", "m::R", "m::I")]
+    repo = _Repo(ups, [], [{"symbol_id": "i", "kind": "interface"}])
+    out = asyncio.run(_symbol_hierarchy(repo, "o", "n", seeds))  # type: ignore[arg-type]
+    assert [(r["symbol"], r["via"]) for r in out["supertypes"]] == [("m::I", "implements")]
+
+
 def test_each_edge_takes_the_kind_of_its_own_seed() -> None:
     from server.code.app.symbol.hierarchy import _symbol_hierarchy
 

@@ -98,7 +98,7 @@ from server.memory.domain.conflicts import (
     conflict_date,
     kept_versions,
 )
-from server.memory.domain.memory_types import is_definition, is_embedded
+from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import conflicts as conflicts_store
@@ -230,10 +230,10 @@ async def _bulk_identity_dupes(
 ) -> IdentityDupes:
     """Phase 2: (content hash, scope key) -> (keeper key, keeper memory_id) of the keys
     under this identity (any session, any key) whose current version has one of
-    `statuses` (live by default) and holds an entry's exact bytes; a definition is never
-    a keeper, and a keeper holds the bytes under its own scope key
-    (`fact_scope.scope_key`), which an entry must share. Empty when the scope is not
-    `identity` or the read failed, which is noted
+    `statuses` (live by default) and holds an entry's exact bytes; a row judged alone (a
+    definition, requirement, hypothesis or experiment) is never a keeper, and a keeper
+    holds the bytes under its own scope key (`fact_scope.scope_key`), which an entry must
+    share. Empty when the scope is not `identity` or the read failed, which is noted
     (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
@@ -317,8 +317,8 @@ async def _bulk_identity_dupes(
                     statuses,
                 )
             for _r in _rows:
-                if is_definition(_r):
-                    continue  # a definition's key is its identity: no other entry folds into it
+                if judged_alone(_r):
+                    continue  # its key is its identity: no other entry folds into it
                 scope = fact_scope.scope_key(_r["head_tags"], str(_r["session_id"]))
                 identity_dupes.setdefault(
                     (hash_text(_r["head_sha"]), scope),
@@ -458,8 +458,9 @@ async def _bulk_verdicts(
     # Conflict surfacing, the same four verdicts memory.set produces. Runs before the insert
     # so a merge or a pinned rejection never lands a row; duplicate / conflicted are stamped
     # on the rows.
-    # A definition's verdict reads no peer, so a batch of definitions waits for no search.
-    if pg.enabled() and any(not is_definition(state.memory_rows[i]) for i, *_ in state.pending):
+    # A verdict judged alone reads no peer, so a batch of definitions, requirements,
+    # hypotheses or experiments waits for no search.
+    if pg.enabled() and any(not judged_alone(state.memory_rows[i]) for i, *_ in state.pending):
         # Read now, not at capture: commits during the ClickHouse lookups since then
         # widen the gap.
         current = await pg_memory.generation(input.org, input.namespace)
@@ -552,14 +553,12 @@ def _version_of(row: Mapping[str, Any]) -> tuple[str, int]:
     return str(row.get("memory_key") or ""), int(row.get("version") or 0)
 
 
-def _decided_vectors(state: _BulkWriteState) -> list[dict[str, Any]]:
-    """The batch's vector rows whose memory row does not read undecided. A vector row
-    holds neither the pin nor the attestation the stage is read from, so its memory row
-    decides."""
-    undecided = {
-        _version_of(r) for r in state.memory_rows if memory_stage.row_stage(r) == "undecided"
-    }
-    return [r for r in state.embedding_rows if _version_of(r) not in undecided]
+def _disputing_vectors(state: _BulkWriteState) -> list[dict[str, Any]]:
+    """The batch's vector rows whose memory row disputes something (not undecided, not a
+    distilled event: `memory_stage.disputes_nothing`). A vector row holds neither the pin,
+    the attestation nor the trace that decides, so its memory row decides."""
+    exempt = {_version_of(r) for r in state.memory_rows if memory_stage.disputes_nothing(r)}
+    return [r for r in state.embedding_rows if _version_of(r) not in exempt]
 
 
 async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
@@ -567,9 +566,9 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     earlier row of the batch of its type sits at the resolver floor (the verdicts
     never compare siblings), or when another session of the same subject holds its
     key live (outside `newest_wins`, which retires the older row itself after the
-    insert; `keys_held_elsewhere`). Not under `append_only`, never for a definition,
-    whose key is its identity, and never for or against an undecided row, which
-    disputes nothing and is no rule to contradict. Fail-open."""
+    insert; `keys_held_elsewhere`). Not under `append_only`, never for a row judged
+    alone, whose key is its identity, and never for or against an undecided row or a
+    distilled event, which disputes nothing and is no rule to contradict. Fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.domain.conflict_resolution import later_close_siblings
     from server.memory.store.conflict_resolver import OWED_MARK
@@ -578,7 +577,7 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     if not settings.memory_conflict_resolver_enabled or not state.embedding_rows:
         return
     # The same dicts as `state.embedding_rows`, so a mark lands on the row inserted.
-    rows = _decided_vectors(state)
+    rows = _disputing_vectors(state)
     try:
         policy = await _batch_policy(ch, input, state)
         if policy == "append_only":
@@ -591,11 +590,12 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
             rows[i]["conflict_checked_at"] = OWED_MARK
         if policy == "newest_wins":
             return
-        # A definition's key is its identity: another session's row of it is not judged.
+        # A row judged alone: its key is its identity, and another session's row of it is
+        # not judged.
         judged = [
             r
             for r in state.memory_rows
-            if not is_definition(r) and memory_stage.row_stage(r) != "undecided"
+            if not judged_alone(r) and not memory_stage.disputes_nothing(r)
         ]
         held = await keys_held_elsewhere(
             org=input.org, namespace=input.namespace, memory_rows=judged, ch=ch
@@ -604,7 +604,7 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
         log.warning("bulk_set: same-key mark skipped (non-fatal): %s", e)
         return
     for row in rows:
-        if not is_definition(row) and str(row.get("memory_key") or "") in held:
+        if not judged_alone(row) and str(row.get("memory_key") or "") in held:
             row["conflict_checked_at"] = OWED_MARK
 
 
@@ -640,8 +640,9 @@ async def _bulk_intra_batch_pairs(
                     )
                     if id(rows[i]) in kept
                     and id(rows[j]) in kept
-                    # An undecided row disputes nothing: it retires no sibling.
-                    and memory_stage.row_stage(rows[j]) != "undecided"
+                    # An undecided row or a distilled event disputes nothing: it retires
+                    # no sibling.
+                    and not memory_stage.disputes_nothing(rows[j])
                     # Nor does a row of another scope key.
                     and fact_scope.one_scope(rows[i], rows[j])
                 ]
@@ -712,7 +713,7 @@ def _answer_conflict(
 
 async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
     """Phase 10: the two core writes, the memory rows and their embedding rows. Under
-    Postgres the batch is committed and published through the publication batch, then
+    Postgres the batch is committed and published by the publication lanes, then
     announced. On ClickHouse the memory rows precede the embeddings, and once the
     memory rows are in the batch is announced even when the embedding insert or the tail
     after it fails: a retry of the same values writes nothing and would announce
@@ -768,17 +769,14 @@ async def _land_batch(
     if committed is not None:
         try:
             try:
-                # Waits for its flush: what follows (its projections, the overtaken-edge
-                # check) reads its rows in ClickHouse.
+                # Waits for its publication: what follows (its projections, the
+                # overtaken-edge check) reads its rows in ClickHouse.
                 with traced("pg.publish", wait=True):
-                    await pg_publish.publish(committed, documents=state.embedding_rows, ch=ch)
+                    await pg_publish.publish(committed)
             except pg_lease.PublicationPending as e:
                 # Committed: the batch's follow-ups still run, and the caller is told
                 # last (`_bulk_set_once`).
                 state.unpublished = e
-            # The entries' versions were drawn before the batch embedded: a slow batch
-            # indexes its own BM25 stats.
-            after_write.index_late_rows(state.embedding_rows, ch=ch)
         finally:  # committed: a failed follow-up must not also skip the announcement
             await _fence_and_announce(state, ch=ch)
         return
@@ -887,7 +885,7 @@ async def _commit_batch(
     writer = str(first["user_id"])
     if not entries:
         # No verdict to keep: only the heads and the policy the guards ran under, so a
-        # batch of unsearchable rows, or only definitions, never waits on search.
+        # batch of unsearchable rows, or only rows judged alone, never waits on search.
         generations = pg_memory.policy_part(state.generations, first["org"])
         admission = Admission(generations=generations, recheck=recheck)
     else:
@@ -902,7 +900,11 @@ async def _commit_batch(
     while True:
         try:
             committed = await pg_publish.commit(
-                state.memory_rows, targets=targets, admission=admission, idempotent=True
+                state.memory_rows,
+                targets=targets,
+                admission=admission,
+                idempotent=True,
+                documents=state.embedding_rows,
             )
             break
         except AdmissionMoved as moved:
@@ -931,12 +933,12 @@ async def _commit_batch(
 async def _reach_of(state: _BulkWriteState) -> list[pg_admission.BatchEntry]:
     """Each embedded entry's (type, key, vector, how far its conflict check reaches,
     scope key), the reach the verdict phase read for its type, else read here; none for
-    a definition, whose verdict reads no peer."""
+    a row judged alone, whose verdict reads no peer."""
     from server.memory.app.conflicts import resolve_conflict_floor
 
     out = []
     for r in state.embedding_rows:
-        if is_definition(r):
+        if judged_alone(r):
             continue
         mt = str(r["memory_type"])
         if mt not in state.floors:
@@ -1069,13 +1071,13 @@ async def _bulk_post_insert_links(
 def _value_update_rows(memory_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The rows value-update linking may retire older neighbours behind: only those this
     batch actually wrote and left live (a row that landed superseded must not retire
-    anything behind itself), and not an undecided or a scoped one: neither disputes a
-    standing row."""
+    anything behind itself), and not an undecided row, a distilled event or a scoped row:
+    none disputes a standing row."""
     return [
         r
         for r in kept_versions(memory_rows).values()
         if str(r.get("status") or "") != "superseded"
-        and memory_stage.row_stage(r) != "undecided"
+        and not memory_stage.disputes_nothing(r)
         and not fact_scope.is_scoped(r.get("tags") or ())
     ]
 
@@ -1964,10 +1966,10 @@ async def _bulk_conflict_verdicts(
     cap: int | None = None,
     ns_row: Mapping[str, Any] | None,
 ) -> dict[int, ConflictResult]:
-    """check_on_commit for every searchable entry but a definition, which is clear without
-    a check, concurrency-bounded. Keys are indexes into memory_rows; values are
+    """check_on_commit for every searchable entry but one judged alone, which is clear
+    without a check, concurrency-bounded. Keys are indexes into memory_rows; values are
     ConflictResults. A bulk past the cap (`cap`, else bulk_conflict_check_max_entries)
-    checks the first N entries that are not definitions and writes the rest
+    checks the first N entries that are not judged alone and writes the rest
     unchecked (the caller counts them); a check that errors counts as clear — the write
     must not fail because the check could not run — except one the model-call switch
     holds (`customer.HOLDS`), which the write answers as its own embeds would."""
@@ -1985,12 +1987,12 @@ async def _bulk_conflict_verdicts(
         return {}  # nothing checked: `unchecked` stays 0 (`apply_bulk_verdicts`)
     sem = asyncio.Semaphore(int(_settings.bulk_conflict_check_concurrency))
     out: dict[int, ConflictResult] = {}
-    # A definition is clear without a check (`check_on_commit`), so it takes no place
-    # under the cap.
+    # A row judged alone is clear without a check (`check_on_commit`), so it takes no
+    # place under the cap.
     pairs = []
     for item, vec in zip(pending, value_vectors, strict=False):
         idx = item[0]
-        if is_definition(memory_rows[idx]):
+        if judged_alone(memory_rows[idx]):
             out[idx] = ConflictResult(verdict="clear", peers=[])
         else:
             pairs.append((item, vec))

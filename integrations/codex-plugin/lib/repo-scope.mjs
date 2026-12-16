@@ -35,7 +35,7 @@ import {
   resolveToken,
   shuntCachePath,
 } from "./loom-client.mjs";
-import { repoSlug } from "./code-shunt.mjs";
+import { repoSlug, withoutUserInfo } from "./code-shunt.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { checkoutDir, readCache } from "./repo-due.mjs";
 import { readJsonFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
@@ -374,11 +374,10 @@ function remoteLines(root) {
   return out;
 }
 
-/** owner/name as the remote spells it (the primer prints it), read from the
- *  shapes `repoSlug` reads; "" if none. */
+/** owner/name as the remote spells it (the primer prints it), read without
+ *  its user info from the shapes `repoSlug` reads; "" if none. */
 function displaySlug(remoteUrl) {
-  const m = String(remoteUrl || "")
-    .trim()
+  const m = withoutUserInfo(remoteUrl)
     .replace(/\/+$/, "")
     .replace(/\.git$/, "")
     .match(/[:/]([^/:]+)\/([^/]+)$/);
@@ -397,7 +396,7 @@ const GITHUB_REMOTE =
  *  whether it is a fork; any other is the slug alone, and the server names
  *  that to no code host. */
 function statedCandidate(remoteUrl, slug) {
-  return GITHUB_REMOTE.test(String(remoteUrl || "").trim()) ? `github.com/${slug}` : slug;
+  return GITHUB_REMOTE.test(withoutUserInfo(remoteUrl)) ? `github.com/${slug}` : slug;
 }
 
 /**
@@ -411,11 +410,13 @@ function statedCandidate(remoteUrl, slug) {
  * owner/name, or a bare name (`loom`) as configured; `stated` is what the
  * lookup sends for the candidate (`statedCandidate`); `at` is a remote's
  * `host/path` (`remoteAt`), absent for the configured repository;
- * de-duplicated; one bounded git call, none outside a checkout.
+ * de-duplicated; one bounded git call, none outside a checkout. A remote and
+ * the configured repository are read without the user info of a URL
+ * (`withoutUserInfo`), so no field of a candidate holds any.
  */
 export function checkoutRemotes(root, env = process.env) {
   const out = root ? gitRemotes(root) : [];
-  const configured = resolveCodeRepo(env);
+  const configured = withoutUserInfo(resolveCodeRepo(env));
   if (configured) {
     const slug = repoSlug(configured) || configured.toLowerCase().replace(/\.git$/, "");
     if (!out.some((c) => c.slug === slug)) {

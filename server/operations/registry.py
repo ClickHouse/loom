@@ -15,6 +15,7 @@ from server.code.api import ops as code
 from server.code.api import ops_agent_use as code_agent_use
 from server.code.api import ops_coverage_watch as code_watch
 from server.code.api import ops_diagram as code_diagram
+from server.code.api import ops_draft_doc as code_draft_doc
 from server.code.api import ops_rename as code_rename
 from server.code.api import ops_repo_groups as code_repo_groups
 from server.erasure.api import ops as erasure
@@ -40,6 +41,7 @@ from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
 from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
+from server.insights.api import ops_usage as usage
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
@@ -123,6 +125,7 @@ _OPERATION_MODULES = (
     conflicts,
     erasure,
     cost,
+    usage,
     analysis,
     sql_access,
     assistant,
@@ -159,6 +162,7 @@ _OPERATION_MODULES = (
     code_diagram,
     code_agent_use,
     code_rename,
+    code_draft_doc,
     policy,
     tracker,
     task,

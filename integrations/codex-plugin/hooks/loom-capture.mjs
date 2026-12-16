@@ -36,8 +36,8 @@ import {
   codeStashPath,
   followsCodeAnswer,
   isErrorEvent,
+  observesCall,
   readCodeStash,
-  shouldObserve,
   writeCodeStash,
 } from "../lib/after-tool.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
@@ -520,9 +520,9 @@ async function main() {
       },
       opts,
     );
-  } else if (shouldObserve(payload.tool_name)) {
+  } else if (observesCall(payload)) {
     // PostToolUse / PostToolUseFailure → record one episodic observation.
-    // (A loom tool call or a meta tool is not one.)
+    // (A loom tool call, a meta tool or a run of the listing script is not one.)
     const observation = buildObservation(resolvedEvent, payload, scope);
     const key = dedupeKey(observation);
     let post = true;

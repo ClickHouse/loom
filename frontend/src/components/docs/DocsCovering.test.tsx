@@ -1,6 +1,7 @@
 // Explore's Docs covering: the sections that describe a file or a symbol, read on mount, each
 // with its anchor, its mark's class and served note, and why coding sessions' hooks leave it
-// out; Show all, the empty text, a server without the read and a failed read.
+// out; Show all, the empty text with Draft a document under a file's, a server without the
+// read and a failed read.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CoveringRow, KnowledgeCovering } from "../../api/knowledgeCovering";
@@ -13,6 +14,12 @@ const api = vi.hoisted(() => ({ knowledgeCovering: vi.fn() }));
 vi.mock("../../api/knowledgeCovering", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/knowledgeCovering")>()),
   ...api,
+}));
+// DraftFromCode's own reads are its spec's: here, where it mounts and with what.
+vi.mock("./DraftFromCode", () => ({
+  DraftFromCode: ({ org, repo, path }: { org: string; repo: string; path: string }) => (
+    <p data-testid="draft-from-code">{`${org} ${repo} ${path}`}</p>
+  ),
 }));
 
 const ME = { org: "acme", namespace: "team" };
@@ -228,6 +235,25 @@ describe("DocsCovering", () => {
       expect.any(AbortSignal),
     );
     expect(screen.getByText(/No document section describes Invoice\.total\./)).toBeInTheDocument();
+  });
+
+  it("empty file panel mounts DraftFromCode; symbol panel and rows do not", async () => {
+    api.knowledgeCovering.mockResolvedValue(answer([]));
+    await shown();
+    expect(screen.getByTestId("draft-from-code")).toHaveTextContent(`acme ${REPO} ${FILE}`);
+    cleanup();
+    await shown({ symbol: "Invoice.total" });
+    expect(screen.queryByTestId("draft-from-code")).not.toBeInTheDocument();
+    cleanup();
+    api.knowledgeCovering.mockResolvedValue(answer([row()]));
+    await shown();
+    expect(screen.queryByTestId("draft-from-code")).not.toBeInTheDocument();
+    cleanup();
+    api.knowledgeCovering.mockResolvedValue(
+      answer([], { checked: { state: "not_checked", reason: "unknown", note: "Unknown repository." } }),
+    );
+    await shown();
+    expect(screen.queryByTestId("draft-from-code")).not.toBeInTheDocument();
   });
 
   it("prints only the check's note for a repository the server does not know", async () => {

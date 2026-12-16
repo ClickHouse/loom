@@ -15,7 +15,6 @@ import { Chip, Unavailable } from "../components/ui";
 import { inTurn } from "../lib/inTurn";
 import { docsText, shortCommit } from "../lib/docsText";
 import { PLACES_AT_ONCE } from "../lib/libraryAcross";
-import { useWriterReason } from "../lib/namespaceRole";
 import { notSupportedLine } from "../lib/notApplied";
 import { trustOf } from "../lib/trust";
 import { type PropertyFilter, propertyOptions, propertySent } from "./LibraryPropertyFilters";
@@ -85,20 +84,23 @@ function backByCommit(org: string, rows: readonly KnowledgeEntry[]): Map<string,
 }
 
 /** Above the Possibly stale list: each repository's check as the server words it, and per
- *  commit, the confirm of the sections whose code it brought back. */
+ *  commit, the confirm of the sections whose code it brought back. `writerReason`: why the
+ *  caller may not write a section's namespace, null where it may (on a repository's trunk,
+ *  the maintainer it needs). */
 export function StaleHeader({
   org,
   checks,
   rows,
+  writerReason,
   onChanged,
 }: {
   org: string;
   checks: readonly CheckStateOut[];
   rows: readonly KnowledgeEntry[];
+  writerReason: (namespace: string) => string | null;
   onChanged: () => void;
 }) {
   const enable = useEnableDocuments(org, checks, onChanged);
-  const writerReason = useWriterReason();
   const [confirming, setConfirming] = useState<GroupItem[] | null>(null);
   const groups = [...backByCommit(org, rows)];
   // A group counts the sections the caller may confirm: those it sends.

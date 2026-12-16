@@ -37,6 +37,7 @@ from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.core.secrets_at_rest import open_sealed, seal
 from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
+from server.memory.api.models_kinds import kind_state
 from server.memory.app import past_time
 from server.memory.app.get_output import item_fields
 from server.memory.app.past_time import KeyAnswer, ReadRule
@@ -172,8 +173,8 @@ def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRo
 def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryListEntry:
     """One entry. A version whose text is redacted or refused is a marker with the
     fields a read of the key gives its marker, which hold no confidence (the entry's
-    is 0.0); a key that is `high` in any version is listed as today's list lists a
-    `high` row, with no value, hash or entities."""
+    is 0.0) and no tags, so no kind state; a key that is `high` in any version is listed
+    as today's list lists a `high` row, with no value, hash or entities."""
     from server.memory.app.query import _preview_for_list
 
     marker: dict[str, Any] = {
@@ -201,6 +202,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
     return _MemoryListEntry(
         **marker
         | {
+            "memory_id": str(row.memory_id),
             "confidence": row.confidence,
             "updated_at": row.updated_at or row.created_at,
             "expires_at": row.expires_at,
@@ -212,6 +214,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
             "recall_count": row.recall_count,
             "last_recalled_at": row.last_recalled_at,
             "tags": list(row.tags or []),
+            "kind_state": kind_state(row.memory_type, row.tags),
             "entities": [] if high else public_entities(row.entities),
             "source_trace": trace_body(row.source_trace),
             "value": value,

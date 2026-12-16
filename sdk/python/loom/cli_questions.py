@@ -84,7 +84,14 @@ from loom.cli_person import (
 )
 from loom.errors import AuthInsufficient, LoomError, NotAppliedError, NotFound
 from loom.fleet import Fleet, read_fleet
-from loom.questions import CLOSED_STATUSES, LISTED_AT_ONCE, default_inbox, status_of, view_of
+from loom.questions import (
+    CLOSED_STATUSES,
+    LISTED_AT_ONCE,
+    OPEN_STATUSES,
+    default_inbox,
+    status_of,
+    view_of,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -100,8 +107,6 @@ QUESTION_KIND = "question"
 CLOSED_READ = 100
 # The fewest characters of an id matched as its start.
 SHORTEST_ID = 4
-# The question statuses that still take an answer.
-_OPEN = ("open", "expired")
 # The most open questions one read of an inbox names: `task.list`'s bound.
 _INBOX_READ = 500
 # What a short id's passes read of a question: enough to match its id and to name it
@@ -549,7 +554,7 @@ async def _run_ended(agent: Agent, question: Mapping[str, Any]) -> bool:
 async def _claimed(agent: Agent, question: Mapping[str, Any]) -> bool | None:
     """Whether an open addressed question is for the caller; None for any other question
     and when the server cannot tell."""
-    if question["status"] not in _OPEN or not question["addressed_to"]:
+    if question["status"] not in OPEN_STATUSES or not question["addressed_to"]:
         return None
     mine = await _for_me(agent, [question["inbox"]])
     return None if mine is None else mine.claims(question["question_id"])
@@ -646,7 +651,7 @@ def render_question(
     out += _answer_line(question)
     if run_ended:
         out.append(TEXT["run_ended"])
-    if question["status"] in _OPEN:
+    if question["status"] in OPEN_STATUSES:
         if by_agent:
             note = f"{TEXT['agent_answer']} {ANSWER_NOTES['final']}"
         else:

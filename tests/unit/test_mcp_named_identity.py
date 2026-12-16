@@ -11,12 +11,14 @@ one reader on both transports.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.memory.app import read_receipts
 from server.observability import genai, otel
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -40,11 +42,24 @@ def _reader(identity: dict[str, Any]) -> tuple[Any, ...]:
     return tuple(identity[k] for k in READER)
 
 
+def _published(*call: Any) -> dict[str, Any]:
+    """`_span_identity` of `call` as the transport reads it: once the gate admitted the
+    document read in its input's org and namespace."""
+
+    def admitted() -> dict[str, Any]:
+        request_work.begin().admitted = ("acme", "n")
+        return _span_identity(*call)
+
+    return contextvars.copy_context().run(admitted)
+
+
 def test_a_field_the_input_lacks_is_the_one_the_call_names() -> None:
     op, input = _document_read()
-    assert _reader(_span_identity(op, input, TOKEN, "r", "conn-9", NAMED)) == AS_NAMED
-    # A JSON number is published in its string form, as HTTP publishes a body's.
-    assert _span_identity(op, input, TOKEN, "r", "conn-9", {"user_id": 7})["user_id"] == "7"
+    assert _reader(_published(op, input, TOKEN, "r", "conn-9", NAMED)) == AS_NAMED
+    # A field the input lacks is taken only as a string: a JSON number names no user, so
+    # the user published is the token's subject, as over HTTP.
+    numbered = _published(op, input, TOKEN, "r", "conn-9", {"user_id": 7})
+    assert numbered["user_id"] == TOKEN.subject
 
 
 @pytest.mark.parametrize(
@@ -60,11 +75,11 @@ def test_a_call_that_names_nothing_keeps_the_subject_and_the_connection(
     unnamed: dict[str, Any], user_without_a_token: str | None
 ) -> None:
     op, input = _document_read()
-    with_a_token = _span_identity(op, input, TOKEN, "r", "conn-9", unnamed)
+    with_a_token = _published(op, input, TOKEN, "r", "conn-9", unnamed)
     assert _reader(with_a_token) == ("-", "svc-reader", "conn-9")
     # No token and no connection id leave no fallback: the user is the sentinel a
     # request that names none carries, as over HTTP.
-    without = _span_identity(op, input, None, "r", "", unnamed)
+    without = _published(op, input, None, "r", "", unnamed)
     assert _reader(without) == ("-", user_without_a_token, None)
 
 

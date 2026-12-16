@@ -15,6 +15,7 @@ import {
   type ErasureScope,
   type ErasureStatus,
   type SourceWithoutReader,
+  type WaitingOnHold,
 } from "../../api";
 import { useIdentity, useStore } from "../../lib/state";
 import { collectionTitleOf, useSharedCollections } from "../../lib/collectionPlaces";
@@ -45,10 +46,16 @@ import {
   fieldError,
 } from "../../components/ui";
 import { saveJson } from "../../lib/download";
+import { holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
+import { holdLink } from "../../lib/legalHolds";
+import { SpeakerErasure } from "./SpeakerErasure";
 
 const ERASURE_STATE: Record<string, BadgeState> = { completed: "success", failed: "danger" };
 
 type ScopeKind = ErasureScope["scope_type"];
+/** A scope the Erase dialog offers: one the saga erases, or the preview of one person's
+ *  words in meetings and chats, which opens its page. */
+type Choice = ScopeKind | "speaker";
 
 /**
  * The erasure sagas of the org, and the controls to start one or export a scope's data.
@@ -57,7 +64,9 @@ type ScopeKind = ErasureScope["scope_type"];
  * rule its handler applies: erasing a namespace needs admin there (a grant counts) and a
  * flat claim of writer or above (the op is authorized for the org before the handler
  * reads the grant), exporting one an admin claim (the op is authorized for the org, where
- * only a claim reaches), and either for one user across the org an org admin claim.
+ * only a claim reaches), and either for one user across the org an org admin claim. The
+ * preview of one person's words takes what erasing the namespace takes, or an org admin
+ * claim, and opens its page in place of the table.
  */
 export function ErasuresPanel() {
   const identity = useIdentity();
@@ -69,11 +78,14 @@ export function ErasuresPanel() {
   const [reload, setReload] = useState(0);
   const [dialog, setDialog] = useState<"request" | "export" | null>(null);
   const [details, setDetails] = useState<string | null>(null);
+  const [speaker, setSpeaker] = useState(false);
 
   const orgWide: ScopeKind[] = hasOrgAdminClaim(whoami) ? ["user_id"] : [];
   // With no namespace picked there is no namespace to name: only the org-wide scope is left.
   const here: ScopeKind[] = identity.namespace ? ["namespace"] : [];
-  const eraseScopes: ScopeKind[] = [...(role === "admin" && hasWriterClaim(whoami) ? here : []), ...orgWide];
+  const eraseHere: ScopeKind[] = role === "admin" && hasWriterClaim(whoami) ? here : [];
+  const eraseScopes: ScopeKind[] = [...eraseHere, ...orgWide];
+  const eraseChoices: Choice[] = [...eraseScopes, ...(eraseHere.length || orgWide.length ? ["speaker" as const] : [])];
   const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) ? here : []), ...orgWide];
   // Both stay in view for whoever reaches no scope, with what the token or the role lacks:
   // export gates on the token's flat claim alone, erasure on admin here and a writer claim.
@@ -143,6 +155,8 @@ export function ErasuresPanel() {
     </div>
   );
 
+  if (speaker) return <SpeakerErasure onBack={() => setSpeaker(false)} />;
+
   let body: React.ReactNode;
   if (error) {
     body = <ListState kind="error" things="erasures" error={error} onRetry={() => setReload((n) => n + 1)} />;
@@ -166,7 +180,11 @@ export function ErasuresPanel() {
       {dialog && (
         <ScopeDialog
           mode={dialog}
-          scopes={dialog === "request" ? eraseScopes : exportScopes}
+          scopes={dialog === "request" ? eraseChoices : exportScopes}
+          onSpeaker={() => {
+            setDialog(null);
+            setSpeaker(true);
+          }}
           onRunning={(r) => {
             running.current = r;
           }}
@@ -213,6 +231,7 @@ function ErasuresTable({ rows, onDetails }: { rows: ErasureListRow[] | null; onD
             label: (
               <span className="inline-flex items-center gap-2">
                 <Badge text={r.status} state={ERASURE_STATE[r.status] ?? "neutral"} size="sm" />
+                <HoldBadge waiting={r.waiting_on_holds} />
                 {r.reversals_count > 0 && (
                   <TipTarget
                     tip={`${r.reversals_count} memor${r.reversals_count === 1 ? "y" : "ies"} restored after the erasure — the "completed" status overstates what's actually erased.`}
@@ -248,9 +267,19 @@ function ErasuresTable({ rows, onDetails }: { rows: ErasureListRow[] | null; onD
 // saga's run stepped aside for another run of it that is still working.
 const STILL_RUNNING = "The erasure may still be running; it shows below as in progress until it ends";
 
-const SCOPE_LABEL: Record<ScopeKind, string> = {
+const SCOPE_LABEL: Record<Choice, string> = {
   namespace: "This namespace",
   user_id: "One user, across the org",
+  speaker: "Preview a person's words in meetings and chats",
+};
+
+// What each scope of the Erase dialog does.
+const ERASE_WORDS: Record<Choice, string> = {
+  namespace:
+    "Removes every memory, document, conversation and event Loom holds for the scope, then checks that none is left.",
+  user_id:
+    "Removes every memory, document and agent conversation Loom holds for this user, then checks that none is left. Does not remove what this person said in meetings or Slack threads.",
+  speaker: "Lists where this person's words are and what an erasure would change. Nothing is changed.",
 };
 
 /** The erase and export dialogs: the same scope choice, then either the saga (after a
@@ -258,11 +287,14 @@ const SCOPE_LABEL: Record<ScopeKind, string> = {
 function ScopeDialog({
   mode,
   scopes,
+  onSpeaker,
   onRunning,
   onClose,
 }: {
   mode: "request" | "export";
-  scopes: ScopeKind[];
+  scopes: Choice[];
+  /** The speaker preview was chosen: the panel opens its page. */
+  onSpeaker: () => void;
   /** Whether a request is running: the panel's gate keeps a running dialog open. */
   onRunning: (running: boolean) => void;
   onClose: (changed: boolean) => void;
@@ -270,7 +302,7 @@ function ScopeDialog({
   const identity = useIdentity();
   const namespace = identity.namespace;
   const requester = useStore((s) => s.whoami?.subject) || "dashboard";
-  const [pickedKind, setPickedKind] = useState<ScopeKind>(scopes[0]);
+  const [pickedKind, setPickedKind] = useState<Choice>(scopes[0]);
   // The scope a running request was sent for: the dialog shows it until the answer lands,
   // whatever is offered by then. Idle, it shows the scope still offered: a namespace that
   // empties while the dialog is open (Back) leaves the org-wide one.
@@ -288,18 +320,21 @@ function ScopeDialog({
 
   const user = userId.trim();
   const idleKind = scopes.includes(pickedKind) ? pickedKind : scopes[0];
+  const speaker = !sent && idleKind === "speaker";
   const scope: ErasureScope = sent ?? {
-    scope_type: idleKind,
+    scope_type: idleKind === "speaker" ? "namespace" : idleKind,
     scope_value: idleKind === "namespace" ? namespace : user,
   };
-  const kind = scope.scope_type;
+  const kind: Choice = speaker ? "speaker" : scope.scope_type;
   const userError = kind === "user_id" && userId !== "" && ["-", "*"].includes(user) ? "Name one user" : null;
   // A refusal that lands once the gate has a reason leaves the dialog open with no scope offered.
   const ready = !busy && scopes.includes(kind) && scope.scope_value !== "" && !userError;
   const target = kind === "namespace" ? `namespace ${scope.scope_value}` : `user ${scope.scope_value} across the org`;
   const erase = mode === "request";
+  const choosing = scopes.length > 1 && scopes.includes(kind);
 
   const submit = async () => {
+    if (speaker) return onSpeaker();
     if (!ready) return;
     if (erase) {
       const ok = await confirmAction({
@@ -362,10 +397,10 @@ function ScopeDialog({
         <div className="space-y-4">
           <p className="text-sm text-text-muted leading-relaxed">
             {erase
-              ? "Removes every memory, document, conversation and event Loom holds for the scope, then checks that none is left."
+              ? ERASE_WORDS[kind]
               : `Downloads the memories, documents, conversations and events Loom holds for the scope as one JSON file, up to ${SECTION_LIMIT.toLocaleString()} rows a section; conversations also stop at a size limit.`}
           </p>
-          {scopes.length > 1 && (
+          {choosing && (
             <ChoiceGroup
               label="Scope"
               value={kind}
@@ -374,10 +409,11 @@ function ScopeDialog({
               disabled={busy}
             />
           )}
-          {/* A single scope is still said: one user's spans the org. */}
-          {(scopes.length === 1 || kind === "namespace") && (
+          {/* A single scope is still said (one user's spans the org), and so is a running
+              request's scope once the choice no longer offers it. */}
+          {(!choosing || kind === "namespace") && (
             <MetaList>
-              {scopes.length === 1 && <MetaRow label="Scope">{SCOPE_LABEL[kind]}</MetaRow>}
+              {!choosing && <MetaRow label="Scope">{SCOPE_LABEL[kind]}</MetaRow>}
               {kind === "namespace" && (
                 <MetaRow label="Namespace">
                   <span className="font-mono">{scope.scope_value}</span>
@@ -401,9 +437,15 @@ function ScopeDialog({
           <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onClose(false)}>
             Cancel
           </Button>
-          <Button type={erase ? "danger" : "primary"} htmlType="submit" disabled={!ready} loading={busy}>
-            {erase ? "Erase" : "Download"}
-          </Button>
+          {speaker ? (
+            <Button type="primary" htmlType="submit">
+              Continue
+            </Button>
+          ) : (
+            <Button type={erase ? "danger" : "primary"} htmlType="submit" disabled={!ready} loading={busy}>
+              {erase ? "Erase" : "Download"}
+            </Button>
+          )}
         </ModalFooter>
       </form>
     </Modal>
@@ -446,11 +488,14 @@ function ErasureDetails({ erasureId, onClose }: { erasureId: string; onClose: ()
             </span>
           </MetaRow>
           <MetaRow label="Status">
-            <Badge
-              text={status.status ?? "unknown"}
-              state={ERASURE_STATE[status.status ?? ""] ?? "neutral"}
-              size="sm"
-            />
+            <span className="inline-flex items-center gap-2">
+              <Badge
+                text={status.status ?? "unknown"}
+                state={ERASURE_STATE[status.status ?? ""] ?? "neutral"}
+                size="sm"
+              />
+              <HoldBadge waiting={status.waiting_on_holds} />
+            </span>
           </MetaRow>
           <MetaRow label="Requester">{status.requester && <NameBadge name={status.requester} />}</MetaRow>
           {status.requested_at && (
@@ -469,18 +514,22 @@ function ErasureDetails({ erasureId, onClose }: { erasureId: string; onClose: ()
             </MetaRow>
           )}
           {status.failure_reason && <MetaRow label="Failure">{status.failure_reason}</MetaRow>}
-          <MetaRow label="Left behind">
-            {!status.verified_at
-              ? status.status === "in_progress"
-                ? "Not checked yet"
-                : "Counts unavailable"
-              : residue.length === 0
-                ? "Nothing"
-                : residue.map(([table, n]) => (
-                    <div key={table} className="font-mono text-xs">
-                      {table}: {n}
-                    </div>
-                  ))}
+          <MetaRow label={leftBehindLabel(status.holds_partial)}>
+            {!status.verified_at ? (
+              status.status === "in_progress" ? (
+                "Not checked yet"
+              ) : (
+                "Counts unavailable"
+              )
+            ) : residue.length === 0 ? (
+              <HeldLeft waiting={status.waiting_on_holds ?? []} onClose={onClose} />
+            ) : (
+              residue.map(([table, n]) => (
+                <div key={table} className="font-mono text-xs">
+                  {table}: {n}
+                </div>
+              ))
+            )}
           </MetaRow>
         </MetaList>
       )}
@@ -491,6 +540,55 @@ function ErasureDetails({ erasureId, onClose }: { erasureId: string; onClose: ()
         </Button>
       </ModalFooter>
     </Modal>
+  );
+}
+
+/** The badge of an erasure whose documents wait on legal holds: admins of their
+ *  namespaces only, since only they are answered the waits. */
+function HoldBadge({ waiting }: { waiting: WaitingOnHold[] | undefined }) {
+  const badge = holdBadge(waiting);
+  if (!badge) return null;
+  return (
+    <TipTarget tip={badge.tip}>
+      <Badge text={badge.text} state="warning" size="sm" />
+    </TipTarget>
+  );
+}
+
+/** Nothing left behind, less the documents legal holds keep: each hold a link to it. */
+function HeldLeft({ waiting, onClose }: { waiting: WaitingOnHold[]; onClose: () => void }) {
+  const navigate = useStore((s) => s.navigate);
+  if (waiting.length === 0) return <>Nothing</>;
+  return (
+    <>
+      Nothing outside legal holds
+      {waiting.map((w) => {
+        const holdId = w.hold_id;
+        return (
+          <span key={`${w.namespace}/${holdId ?? ""}`}>
+            {" · "}
+            {waitsOn(w)}
+            {holdId === null ? null : (
+              <>
+                {" "}
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  aria-label={`Open legal hold ${holdId} in ${w.namespace}`}
+                  onClick={() => {
+                    onClose();
+                    navigate("admin:legal_holds", holdLink({ hold_id: holdId, namespace: w.namespace }));
+                  }}
+                >
+                  {holdId}
+                </Link>
+              </>
+            )}
+          </span>
+        );
+      })}
+    </>
   );
 }
 

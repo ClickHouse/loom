@@ -358,6 +358,7 @@ describe("the change list's read", () => {
     const since = "2029-12-01T00:00:00Z";
     const until = "2029-12-31T23:59:59.999Z";
     await memoryChanges(id, since);
+    await memoryChanges({ ...id, user_id: "u1", session_id: "s1" }, since);
     await memoryChanges(id, since, { until: "", agent: "" });
     await memoryChanges(id, since, { until, agent: "support-bot", kinds: ["deleted"], cursor: "c-2" });
     const bodies = fetchMock.mock.calls.map(([url, init]) => {
@@ -367,6 +368,7 @@ describe("the change list's read", () => {
     const bare = { org: "dev", namespace: "team", since, limit: 200 };
     expect(bodies).toEqual([
       ["/v1/memory.changes", bare],
+      ["/v1/memory.changes", { ...bare, user_id: "u1", session_id: "s1" }],
       ["/v1/memory.changes", bare],
       ["/v1/memory.changes", { ...bare, until, agent: "support-bot", kinds: ["deleted"], cursor: "c-2" }],
     ]);

@@ -127,13 +127,22 @@ participants.
 Who sets them: the recording source's listing (`listing_meta`) sets the item id, the
 address, the title `Meeting <meeting id> <start time>`, the meeting id, and the
 instance's start as `item_time` and `starts_at`; a listing names no topic and no
-participant, so `participants_known` is false. A recognized Meet export's meta comes
+participant, so `participants_known` is false. Before the transcript is read, the
+instance's own read (`ZoomDiscussionSource.describe`) adds its topic and, when the
+token holds a participants scope, its past participants (`participants_known` true,
+and false without the scope or on a refusal); a new instance is then titled
+`<topic> · <start> UTC`, while a stored one keeps its title. A recognized Meet export's meta comes
 from its own map after the fetch: its topic, its attendees' names (`participants_known`
 when it names any) and its last change as `item_time`.
 
 A `DiscussionItem`'s `metadata` holds the store's `source_*` keys and conversion keys
 such as `text_sha256`, and never a link, a topic, message text or a participant id. A
-recording link, the topic and the participants live in the turn map alone.
+recording link, the topic and the participants live in the turn map alone. A Zoom
+instance adds one key, `source_meeting_id`, its numeric meeting id, which keeps
+through later edits as every `source_*` key does. A transcript stored without it keeps
+none; `sources.meeting_id_of` then reads the id from its
+`Meeting <meeting id> <start time>` title. `ZoomDiscussionSource`
+(`source_sync_recording`) is the contract's reference implementation.
 
 ## Storage
 
@@ -187,7 +196,54 @@ write that stored the row:
 
 A map write that fails never fails the stored document: it is counted `deferred` on
 `loom.knowledge.turn_map.writes` and logged, and the document reads `section` until it is
-written again. Only a move, which takes its copy back on a failure, raises it.
+written again or, for a Zoom or Drive source's transcript, the backfill maps it. Only a
+move, which takes its copy back on a failure, raises it.
+
+### Backfill
+
+`discussion_turn_backfill` (`server/knowledge/app/turn_backfill.py`) gives a source's
+transcript with no map at its live revision (one an older build wrote, or one whose map
+write was deferred) the map of that revision, and writes nothing else: no document row,
+chunk, title, metadata or decision changes, so no citation turns stale and nothing is
+mined again. It runs every 10 minutes with the sync (`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`)
+over the served Zoom sources and the Drive sources the sync serves or mirrors, each
+under the lease its sync turn takes, so the sync and the backfill never write one source
+at once.
+
+- A Zoom transcript is read again from the store (its recording, participants and every
+  transcript file), at most 20 a source a pass, and rendered as the sync renders it. Its
+  map is written only when that text equals the stored text byte for byte, or, for a
+  transcript stored from its first file alone, when the first file's render does.
+  `section` goes at once to a transcript the store no longer has (no recording or
+  transcript, a download that answers 404, a file off the store's hosts or past the size
+  bound) and to one whose text the store changed since. Any other failed read counts one
+  try against the revision and the source goes on; at five tries the transcript gets
+  `section`, never a map without its participants. A refused read (403, 400, 422) counts
+  a try and stops the source for the pass, the next pass starting after that transcript:
+  a credential that lost its recording scope is refused for every recording, and each
+  transcript gets one try a lap, so none reads `section` before about four laps (121
+  passes with 30 waiting). A rate limit or a 401 stops the source before the transcript
+  and counts nothing. The map holds the recording link only once the source's sync
+  state says links may be stored.
+- A Drive Meet export is mapped from its stored text, at most 200 a source a pass:
+  `marker` when Loom recognizes the export, `section` otherwise.
+- The pending transcripts are read with sequential consistency, so a map the sync just
+  wrote does not read as missing and get a second map at its key; a source's maps go in
+  one insert. Its state (a cursor, the tries of each revision, and the documents'
+  highest version once none was pending) is a `loom.code_index_state` row keyed
+  `discussion_turn_backfill:<name>`: while the documents' highest version is unchanged, a
+  settled source costs two keyed reads a pass. The state keeps the tries of at most
+  1,000 revisions; past that the smallest address the pass has not tried yet is dropped,
+  so while more keep failing the largest go on counting to five. A pass whose sources
+  failed for most of the orgs it serves notes a failure, as a sync pass does. A mirrored
+  Drive source is handled inside its private scope, its maps and state (keyed by its
+  source id) under the mirror, and leaves only a `SYNC_FAILED` code when it fails.
+
+`knowledge.source.inspect` counts a namespace source's meeting and chat documents by
+their map's precision (`time_precision_counts`: `turn`, `marker`, `section`, and
+`pending` for no map) and answers each listed document's `time_precision` and
+`item_time`; a mirrored source answers no counts, and its listed titles' precision comes
+from their maps read in its private scope.
 
 ## Reads
 
@@ -253,6 +309,17 @@ passages' code and sources as unknown and names no speaker; a failed marks or ru
 read keeps the rows, so its passages still name their speakers. A search hit with no
 link takes its document's recording link.
 
+A recording source's link is served only while the source's `recording_links` switch is
+on (`discussion_hits.links_allowed`): a read whose page holds a stored link of a
+recording source's document reads, per namespace, the live sources and their controls
+once, and serves the link when a live recording source of that name has a controls row
+of its own `source_id` with the switch on. Anything else serves no link: no row, a row
+left by a removed source whose name was added again, a failed read (noted
+`recording_links_unread`). Turning the switch off therefore stops the link on the next
+read; the next sync pass then blanks the stored links (`_links_off_leg`, in batches of
+500 before the store is opened), and with the switch on a pass adds the link to the
+maps written without one, 20 instances a pass. A link of an upload is served as stored.
+
 Agent text carries the turns as bracket labels after `date=` (the day the first cited
 turn was said): ` speaker=` (the cited speakers, three at most), ` at=` (the UTC time the
 first cited turn starts), ` offset=` (where it starts in the recording, `N/m:ss` in file
@@ -288,7 +355,9 @@ a deleted one that can still be restored, keeps its map.
 ## Rolling upgrade
 
 Nothing is gated: a build that predates the table writes and reads no map, and its
-documents read `section` until their item changes in the store and a sync writes it
-again ([rule 301](rolling-upgrades.md)). A build that predates hit turns names
+documents read `section` until the [backfill](#backfill) of a newer build maps them, or
+a sync writes them again ([rule 301](rolling-upgrades.md)). The backfill runs only on a
+newer leader and writes only maps and its own state rows, which the older build does not
+read. A build that predates hit turns names
 `include_turns` in `ignored_args` (the SDKs raise `NotAppliedError`) and serves no
 `discussion` on hits and no turn labels.

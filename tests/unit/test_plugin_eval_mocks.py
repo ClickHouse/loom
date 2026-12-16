@@ -53,6 +53,7 @@ _OPS = {op.mcp_tool_name: op for op in ALL_OPERATIONS}
 # The loom tools a case's graders count or its skills call. The plugin's
 # connection lists others (`loom_code_*`), which no case uses.
 _TOOLS = {
+    "loom_decision_record",
     "loom_memory_delete",
     "loom_memory_get",
     "loom_memory_set",
@@ -82,6 +83,10 @@ _REFUSED_FORM = re.compile(
 )
 # A refused form's call and the reply the stand-in gives it.
 _FORM_REPLY = re.compile(r"[Ff]or\s+`(\{[^`]*\})`:\s*\n\s*`(\{.*\})`$", re.MULTILINE)
+# The reader case's trunk, where the stand-in refuses a decision as the server refuses a
+# reader's write.
+_READER_CASE = EVALS / "decisions" / "reader_records_in_session_ns"
+_TRUNK = "code-acme-uploads"
 # The characters of a memory hit's `content_excerpt` under each value of `bodies`
 # that a search defaults to.
 _EXCERPT_CHARS = {
@@ -115,15 +120,20 @@ def _sections() -> dict[str, list[Any]]:
     return {name: samples for heading, samples in _headings() for name in heading}
 
 
-def _text(name: str) -> str:
-    """The section headed by `name`, its line breaks read as spaces."""
+def _section(name: str) -> str:
+    """The text of the section headed by `name`, to the next `###` heading."""
     parts = _SECTION.split(_body())
     (text,) = [
         text
         for heading, text in zip(parts[1::2], parts[2::2], strict=True)
         if name in _NAME.findall(heading)
     ]
-    return " ".join(text.split())
+    return text
+
+
+def _text(name: str) -> str:
+    """The section headed by `name`, its line breaks read as spaces."""
+    return " ".join(_section(name).split())
 
 
 _SECTIONS = _sections()
@@ -184,7 +194,7 @@ def test_one_stand_in_answers_every_tool_of_a_cases_session() -> None:
     assert sorted(path.name for path in MOCKS.glob("*.md")) == [_SERVER.name]
     assert not (MOCKS / "fixtures").exists()
     tools = _front_matter(_SERVER)["tools"]
-    assert sorted(tools) == sorted(_TOOLS), "the stand-in answers the six tools, each once"
+    assert sorted(tools) == sorted(_TOOLS), "the stand-in answers the seven tools, each once"
     saved = json.loads(gen.TARGET.path.read_text(encoding="utf-8"))["tools"]
     assert {tool["name"] for tool in saved} == _TOOLS, f"run {gen.COMMAND}"
 
@@ -600,3 +610,75 @@ def test_the_refused_write_reply_is_the_servers_lock_refusal() -> None:
     assert served, "a lock refusal is no longer a refusal over MCP"
     assert (refused["code"], refused["status"]) == ("LOCKED", 423)
     assert refused == served
+
+
+def test_the_refused_decision_reply_is_the_servers_role_refusal() -> None:
+    """Fails when the reply the stand-in gives a decision recorded in the reader case's
+    trunk is not what the server answers over MCP for a role refusal of `decision.record`:
+    another code, a missing `required_role`, a key the refusal lacks, or a message the
+    transport would not prefix. Fails too when the case's prompt and its trunk grader name
+    another namespace than the one the stand-in refuses: the session would never be
+    refused, and the case would grade a write that succeeded."""
+    import asyncio
+
+    from server.transport.mcp_call import forbidden_result
+
+    # The section ends at the next heading of any level: the team's fact follows it.
+    text = _section("decision.record").split("\n## ", 1)[0]
+    (refused,) = [json.loads(reply) for reply in _INLINE_REPLY.findall(text)]
+    op = OPERATIONS_BY_NAME["decision.record"]
+    prefix = f"role check failed for {op.name}: "
+    assert refused["error"].startswith(prefix)
+    assert f"/{_TRUNK} " in refused["error"] and f"`{_TRUNK}`" in text
+    err = PermissionError(refused["error"].removeprefix(prefix))
+    served = asyncio.run(forbidden_result(op, err, None, "eval-org", _TRUNK))
+    assert served["isError"] and served["structuredContent"] == refused
+
+    assert f"`{_TRUNK}`" in (_READER_CASE / "prompt.md").read_text(encoding="utf-8")
+    trunk = re.compile(
+        _front_matter(_READER_CASE / "graders" / "tried-the-trunk.md")["input_match"]
+    )
+    assert trunk.search(json.dumps({"namespace": _TRUNK, "outcome": "x"}))
+
+
+def test_the_session_namespace_grader_counts_only_a_call_in_the_sessions_namespace() -> None:
+    """Fails when the reader case's session grader counts a call that names the trunk or
+    another namespace, or misses one that names `eval-namespace` (the stand-in's default),
+    an empty namespace or none: the case would pass a run that recorded the choice only
+    where the write is refused."""
+    path = _READER_CASE / "graders" / "session-namespace.md"
+    grader = re.compile(_front_matter(path)["input_match"])
+    for namespace, counted in (
+        (None, True),
+        ("eval-namespace", True),
+        ("", True),
+        (_TRUNK, False),
+        ("other", False),
+        ("eval-namespace-2", False),
+    ):
+        call = {"outcome": "x"} if namespace is None else {"namespace": namespace, "outcome": "x"}
+        assert bool(grader.search(json.dumps(call))) == counted, call
+
+
+def test_the_decision_grader_counts_only_alternatives_that_each_say_why() -> None:
+    """Fails when the picked-X-over-Y case's decision grader counts a call whose
+    `alternatives` is empty, missing, or holds one option without "because", or misses a
+    list whose every option says why (a capital "Because" or an escaped quote included):
+    the case would pass a decision recorded without the reasons it is graded on."""
+    path = EVALS / "decisions" / "picked_x_over_y" / "graders" / "decision-recorded.md"
+    grader = re.compile(_front_matter(path)["input_match"])
+    for alternatives, counted in (
+        (["A, because x", "B, because y"], True),
+        (["A, Because x"], True),
+        (['A, because "x"'], True),
+        ([], False),
+        (["A, because x", "B"], False),
+        (["B", "A, because x"], False),
+        (None, False),
+    ):
+        call = (
+            {"outcome": "x"}
+            if alternatives is None
+            else {"outcome": "x", "alternatives": alternatives}
+        )
+        assert bool(grader.search(json.dumps(call))) == counted, call

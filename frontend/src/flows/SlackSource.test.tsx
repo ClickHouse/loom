@@ -4,8 +4,9 @@
  * form that passed; a refused check names each channel; a stored source's check lists each
  * channel's status; Edit items removes a channel by its id, names a link to a held channel,
  * and checks added links, with a changed mining switch, through the update's own check;
- * Source details list the channels and the notice. The notice itself is
- * SlackNotice.test.tsx's.
+ * Source details list the channels and the notice, what each stopped channel's status
+ * means, Read again and Remove from this source, and up to when Slack's deletions and
+ * edits are reflected. The notice itself is SlackNotice.test.tsx's.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -14,6 +15,7 @@ import {
   addKnowledgeSource,
   checkKnowledgeSource,
   inspectKnowledgeSource,
+  listKnowledgeSources,
   parseKnowledgeSourceLinks,
   updateKnowledgeSource,
 } from "../api/knowledgeSources";
@@ -39,6 +41,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   addKnowledgeSource: vi.fn(),
   checkKnowledgeSource: vi.fn(),
   inspectKnowledgeSource: vi.fn(),
+  listKnowledgeSources: vi.fn(),
   parseKnowledgeSourceLinks: vi.fn(),
   updateKnowledgeSource: vi.fn(),
 }));
@@ -518,5 +521,145 @@ describe("a slack source's details", () => {
     expect(screen.getByText("Post this in a channel again whenever its members need it.")).toBeInTheDocument();
     expect(screen.getByText(NOTICE)).toBeInTheDocument();
     expect(document.body.textContent ?? "").not.toContain("read_from:");
+  });
+});
+
+describe("a slack source's stopped channels", () => {
+  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const OLD = "C0000OLD1";
+  const GONE = "C0000GON1";
+  const STOPPED: KnowledgeSourceDetail = {
+    ...SOURCE,
+    channels: [
+      channel(DESIGN, "design", "ok", "2026-11-01T00:00:00+00:00"),
+      channel(ENG, "leadership", "channel_private", "2026-11-01T00:00:00+00:00"),
+      channel(OLD, "old-proj", "archived", "2026-11-01T00:00:00+00:00"),
+      channel(GONE, "", "channel_not_found", "2026-11-01T00:00:00+00:00"),
+    ],
+    documents: [],
+  };
+
+  function details(caller: SourceCaller = ADMIN, focusChannels = false) {
+    const onChanged = vi.fn();
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="eng"
+        name="eng-slack"
+        noun="namespace"
+        caller={caller}
+        onChanged={onChanged}
+        onClose={() => {}}
+        focusChannels={focusChannels}
+      />,
+    );
+    return { onChanged };
+  }
+
+  it("words each status and offers Read again or Remove only where they serve", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
+    details();
+    expect(
+      await screen.findByText(
+        "#leadership became private. Loom removes the threads it read from it and reads it no more.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("#old-proj is archived. Its threads stay, and nothing new is read.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Read #leadership again" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Read #old-proj again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: `Read ${GONE} again` })).toBeNull();
+    expect(screen.getByRole("button", { name: `Remove ${GONE} from this source` })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove #design from this source" })).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("offers a reader no action", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
+    details({ ...ADMIN, admin: false, writer: false });
+    await screen.findByText(`#design (${DESIGN})`);
+    expect(screen.queryByRole("button", { name: /^Read .* again$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /from this source$/ })).toBeNull();
+  });
+
+  it("removes a deleted channel by its id, reloads the list in place and focuses the heading", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
+    vi.mocked(updateKnowledgeSource).mockResolvedValue(UPDATED);
+    const kept = STOPPED.channels!.filter((c) => c.id !== GONE);
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: kept }] });
+    const { onChanged } = details();
+    await userEvent.click(await screen.findByRole("button", { name: `Remove ${GONE} from this source` }));
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+      remove_items: [{ type: "channel", id: GONE }],
+    });
+    await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
+    expect(listKnowledgeSources).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Channels/));
+  });
+
+  it("reads a channel again and returns the focus to its row", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "members_notified: …",
+          detail: { reason: "members_not_notified", notice: NOTICE },
+        }),
+      )
+      .mockResolvedValueOnce(UPDATED);
+    const now = "2026-12-15T12:00:00+00:00";
+    const read = STOPPED.channels!.map((c) => (c.id === ENG ? channel(ENG, "leadership", "ok", now) : c));
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: read }] });
+    details();
+    await userEvent.click(await screen.findByRole("button", { name: "Read #leadership again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Read #leadership again" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check" }));
+    await userEvent.click(await within(dialog).findByRole("checkbox"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Read #leadership again" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(`#leadership (${ENG})`));
+    expect(document.activeElement).toHaveTextContent(`Reading since ${listTimeTitle(now)}`);
+    expect(screen.queryByText(/#leadership became private/)).toBeNull();
+  });
+
+  it("focuses the Channels heading when opened to read a channel again", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
+    details(ADMIN, true);
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Channels/));
+  });
+
+  it("says up to when Slack's deletions and edits are reflected", async () => {
+    const walked = "2026-12-15T02:00:00+00:00";
+    const old = "2026-12-01T00:00:00+00:00";
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue({
+      ...STOPPED,
+      sync: {
+        ...SYNC,
+        status: "ok",
+        slack_changes_reflected_at: walked,
+        slack_reply_edits_reflected_at: new Date().toISOString(),
+        slack_old_reply_edits_reflected_at: old,
+      },
+    });
+    details();
+    expect(await screen.findByText("Messages deleted in Slack are removed from Loom.")).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`reflected up to ${listTimeTitle(walked)}`))).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `Edits of replies in threads quiet for more than 7 days are reflected up to ${listTimeTitle(old)}.`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says the times show once every channel was reread", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
+    details();
+    expect(
+      await screen.findByText(
+        "Loom has not yet reread every channel; the time up to which deletions and edits are reflected shows here once it has.",
+      ),
+    ).toBeInTheDocument();
   });
 });

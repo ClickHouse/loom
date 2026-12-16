@@ -39,6 +39,15 @@ loom.delete("seat_pref");
 For a team server, pass `.token(...)` and your org and namespace, or build with
 `LoomClient.fromEnv(org, namespace, agent)` to read `LOOM_BASE_URL` and `LOOM_API_KEY`.
 
+The server's address is an http(s) URL with a host: an IP address, or a name of ASCII
+letters, digits, hyphens and dots; a name with an underscore or a non-ASCII letter is not
+read as a host. Any other address is refused: `build()` throws `IllegalArgumentException`,
+whose message names the option and holds no part of the address.
+
+The token is trimmed with `String.strip()`. A token that then holds a character outside
+printable ASCII, such as a line break inside it, is refused: `build()` throws
+`IllegalArgumentException`, whose message names the option and holds no part of the token.
+
 A key that holds nothing is not an error: `get` returns a result whose `found()` is false.
 
 `get(key, knownAsOf, asOf)` reads what the key held at another time: `knownAsOf` is the
@@ -50,7 +59,11 @@ did not read the time field and served today's state, as an older build does dur
 rolling upgrade.
 
 `call(op, input)` reaches any op by name, for the ops this client has no typed method
-for: `input` is a `Map` of the op's input fields and the answer is its JSON object.
+for: `input` is a `Map` of the op's input fields and the answer is its JSON object. An op
+name is two or more parts joined by a dot, each an ASCII letter followed by ASCII letters,
+digits and underscores. Any other name is refused with an `IllegalArgumentException` and
+nothing is sent; the message repeats the name only when it is 1 to 64 characters of
+printable ASCII.
 
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference
@@ -245,9 +258,9 @@ try {
 
 ## Tests
 
-The tests run against a local fake HTTP server; they need no running Loom. The vector
-test reads `sdk/testdata/` of this repository, so the tests run from a checkout that
-holds it.
+The tests run against a local fake HTTP server; they need no running Loom. The two vector
+tests, of session protection and of op names, read `sdk/testdata/` of this repository, so
+the tests run from a checkout that holds it.
 
 ```bash
 mvn -f sdk/java verify

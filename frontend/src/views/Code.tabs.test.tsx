@@ -1,5 +1,5 @@
 /**
- * A repository's tabs: five, the open one in the address (`?tab=`), so a reload and Back
+ * A repository's tabs: six, the open one in the address (`?tab=`), so a reload and Back
  * return to it. Another branch of the repository keeps the tab; going back to the list drops it.
  * A session's timeline is the page's object at `?session=`, drawn in place of the list.
  */
@@ -36,13 +36,20 @@ describe("a repository's tabs", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("are Health, Explore, PR packs, Access and Agent use, and choosing one rewrites the entry", async () => {
+  it("are Health, Explore, PR packs, Catch up, Access and Agent use, and choosing one rewrites the entry", async () => {
     const user = userEvent.setup();
     window.history.replaceState({ loomNamespace: "default" }, "", "/repositories?namespace=default&repo=code-app");
     const length = window.history.length;
     render(<CodeView />);
     await waitFor(() =>
-      expect(tabs().map((t) => t.textContent)).toEqual(["Health", "Explore", "PR packs", "Access", "Agent use"]),
+      expect(tabs().map((t) => t.textContent)).toEqual([
+        "Health",
+        "Explore",
+        "PR packs",
+        "Catch up",
+        "Access",
+        "Agent use",
+      ]),
     );
     expect(selected()).toBe("Health");
     await user.click(screen.getByRole("tab", { name: "Agent use" }));

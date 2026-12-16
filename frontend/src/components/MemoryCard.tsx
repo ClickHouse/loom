@@ -2,7 +2,7 @@ import { memo, useId, useMemo, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import type { Identity, InstructionRef, MemoryListEntry } from "../api";
-import { getMemory } from "../api";
+import { getMemory, rowIdentity } from "../api";
 import { AgentBadge } from "./AgentBadge";
 import { ListRow, TagList } from "./ui";
 import { ListTime } from "./ui/ListTime";
@@ -90,9 +90,7 @@ interface MemoryCardProps {
   /** Space on the card: the Memories list selects it instead of opening it. */
   onToggle?: (key: string) => void;
   active: boolean;
-  /** When true, the card flags an active conflict on this memory_key.
-   *  Parent (Recent/Pinned) fetches conflicts.list once per namespace
-   *  and passes the result down so each card doesn't refetch. */
+  /** Whether to show the row's own conflict badge. */
   hasConflict?: boolean;
   /** Clicking a tag chip on the card calls this with the tag.
    *  Parent decides whether to filter, search, or navigate. */
@@ -159,24 +157,36 @@ export const MemoryCard = memo(function MemoryCard({
   useAbortableEffect(
     (signal, live) => {
       if (sensitive || preloaded !== undefined) return;
-      // memory.get requires the strict identity tuple that wrote the row. The
-      // list view queries cross-agent (agent="*"), so we use each entry's own
-      // agent from the list response, falling back to the current
-      // identity.agent only when the server didn't populate it.
-      const writerIdentity: Identity = {
-        ...identity,
-        agent: entry.agent || identity.agent,
-      };
-      getMemory(writerIdentity, entry.memory_key, { signal })
+      const writer = rowIdentity({ ...identity, namespace: entry.namespace || identity.namespace }, entry);
+      getMemory(writer, entry.memory_key, { signal })
         .then((res) => {
           if (!live()) return;
-          if (res && res.found) setFetched(describe(res.value));
+          // A missed key can resolve to another writer's row, or follow a redirect.
+          if (
+            res?.found &&
+            !res.resolved_from &&
+            res.agent === writer.agent &&
+            res.user_id === writer.user_id &&
+            res.session_id === writer.session_id
+          )
+            setFetched(describe(res.value));
         })
         .catch(() => {
           /* fail-quiet — card just shows no value */
         });
     },
-    [identity.org, identity.namespace, identity.agent, entry.memory_key, entry.agent, preloaded, sensitive],
+    [
+      identity.org,
+      identity.namespace,
+      identity.agent,
+      entry.namespace,
+      entry.memory_key,
+      entry.agent,
+      entry.user_id,
+      entry.session_id,
+      preloaded,
+      sensitive,
+    ],
   );
 
   const shown = preview ?? fetched;

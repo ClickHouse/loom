@@ -47,10 +47,9 @@ _REFRESH_TASKS = TaskSet()
 
 
 # A refresh holds the namespace's lease while it runs. ClickHouse-only, CI calls that land
-# on different replicas then run one pass, not one each; in Postgres mode the leader's
-# ingest pass holds it too, for each entry it runs, so that pass and a refresh never index
-# one entry at once. A dead holder's lease expires after the entry lock's TTL
-# (`entry_lease_ttl_s`).
+# on different replicas then run one pass, not one each; in Postgres mode the ingest pass
+# holds it too, for each entry it runs, so that pass and a refresh never index one entry at
+# once. A dead holder's lease expires after the entry lock's TTL (`entry_lease_ttl_s`).
 def refresh_lease_name(org: str, ns: str) -> str:
     return f"code_refresh:{quote(org, safe='')}/{quote(ns, safe='')}"
 
@@ -88,7 +87,7 @@ async def _held_waited(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> 
     """In Postgres mode, the lock, so a trigger here meanwhile answers `already_running`,
     then the refresh lease once its holder gives it up, within `wait_s`; False when it
     stayed held. LeaseUnavailable when the store did not answer: the refresh runs no pass
-    then, as the leader's pass runs no entry whose lease it could not take."""
+    then, as the ingest pass runs no entry whose lease it could not take."""
     async with lock:
         name = refresh_lease_name(org, ns)
         lease = await leases.take(name, ttl_s=entry_lease_ttl_s(), wait_s=wait_s)

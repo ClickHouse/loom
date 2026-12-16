@@ -47,6 +47,30 @@ export interface LegalHold {
   coverage: TargetCoverage[];
   /** Distinct documents the hold covers. */
   documents: number;
+  /** cause -> documents whose deletion waits on this hold; null when unread, or on a
+   *  placement's dry run. */
+  deferred_deletions?: Record<string, number> | null;
+  /** The erasures waiting on documents the hold keeps; null when unread, or on a
+   *  placement's dry run. */
+  waiting_erasures?: WaitingErasure[] | null;
+  /** What the hold keeps that would otherwise be deleted: documents past their source's
+   *  retention. Null when the count could not be read; absent from an older server. */
+  conflicts?: HoldConflicts | null;
+}
+
+/** An erasure waiting on documents a hold keeps: it finishes for them when the hold is
+ *  released. */
+export interface WaitingErasure {
+  erasure_id: string;
+  /** The reference its requester gave, '' for none. */
+  reference: string;
+  documents: number;
+  /** Turns of a speaker erasure the hold keeps. */
+  turns: number;
+}
+
+export interface HoldConflicts {
+  past_retention: number;
 }
 
 export interface StillHeld {
@@ -84,7 +108,13 @@ export interface HeldDocument {
   item_time: string | null;
   /** "source:<name>" or "document:<address>". */
   target: string;
+  /** Why its deletion waits on the hold; null when nothing waits. */
   deferred_cause?: string | null;
+  /** The erasure waiting on it (its reference, else its id); null when none. */
+  waiting_erasure?: string | null;
+  /** Other active holds that preserve it, lowest first: empty when releasing this hold
+   *  lets it go. */
+  also_held_by?: string[];
 }
 
 /** Whether a hold can be placed now. */
@@ -149,7 +179,16 @@ export function listLegalHolds(
 
 export function getLegalHold(
   scope: Scope,
-  body: { hold_id: string; documents?: boolean; limit?: number; cursor?: string | null },
+  body: {
+    hold_id: string;
+    documents?: boolean;
+    /** Only documents whose deletion waits on a legal hold. */
+    waiting_only?: boolean;
+    /** The documents removing these targets lets go, in place of the hold's. */
+    if_removed?: HoldTargetInput[];
+    limit?: number;
+    cursor?: string | null;
+  },
   opts: RequestOpts = {},
 ): Promise<LegalHoldDetail> {
   const { cursor, ...rest } = body;

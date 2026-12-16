@@ -20,21 +20,32 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 | Capability                                                                   | Needs                                                                                                                                                                                                                                                                                                                                                                                                                                    | Without it                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Reading order of a review brief                                              | The repository in the code index, and a brief Loom can serve (stored, or built on the read from the PR ledger or the mirror). The steps' conventions need the PR's files and diff: a merged PR's row in the PR ledger (`LOOM_CODE_PR_HISTORY_ENABLED`) and its merge commit in the repository's git mirror on the host that answers (the read starts no clone), an open PR's head in that mirror, or the files and diff the caller posts | The brief keeps its stored order, and a server that does not order it names `order` in `ignored_args`. Without the PR's files or diff, no step has conventions and `reading_causes` names `conventions_unknown:<n>`                                                                                                   |
-| Why a line exists                                                            | The repository in the code index, PR history on (`LOOM_CODE_PR_HISTORY_ENABLED`), and a host whose PR history Loom reads (GitHub or Forgejo)                                                                                                                                                                                                                                                                                             | [`code.why`](../../reference/operations/code.md#codewhy) answers `verdict: unknown` with cause `pr_history_off` or `repo_not_indexed`                                                                                                                                                                                 |
+| Why a line exists                                                            | The repository in the code index, PR history on (`LOOM_CODE_PR_HISTORY_ENABLED`), and a repository on GitHub or a Forgejo host, or one this Loom indexes itself with `forge: git` ([self-hosted servers](#self-hosted-servers))                                                                                                                                                                                                          | [`code.why`](../../reference/operations/code.md#codewhy) answers `verdict: unknown` with cause `pr_history_off` or `repo_not_indexed`                                                                                                                                                                                 |
 | Catch up on an area                                                          | The repository in the code index and PR history on (`LOOM_CODE_PR_HISTORY_ENABLED`). Keeping a position also needs read receipts on (`LOOM_READ_RECEIPTS_ENABLED`)                                                                                                                                                                                                                                                                       | [`code.catch_up`](../../reference/operations/code.md#codecatch_up) lists nothing, with `coverage.pr_history: "off"` or `coverage.indexed: false`. With receipts off, `since: "last"` reads the last 30 days and no position is kept (`remember_cause: "receipts_off"`)                                                |
+| Across people: overlaps with a teammate's run in a namespace you do not read | The other run begun with `presence: on`, its repository in the code index, a token that reads the repository's code namespace (admin on it to see who), and `LOOM_RUN_PRESENCE_SCOPE` not `off`                                                                                                                                                                                                                                          | Only the runs of namespaces you read are answered; any other run is left out and not counted ([who sees a run](../runs.md#who-sees-a-run))                                                                                                                                                                            |
 | Across people: a teammate's run in full (goal, summary, decisions, commands) | Read on the namespace the run was recorded in: a shared team namespace (the plugin's namespace setting) or a grant                                                                                                                                                                                                                                                                                                                       | A maintainer of the repository sees a run linked to its pull requests as presence: its person, client, checks and requirement coverage, with "Details hidden" ([linked-run presence](../runs.md#linked-run-presence)). Anyone else reads "No run you can read is linked.", the same sentence as when no run is linked |
 
-The runs linked to a pull request ([runs linked to a PR](#runs-linked-to-a-pr)) come from
-clients that report commits or a pull request number to `run.progress` or `run.complete`,
-such as the Claude Code and Codex plugins
-([commits and pull requests](../runs.md#commits-and-pull-requests),
-[client coverage](../runs.md#client-coverage)), a CI job or an SDK run, and from a
-`Loom-Run:` trailer in a merged pull request's body or in the commit that landed it
-([the Loom-Run trailer](../runs.md#the-loom-run-trailer)). A run is listed in full only
-to a reader of its namespace, and with its presence alone to a maintainer of the
-repository when the run shows its presence
+A run is listed in full only to a reader of its namespace, and with its presence alone to
+a maintainer of the repository when the run shows its presence
 ([linked-run presence](../runs.md#linked-run-presence)), and only where the code
 namespace read has its repository configured.
+
+### Client coverage
+
+The runs linked to a pull request ([runs linked to a PR](#runs-linked-to-a-pr)) come from
+the clients that report its commits or its number to `run.progress` or `run.complete`,
+and from the trailer. Which clients begin a run at all is in the runs page's
+[client coverage](../runs.md#client-coverage).
+
+- **Claude Code and Codex plugins.** The commits and the pull request a session's shell
+  calls made ([commits and pull requests](../runs.md#commits-and-pull-requests)).
+- **A CI job or an SDK run.** The `commits` and `pr_number` it sends for its run.
+- **The `Loom-Run:` trailer.** A merged pull request whose body, or the commit that
+  landed it, names a run ([the Loom-Run trailer](../runs.md#the-loom-run-trailer)).
+- **Other clients.** GitHub Copilot, Cursor and the other clients that reach Loom only
+  through MCP tools or the code hook report no commits of their own. A run an agent in
+  one begins with `run.begin` is linked by the commits or pull request number the agent
+  reports for it, or by a trailer that names it.
 
 ## The PR plane
 
@@ -65,10 +76,23 @@ namespace being erased is not walked. A GitHub entry without a token is not walk
 cursor on each run until the window is done
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
+A description can end with a Loom decisions block: the decisions behind the change,
+between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one
+folded entry per decision. The worker reads a PR's lexemes, linked issues and stored
+excerpt, and so its changelog category, from the description without that block, so a
+decision's text never reads as the PR's own words. It still reads the `Loom-Run:` lines
+inside the block's end comment, which link the runs they name to the PR. A block quoted
+inside a closed code fence is an example and stays part of the description. The block's
+references, mentions, URLs and emoji shortcodes are written with a zero-width space inside
+them, and each dollar sign inside a `<span>`, which keeps GitHub from rendering math. The
+anchor parser reads the block's markers as Loom's, with no `unknown_marker` warning
+([code anchors](../knowledge.md#code-anchors)).
+
 ### History stays inside the indexed head
 
-The worker fills `loom.code_pr_history` from the forge up to now, and the mirror follows
-its branch, whatever commit the index is at. A namespace that indexes an older commit (a
+The worker fills `loom.code_pr_history` from the forge up to now (from the mirror up to
+the indexed head for an entry with `forge: git`), and the mirror follows its branch,
+whatever commit the index is at. A namespace that indexes an older commit (a
 release branch, a pinned deployment, a bisect checkout) holds changes its code does not
 have, such as a later fix and the test it added.
 
@@ -177,6 +201,51 @@ Forgejo 12 or later. Review comments, the issue mirror and open-PR heads stay Gi
 no merged-date search, so the branch is matched on each PR's `base.ref` and
 `backfill-prs` walks closed PRs newest close first back to
 `LOOM_CODE_PR_BACKFILL_MONTHS`, resuming after the close time it stopped at.
+
+## Self-hosted servers
+
+An entry in `LOOM_CODE_REPOS_JSON` with `"forge": "git"` says that its server numbers
+pull requests the way GitHub does, so that `#N` in a commit names pull request N, as on
+GitHub Enterprise, Gitea or Bitbucket Server. Such an entry, indexed by this Loom, reads
+its merged PRs from its mirror's first-parent history of `git_branch`, up to the indexed
+head, so the ledger never holds a change the index does not. The remote does not say
+which server it is, and every reader of the ledger (blame, the out-of-date checks,
+co-change) takes `#N` for a pull request, so an entry without the setting has no PR
+history. Leave it unset on GitLab and Azure DevOps, whose `#N` names an issue or a work
+item. On github.com, gitlab.com and bitbucket.org, under any of their host names, no
+history is read from git: an entry whose remote is on github.com itself reads GitHub's
+API and keeps `LOOM_CODE_GITHUB_TOKEN`. The Repositories page does not set `forge`. Any
+other entry with it never inherits `LOOM_CODE_GITHUB_TOKEN`: a private repository needs
+the entry's own `github_token`. Give such an entry's `repo` as
+`host/owner/name`: an `owner/name` reads as a GitHub repository elsewhere in Loom. A
+first-parent commit becomes a row
+when its message names the pull request the way the server writes it:
+
+| Server                       | Message                                    | Title                     |
+| ---------------------------- | ------------------------------------------ | ------------------------- |
+| GitHub Enterprise            | `Merge pull request #N from …`             | the body's first line     |
+| Gitea, Forgejo               | `Merge pull request '<title>' (#N) from …` | the quoted title          |
+| Bitbucket Server 7 and later | `Pull request #N: <title>`                 | the rest of the subject   |
+| Bitbucket Server before 7    | `Merge pull request #N in … from …`        | the subject               |
+| any of them, squash merge    | `<title> (#N)`                             | the subject before `(#N)` |
+
+A commit that names no number (a direct push, a fast-forward or rebase merge) is left
+out: a made-up number would be served as a pull request. A row holds the commit's files
+and line counts against its first parent, the author of the merged branch's tip (the
+commit's own for a squash), and its commit time as the merge time. Labels, reviewers, the
+open time and the source branch stay empty, and the row links to no PR page, since the
+server's link form is not known. Blame reads the same message forms.
+
+Each pass reads the newest 20,000 first-parent commits in the window back to
+`LOOM_CODE_PR_BACKFILL_MONTHS`, after the head the last pass read when the branch still
+holds it. `loom code backfill-prs` rereads the window at once and leaves the worker's
+cursor where it is; it exits 1 with the reason when it reads nothing. A release-branch
+entry leaves out the commits on the first-parent chain of the trunk branch, its history
+from before the cut, so a trunk PR is not counted twice; it waits while the mirror has no
+trunk branch. A trunk another Loom indexes is never fetched here, so a release branch
+whose trunk is indexed elsewhere counts its history from before the cut as its own. An
+entry another Loom indexes (`indexer: external`) has no mirror here and
+no PR history.
 
 ## Which op answers which question
 
@@ -1153,7 +1222,9 @@ numbers may name other lines: it says so on standard error, and `--json` adds
 `at_commit_refused` (the commit and the refusal) to the answer. Any other refusal exits 2.
 Outside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that names
 another repository than the checkout's origin, `--repo` or `--namespace` names the
-repository and the path is sent as given.
+repository and the path is sent as given. A remote URL in `--repo` is sent as its
+host/owner/name, and one that names no repository exits 2 unsent: its user info can be a
+credential. `loom catch-up` and `loom runs --repo` read `--repo` the same way.
 When the runs could not be read (`links_unread`), the command still prints the pull
 requests and names the missing part on standard error. In Python,
 `await agent.code.why("src/billing/rounding.py", 40, 60)`.
@@ -1261,6 +1332,12 @@ symbol. At a person's terminal the command remembers the newest pull request lis
 agent's shell (Claude Code, Codex, a run of the Loom plugins, a workload agent) or with its
 output piped it remembers nothing; `--remember` and `--no-remember` decide either way. In
 Python, `await agent.code.catch_up(prefix="src/billing/", remember=True)`.
+
+In the dashboard, a repository's **Catch up** tab reads with `remember` off, so opening it
+moves no position; **Mark as caught up** sends `remember: true` with the `until_at` of the
+list's first page, so a pull request merged while you read is neither listed nor marked.
+Each pull request opens its [review brief](#reading-order) in the drawer that **Go to PR**,
+a **PR packs** row and a run's pull request open too.
 
 ## Pre-PR duplicate check: `code.pr_check`
 
@@ -1524,14 +1601,14 @@ tracker-only parts as missing.
 One row an action, one column a surface. A cell that names no way to take the action says
 why.
 
-| Action                                              | Op and fields                                                                                      | MCP                                                                          | Python SDK                     | TypeScript SDK                 | CLI                                                                             | Dashboard                                                 | Claude Code plugin                                                                    | Codex plugin                                                                          |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------ | ------------------------------ | ------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Read a review brief in call order                   | `code.review_brief` with `order: "reading"`                                                        | `loom_op` with `op="code.review_brief"`                                      | `CodeClient.review_brief(...)` | `client.code.reviewBrief(...)` | `loom call code.review_brief pr_number=<n> order=reading --namespace <code-ns>` | None: the dashboard does not open review briefs.          | None: the plugin does not read review briefs.                                         | None: the plugin does not read review briefs.                                         |
-| List the runs linked to merged pull requests        | `code.history` (`runs` on each row), `code.review_brief` (`runs`, and `run_rows` in its rationale) | `loom_code_history` on the `all` toolset; `loom_op` with `op="code.history"` | `CodeClient.history(...)`      | `client.code.history(...)`     | `loom call code.history path=<path> --namespace <code-ns>`                      | None: the dashboard does not list a pull request's runs.  | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says |
-| Review an open pull request with its runs' evidence | `code.review_brief` with `open: true` (`runs` with `checks` and `requirements`)                    | `loom_op` with `op="code.review_brief"`                                      | `CodeClient.review_brief(...)` | `client.code.reviewBrief(...)` | `loom call code.review_brief pr_number=<n> open=true --namespace <code-ns>`     | None: the dashboard does not open review briefs.          | None: the plugin does not read review briefs.                                         | None: the plugin does not read review briefs.                                         |
-| Why a line exists                                   | `code.why` with `path`, `start_line`, `end_line`, `repo`, `at_commit`                              | `loom_op` with `op="code.why"`                                               | `CodeClient.why(...)`          | `client.code.why(...)`         | `loom why src/billing/rounding.py:40-60 --repo <owner/name>`                    | None: the dashboard does not show why a line exists.      | None: the plugin does not call `code.why`.                                            | None: the plugin does not call `code.why`.                                            |
-| Catch up on an area                                 | `code.catch_up` with `prefix`, `path` or `symbol`, `since`, `until`, `repo`                        | `loom_op` with `op="code.catch_up"`                                          | `CodeClient.catch_up(...)`     | `client.code.catchUp(...)`     | `loom catch-up src/billing/ --since 2026-11-01 --repo <owner/name>`             | None: the dashboard does not list what merged in an area. | None: the plugin does not call `code.catch_up`.                                       | None: the plugin does not call `code.catch_up`.                                       |
-| Mark an area as caught up                           | `code.catch_up` with `remember: true`                                                              | `loom_op` with `op="code.catch_up"`                                          | `CodeClient.catch_up(...)`     | `client.code.catchUp(...)`     | `loom catch-up src/billing/ --remember`                                         | None: the dashboard does not list what merged in an area. | None: the plugin does not call `code.catch_up`.                                       | None: the plugin does not call `code.catch_up`.                                       |
+| Action                                              | Op and fields                                                                                      | MCP                                                                          | Python SDK                     | TypeScript SDK                 | CLI                                                                                                                                                                       | Dashboard                                                                                                                                   | Claude Code plugin                                                                    | Codex plugin                                                                          |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Read a review brief in call order                   | `code.review_brief` with `order: "reading"`                                                        | `loom_op` with `op="code.review_brief"`                                      | `CodeClient.review_brief(...)` | `client.code.reviewBrief(...)` | `loom call code.review_brief pr_number=<n> order=reading --namespace <code-ns>`                                                                                           | A repository's review brief drawer, opened from a **Catch up** row, **Open review brief** on a **PR packs** row or **Go to PR** (`?pr=<n>`) | None: the `loom-code` skill sends no `order`, so a brief comes in its stored order.   | None: the `loom-code` skill sends no `order`, so a brief comes in its stored order.   |
+| List the runs linked to merged pull requests        | `code.history` (`runs` on each row), `code.review_brief` (`runs`, and `run_rows` in its rationale) | `loom_code_history` on the `all` toolset; `loom_op` with `op="code.history"` | `CodeClient.history(...)`      | `client.code.history(...)`     | `loom call code.history path=<path> --namespace <code-ns>`                                                                                                                | None: the dashboard does not read `code.history`; the review brief drawer lists one pull request's runs.                                    | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says |
+| Review an open pull request with its runs' evidence | `code.review_brief` with `open: true` (`runs` with `checks` and `requirements`)                    | `loom_op` with `op="code.review_brief"`                                      | `CodeClient.review_brief(...)` | `client.code.reviewBrief(...)` | `loom call code.review_brief pr_number=<n> open=true --namespace <code-ns>`; `loom runs --pr <n> --repo <repo>` lists the pull request's runs with their state and checks | The review brief drawer: **Go to PR** with the open pull request's number, or a PR number in a run's detail or on the **Runs** board        | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says |
+| Why a line exists                                   | `code.why` with `path`, `start_line`, `end_line`, `repo`, `at_commit`                              | `loom_op` with `op="code.why"`                                               | `CodeClient.why(...)`          | `client.code.why(...)`         | `loom why src/billing/rounding.py:40-60 --repo <owner/name>`                                                                                                              | **Why** on a step of a merged pull request's review brief                                                                                   | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says |
+| Catch up on an area                                 | `code.catch_up` with `prefix`, `path` or `symbol`, `since`, `until`, `repo`                        | `loom_op` with `op="code.catch_up"`                                          | `CodeClient.catch_up(...)`     | `client.code.catchUp(...)`     | `loom catch-up src/billing/ --since 2026-11-01 --repo <owner/name>`                                                                                                       | A repository's **Catch up** tab                                                                                                             | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says |
+| Mark an area as caught up                           | `code.catch_up` with `remember: true`                                                              | `loom_op` with `op="code.catch_up"`                                          | `CodeClient.catch_up(...)`     | `client.code.catchUp(...)`     | `loom catch-up src/billing/ --remember`                                                                                                                                   | **Mark as caught up** on the **Catch up** tab                                                                                               | The agent sends it only when its person asks, as the `loom-code` skill says           | The agent sends it only when its person asks, as the `loom-code` skill says           |
 
 ## Limits and failure modes
 

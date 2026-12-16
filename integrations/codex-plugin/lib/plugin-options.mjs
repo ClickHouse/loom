@@ -23,6 +23,7 @@ import {
   agentMode,
   claudeEntryInUse,
   envSwitch,
+  loomConfig,
   loomConfigPath,
   loomTokenPath,
   MODES,
@@ -124,8 +125,9 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
  *  agent's shell does not carry: the endpoint's URL and mode, the setting of
  *  the prompt's code pointers (`prompt_pack` alone: a session that turns the
  *  prompt's context off leaves the answer as it is), the `prompt_context`,
- *  `prompt_recall`, `native_memory`, `capture_review` and `local_first`
- *  options as written, and whether Claude Code ran the hook as its plugin's.
+ *  `prompt_recall`, `native_memory`, `capture_review`, `local_first` and
+ *  `pr_decisions` options as written, and whether Claude Code ran the hook as
+ *  its plugin's.
  *  A session whose Claude entry is not in use removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   if (!claudeCodeHooks(env)) return;
@@ -151,6 +153,7 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     native: String(env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || ""),
     review: String(env.CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW || ""),
     localFirst: String(env.CLAUDE_PLUGIN_OPTION_LOCAL_FIRST || ""),
+    prDecisions: String(env.CLAUDE_PLUGIN_OPTION_PR_DECISIONS || ""),
   });
 }
 
@@ -214,6 +217,27 @@ function installCaptureReview({ tmp } = {}) {
 /** The saved `local_first` option, "" when no session saved one. */
 export function installLocalFirst({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).localFirst || "");
+}
+
+/** The saved `pr_decisions` option, "" when no session saved one. */
+export function installPrDecisions({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).prDecisions || "");
+}
+
+/** Whether the coding plugins offer a PR's decisions block after `gh pr
+ *  create` or `gh pr edit` on this install, and which switch says so:
+ *  LOOM_PR_DECISIONS, then `pr_decisions` in ~/.loom/config.json, then the
+ *  `pr_decisions` plugin option; on by default. A value that is no on or off
+ *  word is left to the next. */
+export function prDecisionsSetting(env = process.env, config = loomConfig()) {
+  for (const [on, source] of [
+    [envSwitch("LOOM_PR_DECISIONS", null, env), "LOOM_PR_DECISIONS"],
+    [envSwitch("pr_decisions", null, config), "~/.loom/config.json"],
+    [envSwitch("CLAUDE_PLUGIN_OPTION_PR_DECISIONS", null, env), "plugin option"],
+  ]) {
+    if (on !== null) return { on, source };
+  }
+  return { on: true, source: "default" };
 }
 
 /** The environment a script in the agent's shell reads capture review's

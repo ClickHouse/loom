@@ -63,6 +63,7 @@ loom proposals review-policy --namespace <ns> independent --apply
 | `retention_days`, `warm_days`, `tag_registry`                   | Namespace retention and tiering, and per-type retention / dedup thresholds. `0` keeps forever. See [retention and erasure](memory/retention-and-erasure.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `conversation_logging_enabled`, `capture_generation_io`         | Consent for storing transcripts, and for sending prompt and completion text to Langfuse. Both opt-in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `consolidation_enabled`, `daily_cost_cap_usd`, `coverage_sweep` | Background consolidation, the namespace's upstream spend cap, and the extraction coverage sweep.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `link_suggestions`                                              | `false` turns link and kind suggestions off for the namespace's coding captures; omitted keeps the stored value. The dashboard has no control for it: set it with `loom namespace set <ns> link_suggestions=false --apply` or the SDK's `namespaces.register(link_suggestions=False)`. Turning it off answers 503 `OVERLOADED` (`retry_after_s` 30) until every live replica runs a build that keeps it ([rolling upgrades](../architecture/rolling-upgrades.md)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `curator_mode`                                                  | Whether the curator's scheduled pass reads the namespace: `off` (the default), `findings`, which reports what `curator.status` reports and calls no model, or `assist`, which also asks a model whether each pending proposal fits the namespace's guide and drafts an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it, as a candidate an administrator reviews, and prepares a correction plan for a reported fact that a shared document contradicts, which changes nothing until a person accepts it. In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not marked `high`, cut to 2,000 characters, the questions people keep asking that no search answered, the text of open missing-knowledge reports, cut to 600 characters, the passages of its shared documents that answer them, and each reported fact of its shared scope that is not marked `high`, with the words of the report about it and the passages of its shared documents on the subject. Only a shared memory namespace takes `findings` or `assist`: a person's own namespace and a namespace of another kind take `off`. A pass also needs the deployment's own switch: `curator.status` lists [what the curator needs](../architecture/curator.md#what-the-curator-needs) in the namespace, whether each is met and who can change it. In `findings` and in `assist` a pass also stores the namespace's [finding counts](../architecture/curator.md#the-finding-counts), one row a day: they are stored only while the curator worker is on and the namespace's mode is not `off`. See [the namespace's mode](../architecture/curator.md#the-namespaces-mode). |
 
 ```python
@@ -116,7 +117,10 @@ the data, run an erasure first
 [retention and erasure](memory/retention-and-erasure.md)). An `all_mine` search skips a
 soft-deleted namespace, and a call that names no namespace never lands in one, so its
 memories stop reaching an agent's recall; a call that addresses it still reads it.
-`namespace.register` with `active=true` reactivates it.
+`namespace.register` with `active=true` reactivates it. A namespace with an active
+[legal hold](memory/retention-and-erasure.md#legal-holds) is not deleted:
+`namespace.delete` and `collection.delete` answer 423 `LEGAL_HOLD` naming the holds until
+they are released.
 
 ## Membership and grants
 
@@ -269,15 +273,19 @@ do not own, and a namespace holds at most 100 rules.
 viewer of the destination namespace, including viewers who cannot read the source.
 Choose a source name and conditions you are willing to show them.
 
+`loom copy-rule save` reads the rule from a file that holds one JSON object, here
+`{"rule_id": "runbooks", "from_namespace": "alice-notes", "conditions": {"tags_all": ["runbook"], "verified": true}}`.
+`save` and `delete` are dry runs until `--apply`, and a file without `enabled` saves the
+rule paused.
+
 ```console
-$ loom call memory.copy_rule.set --namespace team-support rule_id=runbooks \
-    from_namespace=alice-notes conditions:='{"tags_all": ["runbook"], "verified": true}'
-$ loom call memory.copy_rule.list --namespace team-support
-$ loom call memory.copy_rule.run --namespace team-support rule_id=runbooks
-$ loom call memory.copy_rule.delete --namespace team-support rule_id=runbooks
+$ loom copy-rule save --namespace team-support --from runbooks.json --apply
+$ loom copy-rule list --namespace team-support
+$ loom copy-rule run runbooks --namespace team-support
+$ loom copy-rule delete runbooks --namespace team-support --apply
 ```
 
-The typed calls take the same fields. In Python:
+The typed calls take the fields of that object. In Python:
 
 ```python
 from loom import Agent
@@ -377,7 +385,7 @@ A rule never reads a deleted memory, a memory filed under a user (`user_id` othe
 
 ```console
 $ loom copy-rule run runbooks --namespace team-support
-$ loom call memory.copy_rule.run --namespace team-support rule_id=runbooks limit=20
+$ loom copy-rule run runbooks --namespace team-support --limit 20
 ```
 
 `loom copy-rule run` prints the counts, one line a memory and the rule's `revision`.
@@ -522,15 +530,16 @@ One row an action, one column a surface. A cell that names no way to take the ac
 
 | Action                                                                            | Op and fields                                                                   | MCP                                                                                             | Python SDK                               | TypeScript SDK                   | CLI                                                                                    | Dashboard (Copy rules tab)                                                            |
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Save a rule (add or revise)                                                       | `memory.copy_rule.set`                                                          | None: answers `OP_NOT_ON_MCP`. A person saves a rule.                                           | `agent.client.memory.copy_rule_set(...)` | `client.memory.copyRuleSet(...)` | `loom call memory.copy_rule.set`                                                       | **Add copy rule**, **Revise**                                                         |
+| Save a rule (add or revise)                                                       | `memory.copy_rule.set`                                                          | None: answers `OP_NOT_ON_MCP`. A person saves a rule.                                           | `agent.client.memory.copy_rule_set(...)` | `client.memory.copyRuleSet(...)` | `loom copy-rule save --namespace <ns> --from <file> --apply`                           | **Add copy rule**, **Revise**                                                         |
 | List rules, with schedule, last run and next due time                             | `memory.copy_rule.list`                                                         | `loom_op` with `op="memory.copy_rule.list"`                                                     | `.copy_rule_list(...)`                   | `.copyRuleList(...)`             | `loom copy-rule list --namespace <ns> [--json]`                                        | The list, and the state lines of each rule                                            |
 | Preview                                                                           | `memory.copy_rule.run` (`dry_run` true, the default)                            | `loom_op` with `op="memory.copy_rule.run"`                                                      | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns>`                                        | **Preview**                                                                           |
 | Run the previewed revision (the owner)                                            | `memory.copy_rule.run` with `dry_run: false` and `revision`                     | `loom_op`, on the owner's own connection                                                        | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns> --apply --revision <n>`                 | The **Propose** button of the preview                                                 |
 | Schedule                                                                          | `memory.copy_rule.set` with `schedule_hours` (1 to 720) and `schedule_revision` | None: a consent is a save.                                                                      | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --every <n>h\|<n>d --revision <n>` | **Run on a schedule**, then the interval and **Save schedule**                        |
 | Turn a schedule off                                                               | `memory.copy_rule.set` with `schedule_hours: 0`                                 | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --off`                             | **Run on a schedule**, off                                                            |
 | Request a run of a scheduled rule (a service account that writes the destination) | `memory.copy_rule.run` with `dry_run: false`; `revision` optional               | `loom_op` with `op="memory.copy_rule.run"`                                                      | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns> --apply`                                | None: a service account does not sign in. **Past runs** lists the run as "Requested". |
-| Pause, resume                                                                     | `memory.copy_rule.set` with `enabled`                                           | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom call memory.copy_rule.set` with the stored rule and `enabled`                    | The **Enabled** switch                                                                |
-| Delete                                                                            | `memory.copy_rule.delete`                                                       | None: answers `OP_NOT_ON_MCP`. A person deletes a rule.                                         | `.copy_rule_delete(...)`                 | `.copyRuleDelete(...)`           | `loom call memory.copy_rule.delete`                                                    | **Delete**                                                                            |
+| Pause, resume                                                                     | `memory.copy_rule.set` with `enabled`                                           | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule pause\|resume <rule_id> --namespace <ns>`                              | The **Enabled** switch                                                                |
+| Delete                                                                            | `memory.copy_rule.delete`                                                       | None: answers `OP_NOT_ON_MCP`. A person deletes a rule.                                         | `.copy_rule_delete(...)`                 | `.copyRuleDelete(...)`           | `loom copy-rule delete <rule_id> --namespace <ns> --apply`                             | **Delete**                                                                            |
+| List the past previews and runs                                                   | `audit.list` with `event_type`                                                  | None: answers `OP_NOT_ON_MCP`.                                                                  | `agent.client.audit.list(...)`           | `client.audit.list(...)`         | `loom copy-rule runs --namespace <ns> [--rule <rule_id>] [--limit <n>] [--json]`       | **Past runs**                                                                         |
 | Decide a proposal a run wrote                                                     | `memory.proposal_decide`                                                        | `loom_op` with `op="memory.proposal_decide"`; only a person who did not propose the row accepts | `.proposal_decide(...)`                  | `.proposalDecide(...)`           | `loom proposals accept\|reject <key> --namespace <ns> --sha256 <hash> --apply`         | The Review queue's proposals                                                          |
 
 The scheduled run itself has no caller: a worker makes it when the rule is due, and the
@@ -586,7 +595,7 @@ What its members can then count on:
 - **A member's sessions start with its guide and its pinned rows,** in whichever of the
   member's namespaces the session runs, once the member has taken the namespace up
   ([below](#what-a-session-is-given-from-other-namespaces)). Pinning a row
-  (`memory.pin`) is what puts it in front of every member.
+  (`memory.set` with `pinned: true`) is what puts it in front of every member.
 - **A file rule reaches a member before the edit.** A rule for the files it covers is a
   `memory.set` with `files` and the `constraint` tag: `files=["src/payments/charge.py"]`,
   `tags=["constraint"]`. A member who took the namespace up is given it by
@@ -679,8 +688,8 @@ member's own namespace starts with the team's standing rules without asking for 
   `false` row **Not in your sessions**, the Flow page says it on the namespace's row,
   and `loom namespace list` prints it as a column. To take a namespace up, pick it in
   the picker, choose **Take it up** on its Flow row, or call `namespace.mark_seen`
-  (`loom call namespace.mark_seen namespace=<name>`; over MCP, `loom_op` with that
-  operation's name). A namespace a client token reads through its creator is taken up by
+  (`loom namespace take-up <name>`; over MCP, `loom_op` with that operation's name). A
+  namespace a client token reads through its creator is taken up by
   the creator, so its row offers no action. A session that runs in the namespace itself
   reads all of it, taken up or not. A visit also takes up a collection the caller
   reaches with no grant of their own (through an ancestor collection's grant, a group's
@@ -1702,6 +1711,11 @@ A repeat under the same `Idempotency-Key` answers the stored answer and writes n
 repeat without one finds each applied draft no longer proposed, or refused by its guard,
 and writes nothing either.
 
+From a terminal, `loom namespace tune <namespace>` prints one line a draft and writes
+nothing, `--out <file>` keeps the drafts with the values they were read with, and
+`loom namespace tune <namespace> --from <file> --only <index>` prints the chosen drafts
+and with `--apply` sends their ids, never a text.
+
 ### Ontology drafts
 
 The entity types and relation verbs extraction is offered are the namespace's accepted
@@ -1912,6 +1926,17 @@ command conventions row (key `repo:<id>/command-flags/shell`) and command cost r
 the ladder below counts them, as rows the ledger records under the agent.
 `context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
+A call carries a hint only for a namespace the role gate checked or, for a call addressed by a row's id, the namespace
+its handler admitted the caller on: an op that skips the gate's namespace check, such as `memory.verify` or
+`code.repos`, carries none.
+A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
+one, can be told a code once in each and the cap applies in each.
+A hint from the agent's profile can quote a memory key, a key prefix, a repository name and counts from the calls every
+user made under the agent, so it reaches only a call that reads the whole namespace. A call narrowed to one user or
+session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
+fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
+in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP handshake and is refused
+`mentor.brief`.
 `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
 

@@ -23,6 +23,7 @@ from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.naming import SENTINEL
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.api.models_common import IdentityName, _Identity
+from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
@@ -106,7 +107,7 @@ class ContextPackInput(_Identity):
     # Per-section token budgets that override the mode's defaults, keyed by
     # section name; a section never gets fewer than 80 tokens.
     section_token_budgets: dict[str, int] = Field(
-        default_factory=dict, json_schema_extra=MCP_HIDDEN
+        default_factory=dict, json_schema_extra=MCP_HIDDEN, fail_fast=True
     )
     # Optional caller-specified block ordering. Values are section names: skills,
     # other_namespaces, working_memory, profile, namespace_health, namespace_guide,
@@ -217,7 +218,7 @@ class ContextBlock(BaseModel):
     source_count: int = 0
 
 
-class ContextUseGuidance(DecisionTrustOptional):
+class ContextUseGuidance(DecisionTrustOptional, KindStateOptional):
     @model_serializer(mode="wrap")
     def _omit_unchanged(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)

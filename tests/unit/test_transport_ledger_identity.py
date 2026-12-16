@@ -79,7 +79,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str, **token: Any) -> _Served:
             (
                 genai.request_identity().get("user_id", ""),
                 customer.attribution().user_id,
-                ledger_identity(served.sent)["user_id"],
+                ledger_identity(served.op.name, served.sent)["user_id"],
             )
         )
         return base.output_model.model_construct()
@@ -189,7 +189,7 @@ def test_the_budget_row_names_the_ledger_rows_agent_on_both_transports(
 ) -> None:
     served = _serve(monkeypatch, name)
     served.over_http(body)
-    assert ledger_identity(body)["agent"] == agent
+    assert ledger_identity(name, body)["agent"] == agent
     served.over_mcp(body)
     assert served.row_agents == [("http", agent), ("mcp", agent)]
 

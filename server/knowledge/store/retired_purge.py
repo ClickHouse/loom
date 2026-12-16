@@ -15,8 +15,10 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import NamedTuple
 
+from server.core.ch import sequential_reads
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient
+from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.store import chunk_terms
 
 # A retired version's key in the side table: (org, namespace, embedding model, address,
@@ -50,6 +52,9 @@ WHERE org = {org:String} AND namespace = {namespace:String}
   AND (superseded_at IS NULL OR superseded_at < {deleted_before:DateTime})
   AND version < {written_before:UInt64}
 """
+# Appended in a namespace with an active legal hold: a held document keeps every version.
+# A target of a kind this build does not know fails the statement.
+_NOT_HELD = "  AND (namespace, source_uri) NOT IN (" + HELD_DOCUMENTS_SQL + ")\n"
 
 _OF_VERSIONS = (
     "WHERE org = {org:String} AND namespace = {namespace:String} "
@@ -105,21 +110,25 @@ async def purgeable_documents(
     *,
     deleted_before: datetime,
     written_before: int,
+    held: bool = False,
 ) -> dict[str, Purgeable]:
     """Which of these addresses hold an imported document that is live, or was deleted
     before `deleted_before`, in a row stamped before `written_before` (a document
-    version, epoch nanoseconds), each with its row's revision. `uris` fits one bound
+    version, epoch nanoseconds), each with its row's revision. With `held` (the
+    namespace has an active legal hold) none a hold covers. `uris` fits one bound
     parameter (`ch_params.chunks`)."""
-    rows = await ch.query_all(
-        _PURGEABLE,
-        params={
-            "org": org,
-            "namespace": namespace,
-            "uris": list(uris),
-            "deleted_before": deleted_before,
-            "written_before": written_before,
-        },
-    )
+    with sequential_reads():
+        rows = await ch.query_all(
+            _PURGEABLE + (_NOT_HELD if held else ""),
+            params={
+                "org": org,
+                "namespace": namespace,
+                "uris": list(uris),
+                "deleted_before": deleted_before,
+                "written_before": written_before,
+                **({"held_ns": [namespace]} if held else {}),
+            },
+        )
     return {str(r["source_uri"]): Purgeable(int(r["revision"]), bool(r["deleted"])) for r in rows}
 
 

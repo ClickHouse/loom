@@ -23,13 +23,13 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
-from server.code.app.index import erasing, tier_health
+from server.code.app.index import erasing, shards, tier_health
 from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockLost,
     check_held,
     entry_lock,
-    tier_lease,
+    pass_lease,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
@@ -38,6 +38,7 @@ from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
+from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.repos import checkout_for, externally_indexed
@@ -107,7 +108,8 @@ async def run_tier[R: TierResult](
     extras: Callable[[R], dict[str, Any]] | None = None,
     health_tier: str = "",
 ) -> R:
-    """One pass of a compiler tier over every configured entry it owns.
+    """One pass of a compiler tier over every configured entry it owns, of those this
+    process runs: on a workers pod in Postgres mode, its shard's (`shards.owned`).
 
     The pass starts at the entry the last one left as its cursor, and ends, marked behind,
     before an entry whose last run would not fit the time it has left, the cursor on that
@@ -155,7 +157,7 @@ async def run_tier[R: TierResult](
         else:
             await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
         if gc_checkout:
-            await _gc_checkout(cfg, producer)
+            await gc_tier_checkout(cfg, producer)
 
     # Recorded so /v1/admin/workers.status shows last_run_at / outcome and a
     # stalled tier is diagnosable.
@@ -167,6 +169,8 @@ async def run_tier[R: TierResult](
                 configured_repos(), await org_registry.work_refused(), lambda c: c.org
             )
         )
+        # A workers pod in Postgres mode runs only the entries its shard owns.
+        entries = await shards.owned(entries)
         _keep_runs(tier, entries)
         entries = rotate_to(entries, pass_context.resume_cursor(), key=cut_key)
         started_one = False
@@ -226,7 +230,7 @@ def _entry_held(
     if entry_locked:
         return entry_lock(cfg.org, cfg.namespace, wait=False)
     if pg.enabled():
-        return tier_lease(tier, cfg.org, cfg.namespace)
+        return pass_lease(f"code_tier:{tier}", cfg.org, cfg.namespace)
     return contextlib.nullcontext()
 
 
@@ -242,11 +246,13 @@ async def _visit[R: TierResult](
 ) -> None:
     """Run one entry under what it holds (`_entry_held`): a held entry is a skip, any
     other failure the entry's error. A run that applied a delta or failed is noted with
-    how long it took (`_note_run`)."""
+    how long it took (`_note_run`). The mirror sweep keeps the entry's mirror and checkout
+    while it runs (`shards.running`)."""
     applied, failed, started = result.deltas_applied, len(result.errors), time.monotonic()
     try:
-        async with _entry_held(tier, cfg, entry_locked=entry_locked):
-            await run_entry(repo, cfg)
+        with shards.running([cfg]):
+            async with _entry_held(tier, cfg, entry_locked=entry_locked):
+                await run_entry(repo, cfg)
     except EntryLockHeld as held:
         reason = (
             f"{cfg.namespace}: entry lock held (full pass running)"
@@ -304,7 +310,9 @@ async def _record_success(
         await tier_health.owned(repo, cfg.org, cfg.namespace, tier)
 
 
-async def _gc_checkout(cfg: RepoConfig, producer: str) -> None:
+async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
+    """`gc_if_due` of the `producer` tier's checkout of `cfg`, when it is a standalone
+    repository (`_checkout_metadata_error`); a failure is logged, never raised."""
     import asyncio
 
     from server.code.app.index.mirrors import gc_if_due
@@ -504,7 +512,7 @@ def _share_mirror_packs(checkout: Path, bare: Path) -> None:
     """Make the checkout's packs the mirror's files: hard-link each mirror pack it lacks,
     then drop the `.keep` of a shared pack the mirror's gc or a new clone removed. When
     the checkout may now hold objects twice (its own packs, a copy an older version
-    fetched, or a pack the mirror dropped), its gc mark goes, so `_gc_checkout`'s
+    fetched, or a pack the mirror dropped), its gc mark goes, so `gc_tier_checkout`'s
     `gc_if_due` runs after this pass and keeps only what the shared packs lack. The
     checkout stays a standalone repository, so an older version's jobs, which mount
     only the checkout, still read it. Where no pack can be linked (another filesystem,
@@ -697,18 +705,21 @@ async def open_tier_delta(
     target: str,
     path: Path,
     shape: Mapping[str, object],
+    *,
+    versions: tuple[int, ...] = DELTA_VERSIONS,
 ) -> DeltaFile:
-    """`open_delta` for the tier's run from `base` to `target` under `shape`. A refusal
-    the same run would meet again (over a cap, a link, not a regular file) holds the
-    tier (`refusal_held`) under the caps that open read, not the ones in effect once it
-    failed; a delta that changed while it was read holds nothing."""
+    """`open_delta` for the tier's run from `base` to `target` under `shape`, applying
+    the delta `versions` the tier reads. A refusal the same run would meet again (over a
+    cap, a link, not a regular file) holds the tier (`refusal_held`) under the caps that
+    open read, not the ones in effect once it failed; a delta that changed while it was
+    read holds nothing."""
     import asyncio
 
     from server.code.app.index.delta_file import delta_caps, open_delta
 
     caps = delta_caps()
     try:
-        return await asyncio.to_thread(open_delta, path, caps)
+        return await asyncio.to_thread(open_delta, path, caps, versions=versions)
     except FileRefused as e:
         if not e.changed:
             check_held()

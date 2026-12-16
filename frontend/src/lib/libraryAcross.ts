@@ -1,6 +1,7 @@
 /** The Library's read of several places at once (All documents, a search everywhere): one
  *  `knowledge.list` naming them all, and which of them it could not read. */
 import { type CheckStateOut, listKnowledge, type KnowledgeEntry, type KnowledgeListResponse } from "../api";
+import type { Draft } from "../api/documentDrafts";
 import { ApiError } from "./errors";
 
 /** `namespace` and the 100 `namespaces` beside it: the most places one read names. */
@@ -42,6 +43,8 @@ export interface AcrossPage {
   protectedIgnored: boolean;
   /** The server ignored `has_open_draft` (a build a release behind): the rows are every document. */
   draftIgnored: boolean;
+  /** With `has_open_draft`: the drafts of the places read, a new document's too. */
+  drafts: Draft[];
 }
 
 type ListOpts = Omit<NonNullable<Parameters<typeof listKnowledge>[1]>, "namespaces" | "signal">;
@@ -86,6 +89,7 @@ export async function listAcross(
       hiddenIgnored: false,
       protectedIgnored: false,
       draftIgnored: false,
+      drafts: [],
     };
   }
   const read = (names: string[]) =>
@@ -110,6 +114,7 @@ export async function listAcross(
       hiddenIgnored: ignored.includes("holds_hidden_text"),
       protectedIgnored: ignored.includes("protected"),
       draftIgnored: ignored.includes("has_open_draft"),
+      drafts: page.drafts ?? [],
     };
   };
   try {

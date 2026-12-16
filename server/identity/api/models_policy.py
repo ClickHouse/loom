@@ -127,7 +127,7 @@ class PolicyCheckInput(BaseModel):
     )
     # Evaluate these rules instead of the stored ones — validate a rule before
     # storing it, or replay a stored trace against a candidate rule.
-    rules: list[dict[str, Any]] | None = None
+    rules: list[dict[str, Any]] | None = Field(default=None, fail_fast=True)
 
 
 class PolicyCheckOutput(BaseModel):

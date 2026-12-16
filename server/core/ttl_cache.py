@@ -147,6 +147,7 @@ CACHE_NAMES = frozenset(
         "embedding.vectors",
         "identity.autoregistered",
         "identity.history_rules",
+        "identity.link_suggestions",
         "identity.namespace_rows",
         "identity.ontology_cardinality",
         "identity.retention_stamps",
@@ -166,9 +167,11 @@ CACHE_NAMES = frozenset(
         "knowledge.bm25_sessions",
         "knowledge.body_marks",
         "knowledge.copy_stamps",
+        "knowledge.decision_links_fleet",
         "knowledge.index_skips",
         "knowledge.query_history_breakers",
         "knowledge.repo_docs",
+        "knowledge.slack_people",
         "llm.gateway_held",
         "llm.identity",
         "memory.admission_vectors",
@@ -219,8 +222,10 @@ CACHE_NAMES = frozenset(
         "transport.budget_windows",
         "transport.mcp_agents",
         "transport.mcp_begin_failed",
+        "transport.mcp_claimed_runs",
         "transport.mcp_instructed",
         "transport.mcp_runs",
+        "transport.mcp_startup_recalls",
     }
 )
 # The caches whose `maxsize` is a callable reading a setting of their own, so a

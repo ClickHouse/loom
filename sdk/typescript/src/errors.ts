@@ -254,7 +254,8 @@ export class IdempotentInProgress extends BackendUnavailable {
 }
 /**
  * `code` of a `BackendUnavailable` whose request got no complete response. Its message
- * names the base URL: `<op>: cannot reach <baseUrl>: …` (the connection failed),
+ * names the base URL, which holds no `user:password@`, query or fragment:
+ * `<op>: cannot reach <baseUrl>: …` (the connection failed),
  * `no response from <baseUrl>: …` or `response from <baseUrl> cut off: …` (the call may
  * have run); `.retryable` says which. Stable, so a caller can branch on it the way it
  * branches on a server `detail.code`.
@@ -325,7 +326,7 @@ interface ErrorLike {
 }
 
 // How deep connectFailed follows `cause` and `errors` before giving up.
-const CAUSE_DEPTH = 4;
+export const CAUSE_DEPTH = 4;
 
 /**
  * Whether `e`, or an error it wraps, is a failure to connect: the request never left, so

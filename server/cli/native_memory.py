@@ -33,6 +33,7 @@ from server.cli.doctor_client import (
     _object,
     claude_dir,
 )
+from server.code.domain.index.remote import without_user_info
 
 SCAN_CAP = 1000  # not a setting: the plugins' lib/native-memory.mjs counts as many notes
 _ENV_SWITCH = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
@@ -84,12 +85,14 @@ def _git(args: list[str], cwd: Path) -> str | None:
 def checkout_remote(project: Path, env: Mapping[str, str]) -> str:
     """The URL the plugins' `resolveRemote` takes a checkout's `repo:<id>` from, without
     its index cache: `LOOM_REPO_REMOTE`, the `upstream` remote, `origin`, else the first
-    remote with a URL; "" outside a repository or without a remote."""
+    remote with a URL; "" outside a repository or without a remote. It is returned
+    without the user info of a URL with a scheme, as the plugins read it, so the id is
+    the one they derive."""
     if override := env.get("LOOM_REPO_REMOTE", "").strip():
-        return override
+        return without_user_info(override)
     for name in ("upstream", "origin", *(_git(["remote"], project) or "").split()):
         if url := _git(["config", "--get", f"remote.{name}.url"], project):
-            return url
+            return without_user_info(url)
     return ""
 
 

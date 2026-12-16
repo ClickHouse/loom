@@ -35,6 +35,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 
@@ -60,6 +61,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `anchor_warnings` | `list[AnchorWarningOut]` | Anchors the write could not track; the document is stored either way. |
 | `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
 | `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
+| `decision_warnings` | `list[DecisionWarningOut]` | decisions: entries stored but not linked, or still linked to a decision that left, and decisions argument items not merged; the document is stored either way. |
 
 ## `knowledge.bulk_add`
 
@@ -491,7 +493,7 @@ Fetch a single document by source_uri.
 | `include_turns` | `bool` | `False` | Also return every turn of a meeting or chat document, 200 a page, in `discussion.turns`, each with its char range in the whole document's text; false returns the discussion fields without turns. |
 | `turns_cursor` | `str \| None` | `None` | The `discussion.next_turns_cursor` of the page before, to read the next 200 turns; needs include_turns. |
 | `draft` | `Literal['mine'] \| None` | `None` | `mine`: also serve your open draft of this document with its text. |
-| `draft_id` | `str \| None` | `None` | A writer reads this draft of the document with its text. |
+| `draft_id` | `str \| None` | `None` | Read this draft of the document with its text: a writer of the namespace, its author, or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of the trunk. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -520,6 +522,7 @@ Fetch a single document by source_uri.
 | `derived_from` | `list[DerivedFromOut] \| None` | The documents this one was built from, each with its state now, as you may know of them; [] when it names none, null when they were not read (as stale_sections). |
 | `replaced_by` | `ReplacedByOut \| None` | The live document that replaces this one, as you may know of it; also on `found: false` for a deleted address a live document replaces (a rename). |
 | `replaces` | `list[ReplacesOut] \| None` | The documents this one replaces, each with who declared it and whether it is still live, as you may know of them; [] when it replaces none, null when not read. |
+| `rests_on` | `list[RestsOnOut] \| None` | The decisions this document rests on, in frontmatter order, as you may know of them; [] when it names none, null when its marks or its links were not read (degraded names marks_unread or links_unread) or no parse record holds its text yet. |
 | `protected` | `bool \| None` | Whether an agent's change of the document is refused: a person protected it, or a protected prefix of its namespace covers it. |
 | `protected_by` | `str \| None` | Who protected the document and when (UTC); '' and null when only a prefix covers it. |
 | `protected_at` | `datetime \| None` |  |
@@ -527,7 +530,7 @@ Fetch a single document by source_uri.
 | `change_note` | `str \| None` | What the live revision's write changes and why, as its writer sent it. |
 | `published_by` | `str \| None` | The person who published the live revision from an agent's draft ('' for a direct write). |
 | `your_draft` | `DraftOut \| None` | Your draft of the document: your newest open one from any session, whose content_sha256 your next write sends as expected_draft_sha256, else the last one decided within 30 days; without its text. |
-| `draft` | `DraftOut \| None` | With its text: the draft `draft_id` names (a writer of the namespace or its author), or with `draft: "mine"` the open one `your_draft` names; null for a draft you may not read. |
+| `draft` | `DraftOut \| None` | With its text: the draft `draft_id` names (a writer of the namespace, its author, or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of the trunk, who is served no `review`), or with `draft: "mine"` the open… |
 | `drafts` | `list[DraftOut] \| None` | For a writer of the namespace: every draft of the document from the last 30 days, open first, then the newest, without their text; null for a viewer. |
 | `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is an earlier ingestion's passages, with today's title, description, tags and metadata; else ''. |
 | `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
@@ -673,6 +676,7 @@ Report a namespace's documents, read-only.
 | `document_budget_bytes` | `int` | `32768` | document_over_budget: a document written as text or a repository's document larger than this, in UTF-8 bytes, is reported; 1,024 to 16,777,216 (default 32,768). |
 | `section_budget_bytes` | `int` | `8192` | section_over_budget: a section of such a document larger than this, in UTF-8 bytes, is reported; 256 to 4,194,304 (default 8,192). |
 | `check_texts` | `list[CheckTextIn]` | *(computed)* | Check these Markdown files of a checkout as the repository mirror would parse them, against the trunk code index, storing nothing: at most 50, 1 MiB of text in all. |
+| `decisions_of` | `list[str]` | *(computed)* | Answer, for up to 50 addresses of the namespace, what removing each would do to the decisions mined from it (`removal_effects`); every other section is skipped. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -695,6 +699,8 @@ Report a namespace's documents, read-only.
 | `anchors` | `AnchorTotals` | The namespace's anchors and open marks. |
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
 | `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
+| `removal_effects` | `list[RemovalEffect]` | With `decisions_of`: one per address, in request order; empty otherwise. |
+| `cascade` | `CascadeCounts \| None` | The namespace report: decisions retired, deleted for good and kept after their document was removed; null with `source_uri` or `decisions_of`, or when unread. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
 
 ## `knowledge.legal_hold.get`
@@ -709,8 +715,10 @@ One legal hold, released ones too, and with `documents` a page of the documents 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `hold_id` | `str` | required | The hold, "H-7". |
 | `documents` | `bool` | `False` | List the documents the hold covers. |
+| `waiting_only` | `bool` | `False` | Only documents whose deletion or erasure waits on a legal hold; implies documents. |
+| `if_removed` | `list[HoldTargetInput]` | *(computed)* | List the documents these targets of the hold cover and no other target of it covers, what removing them lets go, in place of the hold's documents; implies documents. |
 | `limit` | `int` | `100` | Documents per page, 1-500. |
-| `cursor` | `str \| None` | `None` | The previous page's next_cursor. |
+| `cursor` | `str \| None` | `None` | The previous page's next_cursor, sent with the same filters. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -738,7 +746,7 @@ A namespace's legal holds, newest first, with what each covers.
 | `holds` | `list[Hold]` |  |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; null on the last. |
 | `partial` | `bool` | True when `namespaces: ["*"]` left out restricted namespaces or collections you aren't a member of, so the list may not be complete; names none of them. |
-| `placement` | `Literal['open', 'not_in_release', 'rolling_out']` | Whether a hold can be placed now: `open`; `not_in_release`, this release cannot place holds; `rolling_out`, once every server runs this release. |
+| `placement` | `Literal['open', 'not_in_release', 'rolling_out']` | Whether a hold can be placed now: `open`; `rolling_out`, once every server runs this release; `not_in_release`, from a server of an older release that cannot place them. |
 
 ## `knowledge.legal_hold.place`
 
@@ -832,11 +840,14 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `has_open_draft` | `bool` | `False` | Only documents with an open draft (writers of their namespace only); `drafts` then lists every author's drafts of the last 30 days. |
 | `my_drafts` | `bool` | `False` | Only documents you hold a draft of from the last 30 days; `drafts` then lists your drafts (open, outdated, published or rejected) with their notes. |
 | `protected` | `bool` | `False` | Only protected documents: protected one by one, or under a protected prefix. |
-| `stale` | `bool` | `False` | Only documents with an open mark: a section whose described code changed, moved or went, or a source it was built from changed. |
+| `stale` | `bool` | `False` | Only documents with an open mark: a section whose described code changed, moved or went, a source it was built from changed, or a decision it rests on changed. |
 | `repo` | `str` | `''` | With `stale`: the stale sections of this repository (its id, owner/name or a code namespace), in its trunk code namespace and every namespace you can read, in place of `namespace` and `namespaces`; an unknown repository lists nothing. ''… |
+| `cause` | `Literal['code', 'source', 'decision'] \| None` | `None` | With stale: only documents whose open mark has this cause: code (their code changed), source (a document they are built from changed) or decision (a decision they rest on changed). 422 cause_needs_stale without stale. |
+| `rests_on` | `str` | `''` | Only documents that rest on this decision: <namespace>/decision:<16 hex>, memory:<namespace>/decision:<16 hex>, or decision:<16 hex> in a list of one namespace without `repo`. |
 | `mine` | `bool` | `False` | Only documents you are responsible for, as stewardship.list's `mine` means it. |
 | `holds_hidden_text` | `bool` | `False` | Only documents holding text their original hid (white text, hidden runs, invisible PDF text): the Library's Holds hidden text. |
 | `hidden_not_checked` | `bool` | `False` | Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden text (loom docs recheck-hidden reads it). |
+| `deleted_only` | `bool` | `False` | List deleted documents still inside the 89-day restore window, newest deletion first (`deleted_at`), with why and by whom they were deleted and the decisions a restore brings back. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1160,6 +1171,8 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
 | `chunks_restored` | `int` | Chunks searchable again after the restore. |
 | `original` | `Literal['kept', 'gone', 'none']` | The stored original: `kept` (downloadable again), `gone` (the sweep had removed it, so the restored document has none) or `none` (it never had one). |
+| `decisions_restored` | `int` | Decisions mined from this document that the cascade had retired and this call restored (at most 200; the lineage worker restores the rest within 15 minutes). |
+| `decisions_not_restored` | `DecisionsNotRestored` | Retired decisions not restored: `replaced` (a newer row or another writer's took the key, or a person deleted it since) and `expired` (retired more than 14 days ago). |
 
 ## `knowledge.schema_checks.get`
 
@@ -1323,6 +1336,8 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `repo` | `str` | `''` | Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code become anchors there. |
 | `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time, and refused on MCP: a person… |
 | `backfill_days` | `int \| None` | `None` | slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added later. |
+| `retention` | `SourceRetentionInput \| None` | `None` | Shared credential only: retention in force before the source's first sync pass; default none. |
+| `recording_links` | `bool` | `False` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; default false. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
 | Output field | Type | Meaning |
@@ -1341,6 +1356,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel with its name and status; a real add also says when reading started. [] for other kinds. |
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel is added its threads are also read; None for other kinds. |
 | `notice` | `str` | slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread. '' for other kinds, and when it could not be built. |
+| `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
 
 ## `knowledge.source.check`
 
@@ -1366,8 +1382,8 @@ Probe a registered document source with its stored credential or its owner's con
 | `summary` | `str` | One line: what was found, or why it failed; for slack how many channels are readable and why the others are not, in words. |
 | `checked_at` | `str` | When the probe ran, ISO UTC. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: every channel probed, with the name and status Slack answered; `read_from` ''. |
-| `participants` | `Literal['', 'available', 'unavailable']` | Slack: `available` when the token holds users:read and users:read.email (members' names and emails), else `unavailable`; '' for other kinds. |
-| `missing_scope` | `str` | With `participants` `unavailable`: the first of the two scopes the token lacks. |
+| `participants` | `Literal['', 'available', 'unavailable']` | Slack: `available` when the token holds users:read and users:read.email (members' names and emails); recording: `available` when it reads past meetings' participants; else `unavailable`; '' for other kinds. |
+| `missing_scope` | `str` | With `participants` `unavailable`: the scope the token lacks (Slack: the first of the two). |
 
 ## `knowledge.source.exclude`
 
@@ -1433,9 +1449,23 @@ One document source: its items, sync state, documents and who reads its copies.
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status and when reading started; [] otherwise. |
 | `backfill_days` | `int \| None` | Slack only, to a caller shown the items: how many days before each channel was added its threads are also read; None otherwise. |
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
-| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), and how many of its documents any hold preserves (by the source or by address). |
+| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of its documents any hold preserves (by the source or by address), and per… |
 | `hold_ids` | `list[str] \| None` |  |
 | `documents_on_hold` | `int \| None` |  |
+| `deferred_deletions` | `dict[str, int] \| None` |  |
+| `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
+| `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
+| `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |
+| `retention_unknown_time` | `int` | Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. |
+| `retention_pending` | `int` | Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. |
+| `pending_changes` | `list[PendingChange]` | Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. |
+| `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
+| `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
+| `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
+| `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
+| `time_precision_counts` | `dict[str, int]` | Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's transcript the backfill has not reached, or a document whose map write failed); {}… |
+| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
+| `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 
 ## `knowledge.source.list`
 
@@ -1594,6 +1624,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
 | `documents_pending` | `int` | Live documents still to be retired: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies the call did not retire itself; always zero for a mirrored source because its counts are withheld. |
+| `documents_on_hold` | `int` | With `delete_documents`: the source's live documents a legal hold preserves. |
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 
 ## `knowledge.source.rotate`
@@ -1615,6 +1646,37 @@ Replace a registered document source's credential.
 | `name` | `str` | The source whose credential was replaced. |
 | `probe` | `KnowledgeSourceProbe` | What the probe with the new credential found. |
 | `rotated_at` | `str` | When the credential was replaced, ISO UTC. |
+
+## `knowledge.source.set_retention`
+
+Set, preview or cancel one source's retention: a partial update.
+
+`POST /v1/knowledge.source.set_retention` · not served over MCP · role `admin` · write · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the source's documents live in. |
+| `name` | `str` | required | The source name. |
+| `retention_days` | `int \| None` | `None` | Days after an item's own time its copy is deleted for good; 0 clears source retention; unset leaves it. |
+| `retention_scope` | `Literal['discussions', 'all'] \| None` | `None` | discussions or all; unset leaves it. |
+| `cancel_pending` | `str` | `''` | The id of the source's pending retention change to cancel; nothing else may be sent with it; default none. |
+| `dry_run` | `bool` | `False` | Answer would_delete and a preview_sha256, and write nothing. |
+| `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document. |
+| `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same values. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The source name. |
+| `retention_days` | `int` | Days in force now; a pending change's value is in pending_change.next. |
+| `retention_scope` | `str` | The scope in force now. |
+| `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first; null: none. |
+| `changed` | `bool` | Whether the call wrote anything. |
+| `would_delete` | `WouldDelete \| None` | A dry run's counts; null otherwise. |
+| `pending_change` | `PendingChange \| None` | The source's pending retention change; null: none. |
+| `previous` | `RetentionValues \| None` | The values in force before a call that changed them at once; null otherwise. |
+| `restored` | `str` | What a cancel kept, as a sentence. |
+| `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
 
 ## `knowledge.source.sync_now`
 
@@ -1639,7 +1701,7 @@ Record a request to sync one document source in its sync state.
 
 ## `knowledge.source.update`
 
-Add items to a registered document source or remove them, change a gdrive source's file kinds, or turn a shared source's decision mining on or off (`mine_decisions`).
+Add items to a registered document source or remove them, change a gdrive source's file kinds, turn a shared source's decision mining on or off (`mine_decisions`), or a recording source's recording…
 
 `POST /v1/knowledge.source.update` · MCP `loom_knowledge_source_update` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
@@ -1657,7 +1719,10 @@ Add items to a registered document source or remove them, change a gdrive source
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
 | `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
-| `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added; required with add_items or add_links on a slack source (without it the call checks the channels and answers the notice, writing nothing), recorded in the audit log… |
+| `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (without it the call checks the channels and answers the notice, writing nothing)… |
+| `read_again` | `list[str]` | *(computed)* | slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, deleted, archived or the app was removed. |
+| `recording_links` | `bool \| None` | `None` | Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. |
+| `confirm` | `str` | `''` | The source's name, to confirm a change that exposes or lets content back in (turning recording links on). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1675,6 +1740,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel as now stored, with its name, status and when reading started; [] for other kinds. |
 | `notice` | `str` | Slack only: the notice to post in each channel as it reads after the update, so a client can tell when it changed; '' for other kinds, and when it could not be built. |
+| `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other kinds. |
 
 ## `knowledge.source.worker.claim`
 
@@ -2358,6 +2424,7 @@ Same fields as knowledge.add.
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 
@@ -2386,6 +2453,7 @@ Same fields as knowledge.add.
 | `anchor_warnings` | `list[AnchorWarningOut]` | Anchors the write could not track; the document is stored either way. |
 | `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
 | `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
+| `decision_warnings` | `list[DecisionWarningOut]` | decisions: entries stored but not linked, or still linked to a decision that left, and decisions argument items not merged; the document is stored either way. |
 
 ## `knowledge.vector_search_set`
 

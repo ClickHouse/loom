@@ -1,7 +1,8 @@
 import { Suspense, lazy, useState } from "react";
 import { Icon } from "@clickhouse/click-ui/Icon";
+import { runsBadgeLabel } from "../api/runsNeedYou";
 import { useStore, viewHref } from "../lib/state";
-import { MAIN, type NavItem } from "./Sidebar";
+import { MAIN, NavBadge, type NavItem } from "./Sidebar";
 import { ACTIVE, PRIMARY_IDS, primaryView } from "./mobileTabs";
 
 // The "More" sheet opens on a click: a chunk of its own.
@@ -22,6 +23,8 @@ export function MobileNav() {
   const setView = useStore((s) => s.setView);
   const [open, setOpen] = useState(false);
   const moreActive = !PRIMARY_IDS.includes(primaryView(view));
+  // The sidebar stays mounted below md and reads the Runs badge; the tab shows its count.
+  const runsNeedYou = useStore((s) => s.runsNeedYou);
 
   return (
     <>
@@ -31,6 +34,7 @@ export function MobileNav() {
       >
         {PRIMARY.map((p) => {
           const active = primaryView(view) === p.id;
+          const badge = p.id === "runs" ? runsNeedYou : null;
           return (
             <a
               key={p.id}
@@ -49,6 +53,12 @@ export function MobileNav() {
               {active && <span aria-hidden="true" className="absolute inset-x-3 top-0 h-0.5 rounded-b bg-accent" />}
               <Icon name={p.icon} size="md" aria-hidden="true" />
               <span className="text-xs font-medium">{p.label}</span>
+              {/* Pinned beside the icon, so the word stays centred under it. */}
+              {!!badge && (
+                <span className="absolute top-1 left-1/2 ml-1.5">
+                  <NavBadge count={badge} tone="default" collapsed={false} label={runsBadgeLabel(badge)} />
+                </span>
+              )}
             </a>
           );
         })}

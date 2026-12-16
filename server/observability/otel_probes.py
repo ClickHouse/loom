@@ -386,6 +386,49 @@ def _storage_series_from_rows(
     return out
 
 
+# How far behind Slack's deletions and edits the active Slack sources are: each one's
+# oldest finished walk and its recent reply round's served time, from its sync state. A
+# removed source keeps its state until `knowledge_sources.retire`, so only active rows
+# count; a Slack row's `kind` is empty, its `source_kind` names it.
+_SLACK_FOLLOW_SQL = """
+        SELECT JSONExtractString(detail, 'slack_changes_reflected_at') AS walked,
+               JSONExtractString(detail, 'slack_reply_edits_reflected_at') AS replies
+        FROM loom.code_index_state FINAL
+        WHERE startsWith(state_key, 'knowledge_source:')
+          AND (org, namespace, state_key) IN (
+              SELECT org, namespace, concat('knowledge_source:', name)
+              FROM loom.knowledge_sources FINAL
+              WHERE active AND source_kind = 'slack')
+        LIMIT 100000
+"""
+
+
+def _slack_follow_series(
+    rows: list[tuple[Any, ...]], now: Any
+) -> list[tuple[float, dict[str, str]]]:
+    """The largest lag of each check (`walk`, `recent_replies`), an empty or unreadable
+    time skipped; no point for a check no source has a time for."""
+    import datetime as _dt
+
+    lags: dict[str, list[float]] = {"walk": [], "recent_replies": []}
+    for walked, replies in rows:
+        for check, value in (("walk", walked), ("recent_replies", replies)):
+            try:
+                at = _dt.datetime.fromisoformat(str(value or ""))
+            except ValueError:
+                continue
+            if at.tzinfo is not None:
+                lags[check].append(max(0.0, (now - at).total_seconds()))
+    return [(max(found), {"check": check}) for check, found in lags.items() if found]
+
+
+def _probe_slack_follow(client: Any, now: Any) -> list[tuple[float, dict[str, str]]]:
+    """`loom.knowledge.slack_follow_lag_seconds`; nothing while source sync is off."""
+    if not settings.knowledge_source_sync_enabled:
+        return []
+    return _slack_follow_series(list(client.query(_SLACK_FOLLOW_SQL).result_rows), now)
+
+
 def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The storage housekeeping gauges; cached five minutes.
     A refused `system.view_refreshes` (a login without the grant, an engine
@@ -402,6 +445,13 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
         log.debug("view_refreshes probe failed: %s", e)
         refreshes = []
     series = _storage_series_from_rows(parts, refreshes, now=_dt.datetime.now(_dt.UTC))
+    try:
+        follow = _probe_slack_follow(client, _dt.datetime.now(_dt.UTC))
+    except Exception as e:  # noqa: BLE001 — one reading must not cost the others
+        log.debug("slack follow probe failed: %s", e)
+        follow = []
+    if follow:
+        series["slack_follow_lag_s"] = follow
     try:
         lag = list(client.query(_SLI_LAG_SQL).result_rows)
     except Exception as e:  # noqa: BLE001 — a login without SELECT on loom_telemetry

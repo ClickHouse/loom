@@ -24,6 +24,7 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration._source_states import stored_detail
 from tests.integration._sources import NAME as NATIVE
 from tests.integration._sources import seed_source
 
@@ -107,12 +108,7 @@ def _version(ch_client: Any, org: str, namespace: str, name: str) -> int:
 
 def _requested(ch_client: Any, org: str, namespace: str, name: str) -> str:
     """The stamp of the sync request that waits in the source's state, '' when none does."""
-    rows = ch_client.query(
-        "SELECT JSONExtractString(detail, 'requested_at') FROM loom.code_index_state FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",
-        parameters={"org": org, "ns": namespace, "key": f"knowledge_source:{name}"},
-    ).result_rows
-    return str(rows[0][0]) if rows else ""
+    return str(stored_detail(ch_client, org, namespace, name).get("requested_at") or "")
 
 
 def _assigned(
@@ -266,12 +262,8 @@ def test_a_refresh_of_a_paused_source_is_refused_by_name_for_both_kinds(
         assert again.status_code == 200 and again.json() == asked.json()
         assert _requested(ch_client, org, namespace, name) == stamp
     # A registration has no listing: `full` is not recorded for it.
-    full = ch_client.query(
-        "SELECT JSONExtractBool(detail, 'full') FROM loom.code_index_state FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",
-        parameters={"org": org, "ns": TEAM, "key": "knowledge_source:handbook"},
-    ).result_rows
-    assert full == [(False,)]
+    stored = stored_detail(ch_client, org, TEAM, "handbook")
+    assert stored and not stored.get("full")
 
 
 def _sign_in_on(base: str) -> bool:

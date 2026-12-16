@@ -388,6 +388,9 @@ class _ShareClock:
     def observe(self, files: int, seconds: float) -> None:
         self.pace.observe(files, seconds)
 
+    def seconds_left(self) -> float:
+        return self.pace.seconds_left()
+
 
 class _Pace:
     """Whether a commit of `files` changed files can finish
@@ -427,6 +430,10 @@ class _Pace:
         self.landed += 1
         if files > 0 and seconds > 0:
             self.rate = 0.7 * self.rate + 0.3 * (seconds / files)
+
+    def seconds_left(self) -> float:
+        """The seconds to the pass deadline, which bounds a landed commit's brief."""
+        return max(0.0, self.deadline - time.monotonic())
 
 
 def _brief_builder(cfg: Any) -> Any:

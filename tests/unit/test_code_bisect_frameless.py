@@ -558,6 +558,19 @@ def test_repro_names_template_sections_and_hashes_never_become_patterns() -> Non
     assert bi.report_text(blocks).split() == ["keep"]
 
 
+def test_a_report_keeps_the_text_after_a_comment_where_html_ends_it() -> None:
+    """`<!-->` ends at once and `--!>` ends a comment: GitHub shows the text after them."""
+    report = "Crash in <!-->getExtremes<!-- note --!> when reading -->\n"
+    assert bi.report_text(report).split() == [
+        "Crash",
+        "in",
+        "getExtremes",
+        "when",
+        "reading",
+        "-->",
+    ]
+
+
 def test_a_pr_merged_after_the_report_is_not_a_candidate() -> None:
     cands = bi.rank_candidates(
         [

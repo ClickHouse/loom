@@ -106,6 +106,15 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     ]
     if q.reviewed_only:
         where.append(attested_copy_sql("e"))
+    # A copy's created_at is its embed time, never earlier than the head's first write:
+    # it may narrow `since`, but under `until` an undated row revised or re-embedded after
+    # the bound would fall out. `date_window` dates that row by its head.
+    if q.since is not None:
+        where.append("ifNull(e.valid_at, e.created_at) >= {since:DateTime}")
+        params["since"] = q.since
+    if q.until is not None:
+        where.append("(e.valid_at IS NULL OR e.valid_at <= {until:DateTime})")
+        params["until"] = q.until
     # Private is per-agent; shared rows carry sentinel agent='_shared', so the
     # scope filter alone is right for shared reads. Wildcard `*` AND the `-`
     # identity sentinel (the default when no agent is set) both drop the

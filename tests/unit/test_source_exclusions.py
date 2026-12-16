@@ -25,6 +25,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import source_exclusions as app
 from server.knowledge.app import source_sync
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
@@ -166,7 +167,8 @@ def test_excluding_retires_the_copy_at_once(
     assert (answer.name, answer.excluded, answer.retired) == ("notes", 1, [gone])
     assert library.copies(src.source_id) == [kept]
     assert library.deletes == [[gone]] and wrote == [1]
-    # One audit row for the retirement: the source, the count and why, no document.
+    # One audit row for the retirement: the source, the count, why and the address's
+    # hash, which a document check matches; no address.
     (row,) = library.audits
     assert row["event_type"] == "knowledge.delete"
     assert row["subject"] == {
@@ -174,6 +176,7 @@ def test_excluding_retires_the_copy_at_once(
         "source_name": "notes",
         "documents": 1,
         "reason": "excluded",
+        "address_sha256s": [address_sha256(gone)],
     }
     # An address already on the list is no error and changes nothing.
     again = _exclude(add=[gone])
@@ -480,8 +483,9 @@ def test_only_who_may_remove_the_source_changes_its_list(
 
 
 def test_the_op_is_audited() -> None:
-    """Fails when the op writes no audit row, or its subject carries an address, an
-    upstream id or a title."""
+    """Fails when the op writes no audit row, its subject carries an address, an upstream
+    id or a title, or it leaves out the hashes of the addresses excluded and let back in
+    (a document check finds the row by them)."""
     op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
     assert op.audit is True and op.required_role.name == "WRITER" and not op.idempotent
     uri = assigned_uri("11111111-2222-4333-8444-000000000005", "page-1")
@@ -499,6 +503,8 @@ def test_the_op_is_audited() -> None:
         "remove": 1,
         "excluded": 4,
         "retired": 1,
+        "address_sha256s": [address_sha256(uri)],
+        "released_sha256s": [address_sha256("source-doc:gone")],
     }
     assert uri not in json.dumps(subject) and "source-doc" not in json.dumps(subject)
 

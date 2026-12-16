@@ -785,6 +785,57 @@ One Mermaid flowchart drawn from index rows.
 | `cached` | `bool` | Served from the per-commit cache; for service, and for change from a diff, from this replica's own cache. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
+## `code.draft_doc`
+
+Draft a cited document of a directory, a file or a tree of modules.
+
+`POST /v1/code.draft_doc` · MCP `loom_code_draft_doc` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
+| `namespace` | `str` | `''` | The namespace written to; '' (default) is the repository's trunk, where a maintainer publishes them; an SDK Agent sends its own namespace unless you send ''. |
+| `repo` | `str` | `''` | The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces; '' takes the MCP connection's code scope (X-Loom-Code-Scope); required otherwise. |
+| `path` | `str` | `''` | A directory (its files and those under it) or a file of the repository; '' or '.' (default) is the root. |
+| `tree` | `bool` | `False` | Draft one document per module under `path`, then an index page, `max_documents` a call; resume with `cursor`. |
+| `max_documents` | `int` | `10` | Documents considered this call (drafted, unchanged, skipped or edited), 1 to 20 (default 10). |
+| `cursor` | `str \| None` | `None` | The next_cursor of the previous call of this tree, to resume after its last module. |
+| `again` | `bool` | `False` | Draft even a document whose last draft a person rejected at these same inputs; acts on every document of the call, so send it for one path. |
+| `replace_edits` | `bool` | `False` | Draft over a published document people edited since its last draft; acts on every document of the call, so send it for one path. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `namespace` | `str` | The namespace written to. |
+| `repo` | `str` | The repository, owner/name. |
+| `documents` | `list[DraftDocRow]` | One row per document considered, in path order; the index page last. |
+| `as_of` | `dict[str, Any]` | The indexed head the drafts describe (branch, commit, indexed_at, stale, ...). |
+| `next_cursor` | `str \| None` | Pass as `cursor` to continue the tree; None when it is done. |
+| `remaining` | `int` | Modules of the tree not considered yet; a lower bound with `remaining_lower_bound`. |
+| `remaining_lower_bound` | `bool` | True when more than 2,000 modules lay past the call's cursor, where the count stops: `remaining` is then a lower bound. |
+| `stopped` | `Literal['', 'author_drafts_max', 'namespace_drafts_max']` | Why the call stopped before its bound: a drafts cap; '' none. |
+| `degraded` | `list[str]` | Parts left out: purpose_model_skipped, files_truncated, called_by_unread, calls_into_unread, tests_unread, decisions_truncated, protected_skipped and paths_refused_skipped. |
+| `cost_usd` | `float` | Model spend of the call, USD. |
+
+## `code.draft_targets`
+
+The scopes Explore offers to draft for the file a person views.
+
+`POST /v1/code.draft_targets` · MCP `loom_code_draft_targets` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
+| `repo` | `str` | required | The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces. |
+| `path` | `str` | required | The file viewed, from the repository root, as the code index names it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `repo` | `str` | The repository, owner/name. |
+| `namespace` | `str` | Its trunk code namespace, where the dashboard drafts. |
+| `may_draft` | `bool` | Whether the caller may draft into the trunk: a maintainer of the repository. |
+| `targets` | `list[DraftTarget]` | The file's directory, then its module when that is a directory above it, each holding a file of a code language; empty when the file is not in the trunk's index. |
+| `degraded` | `list[str]` | Parts left out: drafts_unread. |
+
 ## `code.edit_context`
 
 Before editing, read source, tests and notes.
@@ -1211,10 +1262,10 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `git_head` | `str` | The fast tier's watermark: the last commit whose files are ingested; '' before the first pass. |
 | `scip_commit` | `str` | `scip_commit` / `scip_lag` are the ENTRY'S compiler tier — the one `scip_producer` names — not the C++ key by name; a TypeScript repository reports its scip-typescript watermark here. |
 | `scip_commit_py` | `str` | The scip-python watermark by name, whatever the entry's primary tier; '' when unset. |
-| `scip_producer` | `str` | The primary compiler tier's producer (clang \| typescript \| go \| python); '' when no tier has a watermark. |
+| `scip_producer` | `str` | The primary compiler tier's producer (clang \| typescript \| go \| python \| jvm); '' when no tier has a watermark. |
 | `compiler_tiers` | `list[CodeCompilerTier]` | Every compiler tier with a watermark or configured for the entry, the primary first. |
 | `tier_health` | `list[CodeTierHealth]` | The last recorded outcome of each tier that has one (fetch, ingest, the compiler tiers and the weekly C++ full run): a failing tier names its error kind, since when, and the fix. |
-| `pr_cursor` | `str` | The PR-history poller's cursor: the newest `updated_at` (ISO-8601) of the merged PRs it fetched; '' before its first pass. |
+| `pr_cursor` | `str` | The PR-history poller's cursor, the newest `updated_at` (ISO-8601) of the merged PRs it fetched from GitHub or a Forgejo host ('' before its first pass), which an entry read from its git history (`forge: git`) never moves. |
 | `commit_coverage` | `CodeCommitCoverage \| None` | Set when the request named a `commit`. |
 | `clone_head` | `str` | Freshness. clone_head is the bare clone's branch tip as of the last poller fetch (<= interval old); *_lag = first-parent commits between a watermark and that tip, -1 when a watermark is unset or the clone is unreadable. 0 everywhere ==… |
 | `clone_fetched_at` | `str` | When the ingest pass last fetched this entry's mirror (the `clone_head` row's updated_at, ISO-8601 UTC; '' with no fetch on record). |
@@ -1227,7 +1278,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `org_readable` | `bool` | Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when true every org principal reads this entry regardless of visibility. |
 | `path_prefixes` | `list[str]` | The path prefixes the entry indexes; `[""]` = the whole tree. |
 | `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer. |
-| `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}. |
+| `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode without the document sources' sync rows, which `knowledge.source.*` serve. |
 | `workers` | `dict[str, CodeWorkerStatus]` | Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer. |
 | `build_commit` | `str` | Capability catalogue: the build this server runs and every served code.* operation with the request fields its input model accepts, so a client checks for a route or a field instead of probing for a 404 or a 422. |
 | `ops` | `list[str]` | Every served `code.*` operation, sorted; empty in the brief answer. |
@@ -1551,7 +1602,7 @@ Add a repository's branch as a new read-only index.
 | `path_prefixes` | `list[str]` | *(computed)* | Path prefixes to index (`src/`, `lib/`); blank entries are dropped, [] indexes the whole tree. |
 | `exclude` | `list[str]` | *(computed)* | Globs never indexed for this repository (`vendor/`, `*.generated.go`); [] keeps the deployment's default exclude list. |
 | `exclude_generated` | `bool` | `True` | Refuse generated content (Go's `// Code generated … DO NOT EDIT.` header, the `@generated` marker, the repository's `.gitattributes` linguist rules) — on unless the maintainer says otherwise |
-| `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python']` | `''` | The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go, tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject → python) |
+| `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python']` | `''` | The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go, tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject → python, a root pom.xml → jvm) |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity and paths; per-branch refusals come back in `skipped`, never undoing the ones registered. |
 
 | Output field | Type | Meaning |
@@ -1654,6 +1705,7 @@ Retire a repository index.
 | `erasure_id` | `str` | The erasure saga that purges them — follow it with erasure.status; erasure_recovery resumes it. |
 | `mirror_removed` | `bool` | True when the bare mirror was deleted because no other branch of the repository uses it. |
 | `sources_deactivated` | `list[str]` | The document sources registered on the namespace (knowledge.source.add), now inactive with their credentials cleared. |
+| `namespace_under_legal_hold` | `bool` | True when a legal hold became active on the namespace during the removal: the namespace stays with its held documents, everything else is erased; release the hold, then delete the namespace with namespace.delete. |
 
 ## `code.repo.remove_all`
 
@@ -1734,6 +1786,27 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `previous_auto_anchor_exclude` | `list[str]` |  |
 | `body_marks` | `Literal['demote', 'label']` | How a body-only change marks a section, as stored and before this call. |
 | `previous_body_marks` | `Literal['demote', 'label']` |  |
+
+## `code.repo.set_pr_decisions`
+
+A maintainer turns decision offers on or off for one repository.
+
+`POST /v1/code.repo.set_pr_decisions` · MCP `loom_code_repo_set_pr_decisions` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `offers` | `bool \| None` | `None` | True offers decisions blocks for this repository's PRs; false stops; null keeps the stored value. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `offers` | `bool` | Whether offers are on, as stored. |
+| `previous_offers` | `bool` | Whether offers were on before this call. |
+| `effects` | `CodeRepoPrDecisionsEffects` | Each switch's effect sentence. |
+| `set_at` | `str` | When the switches were last set, ISO-8601 UTC to the millisecond: this call's time when it changed them, else the stored one (empty before the first set). |
 
 ## `code.repo.set_source`
 
@@ -1904,7 +1977,7 @@ Accept one part of a SCIP index upload (compiler-tier symbols and references) fo
 | `total_parts` | `int` | required | How many parts the batch has; capped by `code_scip_max_parts`. |
 | `commit_sha` | `str` | `''` | The commit the index was built at; once applied it becomes the producer's tier watermark. |
 | `base_sha` | `str` | `''` | The commit the delta was computed from; recorded on the batch row. |
-| `producer` | `str` | `''` | The indexer that built the delta (scip-clang, scip-python, scip-typescript, scip-go); it picks the watermark key the batch advances, '' = the C++ key `scip_commit`. |
+| `producer` | `str` | `''` | The indexer that built the delta (scip-clang, scip-python, scip-typescript, scip-go, scip-jvm); it picks the watermark key the batch advances, '' = the C++ key `scip_commit`. |
 | `payload` | `str` | required | one part of the JSON-encoded ScipDelta |
 | `entry_lease_holder` | `str` | `''` | The holder of the entry's lease the delta was built under (`loom code entry-lock` hands it to its command); when set, the part is refused unless that holder still holds the lease. '' = unfenced (CI pushes). |
 

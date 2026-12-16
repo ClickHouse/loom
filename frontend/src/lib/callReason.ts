@@ -41,6 +41,9 @@ export const PAGE_OP_MIN_ROLE = {
   "namespace.get": "viewer",
   "namespace.taxonomy": "viewer",
   "knowledge.list": "viewer",
+  // The speaker erasure page's preview: the registry's writer; the handler asks admin on
+  // each namespace it names.
+  "erasure.speaker_preview": "writer",
   // A legal hold's panel and its writes: namespace admins only.
   "knowledge.legal_hold.get": "admin",
   "knowledge.legal_hold.place": "admin",
@@ -53,6 +56,11 @@ export const PAGE_OP_MIN_ROLE = {
   // Fetches tab reads when it is opened, and the read its Compare button makes.
   "run.revision_runs": "viewer",
   "run.compare_revisions": "viewer",
+  // A repository's Catch up tab, the review brief drawer every PR opens in, and the Why
+  // panel under a step of the brief.
+  "code.catch_up": "viewer",
+  "code.review_brief": "viewer",
+  "code.why": "viewer",
   "grants.list": "viewer",
   // The SQL read access line of the namespace settings dialog and of a namespace row's menu.
   "insights.sql_access": "viewer",
@@ -117,6 +125,11 @@ export const PAGE_OP_MIN_ROLE = {
   "question.answer": "writer",
   "decision.precedents": "viewer",
   "decision.chain": "viewer",
+  // The memory drawer's Confirm and Withdraw my confirmation: which of them the caller may
+  // take on a decision is the server's answer (`review_actions`).
+  "decision.review": "viewer",
+  // The Review queue's Meetings and chat tab: its count and its list.
+  "decision.review_queue": "viewer",
   "inbox.principals": "admin",
   // The Skills page: its list and a skill's own page read on open, and Check a folder
   // stays in view with its reason.

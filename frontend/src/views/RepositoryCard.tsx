@@ -15,9 +15,9 @@
  * symbols, your access, and a menu per branch: Open, Refresh, Leave, Join, Withdraw, a
  * maintainer's Remove branch) with Add branch at its foot, the tracker line (the tracker
  * scopes whose `repos` name the repository, and a maintainer's links), a folded Settings
- * for maintainers (access, join policy, the details), then the docs (the attached
- * documents, and whether the repository's Markdown files are documents too) and the
- * document sources they are pulled from.
+ * for maintainers (access, join policy, the PR decision switches, the details), then the
+ * docs (the attached documents, and whether the repository's Markdown files are documents
+ * too) and the document sources they are pulled from.
  *
  * Five words on both facets: Open · Join · Request access · Withdraw request · Leave. A
  * branch name is never in a button's label; it is in a menu item or the table.
@@ -29,7 +29,7 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Select } from "@clickhouse/click-ui/Select";
 import { SplitButton } from "../components/ui/SplitButton";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
-import type { CodeRepoSummary, WhoAmI } from "../api";
+import type { CodeRepoPrDecisions, CodeRepoSummary, WhoAmI } from "../api";
 import { absoluteTime, fmtInt, listTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { BUILDING_STAGES, stageLabel } from "../lib/codeStage";
@@ -70,6 +70,7 @@ import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
 import { RepoDocumentChecks } from "./RepoDocumentChecks";
 import { RepoMarkdownDocuments, sameOption, type StoredOption } from "./RepoMarkdownDocuments";
+import { RepoPrDecisions, type StoredSwitches } from "./RepoPrDecisions";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
@@ -408,7 +409,8 @@ export interface CodeActions {
   ) => void;
   /** The repository's trackers in order, primary first ([] unlinks all). */
   onSetSource?: (facet: CodeFacet, tracker_namespaces: string[]) => void;
-  /** The card stored the repository's Markdown-files option: read the repositories again. */
+  /** The card stored a repository option (its Markdown files as documents, its PR decision
+   *  switches): read the repositories again. */
   onDocumentsChanged?: () => void;
   /** The registered records the binding picks from, and the register dialog (absent when
    *  the deployment turned self-service off). */
@@ -500,8 +502,9 @@ function branchRow(b: CodeRepoSummary, actions: CodeActions, busy: boolean, dele
 }
 
 /** Each failing tier of a branch the person reads (which tier, since when, how far behind,
- *  the error kind and the fix), then each tier that left out what it cannot fetch here,
- *  with its fix: what an operator needs without opening the API. */
+ *  the error kind, the line of the error that says why and the fix), then each tier that
+ *  left out what it could not build, with the note's text (the modules or build roots it
+ *  names) and its fix: what an operator needs without opening the API. */
 function TierFailures({ facet }: { facet: CodeFacet }) {
   const rows = facet.branches.flatMap((b) => failingTiers(b.tier_health).map((t) => ({ b, t })));
   const notes = facet.branches.flatMap((b) => unavailableTiers(b.tier_health).map((t) => ({ b, t })));
@@ -511,16 +514,26 @@ function TierFailures({ facet }: { facet: CodeFacet }) {
       {rows.map(({ b, t }) => (
         <li key={`${b.namespace}:${t.tier}`} className="text-xs">
           <Badge text={tierName(t.tier)} state="warning" size="sm" className="mr-1.5" />
-          <span className="font-mono">{b.branch}</span>: {failureSummary(t)}, first failed{" "}
-          <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
+          <span className="font-mono">{b.branch}</span>: {failureSummary(t)}
+          {t.error_line && (
+            <>
+              : <span className="font-mono text-text-muted break-words">{t.error_line}</span>
+            </>
+          )}
+          , first failed <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
           <span className="break-words">{t.fix}</span>
         </li>
       ))}
       {notes.map(({ b, t }) => (
         <li key={`${b.namespace}:${t.tier}`} className="text-xs">
           <Badge text={tierName(t.tier)} state="neutral" size="sm" className="mr-1.5" />
-          <span className="font-mono">{b.branch}</span>: {kindWord(t.kind)}, since{" "}
-          <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
+          <span className="font-mono">{b.branch}</span>: {kindWord(t.kind)}
+          {t.error && (
+            <>
+              : <span className="font-mono text-text-muted break-words">{t.error}</span>
+            </>
+          )}
+          , since <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
           <span className="break-words">{t.fix}</span>
         </li>
       ))}
@@ -685,11 +698,16 @@ function Settings({
   busy,
   code,
   adminOpsPresent,
+  prDecisions,
+  onPrDecisionsSaved,
 }: {
   card: CardModel;
   busy: boolean;
   code: CodeActions;
   adminOpsPresent: boolean;
+  /** The PR decision switches as the card shows them; null for a caller the op refuses. */
+  prDecisions: CodeRepoPrDecisions | null;
+  onPrDecisionsSaved: (stored: StoredSwitches) => void;
 }) {
   const access = card.code && code.onSetAccess && card.code.branches.some((b) => b.my_role === "admin");
   const [open, setOpen] = useState(false);
@@ -708,6 +726,15 @@ function Settings({
       </Button>
       <div id={bodyId} hidden={!open} className="mt-2 space-y-3">
         {access && card.code && <RepoAccessPanel card={card} facet={card.code} busy={busy} actions={code} />}
+        {card.code && prDecisions && (
+          <RepoPrDecisions
+            org={card.code.head.org}
+            repo={card.repo}
+            entry={prDecisions}
+            busy={busy}
+            onSaved={onPrDecisionsSaved}
+          />
+        )}
         {card.code && (
           // biome-ignore lint/a11y/useSemanticElements: a named group of read-only details of the card, not form controls
           <div role="group" aria-label="Code details">
@@ -961,7 +988,22 @@ export const RepositoryCard = memo(function RepositoryCard({
     if (stored && row && !old && !sameOption(row, stored.answer)) setStored(null);
   }, [stored, row, old]);
   const documents = row && stored && old ? { ...row, ...stored.answer } : row;
-  const settings = card.maintained || (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin"));
+  // The PR decision switches, sent only to a caller `code.repo.set_pr_decisions` admits on
+  // the trunk, which also admits an admin role the token claims: that answer opens Settings
+  // too. The card, not the group that goes when it folds, keeps what a save here stored.
+  // Each server process serves the switches from its own cached status, so a row set before
+  // that save is an old answer, and a row set after it another writer's. `set_at` is ISO-8601
+  // UTC of one width ("" before the first set), so its text orders as the time.
+  const [storedSwitches, setStoredSwitches] = useState<StoredSwitches | null>(null);
+  const switchRow = card.code?.branches.find((b) => b.pr_decisions)?.pr_decisions ?? null;
+  const prDecisions =
+    switchRow && storedSwitches && switchRow.set_at < storedSwitches.set_at
+      ? { ...switchRow, ...storedSwitches }
+      : switchRow;
+  const settings =
+    card.maintained ||
+    (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin")) ||
+    !!prDecisions;
 
   return (
     <section aria-label={card.repo}>
@@ -1012,7 +1054,19 @@ export const RepositoryCard = memo(function RepositoryCard({
             {card.code && <BranchTable facet={card.code} busy={anyBusy} actions={code} />}
             {card.code && <TierFailures facet={card.code} />}
             <TrackerLine card={card} busy={anyBusy} code={code} record={record} trackerNote={trackerNote} />
-            {settings && <Settings card={card} busy={anyBusy} code={code} adminOpsPresent={adminOpsPresent} />}
+            {settings && (
+              <Settings
+                card={card}
+                busy={anyBusy}
+                code={code}
+                adminOpsPresent={adminOpsPresent}
+                prDecisions={prDecisions}
+                onPrDecisionsSaved={(answer) => {
+                  setStoredSwitches(answer);
+                  code.onDocumentsChanged?.();
+                }}
+              />
+            )}
             {docs && (
               // The documents agents read before changing this code
               <FacetRow icon="document" label="Docs">

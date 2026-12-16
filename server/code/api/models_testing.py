@@ -4,7 +4,7 @@ unexecuted or linked to no test), code.test_home, code.tests_for and code.covera
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -327,12 +327,15 @@ class CodeTestsForInput(_CodeIdentity):
     hint's numeric code is its own name (`62`). SQL inside TypeScript, Python, Go and
     shell files adds `dialect`, `table_read`, `table_write`; the file facts `http_route`
     (`GET /users/:id`, at the handler) cover TypeScript / JavaScript / Python, C# (ASP.NET
-    Core, `GET /api/invoices/{id}`) and PHP (Laravel, Symfony), and `env_var`
-    (`DATABASE_URL`, at the read) TypeScript / JavaScript / Python."""
+    Core, `GET /api/invoices/{id}`), PHP (Laravel, Symfony) and Java (Spring, JAX-RS,
+    Micronaut), and `env_var` (`DATABASE_URL`, at the read) TypeScript / JavaScript /
+    Python."""
 
     # {kind, name} per facet (kinds above; an unknown kind or an empty name is refused);
     # duplicates are dropped.
-    facets: list[dict[str, str]] = Field(min_length=1, max_length=24)
+    facets: list[Annotated[dict[str, str], Field(fail_fast=True)]] = Field(
+        min_length=1, max_length=24
+    )
     # At most this many `tests` rows (at most 500).
     limit: int = Field(default=50, ge=1, le=500)
     # `closest: true` answers "the existing test most like this one" instead of "the

@@ -158,6 +158,28 @@ def test_apply_sends_the_revision_the_note_and_the_source_given(
     assert server.store.rows[-1]["note"] == "second cut"
 
 
+def test_a_source_repo_url_is_sent_stored_and_printed_without_its_user_info(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the plan or the command it prints, the `source.repo` a save sends or
+    the `origin` the saved revision holds carries the user info of the URL
+    `--source-repo` was given. The printed command is read as a shell splits it, not
+    through the parser, whose reading of the option would hide a printed user info."""
+    typed = ("--source-repo", "https://ci:made-up@example.test/team/skills")
+    named = "https://example.test/team/skills"
+    assert _save(folder, *typed) == 0
+    plan = capsys.readouterr().out
+    words = shlex.split(plan.splitlines()[-1])
+    assert words[words.index("--source-repo") + 1] == named
+    server.calls.clear()
+    assert _save(folder, "--apply", *typed) == 0
+    ((_, sent),) = server.calls
+    assert sent["source"] == {"repo": named}
+    assert json.loads(server.store.rows[-1]["origin"])["source"]["repo"] == named
+    said = (plan, capsys.readouterr().out, json.dumps(sent), server.store.rows[-1]["origin"])
+    assert not any(mark in text for text in said for mark in ("ci:", "ci@", "made-up"))
+
+
 def test_apply_of_the_latest_revisions_files_says_unchanged_and_exits_0(
     server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

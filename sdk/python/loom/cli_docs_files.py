@@ -31,7 +31,7 @@ range or, with --turns, no turn, `grep` when no line matched; `cat` exits 2 when
 document does not exist or you cannot read it (for a deleted document another one
 replaces, after naming that one or, with --json, printing the answer), and every command
 when the server does not support what it asked.
-`loom knowledge` runs on the server host.
+`loom knowledge`, in the server package, manages the documents' sources and schema checks.
 """
 
 from __future__ import annotations

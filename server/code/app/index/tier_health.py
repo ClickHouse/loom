@@ -101,16 +101,28 @@ async def record(
     return new
 
 
-async def note_unavailable(repo: CodeRepo, org: str, ns: str, tier: str, error: str) -> None:
-    """Note that the tier's run left out what it cannot fetch on this host (`error`
-    names it). Written, and logged, only when the note is new or says something else;
-    never fails the pass it describes. The next run that builds without such a
-    failure clears it (`record` with no error)."""
+async def note_unavailable(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tier: str,
+    error: str,
+    *,
+    kind: str = "dependency_unavailable",
+) -> None:
+    """Note that the tier's run left out what it could not build (`error` names it): a
+    note of `kind` (`tier_health.unavailable`). Written, and logged, only when the note
+    is new or says something else; never fails the pass it describes. The next run that
+    builds without such a failure clears it (`record` with no error)."""
     key = tier_health.state_key(tier)
     try:
         prev = tier_health.parse(tier, await repo.get_state(org, ns, key))
-        new = tier_health.unavailable(prev, tier, error, utc_now())
-        if prev is not None and prev.state == new.state and prev.error == new.error:
+        new = tier_health.unavailable(prev, tier, error, utc_now(), kind=kind)
+        if prev is not None and (prev.state, prev.kind, prev.error) == (
+            new.state,
+            new.kind,
+            new.error,
+        ):
             return
         await repo.set_state(org, ns, key, new.to_json(), detail=new.kind)
     except Exception as e:  # noqa: BLE001 — a health record never fails the pass it describes
@@ -172,7 +184,8 @@ class FailingTier:
     restricted: bool
 
 
-# The worker whose passes write each tier's records.
+# The worker whose passes write each tier's records; `loom code entry-lock --tier` writes
+# them too, around an operator's harness run.
 RECORDED_BY: dict[str, str] = {
     "fetch": "code_ingest",
     "ingest": "code_ingest",
@@ -181,6 +194,7 @@ RECORDED_BY: dict[str, str] = {
     "typescript": "code_scip_ts_delta",
     "go": "code_scip_go_delta",
     "python": "code_scip_py_delta",
+    "jvm": "code_scip_jvm_delta",
 }
 
 

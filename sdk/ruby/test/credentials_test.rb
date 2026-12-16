@@ -166,6 +166,16 @@ second line
     provider = Struct.new(:origin, :label) { def token(_) = "t" }.new("https://loom.example", "login:default")
     error = assert_raises(ArgumentError) { client(token_provider: provider) }
     assert_match(/refusing to send login:default's token to 127\.0\.0\.1/, error.message)
+    assert_equal "refusing to send login:default's token to 127.0.0.1: it is bound to https://loom.example",
+                 error.message
+    assert_empty @server.requests
+  end
+
+  def test_the_refusal_names_the_provider_s_origin_without_user_information
+    provider = Struct.new(:origin) { def token(_) = "t" }.new("https://ci:made-up@loom.example")
+    error = assert_raises(ArgumentError) { client(token_provider: provider) }
+    assert error.message.end_with?(": it is bound to https://loom.example"), error.message
+    %w[ci made-up].each { |part| refute_includes error.message, part }
     assert_empty @server.requests
   end
 

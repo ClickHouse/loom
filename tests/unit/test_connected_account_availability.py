@@ -148,8 +148,8 @@ def normal_source_list(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[Knowl
         assert (org, namespace) == ("team", "docs")
         return rows
 
-    async def states(org: str, namespace: str, names: list[str]) -> dict[str, Any]:
-        assert (org, namespace, names) == ("team", "docs", ["selected"])
+    async def states(org: str, namespace: str, names: dict[str, str]) -> dict[str, Any]:
+        assert (org, namespace, list(names)) == ("team", "docs", ["selected"])
         return {}
 
     async def refusal(org: str, namespace: str) -> None:

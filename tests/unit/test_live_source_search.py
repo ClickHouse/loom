@@ -8,6 +8,7 @@ import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -414,7 +415,15 @@ async def test_handler_cancels_and_joins_started_live_work(native, indexed, monk
 
 
 @pytest.mark.parametrize(
-    "options", [{}, {"live": True, "tags": ["tag"]}, {"live": True, "page": "page"}]
+    "options",
+    [
+        {},
+        {"live": True, "tags": ["tag"]},
+        {"live": True, "page": "page"},
+        # A live hit is undated: a date window leaves it out.
+        {"live": True, "since": datetime(2026, 11, 2, tzinfo=UTC)},
+        {"live": True, "until": datetime(2026, 11, 9, tzinfo=UTC)},
+    ],
 )
 async def test_default_filtered_and_page_calls_do_not_start_live_work(native, indexed, options):
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, **options)

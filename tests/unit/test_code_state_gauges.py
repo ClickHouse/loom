@@ -168,9 +168,12 @@ def test_no_lag_is_counted_while_the_ingest_worker_is_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only the ingest pass refreshes `clone_head` and counts lags: with it off every
-    entry would read unmeasured. A tier whose worker is off is left out too."""
+    entry would read unmeasured. A tier whose worker is off is left out too: the jvm
+    tier's worker is off by default."""
     from server.code.app.index.tier_lags import lag_tiers
 
+    assert lag_tiers() == frozenset(tier_lags.LAG_TIERS) - {"jvm"}
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", True)
     assert lag_tiers() == frozenset(tier_lags.LAG_TIERS)
     monkeypatch.setattr(settings, "code_scip_go_delta_enabled", False)
     assert lag_tiers() == frozenset(tier_lags.LAG_TIERS) - {"go"}

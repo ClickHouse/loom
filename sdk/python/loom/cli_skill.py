@@ -94,7 +94,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from loom import cli_output
+from loom import _checkout, cli_output
 from loom.cli_declaration import agent_options
 from loom.cli_output import print_notes
 from loom.errors import LoomError
@@ -419,7 +419,10 @@ def _action(actions: Any, name: str, help: str, description: str) -> Any:
 def _caller_flags(p: Any) -> None:
     p.add_argument("--org", help="the org to call under (default: the token's)")
     p.add_argument("--json", action="store_true", help="print the answer as JSON")
-    p.add_argument("--server", help="server URL (default: LOOM_BASE_URL or localhost)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
 
@@ -501,7 +504,12 @@ def add_parser(sub: Any) -> None:
         help="the latest revision you saw (default: 0, a new skill)",
     )
     save.add_argument("--note", help="what this revision changes and why")
-    save.add_argument("--source-repo", metavar="R", help="the repository the folder is from")
+    save.add_argument(
+        "--source-repo",
+        metavar="R",
+        type=_checkout.without_user_info,
+        help="the repository the folder is from",
+    )
     save.add_argument("--source-path", metavar="P", help="the folder's path in that repository")
     save.add_argument("--source-commit", metavar="C", help="the commit the files are from")
     save.add_argument(

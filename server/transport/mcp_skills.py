@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.served_skills import shipped
+from server.transport.arg_check import quoted_name
 from server.transport.mcp_config import (
     INVALID_PARAMS,
     LIST_TTL_MS,
@@ -102,7 +103,7 @@ def answer(
     if method == "skills/get":
         entry = next((e for e in entries if e["uri"] == uri), None)
         if entry is None:
-            return _err(req_id, INVALID_PARAMS, f"No skill is served at {uri!r}")
+            return _err(req_id, INVALID_PARAMS, f"No skill is served at {quoted_name(uri)}")
         return _ok(req_id, {"resultType": "complete", "skill": entry, **hints})
     if not isinstance(uri, str) or not any(
         r["uri"] == uri for e in entries for r in e["resources"]

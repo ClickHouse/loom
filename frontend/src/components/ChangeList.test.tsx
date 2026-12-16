@@ -61,6 +61,7 @@ const page = (changes: MemoryChange[], more: Partial<MemoryChangesResponse> = {}
   ...more,
 });
 
+const identity = { org: "acme", namespace: "team", agent: "dash", user_id: "*", session_id: "*" };
 const SINCE = "2029-12-01T00:00:00Z";
 // The clock of the cases that choose a day, and a day that ended before it.
 const NOW = Date.parse("2030-01-10T12:00:00Z");
@@ -92,7 +93,6 @@ describe("ChangeList", () => {
     vi.mocked(memoryChanges).mockReset();
     vi.mocked(listMemoryAgents).mockReset();
     vi.mocked(listMemoryAgents).mockResolvedValue([]);
-    useStore.setState({ identity: { org: "acme", namespace: "team", agent: "dash" } });
   });
   afterEach(() => {
     cleanup();
@@ -103,7 +103,7 @@ describe("ChangeList", () => {
     vi.mocked(memoryChanges).mockResolvedValueOnce(
       page([change("deploy/freeze", { kind: "added", version_before_text: null }), change("deploy/window")]),
     );
-    render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    render(<ChangeList identity={identity} since="2029-12-01T00:00:00Z" />);
     const list = await screen.findByTestId("change-list");
     expect(vi.mocked(memoryChanges).mock.calls[0]?.[1]).toBe("2029-12-01T00:00:00Z");
     for (const text of ["added 1", "revised 1", "retired 0", "deleted 0", "restored 0", "complete"]) {
@@ -122,7 +122,7 @@ describe("ChangeList", () => {
       .mockResolvedValueOnce(
         page([change("b")], { counts: { added: 9, revised: 9, retired: 9, deleted: 9, restored: 9 } }),
       );
-    render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    render(<ChangeList identity={identity} since="2029-12-01T00:00:00Z" />);
     await screen.findByRole("button", { name: "a" });
     expect(screen.getByTestId("change-list-coverage").textContent).toContain("incomplete");
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
@@ -142,10 +142,10 @@ describe("ChangeList", () => {
       .mockResolvedValueOnce(page([change("old")], { truncated: true, next_cursor: "c-2", coverage: CUT }))
       .mockImplementationOnce(() => new Promise<MemoryChangesResponse>((resolve) => (answer = resolve)))
       .mockResolvedValueOnce(page([change("new")]));
-    const view = render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    const view = render(<ChangeList identity={identity} since="2029-12-01T00:00:00Z" />);
     await screen.findByRole("button", { name: "old" });
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    view.rerender(<ChangeList since="2029-12-15T00:00:00Z" />);
+    view.rerender(<ChangeList identity={identity} since="2029-12-15T00:00:00Z" />);
     await screen.findByRole("button", { name: "new" });
     answer(page([change("late")]));
     // The late answer is handled on a later turn: wait one before looking.
@@ -157,13 +157,13 @@ describe("ChangeList", () => {
 
   it("says so when the read fails, and when no key changed", async () => {
     vi.mocked(memoryChanges).mockRejectedValueOnce(new Error("boom"));
-    const first = render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    const first = render(<ChangeList identity={identity} since="2029-12-01T00:00:00Z" />);
     expect((await screen.findByRole("alert")).textContent).toBeTruthy();
     first.unmount();
     vi.mocked(memoryChanges).mockResolvedValueOnce(
       page([], { counts: { added: 0, revised: 0, retired: 0, deleted: 0, restored: 0 } }),
     );
-    render(<ChangeList since="2029-12-02T00:00:00Z" />);
+    render(<ChangeList identity={identity} since="2029-12-02T00:00:00Z" />);
     expect((await screen.findByTestId("change-list")).textContent).toContain("No key changed");
   });
 
@@ -175,7 +175,7 @@ describe("ChangeList", () => {
       )
       .mockResolvedValueOnce(page([change("gone-too", { kind: "deleted" })]))
       .mockResolvedValueOnce(page([change("kept"), change("gone", { kind: "deleted" })]));
-    render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    render(<ChangeList identity={identity} since="2029-12-01T00:00:00Z" />);
     await screen.findByRole("button", { name: "kept" });
     const chip = () => screen.getByRole("button", { name: "deleted 0" });
     expect(chip().getAttribute("aria-pressed")).toBe("false");
@@ -200,7 +200,7 @@ describe("ChangeList", () => {
   it("shows an error, and no row, for an answer that carries no coverage", async () => {
     const bare = { ...page([change("unsaid")]), coverage: undefined } as unknown as MemoryChangesResponse;
     vi.mocked(memoryChanges).mockResolvedValueOnce(bare);
-    render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    render(<ChangeList identity={identity} since="2029-12-01T00:00:00Z" />);
     expect((await screen.findByRole("alert")).textContent).toContain("no coverage");
     expect(screen.queryByRole("button", { name: "unsaid" })).toBeNull();
     expect(screen.queryByTestId("change-list")).toBeNull();
@@ -212,7 +212,7 @@ describe("ChangeList", () => {
     );
     const inspect = vi.fn();
     useStore.setState({ inspect });
-    render(<ChangeList since="2029-12-01T00:00:00Z" />);
+    render(<ChangeList identity={identity} since="2029-12-01T00:00:00Z" />);
     fireEvent.click(await screen.findByRole("button", { name: "deploy/window" }));
     expect(inspect).toHaveBeenLastCalledWith("deploy/window", {
       agent: "bot",
@@ -231,7 +231,7 @@ describe("ChangeList", () => {
   it("sends the end of the chosen day as until, and none for a day that has not ended", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     vi.mocked(memoryChanges).mockResolvedValue(page([change("a")]));
-    render(<ChangeList since={SINCE} />);
+    render(<ChangeList identity={identity} since={SINCE} />);
     await screen.findByRole("button", { name: "a" });
     expect(sent(0)).toEqual({});
     chooseDay(ENDED);
@@ -254,7 +254,7 @@ describe("ChangeList", () => {
   it("sends the chosen agent, and none for Every agent", async () => {
     vi.mocked(listMemoryAgents).mockResolvedValue(["support-bot"]);
     vi.mocked(memoryChanges).mockResolvedValue(page([change("a")]));
-    render(<ChangeList since={SINCE} />);
+    render(<ChangeList identity={identity} since={SINCE} />);
     await screen.findByRole("button", { name: "a" });
     expect(vi.mocked(listMemoryAgents).mock.calls[0]?.[0]).toEqual({ org: "acme", namespace: "team" });
     expect(screen.getByLabelText("Agent")).toHaveTextContent("Every agent");
@@ -276,7 +276,7 @@ describe("ChangeList", () => {
     vi.mocked(listMemoryAgents).mockResolvedValue(["support-bot"]);
     const cut = (cursor: string) => page([change(`row-${cursor}`)], { next_cursor: cursor, coverage: CUT });
     vi.mocked(memoryChanges).mockResolvedValue(cut("c-1"));
-    render(<ChangeList since={SINCE} />);
+    render(<ChangeList identity={identity} since={SINCE} />);
     await screen.findByRole("button", { name: "row-c-1" });
     chooseDay(ENDED);
     await waitFor(() => expect(memoryChanges).toHaveBeenCalledTimes(2));
@@ -318,7 +318,7 @@ describe("ChangeList", () => {
         }),
       )
       .mockResolvedValueOnce(page([change("d", { agent: "gone-bot", kind: "deleted" })]));
-    render(<ChangeList since={SINCE} />);
+    render(<ChangeList identity={identity} since={SINCE} />);
     await screen.findByRole("button", { name: "a" });
     await openAgents();
     // Every agent first, then each agent once, sorted; the sentinel `-` is no writer.
@@ -343,7 +343,7 @@ describe("ChangeList", () => {
   it("a failed agents read leaves Every agent and the rows' agents", async () => {
     vi.mocked(listMemoryAgents).mockRejectedValue(new Error("boom"));
     vi.mocked(memoryChanges).mockResolvedValue(page([change("a", { agent: "bot" })]));
-    render(<ChangeList since={SINCE} />);
+    render(<ChangeList identity={identity} since={SINCE} />);
     await screen.findByRole("button", { name: "a" });
     expect(screen.queryByRole("alert")).toBeNull();
     await openAgents();
@@ -362,7 +362,7 @@ describe("ChangeList", () => {
       .mockResolvedValueOnce(page([change("b")], more(3)))
       .mockResolvedValueOnce(page([change("c")], more(null)))
       .mockResolvedValueOnce(page([change("d")]));
-    render(<ChangeList since={SINCE} />);
+    render(<ChangeList identity={identity} since={SINCE} />);
     await screen.findByRole("button", { name: "a" });
     const count = screen.getByRole("status");
     expect(count).toHaveTextContent(/^Showing 1 of 2$/);
@@ -388,7 +388,7 @@ describe("ChangeList", () => {
   it("keeps the filters, and the focus on the date field, when a read is refused", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     vi.mocked(memoryChanges).mockResolvedValueOnce(page([change("a")]));
-    render(<ChangeList since={SINCE} />);
+    render(<ChangeList identity={identity} since={SINCE} />);
     await screen.findByRole("button", { name: "a" });
     const field = until();
     field.focus();
@@ -420,7 +420,7 @@ describe("ChangeList", () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     vi.mocked(listMemoryAgents).mockResolvedValue(["support-bot"]);
     vi.mocked(memoryChanges).mockResolvedValue(page([], { counts: NONE }));
-    render(<ChangeList since={SINCE} />);
+    render(<ChangeList identity={identity} since={SINCE} />);
     const list = () => screen.getByTestId("change-list");
     await waitFor(() => expect(list()).toHaveTextContent("No key changed in this namespace after that time."));
     await chooseAgent("support-bot");
@@ -444,7 +444,7 @@ describe("ChangeList", () => {
   it("is clean under axe with both filters", async () => {
     vi.mocked(listMemoryAgents).mockResolvedValue(["support-bot"]);
     vi.mocked(memoryChanges).mockResolvedValue(page([change("a")], { next_cursor: "c-2", coverage: CUT }));
-    const { container } = render(<ChangeList since={SINCE} />);
+    const { container } = render(<ChangeList identity={identity} since={SINCE} />);
     await screen.findByRole("button", { name: "a" });
     chooseDay(ENDED);
     await waitFor(() => expect(memoryChanges).toHaveBeenCalledTimes(2));

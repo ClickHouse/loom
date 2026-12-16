@@ -155,8 +155,8 @@ class _World(_AuthorityWorld):
         self.source_writes.append(source)
         self.source = source
 
-    async def read_states(self, org: str, namespace: str, names: list[str], **_kw: Any):
-        assert (org, namespace, names) == ("team", "shared-space", ["documents"])
+    async def read_states(self, org: str, namespace: str, names: dict[str, str], **_kw: Any):
+        assert (org, namespace, list(names)) == ("team", "shared-space", ["documents"])
         return {}
 
     async def write_state(self, org: str, namespace: str, name: str, **kw: Any) -> None:

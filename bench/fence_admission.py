@@ -255,8 +255,6 @@ def install_probes(emit: Callable[..., None]) -> None:
                 # Not a refusal block's own admission (a mutex taken inside one).
                 return await admit(*args, **kwargs)
             block.start = time.time()
-            # A caller counting its admissions itself (`pg_batch`) still gets this one.
-            outer = lease_writes._admissions.get()
             with lease_writes.counting_admission() as waits:
                 try:
                     held = await admit(*args, **kwargs)
@@ -266,8 +264,6 @@ def install_probes(emit: Callable[..., None]) -> None:
                 finally:
                     if waits:
                         block.waited_s, block.fence = waits[-1]
-                    if outer is not None:
-                        outer.extend(waits)
             block.admitted = time.time()
             if block.side != "publish":
                 # Each lease's winning attempt, on the monotonic clock, as wall time.

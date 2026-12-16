@@ -32,8 +32,13 @@ module ClickHouse
     # other fields are then empty.
     Memory = Struct.new(:found, :memory_id, :value, :memory_type, :version, :tags, keyword_init: true)
 
-    # One ranked memory of a search.
-    SearchHit = Struct.new(:memory_key, :memory_type, :content_excerpt, :similarity, :version, keyword_init: true)
+    # One ranked memory of a search. On a decision, +origin+ says where it came from
+    # (meeting, chat, document or recorded), +confirmation+ whether a person stands behind
+    # it at its current content (a meeting or chat decision whose "state" is unconfirmed is
+    # a lead to check) and +check_flags+ the words to check against its recording; all nil
+    # on any other row.
+    SearchHit = Struct.new(:memory_key, :memory_type, :content_excerpt, :similarity, :version,
+                           :origin, :confirmation, :check_flags, keyword_init: true)
 
     # What memory.search answers: the ranked +results+, best first, and +degraded+, one
     # "provider: effect (kind)" note per fallback the answer was served from, empty when
@@ -116,6 +121,7 @@ module ClickHouse
         config = Loom.configuration
         @base_url = first_non_blank(base_url, config.base_url, ENV.fetch("LOOM_BASE_URL", nil),
                                     DEFAULT_BASE_URL).sub(%r{/+\z}, "").freeze
+        check_base_url
         resolve_credential(config, api_key, token_provider)
         @identity = { "org" => first_non_blank(org, config.org),
                       "namespace" => first_non_blank(namespace, config.namespace),
@@ -165,7 +171,15 @@ module ClickHouse
       # or of an op the generated table does not know, the client reads its store and
       # raises AutomaticCaptureSuppressed once it reads anything but :clean; a client
       # without a store raises SessionProtectionUnavailable. Nothing is sent either way.
+      #
+      # An op name is a String of two or more parts joined by a dot, each an ASCII letter
+      # followed by ASCII letters, digits and underscores. Any other +op+ raises
+      # ArgumentError before anything is sent and before the store is read; the message
+      # repeats +op+ only when it is 1 to 64 characters of printable ASCII.
       def call(op, input = nil, idempotency_key: nil, retry_policy: nil, automatic_capture: false)
+        # One frozen plain copy: the name that is checked is the name every attempt sends.
+        op = String.new(op).freeze if op.is_a?(String)
+        check_op_name!(op)
         spec = Generated::OPS[op]
         sent = @identity.merge((input || {}).transform_keys(&:to_s))
         policy = RetryPolicy.resolve(@retry_policy, retry_policy, "call #{op}")
@@ -212,7 +226,8 @@ module ClickHouse
         out = call("memory.search", body)
         hits = Array(out["results"]).map do |h|
           SearchHit.new(memory_key: h["memory_key"], memory_type: h["memory_type"],
-                        content_excerpt: h["content_excerpt"], similarity: h["similarity"], version: h["version"])
+                        content_excerpt: h["content_excerpt"], similarity: h["similarity"], version: h["version"],
+                        origin: h["origin"], confirmation: h["confirmation"], check_flags: h["check_flags"])
         end
         SearchResult.new(results: hits, degraded: Array(out["degraded"]))
       end
@@ -224,9 +239,9 @@ module ClickHouse
         DeleteResult.new(found: out["found"] == true, tombstoned: out["tombstoned"] == true, version: out["version"])
       end
 
-      # Names the server and the identity, never the token.
+      # Names the server (see Logging.server_shown) and the identity, never the token.
       def inspect
-        "#<#{self.class.name} #{@base_url} #{@identity.map { |k, v| "#{k}=#{v}" }.join(" ")}>"
+        "#<#{self.class.name} #{Logging.server_shown(@base_url)} #{@identity.map { |k, v| "#{k}=#{v}" }.join(" ")}>"
       end
 
       private
@@ -384,6 +399,24 @@ module ClickHouse
         raise SessionProtectionUnavailable.new, cause: nil
       end
 
+      # A base URL no request can be sent to builds no client: one URI() refuses, or one
+      # that is no http or https URL with a host. Neither does one Logging.server_shown
+      # cannot show: an "@" is left once its user information is cut, and an "@" in a path
+      # is written %40. The message holds no part of the value. Raised after the rescue
+      # has ended, so the error has no cause.
+      def check_base_url
+        uri = begin
+          URI(@base_url)
+        rescue URI::InvalidURIError
+          nil
+        end
+        refusal = "Client: base_url must be an http(s) URL with a host"
+        raise ArgumentError, refusal unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+        return unless Logging.server_shown(@base_url) == Logging::SERVER_PLACEHOLDER
+
+        raise ArgumentError, "#{refusal}; an @ in its path is written %40"
+      end
+
       # The credential, first found wins: the token_provider: argument, the api_key:
       # argument, the configured token_provider, the configured api_key, LOOM_API_KEY, then
       # ~/.loom/token. Blank keys count as unset.
@@ -462,8 +495,8 @@ module ClickHouse
       def attempt(op, spec, body, headers, policy, state)
         state[:attempt_started] = now
         state[:answering] = false
-        @log.debug("#{op} → POST #{@base_url}/v1/#{op} attempt #{state[:attempt]} waits #{(@read_timeout * 1000).round} " \
-                   "ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
+        @log.debug("#{op} → POST #{Logging.server_shown(@base_url)}/v1/#{op} attempt #{state[:attempt]} waits " \
+                   "#{(@read_timeout * 1000).round} ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
         post(op, body, headers, state)
       rescue *NETWORK_ERRORS => e
         # An answer whose head arrived and whose body did not cannot be checked.
@@ -546,7 +579,7 @@ module ClickHouse
       end
 
       def post(op, body, headers, state)
-        uri = URI("#{@base_url}/v1/#{op}")
+        uri = request_uri(op)
         request = Net::HTTP::Post.new(uri)
         headers.each { |name, value| request[name] = value }
         request.body = body
@@ -555,6 +588,38 @@ module ClickHouse
           # The block runs once the answer's head is read and before its body is.
           http.request(request) { state[:answering] = true }
         end
+      end
+
+      # Where +op+ is posted. The base URL parsed when the client was built and +op+ is an
+      # op name, so URI() reads the address.
+      def request_uri(op)
+        URI("#{@base_url}/v1/#{op}")
+      end
+
+      # Refuses an +op+ that is no op name. The error has no cause, so the op name is all
+      # it can name, and it repeats that only when it is 1 to 64 characters of printable
+      # ASCII: a line of a log holds it whole.
+      def check_op_name!(op)
+        # A String that is not ASCII, or whose bytes are no valid text, reaches no pattern.
+        ascii = op.is_a?(String) && op.ascii_only?
+        return if ascii && op_name?(op)
+
+        shown = ascii && op.match?(/\A[\x20-\x7E]{1,64}\z/)
+        raise ArgumentError, "#{shown ? op : "the op name given"}: not an op name a request can carry", cause: nil
+      end
+
+      # Whether +op+, an ASCII String, is an op name: two or more parts joined by a dot,
+      # each an ASCII letter followed by ASCII letters, digits and underscores. A part is
+      # tested as it is cut and neither test repeats, so the check keeps nothing of what
+      # it has read, whatever the length of the name.
+      def op_name?(op)
+        parts = 0
+        op.split(".", -1) do |part|
+          return false unless part.match?(/\A[A-Za-z]/) && !part.match?(/[^A-Za-z0-9_]/)
+
+          parts += 1
+        end
+        parts >= 2
       end
 
       # A 2xx answer is decoded as the check of a client with a store decodes it.

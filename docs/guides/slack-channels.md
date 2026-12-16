@@ -204,7 +204,83 @@ prints the notice and the command to run once it is posted, ending in
 ## Sync
 
 The sync worker runs only where `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED=true`. Each turn
-checks the token's scopes, then each channel: a channel that turned private, was shared
-with another organisation or was deleted is stopped and not asked again, and a channel
-the app left fails the turn with `not_in_channel: #<name>`. When Slack asks Loom to
-wait, the turn ends `rate_limited` and the next one sends nothing before that time.
+checks the token's scopes, then each channel, then reads it: a thread with replies
+becomes one document, and a day's other messages one channel-day document, each with a
+link to every message in Slack. New messages and threads appear at the next sync; a
+reply to a thread started more than two days ago appears at the channel's next daily
+read, within about a day. Decisions are mined from a document once it has been quiet for
+six hours.
+
+A message, thread or day of the last two days that is deleted or edited in Slack leaves
+Loom, or is rewritten, at the next sync; an older one at the channel's next daily read.
+Edits of replies are read again within about 20 hours for threads with a message in the
+last 7 days, and within 7 days for older threads. The dashboard's source details, and
+`loom knowledge source list` on standard error, say up to when Slack's deletions and
+edits are reflected; the Sources row warns once that time is more than 26 hours old.
+`knowledge.source.list` and `knowledge.source.inspect` answer the same times in the
+source's `sync` block, each '' until it is first known:
+
+| Field                                | Every change made in Slack before it is reflected                        |
+| ------------------------------------ | ------------------------------------------------------------------------ |
+| `slack_changes_reflected_at`         | deletions and edits a channel's history shows, in every readable channel |
+| `slack_reply_edits_reflected_at`     | reply edits in threads with a message in the last 7 days                 |
+| `slack_old_reply_edits_reflected_at` | reply edits in older threads                                             |
+
+When Slack asks Loom to wait, the turn ends `rate_limited`, the source shows the time
+its next request goes out, and the next turn sends nothing before then.
+
+## When a channel changes
+
+| What happened in Slack                          | What Loom does                                                                                       |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| The channel became private                      | Stops reading it and removes the threads it read from it; read it again once it is public.           |
+| The channel is shared with another organisation | Stops reading it and removes the threads it read from it; read it again once it is no longer shared. |
+| The app was removed from the channel            | Stops reading it and removes nothing; invite the app back, then read it again.                       |
+| The channel was deleted                         | Removes the threads it read from it; remove the channel from the source.                             |
+| The channel was archived                        | Keeps its threads and reads nothing new.                                                             |
+
+Removal runs up to 500 documents a turn, and a document under a legal hold waits for the
+hold's end.
+
+### Read a channel again
+
+Reading a channel again starts it from now, with the threads of the source's
+`backfill_days`, and tells its members first, as adding a channel does. On the dashboard,
+open the source's details (or **Read a channel again…** in the row's menu), press **Read
+again…** on the channel, **Check**, post the notice, tick the box and press **Read
+again**. With the server CLI:
+
+```bash
+loom knowledge source update --namespace eng --name eng-slack --read-again C0123ABCD
+```
+
+prints the notice and the command to run once it is posted, ending in
+`--members-notified`. Over HTTP, send `read_again: ["C0123ABCD"]` with
+`members_notified: true` to `knowledge.source.update`. A channel still private, shared,
+deleted, archived or without the app is refused with `SOURCE_UNREACHABLE`, naming it.
+After Read again, Loom still follows deletions in Slack of the threads it kept from
+before.
+
+## Sizing
+
+A Slack turn's calls take at most a quarter of a sync pass's 450-second start window, and
+the sources on one Slack app token turn one after another, up to 16 tokens side by side.
+At the default settings that is about 5 typical sources (20 channels, about 500 messages
+a day) per token, and about 80 in all. Past that, each source turns less often than once
+a pass, its follow times fall behind, and the alert `LoomSlackFollowBehind` fires:
+
+- split the sources over more Slack apps, each with its own token and its own Slack
+  limits;
+- raise `knowledge_source_sync_max_pass_seconds`: each 600 seconds more turns about 5
+  more sources per token;
+- lower `knowledge_source_sync_full_interval_seconds`, so each channel's daily read
+  starts sooner.
+
+A channel's daily read lists every message since the channel was added, so an old, busy
+source needs more turns for it as it ages. Writes count against
+`knowledge_source_sync_documents_per_pass` (40 by default) with every other source's: a
+busy thread is rewritten at most once an hour, and the first reading of a channel's
+earlier threads writes them all. Set it to what the other sources need plus about 20
+for each busy Slack source, and about N / 60 more while the first reading of N earlier
+threads and days runs. When sources stop at the per-pass document limit (`cut_reason`
+`documents`), raise it.

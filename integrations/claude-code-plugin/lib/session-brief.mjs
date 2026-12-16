@@ -30,6 +30,7 @@ import {
 import { CHECK_SUMMARY, OUTPUT_TAIL, UNITTEST, outputLines, runnerPart } from "./run-checks.mjs";
 import { commandText, normalizeToolName } from "./shell-command.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
+import { boundWorkName } from "./session-lineage.mjs";
 
 export const MAX_EVENTS = 3000;
 export const TEXT_MAX = 1500;
@@ -359,19 +360,34 @@ export function briefCheckout(cwd, head) {
   };
 }
 
-/** The session.brief_save body. brief_key is left to the server
- *  (auto/<project>/<branch>) unless LOOM_SESSION_BRIEF_KEY names one.
- *  `runId`: the session's run, whose change summary takes what the save adds
- *  to the brief; "" names none. */
+/** The checkout's branch as a brief stores it: `git rev-parse --abbrev-ref
+ *  HEAD` in `cwd`, letter case kept (`currentBranch` lowercases); `HEAD` when
+ *  detached, "" outside a repository. */
+export function briefBranch(cwd) {
+  return git(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+}
+
+/** The brief a hook or the helper saves to: LOOM_SESSION_BRIEF_KEY, then the
+ *  session's workstream `work/<name>` when it is bound in `scope`'s org and
+ *  namespace, then `autoBriefKey(project, branch)` from the raw `branch`. */
+export function resolveBriefKey({ env = process.env, view, scope, branch }) {
+  const named = String(env.LOOM_SESSION_BRIEF_KEY || "").trim();
+  if (named) return named;
+  const work = boundWorkName(view, scope);
+  return work ? `work/${work}` : autoBriefKey(scope.project, branch);
+}
+
+/** The session.brief_save body, saved to `key`. `runId`: the session's run,
+ *  whose change summary takes what the save adds to the brief; "" names none. */
 export function briefBody(
   scope,
-  { sessionId, runId = "", branch, head, checkout, trigger, events, cursor, repo, env = process.env },
+  { key, sessionId, runId = "", branch, head, checkout, trigger, events, cursor, repo },
 ) {
-  const key = String(env.LOOM_SESSION_BRIEF_KEY || "").trim();
-  const body = {
+  return {
     org: scope.org,
     namespace: scope.namespace,
     agent: scope.agent,
+    brief_key: key,
     session_id: sessionId,
     ...(runId ? { run_id: runId } : {}),
     project: String(scope.project || "").slice(0, 120),
@@ -383,8 +399,6 @@ export function briefBody(
     events,
     event_cursor: String(cursor),
   };
-  if (key) body.brief_key = key;
-  return body;
 }
 
 /** Pointer for the SessionStart primer: the briefs this project has, so the
@@ -403,6 +417,27 @@ export function primerLine(briefs, { max = 3 } = {}) {
     `Saved session briefs for this project:\n${recalledDataBlock(rows.join("\n"))}\n` +
     "To resume one, run the loom-session skill (or session.brief_get) — a brief is where earlier work stood, not a source of facts."
   );
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+// Each unit an age is spoken in, from the age it starts at.
+const AGE_UNITS = [
+  [60 * DAY_MS, 30 * DAY_MS, "month"],
+  [14 * DAY_MS, 7 * DAY_MS, "week"],
+  [36 * HOUR_MS, DAY_MS, "day"],
+  [HOUR_MS, HOUR_MS, "hour"],
+  [90_000, MINUTE_MS, "minute"],
+];
+
+/** An age in words a person reads after a number: "1 minute" under 90 s (and
+ *  for a negative or unknown age), then minutes, hours from 1 h, days from
+ *  36 h, weeks from 14 days and months from 60 days, rounded. */
+export function spokenAge(ms) {
+  const [, unitMs, unit] = AGE_UNITS.find(([from]) => ms >= from) ?? [0, MINUTE_MS, "minute"];
+  const n = Math.max(1, Math.round(ms / unitMs) || 1);
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
 export function ago(seconds) {

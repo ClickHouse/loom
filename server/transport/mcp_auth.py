@@ -33,7 +33,12 @@ from server.memory.domain.request_repo import (
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
-from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
+from server.transport.arg_check import (
+    NAME_NOT_SHOWN,
+    SEARCH_NAMESPACE_DROPPED,
+    quoted_name,
+    shown_name,
+)
 from server.transport.mcp_config import (
     _LOOM_SEARCH_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -42,7 +47,7 @@ from server.transport.mcp_config import (
     _err,
     _ok,
 )
-from server.transport.mcp_op import invalid_private_request_id
+from server.transport.mcp_op import invalid_request_id
 from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
@@ -382,26 +387,26 @@ def _echo_request_id(payload: Any) -> str | int:
     MCP narrows `JSONRPCError.id` to string | number, so the reference
     TypeScript SDK's `JSONRPCMessageSchema.parse` rejects an `id: null` frame
     with a zod union error and the client never shows our message. Echo the
-    first id the payload carried; fall back to a fixed string when it had none
-    (a notification, or a body that isn't JSON-RPC at all).
+    first id of the payload an answer can return (`invalid_request_id`); fall
+    back to the transport's own when it holds none (a notification, a body that
+    isn't JSON-RPC at all, or ids the rule refuses).
     """
     reqs = payload if isinstance(payload, list) else [payload]
     for req in reqs:
-        if not isinstance(req, dict):
-            continue
-        rid = req.get("id")
-        if isinstance(rid, (str, int)) and not isinstance(rid, bool):
-            return _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else rid
+        if isinstance(req, dict) and "id" in req and not invalid_request_id(req):
+            rid: str | int = req["id"]
+            return rid
     return _TRANSPORT_ERROR_ID
 
 
 def _first_method_requiring_auth(payload: Any, mode: str) -> str | None:
-    """The first method in the payload that `mode` gates, or None."""
+    """The first method in the payload that `mode` gates, as the words the refusal names it
+    by (the method when it can be listed, else `the request`), or None."""
     reqs = payload if isinstance(payload, list) else [payload]
     for req in reqs:
-        method = str(req.get("method", "") or "") if isinstance(req, dict) else ""
-        if _requires_auth(method, mode):
-            return method
+        method = req.get("method", "") if isinstance(req, dict) else ""
+        if _requires_auth(str(method or ""), mode):
+            return shown_name(method) or "the request"
     return None
 
 
@@ -450,13 +455,15 @@ def _reject_unauthenticated(
 
 
 def _record_refusal(error: BaseException | None, payload: Any) -> None:
-    """One `loom.auth.refusals` tick per tools/call the refused POST carried (`op`: each
-    would have written a counted ledger row), or one `other` tick for a POST with none
-    (initialize, tools/list, ping, a notification, a session's DELETE)."""
+    """One `loom.auth.refusals` tick per tools/call with an `id` the refused POST carried
+    (`op`: each would have written a counted ledger row), or one `other` tick for a POST
+    with none (initialize, tools/list, ping, a message with no `id`, a session's DELETE)."""
     from server.observability.metrics import record_auth_refusal
 
     messages = payload if isinstance(payload, list) else [payload]
-    calls = sum(1 for m in messages if isinstance(m, dict) and m.get("method") == "tools/call")
+    calls = sum(
+        1 for m in messages if isinstance(m, dict) and "id" in m and m.get("method") == "tools/call"
+    )
     if calls:
         record_auth_refusal(error, transport="mcp", surface="op", n=calls)
     else:
@@ -558,7 +565,9 @@ async def _screen_tool_call(
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
         msg = authz.unwielded_note(
-            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth), auth
+            f"token org {auth.org!r} != request org {quoted_name(req_org)}",
+            authz.wielding_admits(auth),
+            auth,
         )
         return _ok(
             req.get("id"),
@@ -683,7 +692,18 @@ async def _screen_namespace(
     the refusal, ledgered in `target_org`. `read_org`: the org the call acts in, where
     its branch resolves and its namespace is read (a code or tracker call that omits
     `org` acts in its plane's, as on HTTP). `away`: the call acts in an org other than
-    the caller's. `role`: the one the call needs, which decides a refusal's note."""
+    the caller's. `role`: the one the call needs, which decides a refusal's note.
+    A name that cannot be listed (`shown_name`) is refused first, on any tool, before the
+    branch, the grants or the registry are read."""
+    if shown_name(req_ns) is None:
+        # No namespace has such a name, so no role admits the call and no next step
+        # applies: fixed words and no `namespace` field, which confirm nothing.
+        msg = f"namespace {NAME_NOT_SHOWN} is not in your accessible list."
+        code = "NAMESPACE_NOT_ACCESSIBLE"
+        _ledger_refusal(tool_name, auth, error_code=code, org=target_org, consumer=consumer)
+        content = [{"type": "text", "text": msg}]
+        body = {"error": msg, "code": code}
+        return _ok(req.get("id"), {"content": content, "isError": True, "structuredContent": body})
     # A call in no org has no branch to resolve, as `gates.with_branch_name` reads it.
     branch: str | dict[str, Any] | None = None
     if read_org:

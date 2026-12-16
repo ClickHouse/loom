@@ -1,6 +1,6 @@
 """Kotlin fast-tier parsing: types, functions and bodied properties as symbols under
-file-scoped names, call and supertype sites bound by `lane_units`, imports resolved to Kotlin
-and Java files, and chunks cut on the function spans."""
+file-scoped names, call and supertype sites bound by `lane_units`, imports resolved to Kotlin,
+Java and Scala files, and chunks cut on the function spans."""
 
 from __future__ import annotations
 
@@ -432,13 +432,27 @@ def test_supertypes_inherit_and_set_no_pf_inherits() -> None:
     }
 
 
-def test_imports_are_specifiers_under_the_source_root_and_the_java_one() -> None:
+def test_kotlin_binding_is_unchanged() -> None:
+    # Kotlin has no `type_origins`: the live path set the Scala lane's F1 reads changes none
+    # of its edges
+    base = parse_kotlin("src/Base.kt", b"open class Base\n")
+    pf = _parse(f"{ROOT}/com/acme/inventory/Item.kt", ITEM)
+    table = gate_name_table(_table(pf, base), pf.lang)
+    edges = bind_lane_sites(pf, lang_kotlin, reference_sites(pf), table)
+    assert ("inherits", _qn("Item"), "src.Base::Base", 0.6) in _calls(edges)
+    present = {pf.path}
+    assert bind_lane_sites(pf, lang_kotlin, reference_sites(pf), table, present) == edges
+
+
+def test_imports_are_specifiers_under_the_source_root_and_the_jvm_ones_beside_it() -> None:
     pf = _parse(f"{ROOT}/com/acme/inventory/Item.kt", ITEM)
     assert pf.includes == [
         f"{ROOT}/com/acme/inventory/model/Sku",
         "app/src/main/java/com/acme/inventory/model/Sku",
+        "app/src/main/scala/com/acme/inventory/model/Sku",
         f"{ROOT}/com/acme/inventory/legacy/Ledger",
         "app/src/main/java/com/acme/inventory/legacy/Ledger",
+        "app/src/main/scala/com/acme/inventory/legacy/Ledger",
     ]  # `kotlinx.*` names a library
     star = parse_kotlin(f"{ROOT}/a/B.kt", b"package a\nimport a.util.*\nimport java.io.File\n")
     assert star.includes == []
@@ -460,6 +474,7 @@ def test_imports_where_the_directories_leave_out_the_root_package() -> None:
     assert warehouse.includes == [
         f"{ROOT}/model/Item",
         "app/src/main/java/model/Item",
+        "app/src/main/scala/model/Item",
         "?com/acme/inventory/model/Item",
         "?com/acme/billing/Invoice",  # outside the left-out package: the ladder only
     ]
@@ -470,6 +485,7 @@ def test_imports_where_the_directories_leave_out_the_root_package() -> None:
     assert item.includes == [
         f"{ROOT}/Warehouse",
         "app/src/main/java/Warehouse",
+        "app/src/main/scala/Warehouse",
         "?com/acme/inventory/Warehouse",
     ]
     present = {f"{ROOT}/Warehouse.kt", f"{ROOT}/model/Item.kt"}
@@ -482,18 +498,19 @@ def test_imports_where_the_directories_leave_out_the_root_package() -> None:
     ]
 
 
-def test_imports_resolve_to_kotlin_and_java_files() -> None:
+def test_imports_resolve_to_kotlin_java_and_scala_files() -> None:
     from_path = f"{ROOT}/com/acme/inventory/Item.kt"
     present = {
-        f"{ROOT}/com/acme/inventory/model/Sku.kt",
+        "app/src/main/scala/com/acme/inventory/model/Sku.scala",
         "app/src/main/java/com/acme/inventory/legacy/Ledger.java",
         f"{ROOT}/com/acme/Outer.kt",
         f"{ROOT}/Report.kt",
         f"{ROOT}/com/acme/Item.kt",
+        f"{ROOT}/com/acme/util.kt",
     }
     specs = _parse(from_path, ITEM).includes
     assert resolve_imports(from_path, specs, present) == [
-        f"{ROOT}/com/acme/inventory/model/Sku.kt",
+        "app/src/main/scala/com/acme/inventory/model/Sku.scala",  # the Scala root beside it
         "app/src/main/java/com/acme/inventory/legacy/Ledger.java",  # the Java root beside it
     ]
     # `import com.acme.Outer.Inner` names the file of the class before the nested one
@@ -503,9 +520,19 @@ def test_imports_resolve_to_kotlin_and_java_files() -> None:
     assert wanted_paths(from_path, [f"{ROOT}/com/acme/Outer/Inner"]) == [
         f"{ROOT}/com/acme/Outer/Inner.kt",
         f"{ROOT}/com/acme/Outer/Inner.java",
+        f"{ROOT}/com/acme/Outer/Inner.scala",
         f"{ROOT}/com/acme/Outer.kt",
         f"{ROOT}/com/acme/Outer.java",
+        f"{ROOT}/com/acme/Outer.scala",
     ]
+    # a lower-case name before the last is a package, never a file: `import com.acme.util.slug`
+    # of a top-level function names `slug.kt` only
+    assert wanted_paths(from_path, [f"{ROOT}/com/acme/util/slug"]) == [
+        f"{ROOT}/com/acme/util/slug.kt",
+        f"{ROOT}/com/acme/util/slug.java",
+        f"{ROOT}/com/acme/util/slug.scala",
+    ]
+    assert resolve_imports(from_path, [f"{ROOT}/com/acme/util/slug"], present) == []
     # an unknown root climbs from the file's directory, nearest first
     assert wanted_paths(f"{ROOT}/Report.kt", ["?com/acme/Item"])[:3] == [
         f"{ROOT}/com/acme/Item.kt",

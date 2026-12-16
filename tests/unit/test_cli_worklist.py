@@ -1038,6 +1038,30 @@ def test_session_copies_at_one_key_print_as_different_lines(
     ]
 
 
+def test_an_upstream_set_aside_prints_as_words_with_its_keep_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A change kind a newer server sends, which this build's models do not list.
+    entry = _upstream_entry("decisions/ledger", "hyp/ledger-latency", flagged=1)
+    upstream = entry.upstream.model_copy(update={"change": "set_aside"})
+    entry = entry.model_copy(update={"state": "set_aside", "upstream": upstream})
+    _wired(monkeypatch, tmp_path, _Server(entries=[entry]))
+    code, out, err = _run(
+        capsys, "--kind", "upstream_changed", "--server", "http://example.invalid"
+    )
+    assert (code, err) == (0, "")
+    link = "python -m loom call memory.link --namespace team --org acme --server http://example.invalid"
+    # The upstream is still there, so the memory only keeps resting on it: no remove line.
+    assert out.split("\n")[-5:] == [
+        "upstream_changed: 1 of 1 changed upstream",
+        "  hyp/ledger-latency set aside 2027-01-12 by human:ana: 1 memory rests on it",
+        "    decisions/ledger  depends_on  by sre-agent",
+        f"      settle: {link} from_key=decisions/ledger to_key=hyp/ledger-latency"
+        " relation=depends_on reaffirm:=true",
+        "",
+    ]
+
+
 def test_an_upstream_key_lists_its_kind_alone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

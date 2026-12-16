@@ -185,8 +185,11 @@ async def test_the_due_read_and_the_uncount_are_bounded_ranges_of_the_index(dsn:
                 f"EXPLAIN {usage_counts._DUE}", 604800.0, 50, ["x"], ["memories"]
             )
         ]
-        # Each pass's uncount when no older build ran for years: no row to touch.
-        uncount = [r[0] for r in await conn.fetch(f"EXPLAIN {usage_counts._UNCOUNT}", 1e9)]
+        # Each pass's uncount when no older build ran for years: no row to touch. Sent in a
+        # held term (token 1), so the plan carries the election's probe.
+        uncount = [
+            r[0] for r in await conn.fetch(f"EXPLAIN {usage_counts._UNCOUNT}", 1e9, False, 1)
+        ]
     finally:
         await conn.close()
     plan = "\n".join(due)
@@ -317,9 +320,7 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
 
     async def _commit(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         audits = [audit_row_for(r, request_id="", writer="") for r in rows]
-        done = await pg_memory.commit_versions(
-            rows, audits, writer="human:test", rules={}, publisher_lease=False
-        )
+        done = await pg_memory.commit_versions(rows, audits, writer="human:test", rules={})
         return done.rows
 
     [a, _b] = await _commit([_row("a"), _row("b")])  # two new keys: +2

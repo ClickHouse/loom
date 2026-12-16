@@ -462,13 +462,18 @@ export function gitBashPath(p, platform = process.platform) {
   return m ? `${m[1].toUpperCase()}:${m[2] || "/"}` : p;
 }
 
+// A path on a drive the shell keeps its own location for: drive-relative (`D:`, `D:src`) or a
+// PowerShell drive (`env:`, `HKLM:\x`, a New-PSDrive name). `D:/x` and `D:\x` are absolute.
+const SHELL_DRIVE = /^(?![A-Za-z]:[\\/])[^\\/:]+:/;
+
 /** The directory the words of a `cd` command part move to, as written
  *  (gitBashPath); null for no one directory or one the shell would work out
- *  (`cd`, `cd ~/x`, `cd "$DIR"`, `` cd `pwd` ``, `cd -`, an option). */
+ *  (`cd`, `cd ~/x`, `cd "$DIR"`, `` cd `pwd` ``, `cd -`, an option, `cd D:`,
+ *  `cd env:`). */
 export function cdTarget(words, platform = process.platform) {
   const dir = words.length === 2 ? words[1] : "";
   // `~` expands only at the start of a word: C:/Users/RUNNER~1 is literal.
-  if (!dir || /[$`]/.test(dir) || /^[~-]/.test(dir)) return null;
+  if (!dir || /[$`]/.test(dir) || /^[~-]/.test(dir) || SHELL_DRIVE.test(dir)) return null;
   return gitBashPath(dir, platform);
 }
 

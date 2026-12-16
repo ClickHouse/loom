@@ -434,18 +434,24 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
     the documents of a namespace whose versions may go, whether it holds a posting, the
     deletes of chunks, postings and retirement rows, the read of unfinished mutations, and
-    the read and delete of the turn maps of revisions no longer served."""
+    the read and delete of the turn maps of revisions no longer served; in a namespace with
+    an active legal hold, the documents read without the held ones. The old-tombstone page,
+    without and with the namespaces whose held documents stay."""
     from datetime import datetime
 
-    from server.knowledge.store import discussion_turns
+    from server.knowledge.store import discussion_turns, document_purge
     from server.knowledge.store import retired_purge as store
 
     before = datetime(2031, 5, 1)
     versions = [("fake-ngram-1024", "doc://a", 7)]
     await store.retired_before(ch, before, store.START, 10)
     await store.retired_before(ch, before, (ORG, NS, *versions[0]), 10)
+    written = 1_900_000_000 * 10**9
     await store.purgeable_documents(
-        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=1_900_000_000 * 10**9
+        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written
+    )
+    await store.purgeable_documents(
+        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written, held=True
     )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
@@ -455,6 +461,21 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the turn maps of the revisions the batch's documents no longer serve
     await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
     await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
+    await document_purge.purge_page(ORG, "loom.document_parses", None, ch=ch)
+    await document_purge.purge_page(ORG, "loom.document_parses", None, held_ns=[NS], ch=ch)
+
+
+async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The anchor reconcile's reads of the parse records: each record's currency, which
+    reads whether its frontmatter names decisions; the list rows' counts, `decisions`
+    link warnings among them; and the page of version-6 records naming decisions that the
+    decision links gate's opening re-parses, from the start and after a key."""
+    from server.knowledge.store import document_parses as P
+
+    await P.currency(ORG, [(NS, "doc://a")], ch=ch)
+    await P.page_parses(ORG, {(NS, "doc://a"): ("sha", 1)}, warnings=True, ch=ch)
+    await P.decisions_behind_page(ORG, None, batch=200, version=6, ch=ch)
+    await P.decisions_behind_page(ORG, (NS, "doc://a"), batch=200, version=6, ch=ch)
 
 
 # A purge's step 0 finds one address with one older version, one parse, one chunk
@@ -525,6 +546,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await R.deferred_uris(ORG, NS, source_name="drive", ch=ch)
     await R.deferred_namespaces(ch=ch)
+    await R.free_deferred(ORG, NS, after=("", ""), upto="g", limit=1000, ch=ch)
     await R.due_for_purge(("", "", "", ""), 10, ch=ch)
     await R.oldest_removed_age_s(ch=ch)
     record = Removal(
@@ -644,8 +666,8 @@ async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     await retire_vectors_for_keys([((ORG, NS, "a", "-", "-", "k1"), 7)], ch=ch, bare=c["bare"])
 
 
-async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A decision's record retired with its writer's row, and the record a live writer
+async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A kind's record retired with its writer's row, and the record a live decision writer
     holds; under Postgres, against the live writers the authority holds (one, and none:
     an empty typed array) and by the server's send deadline."""
     from server.core import rmt_carry
@@ -654,7 +676,7 @@ async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     async def _deadline(*_: Any) -> float:
         return 1_700_000_000.0
 
-    real, deadline = pg_memory.live_decision_writers, rmt_carry.measured_send_deadline
+    real, deadline = pg_memory.live_kind_writers, rmt_carry.measured_send_deadline
     rmt_carry.measured_send_deadline = _deadline  # type: ignore[assignment]
     try:
         for live in ([("k1", "a", "-", "-")], []):
@@ -662,11 +684,13 @@ async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
             async def _writers(*_: Any, live: list[Any] = live, **__: Any) -> list[Any]:
                 return live
 
-            pg_memory.live_decision_writers = _writers  # type: ignore[assignment]
-            await records.tombstone_decision_records(ORG, NS, ["k1"], version=7, ch=ch)
+            pg_memory.live_kind_writers = _writers  # type: ignore[assignment]
+            await records.tombstone_kind_records(
+                ORG, NS, ["k1"], schema="hypothesis", version=7, ch=ch
+            )
             await records.live_writer_record(ORG, NS, "k1", ch=ch)
     finally:
-        pg_memory.live_decision_writers = real  # type: ignore[assignment]
+        pg_memory.live_kind_writers = real  # type: ignore[assignment]
         rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
 
 
@@ -711,7 +735,11 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # A worker subject with no home of its own: the sources that name it in every
     # namespace of its org, then the sync state of each in one read.
     await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
-    await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    await sources.read_states_of(
+        ORG,
+        {(NS, "decks"): item.source_id, ("team-ops", "runbooks"): item.source_id},
+        ch=ch,
+    )
     # The advice of a changed copy bound: every org's active assigned sources whose
     # stored gap between verified turns is above the bound.
     await sources.sources_with_gap_above(3600, limit=20, ch=ch)
@@ -841,9 +869,9 @@ def cases() -> list[Case]:
             {},
         ),
         Case(
-            "workers.decision_records",
+            "workers.kind_records",
             "server.memory.store.records",
-            _decision_records,
+            _kind_records,
             {"storage_authority": ("clickhouse", "postgres")},
         ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
@@ -856,6 +884,12 @@ def cases() -> list[Case]:
             rows=_relink_rows,
         ),
         Case("workers.retired_purge", "server.knowledge.store.retired_purge", _retired_purge, {}),
+        Case(
+            "workers.parse_currency",
+            "server.knowledge.store.document_parses",
+            _parse_currency,
+            {},
+        ),
         Case(
             "workers.document_purge",
             "server.knowledge.store.document_purge",

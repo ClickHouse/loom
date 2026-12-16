@@ -20,6 +20,7 @@ import server.auth.authz as authz
 import server.memory.app.blacklist as h
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import request_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.memory.api.models_blacklist import BlacklistAddInput, BlacklistRemoveInput
 from server.memory.api.models_bulk import MemoryBulkSetOutput
@@ -229,6 +230,33 @@ def test_remove_refuses_another_orgs_org_pattern_even_to_its_org_admin(repo: _Re
     with pytest.raises(AuthInsufficientError):
         asyncio.run(h.handle_blacklist_remove(BlacklistRemoveInput(org="other", pattern_id="o1")))
     assert repo.tombstoned == []
+
+
+def _noted_by_remove(pattern_id: str) -> tuple[bool, tuple[str, str] | None]:
+    """Whether a request removed the pattern, and the namespace it noted for its row."""
+
+    async def remove() -> tuple[bool, tuple[str, str] | None]:
+        request_work.begin()
+        inp = BlacklistRemoveInput(org=ORG, pattern_id=pattern_id)
+        out = await h.handle_blacklist_remove(inp)
+        return out.removed, request_work.row_namespace()
+
+    return asyncio.run(remove())
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+def test_remove_notes_the_namespace_of_a_namespace_pattern_for_its_row(
+    repo: _Repo, scope: str
+) -> None:
+    """Fails when removing a pattern of namespace scope does not note the pattern's
+    namespace for the call's ledger row, or when removing a pattern of org or global
+    scope, or a namespace pattern hidden from the caller, notes one."""
+    repo.rows["p1"] = _row("p1", scope)
+    set_current_auth(_auth("PLATFORM_ADMIN"))
+    assert _noted_by_remove("p1") == (True, (ORG, NS) if scope == "namespace" else None)
+    set_current_auth(_auth("ADMIN", namespaces=("ns-b",)))
+    if scope == "namespace":
+        assert _noted_by_remove("p1") == (False, None)
 
 
 def test_remove_unknown_id_is_a_miss(repo: _Repo) -> None:

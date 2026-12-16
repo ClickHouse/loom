@@ -9,24 +9,41 @@ carries instead: each field error (loc, type, msg), every unknown key with the
 field it most likely meant (nested models too: `target.memory_keys` →
 `target.keys`), the op's required and optional args, and one example call —
 an argument template for missing fields or a validated correction for
-misspelled keys.
+misspelled keys. The example shows `…` in place of the value of an argument
+whose name marks a credential (`masked`), as the caller wrote the name and as the
+example corrects it, and the line after such an example says so
+(`HIDDEN_VALUE_LINE`).
 """
 
 from __future__ import annotations
 
 import json
+import re
 import types
 from typing import Annotated, Any, Union, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
 from server.core.errors import ValidationError as LoomValidationError
+from server.core.hashing import valid_unicode
+from server.observability.audit import is_credential, is_vocabulary
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.transport.arg_check import asks_namespace, did_you_mean, names_fit, unknown_args
+from server.transport.arg_check import (
+    asks_namespace,
+    did_you_mean,
+    names_fit,
+    quoted_name,
+    unknown_args,
+)
 
 _MAX_ERRORS = 4
 _MAX_OPTIONAL = 14
 _MAX_EXAMPLE_CHARS = 320
+# The line after an example that hides a value the caller sent. A missing argument reads
+# `…` too and the error lines name it, so this line tells the two apart for the retry.
+HIDDEN_VALUE_LINE = (
+    'A "…" where you sent a value hides that value: send your own value there again.'
+)
 
 
 def _hidden(info: Any) -> bool:
@@ -214,12 +231,91 @@ def example(
     return call
 
 
+class TooLongToShow(Exception):
+    """A call holds more members, or more characters of the strings an example keeps, than
+    an example has characters, or a name longer than one."""
+
+
+# The name rule reads a field name in lower snake case; an object with no model holds
+# the caller's own spelling. Each pattern is one reading of where the words of a name
+# break, and a name marks a credential when any reading does. All three break at a
+# character that is no ASCII letter or digit (`client-secret`, `X-Api-Key`). The first
+# also breaks at a capital after a lower-case letter or a digit and at the last capital
+# of a run before a lower-case letter (`apiKey`, `DBPassword`); the second keeps a run
+# of capitals whole before a lower-case word (`APIkey`, `DBpassword`); the third breaks
+# at no capital (`passWord`, `PASSword`).
+_WORD_BREAKS = (
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[^A-Za-z0-9]+"),
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z][A-Z])(?=[a-z])|[^A-Za-z0-9]+"),
+    re.compile(r"[^A-Za-z0-9]+"),
+)
+
+
+def _marks_credential(key: str) -> bool:
+    return any(is_credential(breaks.sub("_", key).lower()) for breaks in _WORD_BREAKS)
+
+
+def masked(model: type[BaseModel] | None, value: Any, *, as_sent: bool = False) -> Any:
+    """`value` as an example shows it: in every object, at any depth, `…` in place of a
+    non-empty string, array or object under a name that marks a credential
+    (`audit.is_credential`, on each reading of the name in lower snake case,
+    `_WORD_BREAKS`). A field `model` declares as a Literal or Enum keeps its value, which
+    names a mode; an object in an array is read with no model. A missing array argument
+    under such a name reads the plain `…`, not the one-item array that is its template.
+    `value` and what it holds are not changed.
+
+    Raises `TooLongToShow` once the members of the objects and arrays read and the
+    characters of the strings kept are together more than an example has characters, or
+    at a name longer than an example. A member and a character of a kept string are each
+    at least one character of the text and a name is in it whole, so no example shows
+    that call, and the rest of it is not read. With `as_sent`, `value` is the arguments
+    as sent, read before a correction renames a key: a string kept there can still be
+    hidden under its corrected name, so only members and names are counted. Those are
+    counted to bound the read: a call past the room there gets no example, even when its
+    correction would hide the members or rename the key."""
+    room = _MAX_EXAMPLE_CHARS
+    counted = (dict, list) if as_sent else (dict, list, str)
+
+    def walk(model: type[BaseModel] | None, value: Any) -> Any:
+        nonlocal room
+        if isinstance(value, counted):
+            room -= len(value)
+            if room < 0:
+                raise TooLongToShow
+        if not isinstance(value, dict | list):
+            return value
+        if isinstance(value, list):
+            return [walk(None, item) for item in value]
+        fields = model.model_fields if model is not None else {}
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            if isinstance(key, str) and len(key) > _MAX_EXAMPLE_CHARS:
+                raise TooLongToShow
+            info = fields.get(key) if isinstance(key, str) else None
+            annotation = info.annotation if info is not None else None
+            if (
+                isinstance(key, str)
+                and _marks_credential(key)
+                and item
+                and isinstance(item, str | list | dict)
+                and not is_vocabulary(annotation)
+            ):
+                out[key] = "…"
+            else:
+                out[key] = walk(_model_from_annotation(annotation), item)
+        return out
+
+    return walk(model, value)
+
+
 def _retry_example(
     op: Any,
     arguments: Any,
     near: dict[str, str | None],
     errors: list[dict[str, Any]],
-) -> tuple[dict[str, Any], str] | None:
+) -> tuple[dict[str, Any], str, bool] | None:
+    """The example call as shown, its text, and whether the example hides a value the
+    caller sent: the `…` that fills a missing argument hides none."""
     if not isinstance(arguments, dict):
         return None
     has_correction = any(near.values())
@@ -233,38 +329,71 @@ def _retry_example(
     call = example(op, arguments, near, fill_missing=not has_correction)
     if call is None:
         return None
-    shown = json.dumps(call, ensure_ascii=False, default=str)
-    if len(shown) > _MAX_EXAMPLE_CHARS:
+    model = op.input_model
+    # A value is hidden under the name as sent and under the name a correction gives its
+    # key. The first pass reads the arguments an example keeps and no others, so its
+    # copy renames to an object whenever `call` is one.
+    unshown = filled_identity_keys(op) | TRANSPORT_KEYS
+    kept = {k: v for k, v in arguments.items() if k not in unshown}
+    try:
+        sent = masked(model, kept, as_sent=True)
+        told = masked(model, example(op, sent, near, fill_missing=not has_correction))
+    except TooLongToShow:
+        return None
+    shown = json.dumps(told, ensure_ascii=False, default=str)
+    if len(shown) > _MAX_EXAMPLE_CHARS or not valid_unicode(shown):
         return None
     if has_correction:
+        # The values as sent decide whether the corrected call is valid: the placeholder
+        # of a credential is not the value a retry sends.
         identity = {k: v for k, v in arguments.items() if k in IDENTITY_KEYS}
         try:
-            op.input_model.model_validate({**identity, **call})
+            model.model_validate({**identity, **call})
         except ValidationError:
             return None
-    return call, shown
+    # A correction fills nothing, so every argument of its example was sent; without one
+    # an argument the call did not hold is a filled slot. A value the reads returned as
+    # it is hides nothing: a NaN is shown as sent and is not equal to itself.
+    was_sent = call.keys() if has_correction else call.keys() & kept.keys()
+    hides = any(told[key] is not call[key] and told[key] != call[key] for key in was_sent)
+    return told, shown, hides
+
+
+def _one_line(text: str) -> str:
+    """`text` as it is when every character is printable, else as an answer repeats a
+    name (`quoted_name`): quoted with each control character escaped, or not shown. A
+    line break in it then makes no line of its own."""
+    return text if text.isprintable() else quoted_name(text)
 
 
 def _error_line(e: dict[str, Any]) -> str:
-    loc = ".".join(str(p) for p in e.get("loc") or ()) or "arguments"
-    msg = str(e.get("msg") or "").removeprefix("Value error, ")
-    return f"{loc}: {msg} [{e.get('type') or 'invalid'}]"
+    loc = e.get("loc") or ()
+    path = ".".join(_one_line(p) if isinstance(p, str) else str(p) for p in loc) or "arguments"
+    msg = _one_line(str(e.get("msg") or "").removeprefix("Value error, "))
+    return f"{path}: {msg} [{e.get('type') or 'invalid'}]"
 
 
 def feedback(
-    op: Any, arguments: Any, errors: list[dict[str, Any]], *, include_example: bool = True
+    op: Any,
+    arguments: Any,
+    errors: list[dict[str, Any]],
+    *,
+    left_out: int = 0,
+    include_example: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """`(message, data)` for a call whose arguments failed validation: the
     message is the whole correction in one line-per-part block; `data`
-    carries the same parts typed, plus pydantic's `errors`."""
+    carries the same parts typed, plus the `errors` the refusal lists
+    (`validation_errors`) and, as `errors_more`, the `left_out` count of those it
+    does not."""
     model = op.input_model
     near = guesses(model, arguments)
     req, opt = required_args(op), optional_args(op)
     retry = _retry_example(op, arguments, near, errors) if include_example else None
     lines = [f"{op.name}: invalid arguments."]
     lines += [_error_line(e) for e in errors[:_MAX_ERRORS]]
-    if len(errors) > _MAX_ERRORS:
-        lines.append(f"(+{len(errors) - _MAX_ERRORS} more errors)")
+    if len(errors) + left_out > _MAX_ERRORS:
+        lines.append(f"(+{len(errors) + left_out - _MAX_ERRORS} more errors)")
     for key, target in near.items():
         lines.append(f"unknown {key!r}" + (f" — did you mean {target!r}?" if target else ""))
     lines.append("required: " + (", ".join(req) or "none"))
@@ -274,16 +403,19 @@ def feedback(
     data = {
         # HTTP's code for the same request (a 422 `detail.code`).
         "code": LoomValidationError.code,
-        # pydantic's `input` echoes the whole call on a missing field
-        "errors": [{k: v for k, v in e.items() if k not in ("input", "url")} for e in errors],
+        "errors": errors,
         "op": op.name,
         "required": req,
         "optional": opt,
         "unknown": near,
     }
+    if left_out:
+        data["errors_more"] = left_out
     if retry is not None:
-        call, shown = retry
+        call, shown, hides = retry
         lines.append(f"example: {shown}")
+        if hides:
+            lines.append(HIDDEN_VALUE_LINE)
         data["example"] = call
     return "\n".join(lines), data
 

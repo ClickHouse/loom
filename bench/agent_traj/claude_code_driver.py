@@ -40,6 +40,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from server.code.domain.index.remote import without_user_info
+
 ARM_DESCRIPTIONS: dict[str, str] = {
     "A": "plugin off: no hooks, no loom MCP tools (the control)",
     "B": "shunt only: PreToolUse read shunt denies bulk reads, no loom tools to redirect to",
@@ -519,10 +521,11 @@ _REMOTE_SLUG_RE = re.compile(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$")
 
 def slug_of_remote(url: str) -> str:
     """`https://github.com/ClickHouse/loom.git`, `git@github.com:ClickHouse/loom.git`
-    and `ssh://git@host/ClickHouse/loom` → `clickhouse/loom`; a path → ''."""
+    and `ssh://git@host/ClickHouse/loom` → `clickhouse/loom`; a path → ''. A URL is read
+    without its user info, as the shunt reads the remote."""
     if "://" not in url and "@" not in url:
         return ""
-    m = _REMOTE_SLUG_RE.search(url)
+    m = _REMOTE_SLUG_RE.search(without_user_info(url))
     return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
 
 

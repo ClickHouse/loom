@@ -29,12 +29,17 @@ from itertools import batched
 
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now_ms
-from server.knowledge.api.models_anchors import AnchorWarningOut, LinkWarningOut
+from server.knowledge.api.models_anchors import (
+    AnchorWarningOut,
+    DecisionWarningOut,
+    LinkWarningOut,
+)
 from server.knowledge.app import (
     anchor_views,
     anchoring,
     client_channel,
     code_readers,
+    decision_links,
     drafts,
     link_effects,
 )
@@ -50,6 +55,7 @@ from server.knowledge.app.link_effects import (
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.source_claims import ClaimNested
 from server.knowledge.domain import hidden_text
+from server.knowledge.domain.decision_links import FM_KEY as DECISIONS_KEY
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
 from server.observability import audit
@@ -137,6 +143,9 @@ class WriteContext:
             fm_links=plan.fm_links if plan is not None else None,
             previous_fm_links=plan.previous_fm_links if plan is not None else None,
             older_record=plan is not None and plan.older_record,
+            fm_decisions=plan.fm_decisions if plan is not None else None,
+            previous_decisions=plan is not None and plan.previous_decisions,
+            verified=plan.verified if plan is not None else frozenset(),
         )
 
     @classmethod
@@ -152,7 +161,26 @@ def warnings_out(outcome: AnchorOutcome) -> list[AnchorWarningOut]:
 
 def link_warnings_out(outcome: AnchorOutcome) -> list[LinkWarningOut]:
     """A write's frontmatter `replaces` stored but not linked, each with its sentence."""
-    return [anchor_views.link_warning_out(w) for w in outcome.link_warnings]
+    return [
+        anchor_views.link_warning_out(w) for w in outcome.link_warnings if w.key != DECISIONS_KEY
+    ]
+
+
+async def decision_warnings_out(
+    outcome: AnchorOutcome, *, org: str, namespace: str, loom_held: bool
+) -> list[DecisionWarningOut]:
+    """A write's `decisions:` entries stored but not linked, or still linked to a decision
+    that left, each worded for its writer; none when the effects were deferred."""
+    if outcome.deferred:
+        return []
+    return await decision_links.decision_warnings_out(
+        org,
+        namespace,
+        loom_held=loom_held,
+        warnings=outcome.link_warnings,
+        hints=outcome.decision_hints,
+        open_mark=outcome.decision_mark,
+    )
 
 
 async def _plan(
@@ -255,7 +283,9 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
             c.item(p if isinstance(p, RevisionPlan) else None)
             for c, p in zip(ctxs, plans, strict=True)
         ]
-        await link_effects.plan_links(links, items, shared.marks_of(links.org))
+        await link_effects.plan_links(
+            links, items, shared.marks_of(links.org), links_open=shared.links_open
+        )
         ready = [_warned(p, links.outcomes.get(i.key)) for i, p in zip(items, plans, strict=True)]
         await anchoring.write_plans([p for p in ready if p is not None], links=links.to_plan())
     except ClaimNested:
@@ -316,11 +346,11 @@ async def _write_effects(
 
 
 def _merged(anchor: AnchorOutcome, link: LinkOutcome | None) -> AnchorOutcome:
-    """The anchoring outcome with the source mark and the links as the link plan left
-    them."""
+    """The anchoring outcome with the source and decision marks and the links as the link
+    plan left them."""
     if link is None:
         return anchor
-    code = [r for r in anchor.marks_open if r.cause != "source"]
+    code = [r for r in anchor.marks_open if r.cause == "code"]
     return replace(
         anchor,
         marks_cleared=anchor.marks_cleared + link.marks_cleared,
@@ -329,6 +359,8 @@ def _merged(anchor: AnchorOutcome, link: LinkOutcome | None) -> AnchorOutcome:
         + [r for r in code if r.section],
         link_warnings=link.link_warnings,
         links_changed=link.changed,
+        decision_hints=link.decision_hints,
+        decision_mark=link.decision_mark,
     )
 
 

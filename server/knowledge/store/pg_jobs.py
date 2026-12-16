@@ -22,12 +22,11 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from server.core import org_registry, pg
+from server.core import election_fence, org_registry, pg
 from server.core.leases import Lease
 from server.knowledge.domain.owed_originals import OPEN_JOB
 from server.knowledge.store import ingestions
 from server.knowledge.store.ingestions import TIME_COLUMNS
-from server.knowledge.store.pg_documents import keep_text, restore_text
 
 log = logging.getLogger(__name__)
 
@@ -115,10 +114,12 @@ LIMIT $2
 """
 # As loom.knowledge_ingestions' TTL: a job no run has saved for 30 days, oldest first
 # from the retention worker's cursor ($2), on `knowledge_jobs_by_update`.
+# Leader-only (`LEADER_WRITES`): fenced by the workers election's term.
 _EXPIRE = (
     "WITH gone AS (DELETE FROM loom.knowledge_jobs WHERE ctid IN ("
     f"SELECT ctid FROM loom.knowledge_jobs WHERE {_EXPIRED}"
     " AND updated_at >= coalesce($2::timestamptz, '-infinity')"
+    f" AND {election_fence.fence(3, 4)}"
     " ORDER BY updated_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING updated_at)"
     " SELECT count(*), max(updated_at) FROM gone"
 )
@@ -126,12 +127,12 @@ _TOKEN_OF = f"SELECT lease_token FROM loom.knowledge_jobs WHERE {_KEY}"
 
 
 def _encode(row: dict[str, Any]) -> dict[str, Any]:
-    return {k: v.isoformat() if k in TIME_COLUMNS else keep_text(v) for k, v in row.items()}
+    return {k: v.isoformat() if k in TIME_COLUMNS else pg.keep_text(v) for k, v in row.items()}
 
 
 def _decode(raw: dict[str, Any]) -> dict[str, Any]:
     return {
-        k: datetime.fromisoformat(v) if k in TIME_COLUMNS else restore_text(v)
+        k: datetime.fromisoformat(v) if k in TIME_COLUMNS else pg.restore_text(v)
         for k, v in raw.items()
     }
 
@@ -429,7 +430,7 @@ async def due(
 async def expire(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` jobs no run has saved for 30 days, oldest first from `after`
     (the retention worker's cursor). Returns how many, and the latest save deleted."""
-    row = await pg.fetchrow(_EXPIRE, int(limit), after)
+    row = await pg.fetchrow(_EXPIRE, int(limit), after, *election_fence.fence_args())
     return int(row[0]), row[1]
 
 

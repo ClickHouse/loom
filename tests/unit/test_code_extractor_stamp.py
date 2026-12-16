@@ -114,11 +114,16 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "inheritance clauses — a lane module outside the stamp like lang_csharp.py; rows "
         "arrive by `loom code backfill --languages swift --embed`"
     ),
+    "lang_scala.py": (
+        "Scala types, objects, traits, functions, call sites, constructions, supertypes and "
+        "imports — a lane module outside the stamp like lang_kotlin.py; rows arrive by `loom "
+        "code backfill --languages scala --embed`"
+    ),
     "lane_tree.py": (
         "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py, "
-        "lang_kotlin.py, lang_swift.py, lang_php.py): declarations, reference sites and "
-        "include specifiers, and the route facet collector of cs_routes.py and php_routes.py; "
-        "its rows arrive with its lanes' backfills"
+        "lang_kotlin.py, lang_swift.py, lang_php.py, lang_scala.py): declarations, reference "
+        "sites and include specifiers, and the route facet collector of cs_routes.py, "
+        "php_routes.py and java_routes.py; its rows arrive with its lanes' backfills"
     ),
     "cs_routes.py": (
         "ASP.NET Core attribute routes and minimal-API registrations as `http_route` facets "
@@ -155,9 +160,32 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "Go template / Helm scanner: defines, manifest documents, include "
         "sites and chart dependencies; applied by a targeted backfill, never a heal"
     ),
+    "java_annotations.py": (
+        "Java annotations and the string constants their values and the functional routes' "
+        "arguments name, read for java_routes.py and java_clients.py; rows arrive by `loom "
+        "code backfill --paths-file` over the Java files and by `loom code backfill "
+        "--contract-facets`"
+    ),
+    "java_clients.py": (
+        "Java declarative HTTP client interfaces as `http_call` facets, read by "
+        "contract_facets.py; rows arrive by `loom code backfill --contract-facets`"
+    ),
+    "java_routes.py": (
+        "Spring, JAX-RS and Micronaut annotation routes and Spring functional routes as "
+        "`http_route` facets of a Java file, and the method mappings java_clients.py reads; "
+        "rows arrive by `loom code backfill --paths-file` over the Java files and by `loom "
+        "code backfill --contract-facets`"
+    ),
     "lang_java.py": (
-        "Java parser: types, methods, constructors, imports and the SQL "
-        "islands; applied by a targeted backfill, never a heal"
+        "Java parser: types, methods, constructors, imports resolved by jvm_imports, "
+        "supertypes bound under F1 and the SQL islands; applied by a targeted backfill, "
+        "never a heal"
+    ),
+    "jvm_imports.py": (
+        "the JVM import ladder of lang_java.py, lang_kotlin.py and lang_scala.py: source "
+        "roots and candidate files, and the files a type name can come from (F1); rows "
+        "arrive with those lanes' re-reads (`loom code backfill --paths-file`, "
+        "`--languages scala`)"
     ),
     "lang_sql_columns.py": (
         "column-level lineage — column symbols, column_read / column_write "
@@ -310,8 +338,9 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "by `loom code backfill --contract-facets`"
     ),
     "http_calls.py": (
-        "HTTP client call sites as `http_call` facets for TypeScript, JavaScript, Python "
-        "and Go, read by contract_facets.py; repaired by `loom code backfill --contract-facets`"
+        "HTTP client call sites as `http_call` facets for TypeScript, JavaScript, Python, "
+        "Go and Java, read by contract_facets.py; repaired by "
+        "`loom code backfill --contract-facets`"
     ),
     "idl_keys.py": (
         "protobuf, Thrift and GraphQL definition and reference keys as `idl_def` / `idl_ref` "

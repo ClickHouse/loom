@@ -78,7 +78,8 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
             upstream_key=input.upstream_key,
             count_only=input.count_only,
         )
-    items = [WorklistItem(**vars(item)) for item in found.items]
+        items = [WorklistItem(**vars(item)) for item in found.items]
+        await worklist.apply_kind_states(input.org, input.namespace, items, request_scope())
     # A decision's trust fields, one read for the page; the items are the namespace's.
     await apply_page_trust(
         input.org, [(i, {**vars(i), "namespace": input.namespace}) for i in items]

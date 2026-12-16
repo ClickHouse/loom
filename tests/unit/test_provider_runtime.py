@@ -153,6 +153,26 @@ def test_openai_only_setup_clears_mixed_provider_job_defaults() -> None:
     assert saved_key_presence() == {"openai": True}
 
 
+def test_drift_recovery_names_the_saved_embedder_while_it_overrides_the_environment() -> None:
+    state = HealthState(config_drift=("LOOM_EMBEDDING_MODEL differs",))
+    runtime.apply_configuration(setup_input())
+    saved = {p.code: p for p in collect_problems(runtime.settings, state)}
+    assert "restore the published environment" in saved["config_drift"].fix
+    assert "Models & keys" in saved["config_drift"].fix
+    assert "publish --yes" not in saved["config_drift"].fix
+    assert "loom reembed" not in saved["config_drift"].fix
+
+    mismatch = HealthState(width_mismatches={"loom.memory_embeddings.embedding": (384, 3072)})
+    [width] = [
+        p for p in collect_problems(runtime.settings, mismatch) if p.code == "coded_width_mismatch"
+    ]
+    assert "Models & keys" in width.fix
+
+    runtime.apply_environment_configuration()
+    restored = {p.code: p for p in collect_problems(runtime.settings, state)}
+    assert "loom deployment publish --yes" in restored["config_drift"].fix
+
+
 def test_environment_reset_restores_models_and_removes_saved_credentials(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "environment-test-key")
     before = runtime.environment_settings()
@@ -593,13 +613,14 @@ async def test_a_refused_rebuilt_configuration_with_another_embedding_keeps_mode
         ) == before
         assert runtime._applied_version == ""
     assert "Gemini" in runtime.refused_configuration()
-    codes = {
-        p.code
-        for p in collect_problems(
-            s, HealthState(refused_configuration=runtime.refused_configuration())
-        )
-    }
-    assert "model_configuration_refused" in codes
+    state = HealthState(
+        refused_configuration=runtime.refused_configuration(),
+        config_drift=("LOOM_EMBEDDING_MODEL differs",),
+    )
+    problems = {p.code: p for p in collect_problems(s, state)}
+    assert "model_configuration_refused" in problems
+    assert "Models & keys" in problems["config_drift"].fix
+    assert "publish --yes" not in problems["config_drift"].fix
 
 
 def test_a_reset_to_the_environment_clears_a_refused_configuration(monkeypatch) -> None:

@@ -47,8 +47,9 @@ KINDS = (
     Kind("notion", 3, 74, notion.PAGE_PACE_S, False, SHARED_QUOTA),
     Kind("linear", 2, 100, linear.PAGE_PACE_S, False, SHARED_QUOTA),
     Kind("recording", 2, 150, 0.0, False, SHARED_QUOTA),  # its client keeps no pace
-    # The token check is not paced; the list of the app's channels is.
-    Kind("slack", 2, 68, slack._PACE_S["users.conversations"], False, SHARED_QUOTA),
+    # The token check is not paced; the list of the app's channels and leg 1's history
+    # page are, at one pace.
+    Kind("slack", 3, 45, slack._PACE_S["conversations.history"], False, SHARED_QUOTA),
     Kind("crawl", 15, 5, gdrive.PAGE_PACE_S, True, SHARED_QUOTA),
     Kind("snapshot", 2, 75, 0.0, True, CONNECTED_QUOTA),  # the worker channel keeps no pace
     # Its two refreshes, and the one call that asks which resources the server named.

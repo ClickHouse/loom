@@ -26,14 +26,14 @@ const kept = (r: FleetRow) =>
   !LEFT_OUT_KINDS.has(r.kind ?? "memory");
 
 /** The namespaces every person surface reads: each active row of `namespace.list_mine` that
- *  can hold runs, the selected one first, then by name in code-point order, at most
- *  FLEET_LIMIT. */
-export function fleetNamespaces(rows: readonly FleetRow[], selected: string): Fleet {
+ *  can hold runs, the selected one first, then by name in code-point order, at most `limit`
+ *  (FLEET_LIMIT; a namespace filter lists them all). */
+export function fleetNamespaces(rows: readonly FleetRow[], selected: string, limit = FLEET_LIMIT): Fleet {
   const names = [...new Set(rows.filter(kept).map((r) => r.namespace))];
   // Code-point order, never the locale's: the CLI and the plugins sort the same way.
   const rest = names.filter((n) => n !== selected).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const ordered = names.includes(selected) ? [selected, ...rest] : rest;
-  return { namespaces: ordered.slice(0, FLEET_LIMIT), total: names.length };
+  return { namespaces: ordered.slice(0, limit), total: names.length };
 }
 
 /** What a surface that reads the fleet may do now. `pending`: the boot's membership read has

@@ -18,8 +18,8 @@ grammar lanes get for free:
     when ambiguous or unknown.
 
 Outside the extractor stamp with the lane modules: neither `chunker.py` nor
-`edges_treesitter.py` changes for a new lane. That is why the Ruby, C#, Kotlin, Swift and
-PHP lanes, which have a grammar, take their chunks and edges from here too.
+`edges_treesitter.py` changes for a new lane. That is why the Ruby, C#, Kotlin, Swift, PHP
+and Scala lanes, which have a grammar, take their chunks and edges from here too.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import heapq
 import importlib
 import io
 from bisect import bisect_left, bisect_right
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -111,7 +111,7 @@ def _top_level(symbols: list[Symbol]) -> list[Symbol]:
     return out
 
 
-def _lane_symbols(pf: ParsedFile) -> list[Symbol]:
+def lane_symbols(pf: ParsedFile) -> list[Symbol]:
     """The lane's own symbols: those of the SQL a file runs follow them, statements first
     (`ingest_parse._join_island_symbols`)."""
     own = next((i for i, s in enumerate(pf.symbols) if s.kind == STATEMENT_KIND), len(pf.symbols))
@@ -162,7 +162,7 @@ def lane_leader(comment_leaders: Sequence[str]) -> str:
 
 # The lanes cut on their symbol spans and bound by their reference sites, by their module
 # under `server.code.domain.extract`: those without a grammar, and the grammar lanes that
-# stay out of the stamped chunker and edge walker (Ruby, C#, Kotlin, Swift, PHP)
+# stay out of the stamped chunker and edge walker (Ruby, C#, Kotlin, Swift, PHP, Scala)
 _LANE_MODULES: dict[str, str] = {
     "csharp": "lang_csharp",
     "gotemplate": "lang_gotemplate",
@@ -175,6 +175,7 @@ _LANE_MODULES: dict[str, str] = {
     "php": "lang_php",
     "proto": "lang_proto",
     "ruby": "lang_ruby",
+    "scala": "lang_scala",
     "swift": "lang_swift",
     "thrift": "lang_thrift",
 }
@@ -235,7 +236,7 @@ def span_chunks(
         leader,
         comment_leaders,
         comment_blocks,
-        _units(_lane_symbols(pf), unit_kinds, leaf_kinds),
+        _units(lane_symbols(pf), unit_kinds, leaf_kinds),
     )
     header = _header_chunk(pf, src_lines, covered, (*header_prefixes, *comment_leaders))
     if header is not None:
@@ -429,7 +430,7 @@ def _leftover_chunks(
 def _enclosing_by_line(pf: ParsedFile, lines: set[int]) -> dict[int, Symbol]:
     """The innermost symbol around each line (the first of two alike spans), in one sweep.
     The SQL a file runs gives none: a call written in it is its method's."""
-    starts = sorted((s.start_line, i) for i, s in enumerate(_lane_symbols(pf)))
+    starts = sorted((s.start_line, i) for i, s in enumerate(lane_symbols(pf)))
     open_spans: list[tuple[int, int]] = []  # (span length, index in pf.symbols)
     out: dict[int, Symbol] = {}
     k = 0
@@ -512,7 +513,7 @@ def bind_sites(
     `top_level` when given (the file's own unit), else records nothing, as do a name that stays
     ambiguous, a self-reference and a repeat of one (edge, source, target,
     line). An object the file's SQL creates is no target."""
-    own = _lane_symbols(pf)
+    own = lane_symbols(pf)
     sql_ids = {s.id for s in pf.symbols[len(own) :]}
     local: dict[str, list[Symbol]] = {}
     for s in own:
@@ -577,11 +578,22 @@ def bind_lane_sites(
     lane: Any,
     sites: Sequence[Site | OwnedSite],
     name_table: dict[str, list[tuple[str, str, str]]],
+    present: Collection[str] = frozenset(),
 ) -> list[Edge]:
     """`bind_sites` under the lane module's `SITE_RULES`, with the file's own unit for the
     sites outside every definition when the lane sets `TOP_LEVEL_UNIT`: what the ingest and
-    the lanes corpus both bind, so the two never drift."""
+    the lanes corpus both bind, so the two never drift. A lane with `type_origins` (F1)
+    keeps the repository candidates of the names its `TYPE_SITE_KINDS` sites read to the
+    files those names can come from, given the live path set `present`; a type the file
+    declares binds on the same-file rung before the table is read."""
     top = lane_file_unit(pf) if getattr(lane, "TOP_LEVEL_UNIT", False) else None
+    typed = {s[1] for s in sites if s[2] in getattr(lane, "TYPE_SITE_KINDS", ())}
+    if typed and hasattr(lane, "type_origins"):
+        origins = lane.type_origins(pf, sites, name_table, present)
+        name_table = {
+            **name_table,
+            **{n: origins.candidates(n, name_table.get(n, [])) for n in typed},
+        }
     return bind_sites(pf, sites, name_table, lane.SITE_RULES, top_level=top)
 
 
@@ -624,5 +636,6 @@ __all__ = [
     "bind_sites",
     "dotted_scope",
     "lane_file_unit",
+    "lane_symbols",
     "span_chunks",
 ]

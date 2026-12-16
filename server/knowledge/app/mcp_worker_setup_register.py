@@ -211,6 +211,11 @@ async def _write(input: WorkerRegisterInput, plan: WorkerSetupPlan, created_at: 
     # name left, which its list entry would answer as its own; reset before the row goes
     # active.
     await source_store.write_state(
-        plan.caller.org, plan.namespace, input.name, state_value="", detail={}
+        plan.caller.org,
+        plan.namespace,
+        input.name,
+        source_id=str(plan.source_id),
+        state_value="",
+        detail={},
     )
     await source_store.insert_worker_registration(dataclasses.replace(row, created_at=created_at))

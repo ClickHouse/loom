@@ -8,9 +8,10 @@ already keeps apart from another file's; an extension function is a member of it
 receiver's name (`fun String.slug()` → `<scope>::String::slug`), a companion object's
 members are its class's, and a secondary constructor is named after its class, as Java's
 is (`<scope>::Item::Item`). An `import` names a class, which lives in a file named after it,
-so each import is an include specifier that `resolve_imports` settles on a Kotlin or a
-Java file of the repository. Code outside every definition (a Gradle script's DSL, a
-top-level property's initializer) is no caller, so its calls are no sites.
+so each import is an include specifier that `resolve_imports` settles on a Kotlin, Java or
+Scala file of the repository through the JVM import ladder (`jvm_imports`). Code outside
+every definition (a Gradle script's DSL, a top-level property's initializer) is no caller,
+so its calls are no sites.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import functools
 import re
 from typing import Any
 
-from server.code.domain.extract import bounded_parse
+from server.code.domain.extract import bounded_parse, jvm_imports
 from server.code.domain.extract.lane_tree import (
     KIND_FUNCTION,
     SITE_BARE,
@@ -32,7 +33,7 @@ from server.code.domain.extract.lane_tree import (
     Skip,
     squash,
 )
-from server.code.domain.extract.lane_units import OwnedSite, SiteRule, ancestor_candidates
+from server.code.domain.extract.lane_units import OwnedSite, SiteRule
 from server.code.domain.extract.treesitter import ParsedFile
 
 LANG_KOTLIN = "kotlin"
@@ -77,15 +78,6 @@ _NOISE: frozenset[str] = frozenset(
     ).split()
 )
 _OWN_RECEIVERS = frozenset({"this_expression", "super_expression"})
-
-# The packages of the platform and its libraries: an import of one names no repository file
-_EXTERNAL_PREFIXES = ("java.", "javax.", "kotlin.", "kotlinx.", "android.", "androidx.")
-# The mark of a specifier tried under the file's directory and each ancestor: the class's
-# full package path, for a file whose directories leave out some of its package
-_ANY_ROOT = "?"
-_SOURCE_EXTENSIONS = (".kt", ".java")
-# A Kotlin root beside a Java one, as a Gradle module lays them out (`src/main/kotlin`)
-_SIBLING_ROOTS = {"kotlin": "java", "java": "kotlin"}
 
 # the class modifiers a type's signature keeps: they say what kind of class it is
 _CLASS_WORDS = frozenset({"enum", "data", "sealed", "annotation", "value"})
@@ -178,48 +170,6 @@ def _parts(node: Any) -> tuple[Any, Any, Any]:
     return receiver, params, returns
 
 
-def _source_root(path: str, package: str) -> tuple[str, str]:
-    """(root, left out): the directory before the longest tail of the file's package its
-    directories end in, '' for the repository root, and the package's head that tail
-    leaves, '' when the directories hold the whole package. Kotlin's layout for a pure
-    Kotlin project leaves the common root package out: `src/main/kotlin/model/Item.kt` in
-    `com.acme.model` → (`src/main/kotlin`, `com.acme`)."""
-    dirs = path.split("/")[:-1]
-    parts = package.split(".") if package else []
-    tail = next(  # a tail of no segments always matches
-        k
-        for k in range(min(len(dirs), len(parts)), -1, -1)
-        if dirs[len(dirs) - k :] == parts[len(parts) - k :]
-    )
-    return "/".join(dirs[: len(dirs) - tail]), ".".join(parts[: len(parts) - tail])
-
-
-def _rooted(root: str, stem: str) -> list[str]:
-    """`stem` under the source root and under the Java or Kotlin root beside it."""
-    if not root:
-        return [stem]
-    head, _, last = root.rpartition("/")
-    roots = [root]
-    if last in _SIBLING_ROOTS:
-        roots.append(f"{head}/{_SIBLING_ROOTS[last]}" if head else _SIBLING_ROOTS[last])
-    return [f"{r}/{stem}" for r in roots]
-
-
-def _import_specs(path: str, package: str, dotted: str) -> list[str]:
-    """The include specifiers of `import <dotted>`: the class's path stem under the file's
-    source root and the root beside it. When the file's directories leave out its
-    package's head, an import under that head drops it from the stem, and the full stem
-    follows, marked for the ancestor ladder, for a class whose file keeps its whole
-    package path."""
-    stem = dotted.replace(".", "/")
-    root, left_out = _source_root(path, package)
-    if not left_out:
-        return _rooted(root, stem)
-    head = f"{left_out}."
-    specs = _rooted(root, dotted[len(head) :].replace(".", "/")) if dotted.startswith(head) else []
-    return [*specs, f"{_ANY_ROOT}{stem}"]
-
-
 class _KtWalk(LaneWalk):
     """The Kotlin lane's walk: a type, an object, a function, a secondary constructor or a
     property with an accessor body is a symbol; a call and a supertype are sites; an
@@ -307,12 +257,12 @@ class _KtWalk(LaneWalk):
 
     def _import(self, node: Any) -> None:
         """An import of a class the repository may hold; a `*` import names a package, and
-        the platform's packages name no repository file."""
+        the platforms' packages name no repository file."""
         if any(c.type == "*" for c in node.children):
             return
         dotted = self._dotted(node)
-        if dotted and not dotted.startswith(_EXTERNAL_PREFIXES):
-            self.includes.extend(_import_specs(self.pf.path, self.package, dotted))
+        if dotted and not jvm_imports.is_platform(dotted):
+            self.includes.extend(jvm_imports.import_specs(self.pf.path, self.package, dotted))
 
     def _class(self, node: Any, frame: Frame) -> Frame | None:
         name = node.child_by_field_name("name")
@@ -438,35 +388,15 @@ def reference_sites(pf: ParsedFile) -> list[OwnedSite]:
     return _KtWalk(pf).run().sites
 
 
-def _candidates(from_path: str, spec: str) -> list[str]:
-    """The repository paths an import specifier may name: the class's own file, then the
-    file of the name before it (a nested class, a top-level member), each as Kotlin then
-    Java; for a `?` specifier, the class's file under the file's directory, each ancestor
-    and the root, nearest first."""
-    if spec.startswith(_ANY_ROOT):
-        stem = spec[len(_ANY_ROOT) :]
-        return [c for ext in _SOURCE_EXTENSIONS for c in ancestor_candidates(from_path, stem + ext)]
-    parent = spec.rpartition("/")[0]
-    return [f"{stem}{ext}" for stem in (spec, parent) if stem for ext in _SOURCE_EXTENSIONS]
-
-
 def wanted_paths(from_path: str, specs: list[str]) -> list[str]:
     """Every repository path the imports may name, for one membership read."""
-    out: dict[str, None] = {}
-    for spec in specs:
-        out.update(dict.fromkeys(_candidates(from_path, spec)))
-    return list(out)
+    return jvm_imports.wanted_paths(from_path, specs, LANG_KOTLIN)
 
 
 def resolve_imports(from_path: str, specs: list[str], present: set[str]) -> list[str]:
-    """One indexed file per import: the first candidate `present` holds; a class of a
-    library resolves to nothing."""
-    out: dict[str, None] = {}
-    for spec in specs:
-        hit = next((c for c in _candidates(from_path, spec) if c in present), None)
-        if hit and hit != from_path:
-            out[hit] = None
-    return list(out)
+    """The indexed files the imports name (`jvm_imports.resolve_imports`): per specifier,
+    the first candidate `present` holds; a class of a library resolves to nothing."""
+    return jvm_imports.resolve_imports(from_path, specs, present, LANG_KOTLIN)
 
 
 __all__ = [

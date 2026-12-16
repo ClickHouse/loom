@@ -100,6 +100,7 @@ def _waiting(uri: str, n: int) -> OpenRow:
         namespace=NS,
         source_uri=uri,
         draft_id=f"00000000-0000-4000-8000-00000000000{n}",
+        agent="ci-bot",
         actor="process:ci-bot",
         session_id="s-1",
         base_revision=1,

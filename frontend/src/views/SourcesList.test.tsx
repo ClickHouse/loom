@@ -6,7 +6,13 @@ import { ConfirmViewport } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { listTimeTitle } from "../lib/format";
-import { copyCountsLine, silentLine, type KnowledgeSource, type KnowledgeSourceList } from "../lib/knowledgeSources";
+import {
+  copyCountsLine,
+  NO_CONTROLS_REASON,
+  silentLine,
+  type KnowledgeSource,
+  type KnowledgeSourceList,
+} from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { entry } from "../test/libraryCollections";
 import { SourcesList } from "./SourcesList";
@@ -28,6 +34,7 @@ const sources = vi.hoisted(() => ({
   previewAssignment: vi.fn(),
   assignSource: vi.fn(),
   removeKnowledgeSource: vi.fn(),
+  setSourceRetention: vi.fn(),
   // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
   listWorkerAccounts: vi.fn(),
   workerCapabilities: vi.fn(),
@@ -179,7 +186,7 @@ describe("SourcesList", () => {
     expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2);
   });
 
-  it("shows a crawl source's withheld sync state as not available, with only Retire", async () => {
+  it("shows a crawl source's withheld sync state as not available, with only Retire to use", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -193,7 +200,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Retire"]);
+    ).toEqual(["Privacy and retention…", "Retire"]);
   });
 
   it("shows a reader no section when the read fails", async () => {
@@ -410,7 +417,7 @@ describe("SourcesList", () => {
   it.each([
     ["a shared source its namespace does not read", { access: "mirrored" }],
     ["a source of a mode this build does not know", { credential_mode: "delegated" }],
-  ])("offers only Retire on %s", async (_name, change) => {
+  ])("offers only Retire to use on %s", async (_name, change) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -423,13 +430,19 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Retire"]);
+    ).toEqual(["Privacy and retention…", "Retire"]);
+    // Its copies live elsewhere: the item stays focusable and says why it takes no retention.
+    expect(within(menu).getByRole("menuitem", { name: "Privacy and retention…" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(within(menu).getByText(NO_CONTROLS_REASON)).toBeInTheDocument();
   });
 
   it.each([
     ["a worker connection", { credential_mode: "worker", kind: "mcp" }],
     ["a shared row carrying the worker kind", { kind: "mcp" }],
-  ])("offers an administrator only Retire on %s that carries no paused field", async (_name, change) => {
+  ])("offers an administrator only Retire to use on %s that carries no paused field", async (_name, change) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -443,7 +456,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Retire"]);
+    ).toEqual(["Privacy and retention…", "Retire"]);
     expect(screen.getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
   });
 
@@ -548,7 +561,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Pause", "Sync now", "What this server supports", "Retire"]);
+    ).toEqual(["Pause", "Sync now", "What this server supports", "Privacy and retention…", "Retire"]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "What this server supports" }));
     const panel = await screen.findByRole("dialog", { name: "What this server supports" });
     expect(await within(panel).findByText("Not available for this account")).toBeInTheDocument();
@@ -672,7 +685,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Edit assignment", "Pause", "Sync now", "Retire"]);
+    ).toEqual(["Edit assignment", "Pause", "Sync now", "Privacy and retention…", "Retire"]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit assignment" }));
     const dialog = await screen.findByRole("dialog", { name: "Edit the assignment of notes" });
     const field = await within(dialog).findByRole<HTMLTextAreaElement>("textbox", { name: "Documents" });
@@ -720,7 +733,7 @@ describe("SourcesList", () => {
       };
     };
     const first = await offered();
-    expect(first.labels).toEqual(["Edit assignment", "Pause", "Sync now", "Retire"]);
+    expect(first.labels).toEqual(["Edit assignment", "Pause", "Sync now", "Privacy and retention…", "Retire"]);
     await userEvent.click(within(first.menu).getByRole("menuitem", { name: "Edit assignment" }));
     const dialog = await screen.findByRole("dialog", { name: "Edit the assignment of notes" });
     await userEvent.type(await within(dialog).findByRole("textbox", { name: "Documents" }), "{Enter}page-2");
@@ -733,13 +746,19 @@ describe("SourcesList", () => {
     expect(within(dialog).queryByRole("button", { name: "Save" })).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect((await offered()).labels).toEqual(["Pause", "Sync now", "Retire"]);
+    expect((await offered()).labels).toEqual(["Pause", "Sync now", "Privacy and retention…", "Retire"]);
     await userEvent.keyboard("{Escape}");
     expect(sources.assignSource).not.toHaveBeenCalled();
     // The browser learns it only from a review: a section mounted again offers the item again.
     view.unmount();
     render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
-    expect((await offered()).labels).toEqual(["Edit assignment", "Pause", "Sync now", "Retire"]);
+    expect((await offered()).labels).toEqual([
+      "Edit assignment",
+      "Pause",
+      "Sync now",
+      "Privacy and retention…",
+      "Retire",
+    ]);
   });
 
   // Fails when a paused source's Sync now can be chosen, or says nothing of why it cannot.
@@ -759,7 +778,7 @@ describe("SourcesList", () => {
       within(registered)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Resume", "Sync now", "Retire"]);
+    ).toEqual(["Resume", "Sync now", "Privacy and retention…", "Retire"]);
     expect(within(registered).getByRole("menuitem", { name: "Sync now" })).toHaveAttribute("aria-disabled", "true");
     expect(within(registered).getByText("Paused")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
@@ -1033,7 +1052,7 @@ describe("SourcesList", () => {
       within(mine)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Edit assignment", "Sync now", "Retire"]);
+    ).toEqual(["Edit assignment", "Sync now", "Privacy and retention…", "Retire"]);
     // Its copies always go with it: the dialog says so and offers no choice.
     await userEvent.click(within(mine).getByRole("menuitem", { name: "Retire" }));
     expect(await screen.findByText(/removes the copies it wrote/)).toBeInTheDocument();
@@ -2199,7 +2218,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Check", "Sync now", "Retire"]);
+    ).toEqual(["Check", "Sync now", "Privacy and retention…", "Retire"]);
   });
 
   it("gives a writer no mutation controls for another owner's connection or an admin's shared source", async () => {
@@ -2789,5 +2808,329 @@ describe("a source's excluded documents", () => {
     expect(onExclusionsChanged).toHaveBeenCalledTimes(1);
     // The details stay open on the list they hold.
     expect(screen.getByRole("dialog", { name: "design-docs" })).toBeInTheDocument();
+  });
+});
+
+describe("a slack source's row", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, sessionExpired: false });
+  });
+
+  const channel = (id: string, name: string, status = "ok") => ({ id, name, status, read_from: "" });
+  const SLACK: KnowledgeSource = {
+    ...LISTED.sources[0]!,
+    name: "eng-slack",
+    kind: "slack",
+    config: {},
+    items: [
+      { type: "channel", id: "C0123ABCD" },
+      { type: "channel", id: "C0456EFGH" },
+    ],
+    channels: [channel("C0123ABCD", "design"), channel("C0456EFGH", "leadership")],
+  };
+  const row = async () => {
+    const button = await screen.findByRole("button", { name: "eng-slack" });
+    return button.closest("li") as HTMLElement;
+  };
+
+  it("a healthy source shows its channel count and no channel line", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [SLACK] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const li = await row();
+    expect(within(li).getByText("2 channels")).toBeInTheDocument();
+    expect(li.textContent).not.toMatch(/became private|Slack limited|Behind:/);
+  });
+
+  it("names the first stopped channel, and no raw not_in_channel error beside it", async () => {
+    const stopped: KnowledgeSource = {
+      ...SLACK,
+      channels: [
+        channel("C0123ABCD", "design", "not_in_channel"),
+        channel("C0456EFGH", "leadership", "channel_private"),
+      ],
+      sync: { ...SLACK.sync, status: "failed", error: "not_in_channel: #design" },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [stopped] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const li = await row();
+    expect(
+      within(li).getByText(
+        "The app was removed from #design. Nothing was deleted. Invite it back, then read the channel again. +1 more",
+      ),
+    ).toBeInTheDocument();
+    expect(within(li).queryByText("not_in_channel: #design")).toBeNull();
+  });
+
+  it("shows when a rate-limited source continues, and a warning past 26 hours behind", async () => {
+    const due = new Date(Date.now() + 12 * 60_000).toISOString();
+    const behind = new Date(Date.now() - 30 * 3600_000).toISOString();
+    const limited: KnowledgeSource = {
+      ...SLACK,
+      sync: {
+        ...SLACK.sync,
+        status: "rate_limited",
+        error: "rate_limited",
+        next_due_at: due,
+        slack_changes_reflected_at: behind,
+        slack_reply_edits_reflected_at: new Date().toISOString(),
+      },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [limited] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const li = await row();
+    expect(
+      within(li).getByText(new RegExp(`^Slack limited the requests; continues at ${listTimeTitle(due)}`)),
+    ).toBeInTheDocument();
+    expect(
+      within(li).getByText(
+        `Behind: messages deleted or edited in Slack since ${listTimeTitle(behind)} may still show in Loom.`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("opens the source's details on its Channels heading from Read a channel again…", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const stopped: KnowledgeSource = {
+      ...SLACK,
+      channels: [channel("C0123ABCD", "design"), channel("C0456EFGH", "leadership", "channel_private")],
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [stopped] });
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...stopped, documents: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for eng-slack" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for eng-slack" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Read a channel again…" }));
+    await screen.findByRole("dialog", { name: "eng-slack" });
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Channels/));
+    expect(screen.getByRole("button", { name: "Read #leadership again" })).toBeInTheDocument();
+  });
+
+  it("offers no Read a channel again… while every channel is readable", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [SLACK] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for eng-slack" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for eng-slack" });
+    expect(within(menu).queryByRole("menuitem", { name: "Read a channel again…" })).toBeNull();
+  });
+});
+
+describe("a source's retention", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    vi.useRealTimers();
+    useStore.setState({ whoami: null, sessionExpired: false });
+  });
+  const admin = () =>
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+  const PENDING = {
+    id: "pc_31",
+    cause: "retention",
+    deletes_at: "2026-12-13T14:00:00Z",
+    documents: 214,
+    by_type: { meeting_transcript: 214 },
+    previous: { retention_days: 90, retention_scope: "all" },
+    next: { retention_days: 30, retention_scope: "all" },
+    confirmed_by: "alice",
+  };
+  const listed = (extra: Partial<KnowledgeSource>): KnowledgeSourceList => ({
+    ...LISTED,
+    sources: [{ ...LISTED.sources[0]!, name: "board-calls", kind: "recording", retention_days: 30, ...extra }],
+  });
+  const row = async () => (await screen.findByRole("button", { name: "board-calls" })).closest("li")!;
+
+  // Fails when the row leaves out the retention, a pending deletion's count and time, or
+  // when a viewer is offered the Cancel only an admin may send.
+  it("shows the retention and each pending deletion, with Cancel for an admin alone", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-13T13:02:00Z") });
+    admin();
+    sources.listKnowledgeSources.mockResolvedValue(listed({ pending_changes: [PENDING], retention_unknown_time: 12 }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const r = await row();
+    expect(r).toHaveTextContent(
+      "Retention 30 days · 214 meeting transcripts will be deleted at 14:00 UTC (in 58 min) · Cancel",
+    );
+    expect(within(r).getByText("12 documents have no date and are kept.")).toBeInTheDocument();
+    expect(within(r).getByRole("button", { name: /^Cancel the deletion/ })).toBeInTheDocument();
+
+    cleanup();
+    useStore.setState({ whoami: { authenticated: true, subject: "bob", org: "acme", roles: ["viewer"] } });
+    const { previous: _p, next: _n, confirmed_by: _c, ...seen } = PENDING;
+    sources.listKnowledgeSources.mockResolvedValue(listed({ pending_changes: [seen] }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const viewed = await row();
+    expect(viewed).toHaveTextContent("214 meeting transcripts will be deleted at 14:00 UTC (in 58 min)");
+    expect(within(viewed).queryByRole("button", { name: /^Cancel/ })).toBeNull();
+  });
+
+  // Fails when Keep it sends anything, when Stop the deletion sends more than the change's
+  // id, or when the list is not read again with the server's sentence as the toast.
+  it("Cancel asks first: Keep it sends nothing and Stop the deletion cancels the change", async () => {
+    admin();
+    sources.listKnowledgeSources.mockResolvedValue(listed({ pending_changes: [PENDING] }));
+    sources.setSourceRetention.mockResolvedValue({ restored: "Retention goes back to 90 days." });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const user = userEvent.setup();
+    await user.click(within(await row()).getByRole("button", { name: /^Cancel the deletion/ }));
+    let dialog = await screen.findByRole("dialog", { name: "Stop the pending deletion?" });
+    expect(dialog).toHaveTextContent("Retention goes back to 90 days, and nothing is deleted.");
+    await user.click(within(dialog).getByRole("button", { name: "Keep it" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sources.setSourceRetention).not.toHaveBeenCalled();
+
+    await user.click(within(await row()).getByRole("button", { name: /^Cancel the deletion/ }));
+    dialog = await screen.findByRole("dialog", { name: "Stop the pending deletion?" });
+    await user.click(within(dialog).getByRole("button", { name: "Stop the deletion" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    expect(sources.setSourceRetention).toHaveBeenCalledExactlyOnceWith(
+      { org: "acme", namespace: "docs" },
+      "board-calls",
+      { cancel_pending: "pc_31" },
+    );
+    expect(toast).toHaveBeenCalledWith("Retention goes back to 90 days.", "ok");
+  });
+
+  // Fails when a source whose sync stopped on an unreadable store says nothing of it, or
+  // offers a viewer its remedy.
+  it("says why the sync stopped, with the remedy for an admin", async () => {
+    const blocked = (reason: string) => listed({ sync: { ...LISTED.sources[0]!.sync, status: "blocked", reason } });
+    const cases: [string, string, string | null][] = [
+      [
+        "retention_unreadable",
+        "Sync stopped: Loom couldn't read this source's retention settings, so it reads and deletes nothing.",
+        "Save the retention settings again",
+      ],
+      [
+        "holds_unreadable",
+        "Sync stopped: Loom couldn't read this namespace's legal holds, so it deletes nothing.",
+        "Check again",
+      ],
+      [
+        "suppression_unreadable",
+        "Sync stopped: Loom couldn't read the words kept out after erasures, so it writes nothing that could bring them back.",
+        "Check again",
+      ],
+      [
+        "exclusion_rules_unreadable",
+        "Sync stopped: Loom couldn't read the exclusion rules, so it reads nothing that a rule might exclude.",
+        null,
+      ],
+    ];
+    for (const [reason, line, action] of cases) {
+      admin();
+      sources.listKnowledgeSources.mockResolvedValue(blocked(reason));
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+      const r = await row();
+      expect(within(r).getByText(line, { exact: false })).toBeInTheDocument();
+      if (action) expect(within(r).getByRole("button", { name: action })).toBeInTheDocument();
+      cleanup();
+      useStore.setState({ whoami: { authenticated: true, subject: "bob", org: "acme", roles: ["viewer"] } });
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+      const viewed = await row();
+      expect(within(viewed).getByText(line, { exact: false })).toBeInTheDocument();
+      if (action) expect(within(viewed).queryByRole("button", { name: action })).toBeNull();
+      cleanup();
+    }
+  });
+
+  // Fails when Check again does not ask for a sync, or the list is not read again.
+  it("Check again asks for a sync", async () => {
+    admin();
+    sources.listKnowledgeSources.mockResolvedValue(
+      listed({ sync: { ...LISTED.sources[0]!.sync, status: "blocked", reason: "holds_unreadable" } }),
+    );
+    sources.syncKnowledgeSourceNow.mockResolvedValue({ enabled: true, starts_after: "" });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(within(await row()).getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    expect(sources.syncKnowledgeSourceNow).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "board-calls",
+      false,
+    );
+  });
+
+  // Fails when Save the retention settings again writes anything by itself (no build with
+  // the dialog saves defaults the admin did not pick), or opens anything but Privacy and
+  // retention… at its unreadable step.
+  it("Save the retention settings again opens Privacy and retention… with nothing picked", async () => {
+    admin();
+    const blocked = listed({
+      retention_days: 0,
+      retention_unreadable: true,
+      sync: { ...LISTED.sources[0]!.sync, status: "blocked", reason: "retention_unreadable" },
+    });
+    sources.listKnowledgeSources.mockResolvedValue(blocked);
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...blocked.sources[0]!, documents: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const user = userEvent.setup();
+    await user.click(within(await row()).getByRole("button", { name: "Save the retention settings again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
+    expect(await within(dialog).findByText(/The values below are defaults, not what was saved/)).toBeInTheDocument();
+    for (const radio of within(dialog).getAllByRole("radio")) expect(radio).not.toBeChecked();
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(sources.setSourceRetention).not.toHaveBeenCalled();
+  });
+
+  // Fails when a source with no retention says nothing of what keeps its documents, says
+  // it in another kind's words, or claims a value Loom could not read.
+  it.each([
+    ["recording", "No retention: kept until someone deletes them in Loom"],
+    ["gdrive", "No retention: kept while Drive has them"],
+    ["slack", "No retention: kept while Slack has them"],
+    ["notion", "No retention: kept while Notion has them"],
+    ["linear", "No retention: kept while Linear has them"],
+  ])("labels a %s source with no retention", async (kind, label) => {
+    sources.listKnowledgeSources.mockResolvedValue(listed({ kind, retention_days: 0 }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(within(await row()).getByText(label)).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue(listed({ kind, retention_days: 0, retention_unreadable: true }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(within(await row()).queryByText(/No retention/)).toBeNull();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue(listed({ kind, retention_days: 0, access: "mirrored" }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(within(await row()).queryByText(/No retention/)).toBeNull();
+  });
+
+  // Fails when an admin's menu leaves out Privacy and retention…, puts it after Retire, or
+  // a viewer is offered it.
+  it("offers an admin Privacy and retention… before Retire", async () => {
+    admin();
+    sources.listKnowledgeSources.mockResolvedValue(listed({}));
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...listed({}).sources[0]!, documents: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Actions for board-calls" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for board-calls" });
+    const labels = within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent);
+    expect(labels.slice(-2)).toEqual(["Privacy and retention…", "Retire"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Privacy and retention…" }));
+    expect(await screen.findByRole("dialog", { name: "Privacy and retention" })).toBeInTheDocument();
+    cleanup();
+    useStore.setState({ whoami: { authenticated: true, subject: "bob", org: "acme", roles: ["viewer"] } });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    await row();
+    expect(screen.queryByRole("button", { name: "Actions for board-calls" })).toBeNull();
+  });
+
+  // Fails when an admin is not told how many deletions legal holds defer, or a row with
+  // none says anything.
+  it("counts the deletions legal holds defer", async () => {
+    admin();
+    sources.listKnowledgeSources.mockResolvedValue(listed({ deferred_deletions: { retention: 2, store_retired: 1 } }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(within(await row()).getByText("3 deletions deferred by legal holds")).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue(listed({ deferred_deletions: {} }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await row();
+    expect(screen.queryByText(/deferred by legal holds/)).toBeNull();
   });
 });

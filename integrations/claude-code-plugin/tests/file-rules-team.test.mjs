@@ -152,12 +152,15 @@ test("resolveIndexedRepo caches the repository's primary namespace", async () =>
   assert.equal(primaryNamespaceOf({}), "");
 });
 
-test("teamRulesLine: one primer line naming the namespace, empty when none", () => {
-  const line = teamRulesLine({ primary_namespace: "code-example-private" });
-  assert.match(line, /"code-example-private"/);
+test("teamRulesLine: one primer line naming the trunk for team rules and decisions, empty when none", () => {
+  const line = teamRulesLine("code-example-private");
+  assert.match(line, /"code-example-private", its trunk code namespace/);
+  assert.match(line, /memory\.set with files \+ tag constraint/);
+  // A member's viewer grant writes rules there, not decisions: a refused decision goes in the own namespace.
+  assert.match(line, /a maintainer records a choice settled for the team there \(decision\.record\)/);
+  assert.match(line, /refused for your role the choice goes in your own namespace/);
   assert.equal(line.includes("\n"), false);
-  assert.equal(teamRulesLine({}), "");
-  assert.equal(teamRulesLine(null), "");
+  assert.equal(teamRulesLine(""), "");
 });
 
 /** Run loom-file-context on an Edit of src/a.cpp in a checkout whose cached repo

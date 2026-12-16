@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./errors";
+import { listTimeTitle } from "./format";
 import {
   attestationLabel,
+  canReadAgain,
+  channelStatusWords,
+  slackErrorShown,
+  slackFollowLine,
+  slackLimitLine,
+  syncBadge,
+  type KnowledgeSourceSync,
   channelPhrase,
   credentialLabel,
   emptySourceForm,
@@ -226,5 +234,89 @@ describe("a slack source's scopes and row", () => {
         ],
       }),
     ).toBe("2 channels");
+  });
+});
+
+describe("a slack source that follows Slack", () => {
+  const NOW = Date.parse("2026-12-15T12:00:00Z");
+  const sync = (over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync => ({
+    requested_at: "",
+    last_synced_at: "",
+    status: "ok",
+    documents_seen: 0,
+    changed: 0,
+    removed: 0,
+    unconverted: 0,
+    unconverted_reasons: {},
+    skipped: 0,
+    error: "",
+    ...over,
+  });
+
+  it("words each stopped channel for what is true while its threads leave", () => {
+    expect(channelStatusWords("channel_private", "#leadership")).toBe(
+      "#leadership became private. Loom removes the threads it read from it and reads it no more.",
+    );
+    expect(channelStatusWords("channel_external", "partners")).toBe(
+      "#partners is now shared with another organisation. Loom removes the threads it read from it and reads it no more.",
+    );
+    expect(channelStatusWords("archived", "#old-proj")).toBe(
+      "#old-proj is archived. Its threads stay, and nothing new is read.",
+    );
+    expect(channelStatusWords("not_in_channel", "#design")).toBe(
+      "The app was removed from #design. Nothing was deleted. Invite it back, then read the channel again.",
+    );
+    expect(channelStatusWords("channel_not_found", "C0123ABCD")).toBe(
+      "C0123ABCD was deleted in Slack. Loom removes the threads it read from it.",
+    );
+    expect(channelStatusWords("ok", "#design")).toBe("");
+  });
+
+  it("reads again only a channel that became private or shared, or that the app left", () => {
+    expect(["channel_private", "channel_external", "not_in_channel"].map(canReadAgain)).toEqual([true, true, true]);
+    expect(["ok", "archived", "channel_not_found"].map(canReadAgain)).toEqual([false, false, false]);
+  });
+
+  it("says up to when deletions and edits are reflected, and warns past 26 hours", () => {
+    const walked = "2026-12-14T20:00:00+00:00";
+    const replies = "2026-12-15T09:00:00+00:00";
+    expect(slackFollowLine({ slack_changes_reflected_at: walked, slack_reply_edits_reflected_at: "" }, NOW)).toBeNull();
+    expect(slackFollowLine({}, NOW)).toBeNull();
+    expect(
+      slackFollowLine({ slack_changes_reflected_at: walked, slack_reply_edits_reflected_at: replies }, NOW),
+    ).toEqual({
+      text: `Messages deleted or edited in Slack are reflected up to ${listTimeTitle(walked)}.`,
+      behind: false,
+    });
+    const old = "2026-12-14T09:00:00+00:00";
+    expect(slackFollowLine({ slack_changes_reflected_at: old, slack_reply_edits_reflected_at: replies }, NOW)).toEqual({
+      text: `Behind: messages deleted or edited in Slack since ${listTimeTitle(old)} may still show in Loom.`,
+      behind: true,
+    });
+  });
+
+  it("says when a rate-limited source continues, and keeps that time in the badge's tip", () => {
+    const due = new Date(Date.now() + 12 * 60_000).toISOString();
+    const limited = sync({ status: "rate_limited", next_due_at: due });
+    expect(slackLimitLine(limited)).toMatch(
+      new RegExp(`^Slack limited the requests; continues at ${listTimeTitle(due)} \\(in 1[12]m\\)\\.$`),
+    );
+    expect(syncBadge(limited).tip).toBe(`Stopped by the source's rate limit; continues at ${listTimeTitle(due)}.`);
+    const past = sync({ status: "rate_limited", next_due_at: "2026-12-15T11:00:00+00:00" });
+    expect(slackLimitLine(past, NOW)).toBe("");
+    expect(syncBadge(past, undefined, 0, "", NOW).tip).toBe(
+      "Stopped by the source's rate limit; continues at the next sync pass.",
+    );
+    expect(slackLimitLine(sync({ next_due_at: due }))).toBe("");
+  });
+
+  it("leaves out the error a channel the app left failed the turn with, which the channel line says", () => {
+    const left = [{ id: "C0123ABCD", name: "design", status: "not_in_channel" }];
+    expect(slackErrorShown(sync({ error: "not_in_channel: #design" }), left)).toBe(false);
+    expect(
+      slackErrorShown(sync({ error: "not_in_channel: #C0456EFGH" }), [{ ...left[0]!, id: "C0456EFGH", name: "" }]),
+    ).toBe(false);
+    expect(slackErrorShown(sync({ error: "rate_limited" }), left)).toBe(true);
+    expect(slackErrorShown(sync({ error: "not_in_channel: #design" }), [])).toBe(true);
   });
 });

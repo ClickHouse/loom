@@ -300,6 +300,22 @@ def _personalize_fact_terms(q: SearchQuery, params: dict[str, Any], t: _FactRank
     t.trust_boost_expr = trust_boost_expr
 
 
+# bm25_hybrid's semantic-neighbour bound, on the bare value distance.
+NEIGHBOUR_WITHIN = "value_distance < 0.6"
+
+
+def token_or_neighbour(neighbour: str = NEIGHBOUR_WITHIN) -> str:
+    """bm25_hybrid's predicate: a row that holds a query token, or a strong semantic
+    neighbour. `neighbour` tests the second half: the row's own distance, or the set of
+    near rows `_fact_leg_sql` reads from the codes (`_nearest_within_sql`)."""
+    return (
+        "(hasAnyTokens(e.content_excerpt_lc, {query_tokens:Array(String)}) "
+        "OR hasAnyTokens(e.content_excerpt_stem, {query_stem_tokens:Array(String)}) "
+        "OR hasAnyTokens(e.content_excerpt_lemma, {query_lemma_tokens:Array(String)}) "
+        f"OR {neighbour})"
+    )
+
+
 def _bm25_hybrid_rank_score(
     q: SearchQuery, where: list[str], params: dict[str, Any], t: _FactRankTerms
 ) -> str:
@@ -345,12 +361,7 @@ def _bm25_hybrid_rank_score(
     # distance < 0.6); the OR keeps semantic-only hits the hybrid score
     # should still surface. The fact statement (fact_sql) selects
     # `value_distance` in every mode.
-    where.append(
-        "(hasAnyTokens(e.content_excerpt_lc, {query_tokens:Array(String)}) "
-        "OR hasAnyTokens(e.content_excerpt_stem, {query_stem_tokens:Array(String)}) "
-        "OR hasAnyTokens(e.content_excerpt_lemma, {query_lemma_tokens:Array(String)}) "
-        "OR value_distance < 0.6)"
-    )
+    where.append(token_or_neighbour())
     return rank_score_expr
 
 

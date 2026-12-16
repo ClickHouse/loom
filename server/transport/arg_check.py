@@ -143,6 +143,22 @@ def names_fit(names: Iterable[str]) -> bool:
     return True
 
 
+# What an answer says where a name the caller chose cannot be listed.
+NAME_NOT_SHOWN = "(name not shown)"
+
+
+def shown_name(name: Any) -> str | None:
+    """`name` when an answer may repeat it: a string that can be listed (`names_fit`),
+    whole. None for any other value: a name is never cut."""
+    return name if isinstance(name, str) and names_fit((name,)) else None
+
+
+def quoted_name(name: Any) -> str:
+    """The name as an answer's sentence holds it: quoted, or `NAME_NOT_SHOWN`."""
+    shown = shown_name(name)
+    return NAME_NOT_SHOWN if shown is None else repr(shown)
+
+
 def unlisted_names_refusal(op: Any, args: Any) -> dict[str, Any] | None:
     """The 422 detail for a call whose unread argument names cannot all be listed
     (`names_fit`), else None. Every op, read or write. It names no key: `ignored_args`

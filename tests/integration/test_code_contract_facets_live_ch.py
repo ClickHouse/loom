@@ -1,7 +1,8 @@
 """loom.code_contract_facets on a live ClickHouse: the rows the per-file key-diff writes
 read back whole by path, a later parse of the file retires what it no longer yields, and a
 deleted file leaves no live contract row while another file's rows and its own test facets
-stay as they were."""
+stay as they were. The route sites a registration line is looked for at leave out the
+routes of `.java` files."""
 
 from __future__ import annotations
 
@@ -98,3 +99,33 @@ async def test_contract_rows_follow_a_file_through_an_edit_and_a_delete(ch_clien
     assert [r["facet_kind"] for r in await repo.live_facets_for_path(org, ns, ORDERS)] == [
         "http_route"
     ]
+
+
+async def test_route_sites_leave_out_java_routes(ch_client: Any) -> None:
+    """A Java annotation route keys its handler through the handler's span, so its line is
+    no registration line; the statement leaves it out, so it fills none of the read's
+    limit, which takes the rows in path order."""
+    org, ns = unique_org("route-sites"), "contracts"
+    await get_client().connect()
+    repo = CodeRepo()
+    sites = [
+        ("api/src/main/java/com/acme/UserController.java", 14, "GET /api/users/{id}"),
+        ("web/routes.ts", 3, "GET /v1/orders"),
+    ]
+    rows = [
+        build_row(
+            "code_test_facets",
+            org=org,
+            namespace=ns,
+            facet_kind="http_route",
+            name=name,
+            path=path,
+            line=line,
+            indexed_commit=FIRST,
+        )
+        for path, line, name in sites
+    ]
+    await repo.insert_rows("code_test_facets", rows)
+
+    got = await repo.route_sites(org, ns)
+    assert [(r["path"], int(r["line"]), r["name"]) for r in got] == [sites[1]]

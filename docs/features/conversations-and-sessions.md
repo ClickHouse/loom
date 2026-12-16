@@ -431,8 +431,9 @@ can resume it.
 | ---------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | `session.brief_save`   | writer | Revise (or start) a brief from `events` (what happened since the last save), from `sections` the agent wrote, or both. |
 | `session.brief_get`    | viewer | Load a brief by `brief_key`, else the newest one a session wrote (`from_session`), else the newest for a `project`.    |
-| `session.brief_list`   | viewer | The namespace's briefs, newest first, one line each (`mine_only` for the caller's).                                    |
+| `session.brief_list`   | viewer | The namespace's briefs, newest first, one line each, filtered by key prefix, state, repository, branch and age.        |
 | `session.brief_delete` | writer | Delete a brief when its writer asks for it to be forgotten.                                                            |
+| `session.brief_close`  | writer | Close a workstream brief (`work/<name>`), or reopen it. A person's act: MCP refuses it.                                |
 
 **Addressing.** An empty `brief_key` becomes `auto/<project>/<branch>`, so every session
 on the same line of work revises the same brief, or `session/<session_id>` when neither
@@ -466,7 +467,48 @@ merge into the stored ones newest first, and files, which a revision from events
 the same way; decisions, dead ends and done items accumulate. Every revision is kept in
 `loom.session_brief_revisions`; `revision=N` on `brief_get` reads one. A save that
 repeats the previous save's session and `event_cursor` is a retry and writes nothing;
-`if_revision` refuses a save (409) when the stored revision is another one.
+`if_revision` refuses a save (409) when the stored revision is another one. Before its
+insert, a save reads the brief again under a claim on that brief, and checks
+`if_revision` and the retry against that read; when another save landed since its first
+read, it is merged onto that save: history sections keep both saves' items, files,
+constraints and pointers merge (a file this save's written `sections.files` left out
+stays out), and a state section this save changed replaces the other's.
+
+**Workstreams.** A brief at `work/<name>` is a workstream: named work that sessions on
+several branches revise. A name is 1 to 60 lower-case letters, digits, `.`, `_` and `-`,
+starting and ending with a letter or digit. `session.brief_close` with `state: "closed"`
+records that a person closed it, and `state: "open"` reopens it. The state is a mark kept
+beside the brief, so no save reopens a closed workstream. A key that is not a workstream
+answers 422 `NOT_A_WORKSTREAM`; a missing or deleted brief, or one outside the caller's
+read scope, answers 404. While a replica still runs a build without workstream marks, the
+op answers 503 `OVERLOADED` with a 30 second retry. Every revision records the repository
+and branch it was saved from: `brief_get` serves `branches` and `repos`, first reached
+first, since the brief was created, and for a workstream `closed_at`, `closed_by` and a
+first line naming the workstream, its state and its branches. A name deleted and saved
+again starts open, with no branches from before: its branches and state count only the
+saves and closes stamped at or after its first save, so a save or close of the deleted
+brief stamped in that same millisecond still counts.
+
+**Listing.** `session.brief_list` serves each brief's key, revision, goal, status, who
+saved it and when, the repository of its newest save, and its branches (at most 10, with
+`branches_count` for them all) and repositories (at most 5) since it was created, with
+`closed_at` and `closed_by` for a closed workstream. `mine` is true when the caller saved
+its newest revision, and for every brief on a server without sign-in, where every brief is
+the one user's. Its filters combine: `project`, `mine_only` (the calling agent's briefs),
+`key_prefixes` (at most 4, such as `work/`, each behind the caller's owner prefix, so a
+token bound to one user lists only that user's briefs), `state` (`open` leaves closed
+workstreams out, `closed` keeps only them), `repo` (the newest save's), `branch` and
+`saved_within_days`. With `branch`, a brief is listed when a revision from that branch,
+and from `repo` when given, was saved since the brief was created, within
+`saved_within_days` when given, and `branch_saved_at` is when the newest such revision was
+saved; a name deleted and saved again is not listed for a branch only its earlier life was
+saved from. `branch` matches only revisions that store a branch. A revision written before
+revisions recorded their branch stores none, and `branches` adds the head's own branch, so
+a brief with only such revisions is not listed for a branch its `branches` name. A
+detached checkout's `HEAD` matches, though `branches` never names it. Without `branch`,
+`saved_within_days` bounds the newest save. The list reads the small columns of each
+brief's newest version first, and the sections, branches and marks of the page's briefs
+alone after it.
 
 **A run's summary.** A save that names a `run_id` adds the done items and dead ends it
 added to the brief to that run's change summary, unless `run.complete` sent the summary
@@ -555,10 +597,18 @@ provider the turns are still recorded.
 - **Briefs are bounded.** A rendered brief stays under about 12,000 characters; each
   list section has a cap (for example 20 decisions, 12 dead ends, 8 next steps), so old
   items fall off.
-- **A brief is not a lock.** Two sessions on the same branch revise the same brief.
-  `if_revision` refuses a save when another save has landed since its read, but two
-  saves that read the same revision at the same moment both store the next revision,
-  and one replaces the other.
+- **Concurrent saves merge.** Two sessions saving the same brief at once each keep their
+  decisions, dead ends and done items; a state section the later save changed replaces
+  the earlier one's. A save that waits more than 10 seconds for another save of the brief
+  to finish answers 503 `OVERLOADED`. One whose insert was sent and not confirmed answers
+  503 with `outcome_unknown: true` and `retry_after_s` 30: the revision may be stored.
+  The coding plugins do not send that save again, so when the revision was not stored,
+  its window is missing from the brief. Another client sending it again after that wait
+  gets `already-saved` when the brief's newest revision holds its session and
+  `event_cursor`; otherwise it is merged again, and items the model words differently
+  are kept twice. A deletion takes no claim and its write is batched: a save that reads
+  the brief again before the deletion has landed writes its revision over it, and the
+  brief is live again with the content it held.
 
 ## Related
 

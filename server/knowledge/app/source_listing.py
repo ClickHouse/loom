@@ -337,6 +337,9 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "hidden_visible_by": row.get("hidden_visible_by") or "",
         "hidden_reviewed": list(row.get("hidden_reviewed") or []),
         "ingested_format": "",  # a copy reads as text no extraction checks
+        # Its stored revision and format: a transcript's topic is read from its map there.
+        "stored_format": row.get("ingested_format") or "",
+        "revision": int(item.document["revision"]),
         "source_link": row.get("source_link") or "",
         "source_modified_at": row.get("source_modified_at") or "",
         "version": int(item.document["version"]),
@@ -348,6 +351,7 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "ingestion_id": row.get("ingestion_id") or "",
         "source_name": row.get("source_name") or "",
         "repo_path": row.get("repo_path") or "",
+        "code_doc_meta": "",  # a copy's text is fixed at its source, never redrafted
         "stored_at": (item.candidate["namespace"], item.candidate["source_uri"]),
         # A mirrored copy stores no protection of its own.
         "protected_by": "",

@@ -13,8 +13,10 @@ read as an address."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from datetime import datetime
 from itertools import count
+from typing import NamedTuple
 
 import pytest
 
@@ -432,3 +434,158 @@ def test_ended_names_each_live_link_a_write_ends_as_the_plans_end_it() -> None:
     assert ended({SOURCE}, {"kb/a.md"}, {"kb/c.md"}) == ["r2", "r4", "s2"]
     assert ended(None, None, {"kb/d.md"}) == []
     assert ended(set(), None, set()) == ["r4", "s1", "s2"]
+
+
+class _Owner(NamedTuple):
+    team_live: bool
+    last_user_id: str
+
+
+@pytest.mark.parametrize(
+    ("owner", "user"),
+    [
+        (_Owner(True, "u1"), "-"),  # a team row is live beside u1's
+        # u1's row alone is live, or none is and the key's newest row is u1's
+        (_Owner(False, "u1"), "u1"),
+        (_Owner(False, ""), ""),  # the key holds no row
+    ],
+)
+def test_edge_user(owner: _Owner, user: str) -> None:
+    """Fails when a user's erasure could delete another writer's link to a live team
+    decision, or miss the link to its own departed one."""
+    assert rules.edge_user(owner) == user
+
+
+def test_stored_link_warnings_read_back_and_a_later_builds_code_is_left_out() -> None:
+    text = (
+        '[{"code":"replaces_unknown","key":"replaces","declared":"a.md","detail":"unverified"},'
+        '{"code":"not_live","key":"decisions","declared":"decision:3f9a0c2e7b1d4a55",'
+        '"detail":"retired"},{"code":"later_code","key":"decisions","declared":"x"},'
+        '{"code":"bad_syntax","key":"later_key","declared":"y"}]'
+    )
+    assert rules.decode_link_warnings(text) == [
+        rules.LinkWarning("replaces_unknown", "replaces", "a.md", "unverified"),
+        rules.LinkWarning("not_live", "decisions", "decision:3f9a0c2e7b1d4a55", "retired"),
+    ]
+    assert rules.decode_link_warnings("") == []
+
+
+# ---- rests_on ----
+
+_D = "decision:" + "a" * 16
+_E = "decision:" + "b" * 16
+_AT = datetime(2026, 11, 3, 12, 0)
+
+
+@dataclass(frozen=True)
+class _State:
+    ordinal: int = 3
+    digest: str = "c" * 64
+    team_live: bool = True
+    last_user_id: str = "-"
+
+
+def _rests_on(edge_id: str, ns: str, key: str, **over: object) -> EdgeFacts:
+    fields: dict[str, object] = {
+        "edge_id": edge_id,
+        "kind": "rests_on",
+        "target_namespace": ns,
+        "target_uri": key,
+        "target_key": rules.target_key("acme", ns, key),
+        "declared_by": "frontmatter",
+    }
+    return _edge(**(fields | over))
+
+
+def test_plan_rests_on_keeps_declared_edges_ends_dropped_adds_linkable() -> None:
+    """Fails when a revision still naming a decision rewrites its edge (losing the version
+    seen or a kept state), keeps an edge its text dropped or an erasure scrubbed, keeps
+    two live edges at one address, or links a key at another state than the one read."""
+    kept = _rests_on("k", "team", _D, state="deleted", target_revision=2)
+    twin = _rests_on("t", "team", _D)
+    dropped = _rests_on("x", "team", _E)
+    scrubbed = _rests_on("s", "team", _E, target_key=0)
+    ids = iter(["n1"])
+    diff = rules.plan_rests_on(
+        [kept, twin, dropped, scrubbed],
+        declared={f"team/{_D}", f"other/{_E}"},
+        linkable=[
+            rules.Linkable(f"team/{_D}", _State(), _AT),
+            rules.Linkable(f"other/{_E}", _State(ordinal=5, digest="d" * 64), _AT),
+        ],
+        org="acme",
+        new_id=lambda: next(ids),
+    )
+    ended = [w.prior.edge_id for w in diff.writes if w.prior is not None and w.end]
+    assert ended == ["t", "x", "s"]
+    assert not any(w.prior is kept for w in diff.writes)
+    (new,) = [w.fields for w in diff.writes if w.prior is None]
+    assert new == {
+        "edge_id": "n1",
+        "kind": "rests_on",
+        "declared_by": "frontmatter",
+        "target_namespace": "other",
+        "target_uri": _E,
+        "target_key": rules.target_key("acme", "other", _E),
+        "target_user_id": "-",
+        "target_revision": 5,
+        "target_revision_now": 5,
+        "target_sha256": "d" * 64,
+        "state": "live",
+        "checked_at": _AT,
+    }
+    assert rules.plan_rests_on(
+        [kept], declared={f"team/{_D}"}, linkable=[], org="acme", new_id=lambda: "n"
+    ).empty()
+
+
+def test_a_new_link_stamps_the_edge_user() -> None:
+    """Fails when a new edge takes the user of a user-scoped row while a team row is live
+    at the key (that user's erasure would delete another writer's link), or not that
+    user's when only theirs is live."""
+
+    def user(state: _State) -> object:
+        diff = rules.plan_rests_on(
+            [],
+            declared={f"team/{_D}"},
+            linkable=[rules.Linkable(f"team/{_D}", state, _AT)],
+            org="acme",
+            new_id=lambda: "n",
+        )
+        return diff.writes[0].fields["target_user_id"]
+
+    assert user(_State(team_live=True, last_user_id="u1")) == "-"
+    assert user(_State(team_live=False, last_user_id="u1")) == "u1"
+
+
+def test_declared_refs_read_each_address_once_and_bound_them() -> None:
+    """Fails when the bare and qualified forms of one key count twice, an entry that is no
+    key is not warned, or past 20 entries the rest are read or not counted."""
+    found = rules.declared_refs(
+        [_D, f"team/{_D}", f"memory:team/{_D}", "We chose", f"x/{_E}"], "team"
+    )
+    assert [(entry, ref.address) for entry, ref in found.refs] == [
+        (_D, f"team/{_D}"),
+        (f"x/{_E}", f"x/{_E}"),
+    ]
+    assert found.warnings == ((3, rules.LinkWarning("not_a_key", "decisions", "We chose")),)
+    many = [f"ns{i}/{_D}" for i in range(25)]
+    bounded = rules.declared_refs(many, "team")
+    assert len(bounded.refs) == 20
+    assert bounded.warnings == ((25, rules.LinkWarning("limit_exceeded", "decisions", "", "25")),)
+
+
+def test_decision_key_in_supersedes() -> None:
+    """Fails when a decision key under `supersedes:` is read as a document address (a
+    bad_syntax or replaces_unknown beside its own warning), or draws no warning."""
+    links = (("supersedes", _D), ("replaces", "kb/old.md"))
+    assert rules.decision_key_in_supersedes(links, "team") == [
+        rules.LinkWarning("decision_key_in_supersedes", "decisions", _D, "supersedes")
+    ]
+    from server.knowledge.app import link_targets
+
+    warnings: list[rules.LinkWarning] = []
+    entries = link_targets._bounded(
+        link_targets.Declared(("team", "kb/new.md"), (), links), warnings
+    )
+    assert warnings == [] and [raw for _, raw, _ in entries] == ["kb/old.md"]

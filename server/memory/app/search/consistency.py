@@ -1,5 +1,8 @@
-"""Read-your-writes for search: a namespace whose write key is fresh, a hit ingested
-seconds ago or an empty pool re-runs the search under sequential consistency.
+"""Read-your-writes for search: an empty pool re-runs the search under sequential
+consistency in both storage modes. On ClickHouse alone a namespace whose write key is
+fresh, or a hit ingested seconds ago, re-runs it that way too. Under the Postgres
+authority whether a pass reads sequentially from its start is the barrier's decision
+(`pg_validation.admit`): no write key is read and no fresh hit re-reads.
 
 The re-run enters through the package's `handle_memory_search`, imported at call
 time: the handler imports this module."""
@@ -11,6 +14,7 @@ import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from server.core import pg
 from server.core.ch import sequential_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.errors import VectorInputTooLargeError, caller_text
@@ -63,11 +67,10 @@ def _newest_hit_age_s(hits: list[Any], *, now: datetime | None = None) -> float:
 def _fresh_hit_reread_wanted(
     hits: list[Any], *, already_sequential: bool, enabled: bool, window_s: float
 ) -> bool:
-    """Partial-view guard: a hit ingested within the window says the namespace is being
-    written now — re-read once with sequential consistency so the parts this replica has
-    not seen yet are in the pool. It catches a delivery a process of the previous build
-    cleared (which raises no write stamp) and replica lag past the window. Old namespaces
-    never pay."""
+    """Partial-view guard on ClickHouse alone: a hit ingested within the window says the
+    namespace is being written now — re-read once with sequential consistency so the
+    parts this replica has not seen yet are in the pool. It catches a write whose key was
+    lost and replica lag past the window. Old namespaces never pay."""
     return (
         bool(hits)
         and not already_sequential
@@ -101,13 +104,16 @@ def _wall_left_or_noted(search_budget: SearchBudget) -> bool:
 
 
 async def _fresh_namespace_reread(input: MemorySearchInput) -> MemorySearchOutput | None:
-    """Phase 2: read-your-writes up front. A namespace whose write key is within
-    the replication window is searched again under sequential consistency; the
-    caller returns that result. None = carry on."""
+    """Phase 2: read-your-writes up front, on ClickHouse alone. A namespace whose write
+    key is within the replication window is searched again under sequential
+    consistency; the caller returns that result. None = carry on: always under the
+    Postgres authority, whose barrier decides."""
     from server.memory.app.search import handle_memory_search
     from server.memory.store import read_your_writes_enabled
     from server.settings import settings as _rw_settings
 
+    if pg.enabled():
+        return None
     org, ns = str(input.org or ""), str(input.namespace or "")
     window_s = float(_rw_settings.ch_read_your_writes_window_s)
     already, enabled = sequential_reads_active(), read_your_writes_enabled()
@@ -131,8 +137,8 @@ async def _fresh_namespace_reread(input: MemorySearchInput) -> MemorySearchOutpu
 async def _consistency_reread(
     ctx: SearchContext, final_hits: list[_MemorySearchHit]
 ) -> MemorySearchOutput | None:
-    """Phase 17: read-your-writes after the fact. A fresh newest hit, or an
-    empty pool, re-runs the whole search under sequential consistency while the
+    """Phase 17: read-your-writes after the fact. An empty pool, or on ClickHouse alone
+    a fresh newest hit, re-runs the whole search under sequential consistency while the
     wall budget has time left, and a re-run the budget skips is noted; the caller
     returns an adopted re-read. None = keep the first pass."""
     from server.settings import settings as _settings
@@ -150,16 +156,23 @@ async def _consistency_reread(
 
     _rw_window_s = float(_settings.ch_read_your_writes_window_s)
     # One level of re-entry: a pass memory.search already re-entered never re-reads again.
-    # A merged pass (loom_search's repository decisions) keeps only the up-front write-mark check.
+    # A merged pass (loom_search's repository decisions) keeps only the up-front check: the
+    # write key on ClickHouse alone, the barrier under Postgres.
     if getattr(input, "_pass_depth", 0) != 0 or getattr(input, "_merged_into_parent", False):
         return None
     reread_input = input.model_copy(update={"_pass_depth": 1})
-    if _fresh_hit_reread_wanted(
-        final_hits,
-        already_sequential=sequential_reads_active(),
-        enabled=read_your_writes_enabled(),
-        window_s=_rw_window_s,
-    ) and _wall_left_or_noted(search_budget):
+    # Under Postgres a hit's age says nothing the barrier did not: it read the deliveries
+    # still owed and the unconfirmed markers of every namespace the pass reads.
+    if (
+        not pg.enabled()
+        and _fresh_hit_reread_wanted(
+            final_hits,
+            already_sequential=sequential_reads_active(),
+            enabled=read_your_writes_enabled(),
+            window_s=_rw_window_s,
+        )
+        and _wall_left_or_noted(search_budget)
+    ):
         log.info(
             "memory.search: newest hit ingested %.1f s ago; re-reading with sequential "
             "consistency (read-your-writes, cross-process)",

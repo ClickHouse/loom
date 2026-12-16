@@ -264,6 +264,7 @@ test("the Memories list asks for the fourteen fields the page reads and a 320-ch
   await expect(page.locator("[data-memory-key]").first()).toBeVisible();
   await expect.poll(() => calls.list.length).toBeGreaterThanOrEqual(1);
   const body = calls.list[0];
+  expect(body).toMatchObject({ agent: "*", user_id: "*", session_id: "*" });
   expect(body.preview_chars, "preview_chars rides on the list request").toBe(320);
   const fields = stringArray(body.fields) ?? [];
   expect(fields.length > 0, "fields rides on the list request").toBe(true);
@@ -457,7 +458,7 @@ test("Runs: typing and clearing the search stay under the INP budget at 4x with 
   await page.addInitScript(() => localStorage.setItem("loom_page_size_runs_v1", "100"));
   await installApi(page, { runRows: 100 });
   const cdp = await watchInteractions(page);
-  await page.goto("/runs", { waitUntil: "domcontentloaded" });
+  await page.goto("/runs?runs_tab=history", { waitUntil: "domcontentloaded" });
   await expect(page.locator("main").getByText("run-0099")).toBeVisible();
   await page.waitForTimeout(2000);
   const box = page.getByLabel("Search runs");
@@ -606,7 +607,7 @@ test("the shell alone: long tasks within budget at 4x CPU on a light page", asyn
   });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-  await page.goto("/runs", { waitUntil: "domcontentloaded" });
+  await page.goto("/runs?runs_tab=history", { waitUntil: "domcontentloaded" });
   await expect(page.locator("main").getByRole("heading", { name: "Runs" }).first()).toBeVisible();
   await page.waitForTimeout(1500);
   const longTaskMs = await page.evaluate(() => window.__lt.reduce((a, b) => a + b, 0));

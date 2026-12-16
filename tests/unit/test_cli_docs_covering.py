@@ -530,6 +530,41 @@ def test_the_checkouts_repository_is_asked_for_and_named_without_its_origins_use
     assert not holds_user_info(server, out)
 
 
+def test_a_typed_repo_is_asked_for_and_named_without_the_user_info_of_its_url(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A path, and a path under `--json`, with `--repo <url>`. Fails when the `repo` sent
+    to knowledge.covering, the note printed for a repository the server does not know, or
+    the answer printed under `--json` holds the user info of the URL."""
+    typed = ("--repo", "https://ci:made-up@github.com/acme/widgets.git")
+    named = "https://github.com/acme/widgets.git"
+    note = f"{named}: not checked: unknown to this server, or you cannot read it"
+    server = wired(NoRepository())
+    of_path = docs(capsys, "covering", FILE, *typed)
+    code, out, err = docs(capsys, "covering", FILE, *typed, "--json")
+    assert [b["repo"] for b in server.sent(OP)] == [named, named]
+    assert of_path == (2, f"{note}\n", "")
+    assert (code, err) == (2, "")
+    printed = json.loads(out)
+    assert (printed["repo"], printed["checked"]["repo"]) == (named, named)
+    assert printed["checked"]["note"] == note
+    assert not holds_user_info(server, out)
+
+
+def test_the_more_line_names_a_typed_repo_without_the_user_info_of_its_url(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command the more line prints, split into the words a shell gives
+    it, carries the user info of the URL `--repo` was given."""
+    server = covering(wired, answer(row("[a.md] A"), total=12))
+    typed = "https://ci:made-up@github.com/acme/widgets.git"
+    out = docs(capsys, "covering", FILE, "--repo", typed)[1]
+    argv = shlex.split(out.splitlines()[-1].removeprefix("11 more: "))
+    assert argv == ["loom", "docs", "covering", FILE, "--repo",
+                    "https://github.com/acme/widgets.git", "--org", "acme", "--limit", "50"]  # fmt: skip
+    assert not holds_user_info(server, out)
+
+
 def test_a_path_prints_the_notes_after_its_sections_and_json_prints_none(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:

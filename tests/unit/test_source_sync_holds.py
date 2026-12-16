@@ -1,78 +1,28 @@
 """A source's sync and its retirements keep every document a legal hold covers.
 
 A retirement deletes through `knowledge.delete` or `knowledge.bulk_delete`, which refuse a
-held document; the sync reads the held set once per call so a held document is skipped
+held document; the sync reads the held set once per call so a held document is deferred
 before anything else is asked of it, and unread holds retire nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
-import time
 from typing import Any
 
 import pytest
 
-from server.code.app.index.pass_budget import PassBudget
 from server.core.errors import LegalHoldError
 from server.knowledge.app import legal_holds, source_retirements, source_sync
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
-from server.knowledge.domain.sources import KnowledgeSource
-from server.knowledge.store import source_retirements as queue
-
-ORG, NS = "acme", "eng"
-
-
-def _source() -> KnowledgeSource:
-    return KnowledgeSource(
-        org=ORG, namespace=NS, name="weekly", kind="slack", source_id="id-weekly"
-    )
-
-
-def _pass(left: int = 100) -> source_sync.Pass:
-    now = time.monotonic()
-    return source_sync.Pass(budget=PassBudget(started=now, stop_after=now + 600), left=left)
-
-
-class _Deletes:
-    """`knowledge.delete` refusing the held addresses as the op and the store's backstop do."""
-
-    def __init__(self, held: set[str]) -> None:
-        self.held = held
-        self.deleted: list[str] = []
-
-    async def __call__(self, input: Any, *, review_route: str = "") -> Any:
-        if input.source_uri in self.held:
-            raise LegalHoldError("A namespace admin has preserved this document.")
-        self.deleted.append(input.source_uri)
-        return type("Out", (), {"deleted": True})()
-
-
-@pytest.fixture
-def sync(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The source's store reads and writes, held set `held` (None: unreadable)."""
-    state: dict[str, Any] = {"held": HeldSet({}, {}), "gone_asked": [], "inserted": []}
-
-    async def held_set(org: str, namespace: str) -> HeldSet:
-        if state["held"] is None:
-            raise HoldsUnreadable("ReadTimeout")
-        return state["held"]
-
-    async def free(src: KnowledgeSource, uri: str) -> bool:
-        return True
-
-    async def nothing(*a: Any, **k: Any) -> None:
-        return None
-
-    monkeypatch.setattr(legal_holds, "held_set", held_set)
-    monkeypatch.setattr(source_sync, "_free", free)
-    monkeypatch.setattr(source_sync.audit, "emit", nothing)
-    monkeypatch.setattr(source_sync, "require_current", nothing)
-    return state
-
-
-def _held_on(*uris: str) -> HeldSet:
-    return HeldSet({}, {u: (7,) for u in uris})
+from tests.unit.hold_deferral_fakes import Deletes as _Deletes
+from tests.unit.hold_deferral_fakes import Records
+from tests.unit.hold_deferral_fakes import held_on as _held_on
+from tests.unit.hold_deferral_fakes import records as records  # the fixture
+from tests.unit.hold_deferral_fakes import retirement as _retirement
+from tests.unit.hold_deferral_fakes import run as _pass
+from tests.unit.hold_deferral_fakes import source as _source
+from tests.unit.hold_deferral_fakes import sync as sync  # the fixture
 
 
 def test_retiring_a_held_document_keeps_it(
@@ -106,23 +56,89 @@ def _retire_all_world(
     return deletes
 
 
-def test_a_removed_sources_held_documents_stay_and_it_stays_pending(
-    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    uris = [f"kb://eng/{n}.md" for n in "abcde"]
-    deletes = _retire_all_world(sync, monkeypatch, uris)
-    sync["held"] = _held_on(uris[1], uris[3])
+def _pending(monkeypatch: pytest.MonkeyPatch, uris: list[str]) -> list[Any]:
+    """The removed source's registry row, pending deletion, and the rows written over it."""
+    import contextlib
+    import dataclasses
+
     cleared: list[Any] = []
+    row = dataclasses.replace(_source(), active=False, pending_delete=True)
+
+    async def latest(*a: Any, **k: Any) -> Any:
+        return row
 
     async def insert_source(src: Any) -> None:
         cleared.append(src)
 
+    @contextlib.asynccontextmanager
+    async def lease(*a: Any, **k: Any) -> Any:
+        yield
+
     monkeypatch.setattr(source_sync.store, "insert_source", insert_source)
+    monkeypatch.setattr(source_sync.source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_sync.store, "latest_source", latest)
+    return cleared
+
+
+def test_a_removed_sources_held_documents_stay_deferred(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    uris = [f"kb://eng/{n}.md" for n in "abcde"]
+    deletes = _retire_all_world(sync, monkeypatch, uris)
+    sync["held"] = _held_on(uris[1], uris[3])
+    cleared = _pending(monkeypatch, uris)
     result = source_sync.PassResult()
     asyncio.run(source_sync._retire_all(_source(), _pass(), result))
-    assert result.retired == 3
+    assert result.retired == 3 and result.deferred == 2
     assert deletes.deleted == [uris[0], uris[2], uris[4]]
-    assert cleared == []  # two documents remain, so pending_delete is not cleared
+    (call,) = records.deferrals
+    assert call["cause"] == "source_retired" and call["docs"] == {uris[1]: (7,), uris[3]: (7,)}
+    # only held documents are left: the request is done, the records run on release
+    assert [c.pending_delete for c in cleared] == [False]
+
+
+def test_a_removed_source_with_unheld_documents_left_stays_pending(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    uris = [f"kb://eng/{n}.md" for n in "abc"]
+    deletes = _retire_all_world(sync, monkeypatch, uris)
+    deletes.held = {uris[2]}  # refused: a hold landed after the read
+    sync["held"] = _held_on(uris[1])
+    cleared = _pending(monkeypatch, uris)
+    asyncio.run(source_sync._retire_all(_source(), _pass(), source_sync.PassResult()))
+    assert cleared == []
+
+
+def test_a_held_document_already_deferred_is_not_deferred_again(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    uris = ["kb://eng/a.md"]
+    _retire_all_world(sync, monkeypatch, uris)
+    sync["held"] = _held_on(uris[0])
+    _pending(monkeypatch, uris)
+    records.add(uris[0], "source_retired")
+    result = source_sync.PassResult()
+    asyncio.run(source_sync._retire_all(_source(), _pass(), result))
+    assert records.deferrals == [] and result.deferred == 0
+
+
+def test_a_removed_sources_deferrals_spend_the_pass_and_the_next_pass_writes_the_rest(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    uris = [f"kb://eng/{n:04}.md" for n in range(2500)]
+    _retire_all_world(sync, monkeypatch, uris)
+    sync["held"] = _held_on(*uris)
+    cleared = _pending(monkeypatch, uris)
+    first, run = source_sync.PassResult(), _pass(left=1200)
+    asyncio.run(source_sync._retire_all(_source(), run, first))
+    # One document a deferral: 1,000 then 200, and the request stays until all are written.
+    assert [len(c["docs"]) for c in records.deferrals] == [1000, 200]
+    assert first.deferred == 1200 and run.left == 0 and first.cut and cleared == []
+    second = source_sync.PassResult()
+    asyncio.run(source_sync._retire_all(_source(), _pass(left=5000), second))
+    assert second.deferred == 1300 and not second.cut
+    assert sorted(u for c in records.deferrals for u in c["docs"]) == uris
+    assert [c.pending_delete for c in cleared] == [False]
 
 
 def test_unread_holds_retire_nothing_of_a_removed_source(
@@ -152,11 +168,12 @@ def _absent_world(
     return deletes, asked
 
 
-def test_a_held_document_missing_from_the_listing_is_never_looked_up(
-    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+def test_a_deferred_held_document_missing_from_the_listing_is_never_looked_up(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
 ) -> None:
     deletes, asked = _absent_world(sync, monkeypatch)
     sync["held"] = _held_on("kb://eng/held.md")
+    records.add("kb://eng/held.md", "store_retired")
 
     async def gone(file_id: str) -> bool:
         asked.append(file_id)
@@ -169,13 +186,14 @@ def test_a_held_document_missing_from_the_listing_is_never_looked_up(
     assert turn.removed == 1
 
 
-def test_a_document_held_by_another_source_tag_is_never_looked_up(
-    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+def test_a_deferred_document_held_by_another_source_tag_is_never_looked_up(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
 ) -> None:
     """A hold on another source covers a document by its head's tags, which the
     listing's rows do not carry: they are read once, for every absent document."""
     deletes, asked = _absent_world(sync, monkeypatch)
     sync["held"] = HeldSet({"board": (9,)}, {})
+    records.add("kb://eng/held.md", "store_retired")
     heads: list[list[str]] = []
 
     async def source_tags_of(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
@@ -205,12 +223,6 @@ def test_unread_holds_retire_nothing_absent_from_the_listing(
 
     asyncio.run(source_sync.retire_absent(_source(), {}, gone, _pass(), source_sync.TurnResult()))
     assert (asked, deletes.deleted) == ([], [])
-
-
-def _retirement() -> queue.Retirement:
-    return queue.Retirement(
-        org=ORG, namespace=NS, name="weekly", source_id="id-weekly", kind="slack", home=NS
-    )
 
 
 @pytest.mark.parametrize("unreadable", [False, True], ids=["held", "unreadable"])

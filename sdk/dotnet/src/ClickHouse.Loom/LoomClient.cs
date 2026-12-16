@@ -25,6 +25,9 @@ public sealed class LoomClient : IDisposable
 
     internal const string UserAgent = "loom-dotnet/0.1.0";
 
+    // The longest op name a refusal repeats: a line of a log holds it whole.
+    private const int MaxOpNameShown = 64;
+
     // Each op whose answer carries the coverage block, with the request fields that ask it for another time.
     // The block is `coverage`, and `history_coverage` on knowledge.get, whose `coverage` says how much of
     // the text was returned.
@@ -109,8 +112,15 @@ public sealed class LoomClient : IDisposable
             throw new ArgumentOutOfRangeException(nameof(options), "Timeout must be positive");
         }
         _baseUrl = baseUrl.TrimEnd('/');
-        var token = options.Token ?? Environment.GetEnvironmentVariable("LOOM_API_KEY");
-        _token = string.IsNullOrWhiteSpace(token) ? null : token;
+        var token = (options.Token ?? Environment.GetEnvironmentVariable("LOOM_API_KEY") ?? "").Trim();
+        if (!PrintableAscii(token))
+        {
+            // The text is a constant: it holds no part of the token.
+            throw new ArgumentException(
+                "Token (or LOOM_API_KEY) must be printable ASCII: it holds a line break or another character a header cannot carry",
+                nameof(options));
+        }
+        _token = token.Length == 0 ? null : token;
         _org = Required(options.Org, nameof(options.Org));
         _namespace = Required(options.Namespace, nameof(options.Namespace));
         _agent = Required(options.Agent, nameof(options.Agent));
@@ -173,8 +183,11 @@ public sealed class LoomClient : IDisposable
     private static string? RunLabel(string? runId)
     {
         var label = (runId ?? "").Trim();
-        return label.Length > 0 && label.All(c => c is >= ' ' and <= '~') ? label : null;
+        return label.Length > 0 && PrintableAscii(label) ? label : null;
     }
+
+    // Whether every character is U+0020 to U+007E, which a header value can always carry.
+    private static bool PrintableAscii(string value) => value.All(c => c is >= ' ' and <= '~');
 
     /// <summary>Save a fact under <paramref name="memoryKey"/>; a key that holds a row gains a new version.</summary>
     /// <param name="memoryKey">The key.</param>
@@ -249,7 +262,12 @@ public sealed class LoomClient : IDisposable
     /// Call any op by name over the bound identity; the answer is the op's JSON object. This is how to
     /// reach an op this client has no typed method for.
     /// </summary>
-    /// <param name="op">The op's name, for example <c>memory.list</c>.</param>
+    /// <param name="op">
+    /// The op's name, for example <c>memory.list</c>: two or more parts joined by a dot, each an ASCII letter
+    /// followed by ASCII letters, digits and underscores. Any other name throws <see cref="ArgumentException"/>
+    /// from this call and nothing is sent; its message repeats the name only when it is 1 to 64 characters of
+    /// printable ASCII.
+    /// </param>
     /// <param name="input">
     /// The op's input fields, named as its page under docs/reference/operations/ names them. The arrays
     /// and objects of each nest at most 256 inside one another: a deeper field, or one that holds itself,
@@ -262,7 +280,21 @@ public sealed class LoomClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(op);
+        if (!IsOpName(op))
+        {
+            var shown = op.Length is >= 1 and <= MaxOpNameShown && PrintableAscii(op);
+            throw new ArgumentException($"{(shown ? op : "the op name given")}: not an op name a request can carry", nameof(op));
+        }
         return PostAsync(op, Body(input), cancellationToken);
+    }
+
+    // An op name: two or more parts joined by a dot, each an ASCII letter followed by ASCII letters, digits and
+    // underscores. The ASCII tests, since char.IsLetter and char.IsDigit read the letters and digits of every script.
+    private static bool IsOpName(string op)
+    {
+        var parts = op.Split('.');
+        return parts.Length >= 2 && parts.All(part =>
+            part.Length > 0 && char.IsAsciiLetter(part[0]) && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'));
     }
 
     /// <summary>Semantic search over the namespace's memories; at most <paramref name="topK"/> hits.</summary>

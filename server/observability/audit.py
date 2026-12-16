@@ -299,7 +299,7 @@ def is_credential(name: str) -> bool:
     return bool(_CREDENTIAL_WORDS & parts) or any(key in name for key in _CREDENTIAL_KEYS)
 
 
-def _is_vocabulary(annotation: Any) -> bool:
+def is_vocabulary(annotation: Any) -> bool:
     """True for a Literal or Enum annotation, alone, in a list or inside Optional/Union."""
     origin = get_origin(annotation)
     if origin is Literal:
@@ -307,10 +307,10 @@ def _is_vocabulary(annotation: Any) -> bool:
     if isinstance(annotation, type) and issubclass(annotation, Enum):
         return True
     if origin in (Union, UnionType):
-        return all(a is type(None) or _is_vocabulary(a) for a in get_args(annotation))
+        return all(a is type(None) or is_vocabulary(a) for a in get_args(annotation))
     if origin in (list, tuple, set, frozenset):
         args = [a for a in get_args(annotation) if a is not Ellipsis]
-        return bool(args) and all(_is_vocabulary(a) for a in args)
+        return bool(args) and all(is_vocabulary(a) for a in args)
     return False
 
 
@@ -365,7 +365,7 @@ def _shape(model: type[BaseModel], dumped: dict[str, Any]) -> dict[str, Any]:
                 (name in _NAMING_FIELDS or name.endswith(_NAMING_SUFFIXES))
                 and not is_credential(name)
             )
-            or (annotation is not None and _is_vocabulary(annotation))
+            or (annotation is not None and is_vocabulary(annotation))
         )
         subject[name] = value if keep else digest(value)
     return subject

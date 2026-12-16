@@ -321,6 +321,17 @@ describe("Recent search with one key written by two sessions", () => {
     expect(document.querySelectorAll("[data-active]")).toHaveLength(1);
   });
 
+  it("marks only the conflicted session's card when two sessions share a key", async () => {
+    feed(written("one"), written("two", { status: "conflicted" }));
+    vi.mocked(conflictKeys).mockResolvedValue(["deploy_note"]);
+    render(<Recent />);
+    await screen.findByText("note of session two");
+    const cards = screen.getAllByRole("button", { name: "deploy_note" });
+    expect(cards[0]).not.toHaveAccessibleDescription(/conflicts with/);
+    expect(cards[1]).toHaveAccessibleDescription(/conflicts with/);
+    expect(conflictKeys).not.toHaveBeenCalled();
+  });
+
   it("judges a ranked preview by its own status when another writer in the namespace holds the conflict", async () => {
     // Two writers hold the key in the page's namespace: session two's row is conflicted,
     // session one's is not, and only session one is ranked.
@@ -900,6 +911,29 @@ describe("Recent search with one key written by two sessions", () => {
     });
   });
 
+  it.each([
+    ["user", "-"],
+    ["-", "one"],
+    ["user", "one"],
+  ])("opens only the selected row under agent - for user %s and session %s", async (user_id, session_id) => {
+    feed(
+      written("-", { agent: "-", user_id: "-", value: "namespace-wide note" }),
+      written(session_id, { agent: "-", user_id, value: "personal note" }),
+    );
+    render(<Recent />);
+    await userEvent.click(await screen.findByText("personal note"));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "deploy_note",
+      inspectedAgent: "-",
+      inspectedOwner: { user_id, session_id },
+      inspectedScope: { namespace: "alice", exact: true },
+    });
+    expect(document.querySelectorAll("[data-active]")).toHaveLength(1);
+    await userEvent.click(screen.getByText("namespace-wide note"));
+    expect(useStore.getState().inspectedOwner).toBeNull();
+    expect(document.querySelectorAll("[data-active]")).toHaveLength(1);
+  });
+
   it("opens the page's own namespace-wide row by key in the page's namespace", async () => {
     feed(written("-", { agent: "-", user_id: "-", value: "namespace-wide note" }));
     render(<Recent />);
@@ -1357,21 +1391,16 @@ describe("Recent across a namespace switch", () => {
     expect(bar).toHaveTextContent("1–2 of 2");
   });
 
-  it("shows no conflict chip from the old namespace while the new one's conflicts read", async () => {
-    // Both namespaces hold the same keys (the mock's implementation outlives each test).
-    vi.mocked(listMemories).mockImplementation(async () => ({
-      entries: [entry("coffee_pref"), entry("tea_pref")],
-      total: 2,
+  it("shows no conflict chip from the old namespace when the key is also in the new one", async () => {
+    vi.mocked(listMemories).mockImplementation(async (id) => ({
+      entries: [{ ...entry("tea_pref"), status: id.namespace === "alice" ? "conflicted" : "active" }],
+      total: 1,
       today: 0,
       truncated: false,
     }));
-    vi.mocked(conflictKeys).mockImplementation(async (id) =>
-      (id as { namespace: string }).namespace === "bob" ? new Promise<string[]>(() => {}) : ["tea_pref"],
-    );
     render(<Recent />);
     await screen.findByText("tea_pref");
     await waitFor(() => expect(screen.getAllByText("Conflicted").length).toBeGreaterThan(0));
-    // bob holds a row of the same key; its conflict read has not answered.
     act(() =>
       useStore.setState({
         identity: { org: "dev", namespace: "bob", agent: "loom-ui" },

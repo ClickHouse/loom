@@ -639,7 +639,7 @@ A rollback leaves the stored rules and the proposals in place, and the schedule 
 - `server/memory/domain/delete_marks.py`: the `copy_rule:` trace and the refusal of it on a request.
 - `server/memory/store/copy_rules.py`: every statement on the rule table, the read of the due rules, the candidate read and the read of a rule's copies.
 - `server/memory/store/copy_rule_runs.py`: the run row and every statement on the run table.
-- `sdk/python/loom/cli_copy_rule.py`: `loom copy-rule run`, `loom copy-rule schedule` and `loom copy-rule list`.
+- `sdk/python/loom/cli_copy_rule.py`: `loom copy-rule save`, `pause`, `resume`, `delete`, `run`, `schedule`, `list` and `runs`; `runs` reads `audit.list`.
 - `server/memory/store/reads.py`: `rows_at_keys`, the destination read.
 - `server/erasure/store/steps_ledgers.py`: the erasure step.
 

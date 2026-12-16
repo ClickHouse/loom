@@ -68,6 +68,7 @@ TARGETED_MEMORY = {
     "session.brief_get",
     "session.brief_list",
     "session.brief_delete",
+    "session.brief_close",
 }
 
 # Optional filters keep server defaults. Required agent fields still get a

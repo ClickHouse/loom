@@ -11,6 +11,7 @@ import {
   type OpenDraft,
 } from "../../api/documentDrafts";
 import { RevealedText } from "../../components/docs/RevealedText";
+import { NewDocumentBadge } from "../../components/docs/NewDocumentBadge";
 import { TableSkeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
 import { docsCount, docsText } from "../../lib/docsText";
@@ -45,7 +46,9 @@ function DraftLine({ doc, draft }: { doc: DocumentWithDrafts; draft: OpenDraft }
             navigate("knowledge", { query, back: "Review queue" });
           }}
         >
-          {docsText("ui.review.queue_line", { author: authorLabel(draft.author, draft.author_kind) })}
+          {draft.drafted_from === "code"
+            ? docsText("ui.review.queue_line_code", { uri: doc.source_uri, author: authorLabel(draft.author, "") })
+            : docsText("ui.review.queue_line", { author: authorLabel(draft.author, draft.author_kind) })}
         </Link>
         <span className="text-xs text-text-muted tabular">
           {[
@@ -166,9 +169,12 @@ export function DocumentDraftsPanel() {
       <ul className="m-0 flex list-none flex-col gap-3 p-0" aria-label="Documents with drafts">
         {docs.map((doc) => (
           <li key={`${doc.namespace}\n${doc.source_uri}`} className="rounded-lg border border-border p-3">
-            <span className="block text-sm font-semibold">{doc.title || doc.source_uri}</span>
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold">{doc.title || doc.source_uri}</span>
+              {doc.creates && <NewDocumentBadge />}
+            </span>
             {doc.title && <code className="block text-xs text-text-muted break-all">{doc.source_uri}</code>}
-            {doc.replaces && (
+            {doc.replaces && doc.replaces.length > 0 && (
               <span className="block text-xs text-text-muted break-words">
                 {docsText("ui.review.queue_new", { uris: doc.replaces.join(", ") })}
               </span>

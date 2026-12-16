@@ -13,6 +13,7 @@ from server.code.app.index import repo_registry
 from server.core import leases
 from server.erasure.app import replay
 from server.knowledge.app import connected_accounts as accounts
+from server.knowledge.app import latch_boot, source_states_boot
 from server.knowledge.app import restore_reconcile as knowledge_restore
 from server.memory.app import restore_reconcile as memory_restore
 from tests.unit.test_connected_source_authority import _KEY
@@ -172,12 +173,16 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     async def readable(*args, **kwargs):
         return True
 
+    async def no_live_mirror(*args, **kwargs):
+        return False
+
     async def publish():
         before_publish()
         return 0
 
     monkeypatch.setattr(repo_registry, "read_registry", readable)
     monkeypatch.setattr(leases, "forget_rows_after_restore", zero)
+    monkeypatch.setattr(latch_boot, "reassert_after_restore", no_live_mirror)
     monkeypatch.setattr(replay, "completed_since", empty)
     monkeypatch.setattr(replay, "still_open", empty)
     monkeypatch.setattr(replay, "copy_refusals", zero)
@@ -190,6 +195,8 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(knowledge_restore, "held_sources", empty)
     monkeypatch.setattr(knowledge_restore, "dataset_sources_lost", empty)
     monkeypatch.setattr(knowledge_restore, "publish_held", publish)
+    monkeypatch.setattr(source_states_boot, "copy_at_boot", zero)
+    monkeypatch.setattr(knowledge_restore, "request_full_listings", zero)
 
 
 @pytest.mark.parametrize("restored", ("clickhouse", "postgres"))

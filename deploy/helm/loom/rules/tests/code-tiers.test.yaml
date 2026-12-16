@@ -746,3 +746,113 @@ tests:
       - eval_time: 240m
         alertname: LoomCodeContentDrift
         exp_alerts: []
+  - name: one workers pod's active clang sweep past 3.5 hours for a working day
+    interval: 1m
+    input_series:
+      - series: loom_code_tier_sweep_seconds{job="loom/loom.loom",instance="workers-0:12",tier="clang",scope="active"}
+        values: 13000x600
+      - series: loom_code_tier_sweep_seconds{job="loom/loom.loom",instance="workers-1:12",tier="clang",scope="active"}
+        values: 5000x600
+      - series: loom_code_tier_sweep_seconds{job="loom/loom.loom",instance="workers-1:12",tier="go",scope="active"}
+        values: 600x600
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: LoomCodeTierSweepHigh
+        exp_alerts: []
+      - eval_time: 9h
+        alertname: LoomCodeTierSweepHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              tier: clang
+            exp_annotations:
+              summary: One sweep of the clang code-index tier takes 13000 s on a workers pod
+              description: "The entries that ran in the last 7 days wait that long between runs of the tier. In Postgres mode, add workers pods (workers.replicaCount): each runs the entries it owns."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcodetiersweephigh
+  - name: a long sweep of entries that no longer run fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_code_tier_sweep_seconds{job="loom/loom.loom",instance="workers-0:12",tier="clang",scope="all"}
+        values: 20000x600
+      - series: loom_code_tier_sweep_seconds{job="loom/loom.loom",instance="workers-0:12",tier="clang",scope="active"}
+        values: 12000x600
+    alert_rule_test:
+      - eval_time: 9h
+        alertname: LoomCodeTierSweepHigh
+        exp_alerts: []
+  - name: a workers pod whose mirrors and the most one peer hands it pass 80% of its disk
+    interval: 1m
+    input_series:
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-0:12",heir="all"}
+        values: 60x60
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-0:12",heir="workers-1"}
+        values: 30x60
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-0:12",heir="workers-2"}
+        values: 30x60
+      - series: loom_code_mirror_disk_bytes{job="loom/loom.loom",instance="workers-0:12"}
+        values: 100x60
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-1:12",heir="all"}
+        values: 35x60
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-1:12",heir="workers-0"}
+        values: 25x60
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-1:12",heir="workers-2"}
+        values: 10x60
+      - series: loom_code_mirror_disk_bytes{job="loom/loom.loom",instance="workers-1:12"}
+        values: 100x60
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-2:12",heir="all"}
+        values: 10x60
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-2:12",heir="workers-0"}
+        values: 10x60
+      - series: loom_code_mirror_disk_bytes{job="loom/loom.loom",instance="workers-2:12"}
+        values: 100x60
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomCodeMirrorClaimFilling
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              pod: workers-0
+            exp_annotations:
+              summary: workers-0's git mirrors would pass 80% of its disk after one workers pod is lost
+              description: "Its mirrors plus the most one other workers pod would hand it pass 80% of its claim. Grow the claim (it grows online) or add workers pods."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcodemirrorclaimfilling
+  - name: a lone workers pod past 80% of its disk on its own mirrors
+    interval: 1m
+    input_series:
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-0:12",heir="all"}
+        values: 90x60
+      - series: loom_code_mirror_disk_bytes{job="loom/loom.loom",instance="workers-0:12"}
+        values: 100x60
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomCodeMirrorClaimFilling
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              pod: workers-0
+            exp_annotations:
+              summary: workers-0's git mirrors would pass 80% of its disk after one workers pod is lost
+              description: "Its mirrors plus the most one other workers pod would hand it pass 80% of its claim. Grow the claim (it grows online) or add workers pods."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcodemirrorclaimfilling
+  - name: mirrors and the most one peer hands a pod under 80% of its disk fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-0:12",heir="all"}
+        values: 50x60
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-0:12",heir="workers-1"}
+        values: 50x60
+      - series: loom_code_mirror_disk_bytes{job="loom/loom.loom",instance="workers-0:12"}
+        values: 100x60
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-1:12",heir="all"}
+        values: 25x60
+      - series: loom_code_mirror_bytes{job="loom/loom.loom",instance="workers-1:12",heir="workers-0"}
+        values: 25x60
+      - series: loom_code_mirror_disk_bytes{job="loom/loom.loom",instance="workers-1:12"}
+        values: 100x60
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomCodeMirrorClaimFilling
+        exp_alerts: []

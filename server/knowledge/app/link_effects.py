@@ -2,14 +2,17 @@
 
 `plan_links` plans the edges and the source mark of the documents a write wave holds,
 read again under their claims: the sources a write sends, the documents its field and
-its frontmatter replace, the end of a deleted document's replaces. The caller's one
-`write_plans` inserts them with the wave's anchors and code marks. `write_effects`
-composes the effects on other documents (the pages built from a source that changed, a
-document a new replaces edge names, the replaces of a document no longer live, an edge
-whose reverse row is missing) and writes them in claim waves of their own; what it
-cannot take now goes to the reconcile as focus items. This module never inserts: every
-row lands through `mark_writes.write_wave`, so two effects on one document compose into
-one version.
+its frontmatter replace, the end of a deleted document's edges, and the rests_on edges
+its `decisions:` entries name (`decision_links`), closing the decision mark's parts its
+text no longer names or whose edge is gone. A delete ends the rests_on edges, an
+identity move and a `knowledge.move` (`carry_on_move`) carry them, and a new document
+over a deleted one ends those the delete left. The caller's one `write_plans` inserts
+them with the wave's anchors and code marks. `write_effects` composes the effects on
+other documents (the pages built from a source that changed, a document a new replaces
+edge names, the replaces of a document no longer live, an edge whose reverse row is
+missing) and writes them in claim waves of their own; what it cannot take now goes to
+the reconcile as focus items. This module never inserts: every row lands through
+`mark_writes.write_wave`, so two effects on one document compose into one version.
 """
 
 from __future__ import annotations
@@ -23,10 +26,12 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
 
+from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_anchors import MarkRef
-from server.knowledge.app import link_targets, mark_refs, mark_writes
+from server.knowledge.app import decision_links, link_targets, mark_refs, mark_writes
+from server.knowledge.app.decision_links import DecisionPlan
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import document_links as rules
@@ -39,10 +44,10 @@ from server.knowledge.domain.document_links import (
     SentSource,
     TargetHead,
 )
-from server.knowledge.domain.marks import ClientChannel, Close, Mark, PartChange
+from server.knowledge.domain.marks import ClientChannel, Close, CloseHow, Mark, PartChange
 from server.knowledge.domain.sections import DOCUMENT_KEY
 from server.knowledge.store import document_links, document_marks
-from server.knowledge.store.document_links import BOTH_KINDS, LinkRow
+from server.knowledge.store.document_links import BOTH_KINDS, RESTS_ON, LinkRow
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentRow
 
@@ -53,12 +58,14 @@ DocKey = tuple[str, str]  # (namespace, source_uri)
 # not a setting: documents outside a route's wave its effects write inline, one claim wave
 INLINE_DOCS_MAX = 100
 EFFECT_WAVE_MAX = 100  # not a setting: documents one effects wave claims together
+DECISION_READS = 8  # not a setting: documents whose decisions one wave resolves at once
 UNREADABLE = "source:unreadable"
 UNAVAILABLE = "source:unavailable"
-# What a write over a deleted document does to the derived_from edges its delete left
-# live and inert: a restore observes them again ("revive"), a move ended them when it
-# carried the moved page's own ("ended"), and any other write ends them ("end"): a new
-# document names only the sources it sends.
+# What a write over a deleted document does to the edges its delete left live (derived_from
+# edges inert by design, rests_on edges when the delete's effects did not land): a restore
+# observes them again ("revive"), a move ended them when it carried the moved page's own
+# ("ended"), and any other write ends them ("end"): a new document names only the sources
+# it sends and the decisions its text names.
 InertEdges = Literal["end", "revive", "ended"]
 
 
@@ -70,7 +77,11 @@ class LinkOutcome:
     marks_cleared: list[MarkRef] = field(default_factory=list)
     marks_open: list[MarkRef] = field(default_factory=list)
     changed: bool = False  # an edge or a source part changed
-    link_warnings: list[LinkWarning] = field(default_factory=list)  # frontmatter replaces
+    # frontmatter replaces and decisions stored but not linked
+    link_warnings: list[LinkWarning] = field(default_factory=list)
+    # a decisions entry as written -> the namespaces the writer reads that hold its bare key
+    decision_hints: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    decision_mark: Mark | None = None  # the open decision mark after the wave
 
 
 Links = tuple[tuple[str, str], ...]  # a parse's frontmatter (key, entry) pairs
@@ -92,6 +103,13 @@ class LinkItem:
     # the previous record an older parse version wrote, whose build may have left
     # frontmatter edges the text no longer names: the edges are read again
     older_record: bool = False
+    # the parse's `decisions:` entries; None: not parsed, or its frontmatter was not read,
+    # which leaves the rests_on edges and the decision mark as they are
+    fm_decisions: tuple[str, ...] | None = None
+    # the previous record named decisions, or its frontmatter was not read
+    previous_decisions: bool = False
+    # the addresses a request verified while the decision links gate was closed
+    verified: frozenset[str] = frozenset()
 
     @property
     def _over_deleted(self) -> bool:
@@ -104,12 +122,32 @@ class LinkItem:
         """A restore: the edges its delete left inert are observed again."""
         return self._over_deleted and self.inert_edges == "revive"
 
+    @property
+    def new_over_deleted(self) -> bool:
+        """A write over a deleted document that neither restores it nor lands a move on
+        it: a new document, which names only the sources it sends and the decisions its
+        text names."""
+        return self._over_deleted and self.inert_edges == "end"
+
+    @property
+    def plans_decisions(self) -> bool:
+        """Its rests_on edges and decision mark are planned: its parse names decisions, or
+        follows a record that named them, or it is a new document over a deleted one
+        whose delete may have left them live (that delete's effects did not land)."""
+        if self.row is None:
+            return False
+        if self.new_over_deleted:
+            return True
+        return self.fm_decisions is not None and (
+            bool(self.fm_decisions) or self.previous_decisions
+        )
+
     def sent(self) -> list[SentSource] | None:
         """The sources the write names; None: its edges stay as they are. A write over a
         deleted document that sent none names none, so the edges the delete left end."""
         if self.links is not None and self.links.derived_from is not None:
             return [s.sent() for s in self.links.derived_from]
-        return [] if self._over_deleted and self.inert_edges == "end" else None
+        return [] if self.new_over_deleted else None
 
     @property
     def identity_moved(self) -> bool:
@@ -131,6 +169,7 @@ class LinkItem:
             and not self.fm_links
             and not self.previous_fm_links
             and not self.older_record
+            and not self.plans_decisions
             and not self.revived
             and not self.identity_moved
         )
@@ -200,6 +239,9 @@ class LinkWave:
     closed: list[tuple[DocKey, Mark]] = field(default_factory=list)  # closed, then reopened
     code_marks: dict[DocKey, list[Mark]] = field(default_factory=dict)  # open code marks read
     code_closed: dict[DocKey, list[tuple[Mark, Mark]]] = field(default_factory=dict)
+    # the decision mark as planned, and the open one as read
+    decision_marks: dict[DocKey, Mark] = field(default_factory=dict)
+    decision_read: dict[DocKey, Mark] = field(default_factory=dict)
     identities: dict[DocKey, DocIdentity] = field(default_factory=dict)
     actors: dict[DocKey, str] = field(default_factory=dict)
     touched_edges: dict[DocKey, set[str]] = field(default_factory=lambda: defaultdict(set))
@@ -218,9 +260,10 @@ class LinkWave:
         new = sorted(set(docs) - set(self.edges))
         if not new:
             return
+        kinds = (*BOTH_KINDS, *RESTS_ON)
         if open_marks is None:
             rows, open_rows = await asyncio.gather(
-                document_links.of_documents(self.org, new, kinds=BOTH_KINDS),
+                document_links.of_documents(self.org, new, kinds=kinds),
                 document_marks.open_rows_of_documents(self.org, new),
             )
             for row in [*rows, *open_rows]:
@@ -230,7 +273,7 @@ class LinkWave:
                 ((o["namespace"], o["source_uri"]), document_marks.mark_of(o)) for o in open_rows
             ]
         else:
-            rows = await document_links.of_documents(self.org, new, kinds=BOTH_KINDS)
+            rows = await document_links.of_documents(self.org, new, kinds=kinds)
             held = [(k, m) for k in new for m in open_marks.get(k, ())]
         for k in new:
             self.edges[k] = {}
@@ -239,6 +282,8 @@ class LinkWave:
         for key, m in held:
             if m.cause == "source" and m.section_key == DOCUMENT_KEY:
                 self.marks[key] = self.read[key] = m
+            elif m.cause == "decision":
+                self.decision_marks[key] = self.decision_read[key] = m
             else:
                 self.code_marks.setdefault(key, []).append(m)
 
@@ -250,9 +295,13 @@ class LinkWave:
         ]
 
     def close_every_mark(self, key: DocKey, close: Close) -> int:
-        """Close every open mark of `key`, its source mark and its code marks; the parts
+        """Close every open mark of `key`, its source, decision and code marks; the parts
         closed."""
         closed = 0
+        if (d := self.decision_marks.get(key)) is not None and d.open:
+            keys = {p["key"] for p in marks.open_parts(d)}
+            closed += len(keys)
+            self.close_decisions(key, {close.how: keys}, close)
         m = self.marks.get(key)
         if m is not None and m.open:
             after = marks.close_parts(m, {p["key"] for p in marks.open_parts(m)}, close)
@@ -267,6 +316,31 @@ class LinkWave:
                 self.actors[key] = close.by
                 self.code_closed.setdefault(key, []).append((before, after))
         return closed
+
+    def close_decisions(
+        self, key: DocKey, closes: Mapping[CloseHow, Collection[str]], close: Close
+    ) -> None:
+        """Close the open parts of `key`'s decision mark each how names, as `close` with
+        that how: a part named twice under its highest-precedence how, the lowest applied
+        first, so the mark, which closes with its last part, records the highest."""
+        m = self.decision_marks.get(key)
+        if m is None or not m.open:
+            return
+        how_of: dict[str, CloseHow] = {}
+        for how in marks.CLOSE_ORDER:
+            for k in closes.get(how, ()):
+                how_of.setdefault(k, how)
+        for how in reversed(marks.CLOSE_ORDER):
+            keys = {k for k, h in how_of.items() if h == how}
+            if keys and (after := marks.close_parts(m, keys, replace(close, how=how))) is not None:
+                m = self.decision_marks[key] = after
+                self.actors[key] = close.by
+
+    def _decision_transition(self, key: DocKey) -> list[tuple[Mark | None, Mark]]:
+        """The decision mark version this wave writes for `key`, with the open version
+        read; none when the wave left it as read."""
+        read, planned = self.decision_read.get(key), self.decision_marks.get(key)
+        return [] if planned is None or planned is read else [(read, planned)]
 
     def open_parts(self, key: DocKey) -> set[str]:
         m = self.marks.get(key)
@@ -346,16 +420,26 @@ class LinkWave:
         ]
 
     def outcome(self, key: DocKey, *, changed: bool) -> LinkOutcome:
-        before = [self.read[key]] if key in self.read else []
-        cleared, still = mark_refs.settled(before, self.transitions(key), [])
-        return LinkOutcome(cleared, still, changed)
+        """The source and decision marks the wave settled for `key` and left open."""
+        before = [m for m in (self.read.get(key), self.decision_read.get(key)) if m is not None]
+        changes = [*self.transitions(key), *self._decision_transition(key)]
+        cleared, still = mark_refs.settled(before, changes, [])
+        decision = self.decision_marks.get(key)
+        return LinkOutcome(
+            cleared, still, changed, decision_mark=decision if decision and decision.open else None
+        )
 
     def to_plan(self) -> WavePlan:
         """Each touched mark's versions and each touched edge's newest row, once."""
         plan = WavePlan()
-        for key in sorted(set(self.touched_edges) | self.touched_marks | set(self.code_closed)):
+        keys = set(self.touched_edges) | self.touched_marks | set(self.code_closed)
+        for key in sorted(keys | set(self.decision_marks)):
             plan.links += [self.edges[key][eid] for eid in sorted(self.touched_edges.get(key, ()))]
-            changes = [*self.transitions(key), *self.code_closed.get(key, [])]
+            changes = [
+                *self.transitions(key),
+                *self._decision_transition(key),
+                *self.code_closed.get(key, []),
+            ]
             for before, after in changes:
                 plan.marks.add(
                     self.org,
@@ -415,13 +499,21 @@ def _item_diff(
     item: LinkItem,
     heads: Mapping[link_targets.Address, TargetHead],
     frontmatter: list[rules.ResolvedFacts] | None,
+    decided: DecisionPlan | None = None,
 ) -> LinkDiff:
-    """What one held write does to its own edges, and the identity its live edges take."""
+    """What one held write does to its own edges, and the identity its live edges take. A
+    delete ends its rests_on edges, as a new document over a deleted one ends those the
+    delete left; its `decisions:` entries plan the rest (`decided`)."""
     diff = _derived_diff(wave, item, heads) + _replaces_diff(wave, item, frontmatter)
+    if item.row is None or item.new_over_deleted:
+        diff += rules.end_all(wave.live(item.key, "rests_on"))
+    if decided is not None:
+        diff += decided.diff
     if item.identity_moved:
         written = {w.prior.edge_id for w in diff.writes if w.prior is not None}
-        current = [*wave.live(item.key, "derived_from"), *wave.live(item.key, "replaces")]
-        diff += LinkDiff(tuple(EdgeWrite(e, {}) for e in current if e.edge_id not in written))
+        diff += LinkDiff(
+            tuple(EdgeWrite(e, {}) for e in _all_live(wave, item.key) if e.edge_id not in written)
+        )
     return diff
 
 
@@ -451,16 +543,58 @@ async def _frontmatter(wave: LinkWave, held: Sequence[LinkItem]) -> link_targets
     return await link_targets.frontmatter_targets(wave.org, declared, stored)
 
 
+async def _decided(wave: LinkWave, item: LinkItem, links_open: bool) -> DecisionPlan:
+    """What one held write's `decisions:` entries plan: a new document over a deleted one
+    over no edge and no mark (those its delete left end and close apart)."""
+    assert item.row is not None  # a delete plans no decisions
+    fresh = item.new_over_deleted
+    return await decision_links.resolve_for_write(
+        wave.org,
+        item.row,
+        item.fm_decisions or (),
+        current=() if fresh else wave.live(item.key, "rests_on"),
+        open_mark=None if fresh else wave.decision_marks.get(item.key),
+        verified=item.verified,
+        gate_open=links_open,
+    )
+
+
+async def _decisions(
+    wave: LinkWave, held: Sequence[LinkItem], links_open: bool
+) -> dict[DocKey, DecisionPlan]:
+    planning = [i for i in held if i.plans_decisions]
+    plans = await bounded_gather(DECISION_READS, [_decided(wave, i, links_open) for i in planning])
+    return {i.key: p for i, p in zip(planning, plans, strict=True)}
+
+
+def _decision_closes(
+    wave: LinkWave, item: LinkItem, decided: DecisionPlan | None
+) -> Mapping[CloseHow, Collection[str]]:
+    """The decision parts one held write closes: every one a new document over a deleted
+    one finds, else those its entries no longer name and those named with no edge."""
+    if item.new_over_deleted and (d := wave.decision_marks.get(item.key)) is not None:
+        return {"decision_dropped": {p["key"] for p in marks.open_parts(d)}}
+    if decided is None:
+        return {}
+    return {"decision_dropped": decided.dropped, "decision_gone": decided.gone}
+
+
 async def plan_links(
-    wave: LinkWave, items: Sequence[LinkItem], open_marks: Mapping[DocKey, Sequence[Mark]]
+    wave: LinkWave,
+    items: Sequence[LinkItem],
+    open_marks: Mapping[DocKey, Sequence[Mark]],
+    *,
+    links_open: bool,
 ) -> None:
     """Plan the edges and source marks of `items`, documents the caller holds, whose open
     marks it read (`open_marks`): one read of their edges, one heads read for restored
-    documents and one per namespace their frontmatter replaces name, then the pure diffs,
-    composed into `wave` with each item's outcome; each new replaces edge adds the close
-    of its target's marks to `wave.effects`. A document a live document replaces records
-    its sources and raises no source part, read only for the items whose diff raises one.
-    Inserts nothing; most writes read nothing."""
+    documents, one per namespace their frontmatter replaces name and one decision read
+    per document whose `decisions:` it plans, then the pure diffs, composed into `wave`
+    with each item's outcome; each new replaces edge adds the close of its target's marks
+    to `wave.effects`. A document a live document replaces records its sources and raises
+    no source part, read only for the items whose diff raises one. `links_open`: the
+    decision links gate as the wave's parses read it. Inserts nothing; most writes read
+    nothing."""
     held = [i for i in items if not i.quick]
     if not held:
         return
@@ -475,7 +609,11 @@ async def plan_links(
         }
         heads = await link_targets.heads(wave.org, revived) if revived else {}
         fm = await _frontmatter(wave, held)
-        planned = [(i, _item_diff(wave, i, heads, fm.resolved.get(i.key))) for i in held]
+        decided = await _decisions(wave, held, links_open)
+        planned = [
+            (i, _item_diff(wave, i, heads, fm.resolved.get(i.key), decided.get(i.key)))
+            for i in held
+        ]
         raising = [i.key for i, diff in planned if diff.raise_parts]
         replaced = await document_links.replaced(wave.org, raising) if raising else set()
     for item, diff in planned:
@@ -484,14 +622,27 @@ async def plan_links(
         wave.identities[item.key] = _identity(row)
         if item.key in replaced:
             diff = replace(diff, raise_parts=())
-        wave.compose(item.key, diff, actor=item.actor, close=_rebuild_close(item, wave.at))
+        close = _rebuild_close(item, wave.at)
+        wave.compose(item.key, diff, actor=item.actor, close=close)
+        d = decided.get(item.key)
+        if closes := _decision_closes(wave, item, d):
+            wave.close_decisions(item.key, closes, close)
         for edge_id, target in diff.newly_replaced():
             wave.effects[target].append(
                 CloseReplaced(edge_id, _replaced_close(item, edge_id, wave.at))
             )
         if item.row is not None:  # a delete's marks are anchoring's to close
             outcome = wave.outcome(item.key, changed=not diff.empty())
-            wave.outcomes[item.key] = replace(outcome, link_warnings=fm.warnings.get(item.key, []))
+            warnings = [*fm.warnings.get(item.key, [])]
+            if d is not None:
+                warnings += d.warnings
+            if item.fm_decisions is not None and item.fm_links:
+                warnings += rules.decision_key_in_supersedes(item.fm_links, item.key[0])
+            wave.outcomes[item.key] = replace(
+                outcome,
+                link_warnings=warnings,
+                decision_hints=d.hints if d is not None else {},
+            )
 
 
 def source_changed(prior: DocumentRow | None, row: DocumentRow | None) -> bool:
@@ -537,7 +688,11 @@ async def source_changes(org: str, items: Sequence[LinkItem]) -> dict[DocKey, li
 
 
 def _all_live(wave: LinkWave, key: DocKey) -> list[EdgeFacts]:
-    return [*wave.live(key, "derived_from"), *wave.live(key, "replaces")]
+    return [
+        *wave.live(key, "derived_from"),
+        *wave.live(key, "replaces"),
+        *wave.live(key, "rests_on"),
+    ]
 
 
 def _effect_diff(
@@ -698,9 +853,9 @@ def _part_name(row: LinkRow | None, readable: set[link_targets.Address]) -> str:
 
 
 def _with_parts(ref: MarkRef, name: Callable[[str], str]) -> MarkRef:
-    if ref.cause != "source":
-        return ref
-    return ref.model_copy(update={"parts": [name(p) for p in ref.parts]})
+    if ref.cause == "source":  # a code or a decision ref names no source
+        return ref.model_copy(update={"parts": [name(p) for p in ref.parts]})
+    return ref
 
 
 def unnamed(groups: Sequence[tuple[DocKey, Sequence[MarkRef]]]) -> list[list[MarkRef]]:
@@ -738,15 +893,17 @@ async def named(
 async def carry_on_move(
     src: DocumentRow, dst: DocumentRow, *, actor: str, at: datetime
 ) -> tuple[list[LinkRow], dict[str, str]]:
-    """knowledge.move: src's live derived_from edges as dst's, under new edge ids and
-    dst's identity, every target field and state kept, with an end version of each edge
-    dst still holds (a deleted document's there, inert until the move lands on it); and
-    old edge id -> new, which the carried source mark's parts take.
-    `anchoring.carry_code_state` writes both in its wave; src's own edges stay, inert,
-    with the deleted document."""
+    """knowledge.move: src's live derived_from and rests_on edges as dst's, under new
+    edge ids and dst's identity, every target field and state kept, with an end version
+    of each edge dst still holds (a deleted document's there, inert until the move lands
+    on it); and old edge id -> new, which the carried source mark's parts take.
+    `anchoring.carry_code_state` writes both in its wave; src's own derived_from edges
+    stay, inert, with the deleted document, and its delete ends its rests_on edges."""
     here, there = (src.namespace, src.source_uri), (dst.namespace, dst.source_uri)
     with sequential_reads():
-        rows = await document_links.of_documents(src.org, [here, there])
+        rows = await document_links.of_documents(
+            src.org, [here, there], kinds=("derived_from", "rests_on")
+        )
     held = [r for r in rows if (r["namespace"], r["source_uri"]) == here]
     ids = {r["edge_id"]: _new_edge_id() for r in held}
     copies = [

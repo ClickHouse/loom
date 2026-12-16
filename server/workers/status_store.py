@@ -496,6 +496,16 @@ FROM {TABLE}
 WHERE worker = {{worker:String}} AND resume_cursor != ''
 """
 
+# The cursor a restarted pass of a sharded worker on a workers pod reads: the latest one
+# this host's processes left (`process` is `hostname:pid`), since each pod runs the entries
+# it owns and another pod's cursor names none of them (`WorkerSpec.sharded`).
+HOST_RESUME_CURSOR_SQL = f"""
+SELECT argMax(resume_cursor, version) AS cursor
+FROM {TABLE}
+WHERE worker = {{worker:String}} AND startsWith(process, {{host:String}})
+  AND resume_cursor != ''
+"""
+
 # Passes of one worker whose cursors `read_resume_cursors` returns.
 _CURSOR_ROWS = 8  # not a setting: bounds the rows a reader compares, not what a pass does
 
@@ -574,12 +584,18 @@ async def last_pass_finished(
         return None
 
 
-async def read_resume_cursor(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> str:
-    """The cursor the last pass of `worker` left, '' when none. Raises what the read
-    raises, and `BackendTimeoutError` after `timeout_s`: for a caller that must tell no
-    cursor from a store that cannot answer."""
+async def read_resume_cursor(
+    worker: str, *, this_host: bool = False, ch: Any = None, timeout_s: float = 5.0
+) -> str:
+    """The cursor the last pass of `worker` left, or with `this_host` the last one on this
+    host left; '' when none. Raises what the read raises, and `BackendTimeoutError` after
+    `timeout_s`: for a caller that must tell no cursor from a store that cannot answer."""
     client = ch if ch is not None else _client()
-    read = client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
+    if this_host:
+        host = _stamps().get("instance", "").rpartition(":")[0]
+        read = client.query_one(HOST_RESUME_CURSOR_SQL, {"worker": worker, "host": f"{host}:"})
+    else:
+        read = client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
     row = await _cursor_read(worker, read, timeout_s)
     return str((row or {}).get("cursor") or "")[:_CURSOR_LIMIT]
 
@@ -611,11 +627,14 @@ async def _cursor_read(worker: str, read: Any, timeout_s: float) -> Any:
         ) from None
 
 
-async def resume_cursor(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> str:
-    """The cursor the last pass of `worker` left ('' when none, or when the
-    store cannot answer — a restarted pass then starts from the beginning)."""
+async def resume_cursor(
+    worker: str, *, this_host: bool = False, ch: Any = None, timeout_s: float = 5.0
+) -> str:
+    """The cursor the last pass of `worker` left, or with `this_host` the last one on this
+    host left ('' when none, or when the store cannot answer — a restarted pass then
+    starts from the beginning)."""
     try:
-        return await read_resume_cursor(worker, ch=ch, timeout_s=timeout_s)
+        return await read_resume_cursor(worker, this_host=this_host, ch=ch, timeout_s=timeout_s)
     except Exception as e:  # noqa: BLE001 — a missing cursor is a fresh start
         log.debug("%s: resume cursor not read (%s: %s)", worker, type(e).__name__, e)
         return ""
@@ -990,6 +1009,7 @@ __all__ = [
     "COUNTS_READING_SQL",
     "COUNTS_READING_WORKER",
     "COUNT_KEYS",
+    "HOST_RESUME_CURSOR_SQL",
     "LATEST_SQL",
     "RESUME_CURSOR_SQL",
     "RESUME_CURSORS_SQL",

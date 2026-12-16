@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
 from tests.integration._eventually import overrides_adopted, within_cache_life
 from tests.integration._resources import past_rate_limit
 from tests.integration.test_knowledge_source_expiry import (
@@ -1289,6 +1290,7 @@ async def test_gets_of_copy_addresses_read_a_namespaces_stamps_once_in_a_cache_l
             source.org,
             source.namespace,
             source.name,
+            source_id=source.source_id,
             state_value="",
             detail=detail,
         )
@@ -1365,12 +1367,11 @@ async def test_gets_of_copy_addresses_read_a_namespaces_stamps_once_in_a_cache_l
     )
     read = {str(row["namespace"]) for row in logged}
     assert aside.namespace not in read, "a stamp was read for an address that is no copy address"
-    # Every namespace's stamps were read in the run, by the two statements of the read.
+    # Every namespace's stamps were read in the run, by the two statements of the read; in
+    # Postgres mode the states' statement is Postgres's, which this log does not hold.
     assert read == set(names), sorted(read ^ set(names))[:5]
-    assert {str(row["read"]) for row in logged} == {
-        "loom.knowledge_sources",
-        "loom.code_index_state",
-    }
+    states = set() if pg.enabled() else {"loom.code_index_state"}
+    assert {str(row["read"]) for row in logged} == {"loom.knowledge_sources", *states}
     # One read when the run begins, and one more each time the kept stamps run out.
     allowed = int(took // STAMP_CACHE_SECONDS) + 1
     over = [row for row in logged if int(row["statements"]) > allowed]
@@ -1680,7 +1681,18 @@ async def test_a_list_of_two_hundred_withheld_sources_runs_one_count_statement(
     old = (datetime.now(UTC) - TWO_DAYS).replace(microsecond=0).isoformat()
     detail = {"status": "ok", "verified_at": old, "turn_ended_at": old}
     await _each(
-        [partial(store.write_state, org, HOME, r.name, state_value="", detail=detail) for r in rows]
+        [
+            partial(
+                store.write_state,
+                org,
+                HOME,
+                r.name,
+                source_id=r.source_id,
+                state_value="",
+                detail=detail,
+            )
+            for r in rows
+        ]
     )
     await _each([partial(store.insert_assigned_source, row) for row in rows])
     held = {rows[0].name: 2, rows[100].name: 1, rows[-1].name: 3}
@@ -1690,7 +1702,9 @@ async def test_a_list_of_two_hundred_withheld_sources_runs_one_count_statement(
     served = dataclasses.replace(_stamp_source(org, HOME), name="served")
     fresh = datetime.now(UTC).replace(microsecond=0).isoformat()
     verified = {"status": "ok", "verified_at": fresh, "turn_ended_at": fresh}
-    await store.write_state(org, HOME, served.name, state_value="", detail=verified)
+    await store.write_state(
+        org, HOME, served.name, source_id=served.source_id, state_value="", detail=verified
+    )
     await store.insert_assigned_source(served)
     _copies(ch_client, org, served.source_id, SERVED_COPIES)
     reader = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")

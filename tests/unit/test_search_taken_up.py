@@ -8,13 +8,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app.search import taken_up
+from server.memory.app.search import date_window, taken_up
 from server.memory.domain import fact_scope, served_label
 from server.memory.domain.search_types import SearchHit
 from server.memory.store.rows import IdentityKey
@@ -364,6 +365,43 @@ async def test_a_high_sensitivity_row_and_a_hit_with_no_live_row_are_dropped(
     world.heads[_id("t2", "expired")]["expires_at"] = "2001-01-01 00:00:00"
     out = await _search()
     assert _keys(out) == [("t1", "plain")]
+
+
+async def test_a_window_keeps_the_taken_up_hits_its_heads_date_inside_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a taken-up hit is answered without the date check, whose copy's write
+    time is no date of its row: a row first written before `since` and revised after it
+    is outside the window. One date read is made beside the head read, none without a
+    window, and a failed one answers no taken-up hit."""
+    world.namespace("t1", ("said-inside", 0.9), ("revised-inside", 0.8), ("written-inside", 0.7))
+    dates = {
+        _id("t1", "said-inside"): (datetime(2026, 11, 4), datetime(2026, 11, 12)),
+        _id("t1", "revised-inside"): (None, datetime(2026, 10, 1)),
+        _id("t1", "written-inside"): (None, datetime(2026, 11, 5)),
+    }
+    reads: list[list[IdentityKey]] = []
+
+    async def _dates(keys: Any) -> dict[IdentityKey, tuple[datetime | None, datetime]]:
+        reads.append(list(keys))
+        return {k: dates[k] for k in keys if k in dates}
+
+    monkeypatch.setattr(date_window, "row_dates", _dates)
+    since = datetime(2026, 11, 2, tzinfo=UTC)
+    out = await _search(since=since)
+    assert _keys(out) == [("t1", "said-inside"), ("t1", "written-inside")]
+    assert reads == world.head_reads
+    reads.clear()
+    assert len(_keys(await _search())) == 3 and reads == []
+
+    async def _fails(keys: Any) -> Any:
+        raise RuntimeError("the authority did not answer")
+
+    monkeypatch.setattr(date_window, "row_dates", _fails)
+    out = await _search(since=since)
+    assert out.taken_up_results == []
+    noted = "memory.search: taken_up_rows_unread"
+    assert any(n.startswith(noted) for n in degradations.current())
 
 
 async def test_a_hit_whose_current_row_is_not_the_one_it_read_is_dropped(world: _World) -> None:

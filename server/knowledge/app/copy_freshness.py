@@ -127,7 +127,9 @@ async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
     if len(rows) > STAMP_READ_ROWS:
         raise StampsUnread("assigned sources over the read's bound")
     states = (
-        await store.read_states_of(org, [(row.namespace, row.name) for row in rows], ch=ch)
+        await store.read_states_of(
+            org, {(row.namespace, row.name): row.source_id for row in rows}, ch=ch
+        )
         if rows
         else {}
     )

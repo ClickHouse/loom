@@ -136,7 +136,8 @@ def test_a_metadata_that_holds_no_text_there_serves_neither(metadata: Any) -> No
     got = document_reads._get_output(_document(metadata), "plan")
     assert got.found and (got.source_link, got.source_modified_at) == (None, None)
     stored = metadata if isinstance(metadata, str) else json.dumps(metadata)
-    neither = {"source_link": "", "source_modified_at": "", "source_name": "", "repo_path": ""}
+    keys = ("source_link", "source_modified_at", "source_name", "repo_path", "ingested_format")
+    neither = dict.fromkeys(keys, "")
     assert source_documents._metadata_fields(stored) == neither
     assert source_documents._metadata_fields("[1, 2]") == neither
     assert source_documents._metadata_fields(None) == neither
@@ -203,13 +204,14 @@ async def test_a_mirrored_copy_lists_its_link_and_date_under_both_authorities(
         **held,
         "source_name": "",
         "repo_path": "",
+        "ingested_format": "",
     }
     assert "'metadata', h.row -> 'metadata'" in fetch.await_args.args[0]
 
     class _Item:
         namespace = "docs"
         candidate = {"namespace": "acl-1", "source_uri": "gdrive:file#1"}
-        document = {"dated_at": AT, "version": 3, "content_sha256": "c" * 64}
+        document = {"dated_at": AT, "version": 3, "revision": 1, "content_sha256": "c" * 64}
 
     monkeypatch.setattr(source_listing, "_family", lambda item: ("docs", "gdrive:file"))
     public = source_listing._public(

@@ -104,6 +104,25 @@ class ClientTest < LoomTest
     assert_in_delta 0.91, out.results.first.similarity
   end
 
+  def test_search_maps_a_decisions_origin_confirmation_and_check_flags
+    respond_json(200, { results: [
+                    { memory_key: "d1", memory_type: "decision", content_excerpt: "Ship on Tuesday.", similarity: 0.8,
+                      version: 1, origin: "meeting", confirmation: { state: "unconfirmed", by: [] },
+                      check_flags: [{ category: "number", text: "Tuesday", field: "outcome", char_start: 8,
+                                      char_end: 15 }] },
+                    { memory_key: "f1", memory_type: "semantic", content_excerpt: "Deploys run Tue.", similarity: 0.6 }
+                  ] })
+
+    decision, fact = client.search("when do we ship?").results
+
+    assert_equal "meeting", decision.origin
+    assert_equal "unconfirmed", decision.confirmation["state"]
+    assert_equal ["Tuesday"], decision.check_flags.map { |f| f["text"] }
+    assert_nil fact.origin
+    assert_nil fact.confirmation
+    assert_nil fact.check_flags
+  end
+
   def test_search_with_no_hits_returns_an_empty_list
     respond_json(200, { results: [], abstain: true })
 
@@ -332,5 +351,78 @@ class ClientTest < LoomTest
       assert_equal set_body(text), sent.body, "#{shape} from a Thread"
     end
     assert_equal 4, @server.requests.size
+  end
+
+  def test_a_base_url_that_is_no_http_url_with_a_host_builds_no_client_and_is_not_repeated
+    ["https://ci:ma^de@loom.example", "ftp://loom.example", "localhost:7777", "not a url"].each do |given|
+      build = [-> { Loom::Client.new(base_url: given) },
+               lambda {
+                 # A base_url that configure holds wins over LOOM_BASE_URL.
+                 Loom.reset_configuration!
+                 ENV["LOOM_BASE_URL"] = given
+                 Loom::Client.new
+               },
+               lambda {
+                 Loom.configure { |c| c.base_url = given }
+                 Loom::Client.new
+               }]
+      build.each do |new_client|
+        error = assert_raises(ArgumentError, given, &new_client)
+
+        assert_equal "Client: base_url must be an http(s) URL with a host", error.message
+        assert_nil error.cause, given
+      end
+    end
+  end
+
+  # The @ left once the user information is cut stands in the path, the query or the fragment.
+  def test_a_base_url_with_an_at_sign_left_after_its_host_builds_no_client_and_is_not_repeated
+    ["https://ci:8443/made-up@loom.example", "https://loom.example/@team",
+     "http://127.0.0.1:7777/base?to=a@b", "http://127.0.0.1:7777/base#a@b"].each do |given|
+      error = assert_raises(ArgumentError, given) { Loom::Client.new(base_url: given) }
+
+      assert_equal "Client: base_url must be an http(s) URL with a host; an @ in its path is written %40",
+                   error.message
+      assert_nil error.cause, given
+    end
+  end
+
+  def test_a_base_url_whose_path_writes_an_at_sign_as_percent_40_builds_a_client
+    ["https://loom.example/%40team", "https://ci:made-up@loom.example/base"].each do |given|
+      assert_equal given, Loom::Client.new(base_url: given).base_url
+    end
+  end
+
+  def test_a_base_url_with_user_information_or_a_query_or_an_underscore_in_its_host_builds_a_client
+    ["http://ci:made-up@127.0.0.1:7777", "http://127.0.0.1:7777/base?key=word", "http://loom_server:7777"].each do |given|
+      assert_equal given, Loom::Client.new(base_url: given).base_url
+    end
+  end
+
+  def test_a_client_on_a_base_url_with_user_information_sends_its_calls_to_the_server
+    respond_json(200, { found: false })
+
+    client(base_url: @server.base_url.sub("://", "://ci:made-up@")).get("k")
+
+    assert_equal "/v1/memory.get", sent.path
+    assert_nil sent.headers["authorization"]
+  end
+
+  def test_a_client_on_a_base_url_whose_path_writes_an_at_sign_as_percent_40_sends_its_calls_there
+    respond_json(200, { found: false })
+
+    client(base_url: "#{@server.base_url}/%40team").get("k")
+
+    assert_equal "/%40team/v1/memory.get", sent.path
+  end
+
+  def test_an_op_name_no_request_can_carry_is_an_argument_error_that_names_no_part_of_the_base_url
+    loom = client(base_url: @server.base_url.sub("://", "://ci:made-up@"))
+
+    error = assert_raises(ArgumentError) { loom.call("memory get") }
+
+    assert_equal "memory get: not an op name a request can carry", error.message
+    assert_nil error.cause
+    assert_empty @server.requests
   end
 end

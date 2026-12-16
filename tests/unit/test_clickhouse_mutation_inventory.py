@@ -61,6 +61,10 @@ _EXPECTED_MUTATIONS = Counter(
         # conversation.undo_import tombstones one page of an import batch per call (<=10 threads,
         # keys in one bound parameter) and waits, so the next page's read does not return it again.
         ("server/knowledge/store/conversation_batches.py", "conversations", "UPDATE"): 1,
+        # The first boot under the Postgres authority empties the uploads table once
+        # its unexpired rows are in Postgres, not waited for: no path of that authority
+        # reads it.
+        ("server/knowledge/store/ingestions.py", "knowledge_uploads", "DELETE"): 1,
         # tombstone_by_id writes a versioned row + embeddings cascade, not an
         # ALTER UPDATE.
         # Task inbox plane: the lease table is KeeperMap, so
@@ -84,7 +88,6 @@ _EXPECTED_MUTATIONS = Counter(
         # The leader's sweep, every ten minutes, of the heartbeat keys of processes gone an hour:
         # KeeperMap keys, not a MergeTree part.
         ("server/core/instances.py", "instances", "DELETE"): 1,
-        ("server/core/instances.py", "cell_heartbeats", "DELETE"): 1,
         # Sign-in state, a KeeperMap key per pending login: a compare-and-swap
         # on the key's value under strict mode, its drop when the login ends,
         # and the sweep of expired keys.

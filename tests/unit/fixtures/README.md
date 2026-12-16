@@ -34,9 +34,28 @@ statement kind the test asserts was read off the file by hand, so a parser chang
 The formatters (Prettier, Taplo) skip the directory, since they would rewrite the bytes the locators point into. The
 table above covers the JSON files at the top level only.
 
+## The PR decisions block
+
+`pr_block/` holds the Loom decisions block of a pull request description. `prd_example.md`, read by
+`test_pr_block.py`, is the block the product description shows, with the hash its text has: the renderer must write
+it byte for byte. `github_block.md` and `github_rendered.html`, read by `test_pr_block_github_fixture.py`, are a block
+holding code-like text, dollar signs, emoji shortcodes, references and mentions and the HTML GitHub's Markdown API
+returned for it in `gfm` mode with a repository as context. The test renders the block again and checks that GitHub
+showed every field word for word, linked nothing and rendered no math. A change to the format sends the new block and
+replaces both files after reading the reply. Prettier skips the directory, which holds the bytes the tests compare.
+
 ## The hidden-text reader scan
 
 `hidden_readers/` is a small `server/` tree for `test_hidden_text_readers.py`: a store module with a reader of the
 Postgres head row's text and a reader of the columns its caller names, and an app module calling each without saying
 how its text is served. The scan must find both readers and report both calls, so a pattern it stops seeing fails the
 test. Edit it only with the scan.
+
+## The link suggestion validator cases
+
+`link_suggestions/validator/` holds one case per file for `test_link_suggestions_prompt.py`: the new and stored rows of
+one suggestion prompt (`new_rows`, `candidates`; a new row's `tags` give who said it), a hand-written model `reply`, and
+the suggestions the validator keeps (`expect.kept`, in order) and leaves out, counted by reason (`expect.drops`). Every
+reply and expectation is written by hand from the relation table and the bounds in
+`server/memory/domain/link_suggestions.py`, with no generator and no model call. Add a case for a new rule; change an
+expectation only with the rule it pins.

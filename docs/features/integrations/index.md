@@ -27,7 +27,7 @@ a bare ClickHouse service is a complete deployment). They fall into three groups
 | GitHub Copilot CLI (experimental)                                                                                                                                                                    | plugin: MCP tools and the `loom`, `loom-code` skills                                                        | `copilot plugin install`: [mcp-clients.md](mcp-clients.md#other-editors-and-agents)                                  |
 | JetBrains, Visual Studio, Neovim, Emacs and other agents                                                                                                                                             | MCP client config                                                                                           | [other editors and agents](mcp-clients.md#other-editors-and-agents)                                                  |
 | claude.ai, ChatGPT, Copilot Studio, Replit Agent, Lovable, v0, n8n, Dify, Zapier, Make and other hosted services                                                                                     | a custom connector to a Loom the service can reach                                                          | [hosted builders and chat apps](mcp-clients.md#hosted-builders-and-chat-apps)                                        |
-| Cline CLI (experimental)                                                                                                                                                                             | hooks: session primer, prompt recall, a file's memories on a read                                           | `integrations/cline/`: [README](../../../integrations/cline/README.md)                                               |
+| Cline CLI (experimental)                                                                                                                                                                             | hooks: session primer, prompt recall, a file's memories on a read, the task's run with its edited files     | `integrations/cline/`: [README](../../../integrations/cline/README.md)                                               |
 | Cursor                                                                                                                                                                                               | MCP tools, skills (untested plugin) + `sessionEnd` capture hook                                             | `.cursor-plugin/`, `integrations/cursor/`: [cursor.md](cursor.md)                                                    |
 | Any Agent-Skills client, or a chat client that takes uploaded skills                                                                                                                                 | the `loom`, `loom-memory`, `loom-code` and `loom-status` skills, no hooks                                   | `skills/`: [standalone-skills.md](standalone-skills.md)                                                              |
 | Aider, Continue (no longer actively maintained), OpenCode, JetBrains AI                                                                                                                              | transcript capture template                                                                                 | `integrations/generic/`: [below](#transcript-capture-hooks)                                                          |
@@ -54,8 +54,8 @@ a bare ClickHouse service is a complete deployment). They fall into three groups
   [agent instructions](agent-instructions.md) block in the client's rule file.
 - An agent driven through its SDK or its headless command line (the Claude Agent SDK,
   `claude -p`, `codex exec`, Kiro CLI): [headless bots](../../guides/headless-bots.md#3-connect-the-runtime).
-- The Cline CLI's hooks (experimental): the session primer, prompt recall and a file's memories on a read,
-  through the Claude Code plugin's scripts: [`integrations/cline/`](../../../integrations/cline/README.md).
+- The Cline CLI's hooks (experimental): the session primer, prompt recall, a file's memories on a read and
+  the task's run, through the Claude Code plugin's scripts: [`integrations/cline/`](../../../integrations/cline/README.md).
 - Skills alone, no hooks: the `loom-memory`, `loom-code` and `loom-status` skills in a skills folder or as
   an uploaded zip ([skills without the plugin](standalone-skills.md), which also says which of these
   routes fits which client), `npx skills add ClickHouse/loom --skill loom loom-memory loom-code loom-status`,
@@ -76,9 +76,11 @@ each turn to `conversation.append`:
 | Cursor                                                                  | `integrations/cursor/cursor-session-hook.sh` | `sessionEnd` hook in `~/.cursor/hooks.json`, reads hook input on stdin ([cursor.md](cursor.md))      | `cursor`             |
 | Aider, Continue (no longer actively maintained), OpenCode, JetBrains AI | `integrations/generic/ingest.sh`             | run after the session on the exported transcript ([README](../../../integrations/generic/README.md)) | `generic`            |
 
-Both need `LOOM_NAMESPACE` and a token (`LOOM_API_KEY`, else `~/.loom/token`).
-`LOOM_BASE_URL` defaults to `http://localhost:7777`; `LOOM_BIN` to `loom` on `PATH`.
-Limits, exit codes and the dry run are in
+Both need `LOOM_NAMESPACE`; `LOOM_BIN` defaults to `loom` on `PATH`. Neither passes the
+command a server or a token, so the command resolves both
+([where it runs](../../reference/cli.md#where-it-runs)). The Cursor template sends nothing
+unless it finds a token in `LOOM_API_KEY`, `~/.loom/token` or the config file's `token`; the
+generic script makes no token check of its own. Limits, exit codes and the dry run are in
 [`integrations/generic/README.md`](../../../integrations/generic/README.md).
 
 A transcript is a `.json` array of `{role, content}` objects or a `.md` file with
@@ -131,13 +133,13 @@ out-of-date result has `event`: the PR or issue that merged or closed, when, and
 server with sign-in the writer of a row the caller did not write. Without the flag the
 output is a readable list, each label at the start of its hit's excerpt.
 
-| Flag            | Default                                                                   |
-| --------------- | ------------------------------------------------------------------------- |
-| `--search-mode` | `bm25_hybrid`                                                             |
-| `--top-k`       | `10`                                                                      |
-| `--token`       | `LOOM_API_KEY`, then `~/.loom/config.json`, then `~/.loom/token`          |
-| `--org`         | the token's `org` claim, else `dev`                                       |
-| `--server-url`  | `LOOM_BASE_URL`, then `~/.loom/config.json`, else `http://localhost:7777` |
+| Flag            | Default                                                            |
+| --------------- | ------------------------------------------------------------------ |
+| `--search-mode` | `bm25_hybrid`                                                      |
+| `--top-k`       | `10`                                                               |
+| `--token`       | the [client commands' order](../../reference/cli.md#where-it-runs) |
+| `--org`         | the token's `org` claim, else `dev`                                |
+| `--server-url`  | the same order, else `http://localhost:7777`                       |
 
 All flags: [CLI reference](../../reference/cli.md).
 

@@ -205,13 +205,17 @@ def test_a_raced_entry_is_never_stale_or_unmatched() -> None:
 
 def test_a_final_read_of_a_memory_table_is_unlisted_for_an_op_with_no_entry_of_its_own() -> None:
     # Fails when an entry for every op passes a FINAL read of the memory tables, which a
-    # read path must not send unlisted; a cached scan of them is named by its statement.
+    # read path must not send unlisted; a cached scan of them is named by its statement,
+    # and a search's nearest vectors by an entry of its own.
     sent = {"final:memory", "final:memory_embeddings"}
-    for op in ("memory.get", "memory.list", "memory.search", "knowledge.get"):
+    for op in ("memory.get", "memory.list", "knowledge.get"):
         assert mode_shapes.unlisted(op, sent) == [
             f"unlisted: {op} sends final:memory",
             f"unlisted: {op} sends final:memory_embeddings",
         ]
+    assert mode_shapes.unlisted("memory.search", sent) == [
+        "unlisted: memory.search sends final:memory"
+    ]
 
 
 def test_an_entry_dated_n_expires_against_a_build_at_n_plus_one() -> None:

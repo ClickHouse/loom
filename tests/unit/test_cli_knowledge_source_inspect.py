@@ -169,6 +169,18 @@ def test_inspect_prints_each_section_of_an_assigned_source(
     assert printed.err.splitlines() == [HELD]
 
 
+def test_the_decisions_mined_from_the_source_print_as_their_blocks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the counts of the decisions mined from the source's documents print as
+    one JSON object, or when a zero count prints a line."""
+    answer = _plain(
+        cascade={"retired": 3, "deleted": 0, "kept": 1}, decisions={"unfrozen": 5, "frozen": 0}
+    )
+    lines = _shown(monkeypatch, capsys, answer)
+    assert lines[-5:] == ["cascade:", "  retired: 3", "  kept: 1", "decisions:", "  unfrozen: 5"]
+
+
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -653,3 +665,66 @@ def test_a_slack_source_prints_its_channels_and_its_window(
         f"  C0123ABCE\t\tchannel_private\t{read_from}",
     ]
     assert not any(line.startswith("channels:") for line in _shown(monkeypatch, capsys, _plain()))
+
+
+def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scope = "meeting:read:list_past_participants:admin"
+    probe = KnowledgeSourceCheckOutput(
+        name="decks", documents=3, participants="unavailable", missing_scope=scope
+    ).model_dump(mode="json")
+    _answers(monkeypatch, 200, probe)
+    assert _run(CHECK) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "participants: unavailable" in lines and f"missing_scope: {scope}" in lines
+    shown = _shown(
+        monkeypatch,
+        capsys,
+        _plain(kind="recording", participants="unavailable", missing_scope=scope),
+    )
+    assert "participants: unavailable" in shown and f"missing_scope: {scope}" in shown
+    # A recording source says its links are off; every other kind answers false and
+    # prints no line.
+    assert "recording_links: no" in shown
+    drive = _shown(monkeypatch, capsys, _plain(kind="gdrive", recording_links=False))
+    assert not any(line.startswith("recording_links") for line in drive)
+    on = _shown(monkeypatch, capsys, _plain(kind="recording", recording_links=True))
+    assert "recording_links: yes" in on
+
+
+def test_a_meeting_source_prints_its_turn_times_and_each_document_s(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the counts by time precision print as one JSON object or print a line
+    for 0, sit after the mined decisions, or when a document's row drops its precision and
+    item time."""
+    document = KnowledgeSourceDocument(
+        source_uri="zoom:85746065432/abc",
+        title="Planner sync",
+        ingested_at="2026-02-01T00:00:00+00:00",
+        time_precision="turn",
+        item_time="2026-01-30T15:00:00+00:00",
+    )
+    answer = _plain(
+        kind="recording",
+        documents=[document],
+        time_precision_counts={"turn": 1012, "marker": 0, "section": 6, "pending": 12},
+        cascade={"retired": 3, "deleted": 0, "kept": 0},
+    )
+    lines = _shown(monkeypatch, capsys, answer)
+    at = lines.index("time_precision_counts:")
+    assert lines[at : at + 6] == [
+        "time_precision_counts:",
+        "  turn: 1012",
+        "  section: 6",
+        "  pending: 12",
+        "cascade:",
+        "  retired: 3",
+    ]
+    assert lines[lines.index("documents: 1") + 1] == (
+        "  zoom:85746065432/abc\tPlanner sync\t2026-02-01T00:00:00+00:00\tturn"
+        "\t2026-01-30T15:00:00+00:00"
+    )
+    # A source with no meeting or chat answers {} and prints no block.
+    assert "time_precision_counts:" not in _shown(monkeypatch, capsys, _plain())

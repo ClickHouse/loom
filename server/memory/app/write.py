@@ -54,6 +54,7 @@ from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
+from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
@@ -69,9 +70,9 @@ log = logging.getLogger(__name__)
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
 from server.memory.domain.memory_types import (  # noqa: E402
-    is_definition,
     is_embedded,
     is_searchable_type,
+    judged_alone,
 )
 
 # Terminal failure shapes of `memory.set`, keyed by the `code` in the HTTPException detail.
@@ -619,7 +620,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "char_limit": input.char_limit,
         "pinned": 1 if input.pinned else 0,
         "memory_id": memory_id,
-        "tags": list(input.tags or []),
+        # The head's kind status and set-aside tags are the server's: a caller's tags
+        # replace only the others.
+        "tags": carry_state(input.tags or (), existing.tags if existing is not None else ()),
         "created_at": preserved_created_at,
         "updated_at": now_naive,
         "content_sha256": new_sha,
@@ -743,9 +746,10 @@ async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
 
 async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
     """The generations a Postgres-authority verdict is reached at: the check must see
-    every commit through them. A definition's verdict reads no peer, so it captures only
-    the policy's: no commit to the namespace in between can move it."""
-    if is_definition(w.input):
+    every commit through them. A verdict judged alone (a definition, requirement,
+    hypothesis or experiment) reads no peer, so it captures only the policy's: no commit
+    to the namespace in between can move it."""
+    if judged_alone(w.input):
         return dict(w.policy)
     captured = await pg_admission.capture(w.input.org, w.input.namespace)
     return {**captured, **w.policy}

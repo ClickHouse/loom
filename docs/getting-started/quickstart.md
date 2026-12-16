@@ -291,24 +291,54 @@ enter their API keys, then click **Test & apply**. One OpenAI API key can serve 
 LLM and embeddings. No Docker restart is needed; embedding changes trigger a verified
 rebuild, with progress and retry shown in the dashboard.
 
-For environment-based deployment instead, replace the provider lines in `~/.loom/.env`
-(released stack) or `.env` (checkout). Setting `OPENAI_API_KEY` alone changes nothing:
-the stock provider lines name their providers explicitly. Moving off the local or fake
-embedder re-embeds what is stored.
+If you saved or reset a setup in **Models & keys**, change the embedder there.
+[Environment changes on one server](./models-and-keys.md#environment-changes-on-one-server)
+covers recovery if a later edit prevents startup.
 
-```bash
+To use the environment on one server, replace the provider lines in `~/.loom/.env`
+(released stack) or `.env` (checkout). A key alone leaves the stock providers in use.
+Keep `LOOM_JWT_SECRET` and the existing `LOOM_EMBEDDING_DIM` (384 on the released
+stack, 3072 in a checkout). The model below accepts both widths. To change width
+when local MergeTree tables already hold vectors, use **Settings → Models & keys**
+to [rebuild the tables](./models-and-keys.md).
+
+```dotenv
+LOOM_EMBEDDING_PROVIDER=openai
 LOOM_EMBEDDING_MODEL=text-embedding-3-large
-LOOM_EMBEDDING_DIM=3072
 LOOM_LLM_PROVIDER=openai
 LOOM_LLM_MODEL=gpt-6-luna
 OPENAI_API_KEY=sk-...
 ```
 
-For Claude, OpenAI, hosted embeddings, subscription-only clients and deployments with
-one LLM provider, follow [Configure models and API keys](./models-and-keys.md).
-Only after editing the released stack's `.env`, apply it with
-`docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`;
-a plain restart does not reload the container's environment. Advanced settings are in
+Run the block for your stack. The first command recreates the running server to
+load `.env`. Stop there if you only changed the LLM or rotated a working API key.
+
+Check [the health report](#check-the-stack) after an embedding change. Run
+`loom deployment publish --yes` only if `config_drift` lists just the changes you
+intended. It publishes the container's settings and lets the server take the
+workers lease. Skip publication if there is no drift.
+
+Once the server is ready, run `loom reembed` to rebuild stored memory vectors.
+This also applies if adding a missing key switched the server from the fake
+embedder to the configured model without drift. Rebuilding can incur provider charges.
+
+```bash
+# Released stack
+docker compose --project-directory "$HOME/.loom" up -d --no-deps --force-recreate loom
+docker compose --project-directory "$HOME/.loom" exec loom loom deployment publish --yes
+docker compose --project-directory "$HOME/.loom" exec loom loom reembed
+```
+
+```bash
+# Checkout, from the repository root
+docker compose --env-file .env -f compose.yaml -f dev/docker-compose.dev.yml --profile bundled up -d --no-deps --force-recreate loom
+docker compose --env-file .env -f compose.yaml -f dev/docker-compose.dev.yml exec loom loom deployment publish --yes
+docker compose --env-file .env -f compose.yaml -f dev/docker-compose.dev.yml exec loom loom reembed
+```
+
+[Configure models and API keys](./models-and-keys.md) covers other providers and
+[how to check drift and rebuild other indexes](./models-and-keys.md#apply-changes-and-check-the-result).
+Advanced settings are in
 [Deployment → Providers](../operations/deployment.md#providers).
 
 ### Check the stack
@@ -628,7 +658,7 @@ the answer and the chunks it cited. With the fake LLM it prints the top
 | Symptom                                                                       | Cause and fix                                                                                                                                                                                                                                                                |
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `set_from_messages` writes no facts                                           | An empty result can be valid when the text contains nothing memorable. Check the provider configuration in [Models and keys](./models-and-keys.md); meaningful extraction needs a real LLM.                                                                                  |
-| Search results look arbitrary                                                 | The embedder is a fake one (`fake-ngram-*` in `.env`). Switch it as [Models and keys](./models-and-keys.md) says, which re-embeds what is stored. Do not delete your volumes to change models.                                                                               |
+| Search results look arbitrary                                                 | The embedder is a fake one (`fake-ngram-*` in `.env`). Follow [Models and keys](./models-and-keys.md#apply-changes-and-check-the-result) to switch models and rebuild the indexes. Do not delete your volumes to change models.                                              |
 | 401 `AUTH_INVALID` after turning auth on                                      | No token, or one signed with another `LOOM_JWT_SECRET`. Re-mint with the Compose command in [Get a token](#3-get-a-token).                                                                                                                                                   |
 | The dashboard returns 503                                                     | The server runs from source (`make server`) without a built frontend. Run `make frontend-build`.                                                                                                                                                                             |
 | Released stack does not become healthy                                        | Run `docker compose --project-directory "$HOME/.loom" logs --tail 100 loom clickhouse`. See [Troubleshooting](../operations/troubleshooting.md).                                                                                                                             |

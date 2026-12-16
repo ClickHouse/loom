@@ -1,7 +1,8 @@
 """A Postgres-authority server under load stays within its connections: no process opens
-more backends than its pool, its two session caps and one proof session, a request that
-finds them all in use answers 503 OVERLOADED with a Retry-After and succeeds on a retry,
-and an erasure a busy process cannot run records nothing before it is refused.
+more backends than its pool, its two session caps, one proof session and, in a web process,
+its listen session; a request that finds them all in use answers 503 OVERLOADED with a
+Retry-After and succeeds on a retry, and an erasure a busy process cannot run records
+nothing before it is refused.
 
 CI's Postgres job runs the server at the smallest pool boot accepts (2, what a search's
 validation holds at once), so every request path of the suite also checks that no
@@ -150,12 +151,13 @@ _BACKENDS = (
 
 
 def _most_per_process(sizes: dict[str, Any]) -> int:
-    """pool + short sessions + long sessions + 1 proof, the larger of a web process's and
-    its workers child's (`server/core/pg.py`)."""
+    """pool + short sessions + long sessions + 1 proof, the larger of a web process's, which
+    adds its listen session (`server/core/pg_listen.py`), and its workers child's
+    (`server/core/pg.py`)."""
     names = ("pg_pool_max_size", "pg_dedicated_max_sessions", "pg_dedicated_long_max_sessions")
     own = [int(sizes[name]) for name in names]
     child = [int(sizes[f"workers_child_{name}"]) or n for name, n in zip(names, own, strict=True)]
-    return max(sum(own), sum(child)) + 1
+    return max(sum(own) + 1, sum(child)) + 1
 
 
 async def test_a_burst_of_writes_is_answered_or_refused_and_none_waits_forever(

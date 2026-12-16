@@ -115,7 +115,11 @@ def add_check_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         metavar="document",
         help="one document: its source_uri, knowledge address, or with --repo its path",
     )
-    p.add_argument("--repo", help=f"{REPO_HELP} (checkout modes: default its origin)")
+    p.add_argument(
+        "--repo",
+        type=_checkout.without_user_info,
+        help=f"{REPO_HELP} (checkout modes: default its origin)",
+    )
     p.add_argument(
         "--changed",
         nargs="?",

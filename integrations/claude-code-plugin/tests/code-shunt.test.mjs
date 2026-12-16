@@ -16,6 +16,7 @@ import {
   symbolAnswerText,
   symbolInPattern,
   underPrefixes,
+  withoutUserInfo,
 } from "../lib/code-shunt.mjs";
 import { loomTool } from "../lib/adapters/claude-code.mjs";
 import {
@@ -67,6 +68,65 @@ test("repoSlug reads a remote that ends in a slash as the repository it names wi
   assert.equal(repoSlug("ssh://git@git.example.com:7999/Team/App.git"), "team/app");
   // slashes alone, or one path segment, name no owner and name
   for (const url of ["/", "///", "name/", "/name/", "name.git/"]) assert.equal(repoSlug(url), "", url);
+});
+
+// The same forms as the Python SDK's cases (tests/unit/test_checkout.py) and the server
+// package's (tests/unit/test_code_remote_spec.py): the three hold one rule. The server
+// package's cases hold the last row too, an empty user info.
+const READ_WITHOUT_USER_INFO = [
+  ["https://ci:made-up@git.example/acme/api.git", "https://git.example/acme/api.git"],
+  ["https://made-up@git.example/api.git", "https://git.example/api.git"],
+  ["https://ci@corp.example:made-up@git.example/acme/api.git", "https://git.example/acme/api.git"],
+  ["HTTPS://ci:made-up@Git.Example:8443/Acme/Api.git/", "HTTPS://Git.Example:8443/Acme/Api.git/"],
+  ["ssh://git@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"],
+  ["helper::https://ci:made-up@git.example/acme/api", "helper::https://git.example/acme/api"],
+  ["a::b::https://ci:made-up@git.example/acme/api", "a::b::https://git.example/acme/api"],
+  ["https://@git.example/acme/api.git", "https://git.example/acme/api.git"],
+];
+const READ_AS_GIVEN = [
+  "https://git.example/acme/api.git",
+  "git@git.example:acme/api.git",
+  "file:///srv/git/team@corp/api.git",
+  "https://git.example/acme/api@v2.git?x=a@b",
+  "/srv/git/team@corp/api.git",
+  "ext::ssh git@git.example %S /acme/api.git",
+  "helper::address@thing",
+];
+
+test("a remote is read without the user info of a URL with a scheme, and any other value as given", () => {
+  for (const [url, read] of READ_WITHOUT_USER_INFO) assert.equal(withoutUserInfo(url), read, url);
+  // No scheme, no user info, or an `@` after the authority: nothing is cut.
+  for (const url of READ_AS_GIVEN) assert.equal(withoutUserInfo(url), url, url);
+  assert.equal(withoutUserInfo("  https://ci:made-up@git.example/acme/api.git \n"), "https://git.example/acme/api.git");
+  for (const none of ["", null, undefined]) assert.equal(withoutUserInfo(none), "", String(none));
+});
+
+test("repoSlug names a remote by its host and name when its path has one part, with or without user info", () => {
+  for (const url of [
+    "https://ci:made-up@git.example/api.git",
+    "https://made-up@git.example/api.git",
+    "https://ci@corp.example:made-up@git.example/api.git",
+    "helper::https://ci:made-up@git.example/api",
+    "HTTPS://ci:made-up@Git.Example/Api.git",
+    "ssh://git@git.example/api.git",
+    "https://@git.example/api.git",
+    "https://git.example/api.git",
+  ]) {
+    assert.equal(repoSlug(url), "git.example/api", url);
+  }
+  // A path of two parts is its owner and name, whatever the URL holds before the host.
+  for (const [url] of READ_WITHOUT_USER_INFO.filter(([url]) => /acme\/api/i.test(url))) {
+    assert.equal(repoSlug(url), "acme/api", url);
+  }
+  for (const url of ["https://git.example/acme/api.git", "git@git.example:acme/api.git"]) {
+    assert.equal(repoSlug(url), "acme/api", url);
+  }
+  // A port before a path of one part, with or without user info.
+  assert.equal(repoSlug("https://ci:made-up@git.example:8443/api.git"), "8443/api");
+  assert.equal(repoSlug("https://git.example:8443/api.git"), "8443/api");
+  // No scheme: the login name and an `@` in a local path stay.
+  assert.equal(repoSlug("git@git.example:api.git"), "");
+  assert.equal(repoSlug("/srv/git/team@corp/api.git"), "team@corp/api");
 });
 
 test("pathUnder and prefixes", () => {

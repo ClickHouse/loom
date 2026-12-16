@@ -16,10 +16,10 @@ and others) with `loom install` or by hand is in
 
 ## Endpoint
 
-| Request                          | Does                                                                                                                                                                |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A notification answers `202` with no body.                              |
-| `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`. |
+| Request                          | Does                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message that is not refused is answered that way with an `id` too. |
+| `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`.                                                                                                                                                                                                          |
 
 Query parameters on the URL select what `tools/list` shows for that connection:
 
@@ -33,14 +33,13 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   with the repository header or without it, and, on a toolset with a `coding`
   part, startup instructions of one paragraph, no `resources` capability, no
   `loom_activate` (those instructions carry the profile it returns) and the
-  `coding` roster without the tools the plugin's hooks run: `loom_context_pack`,
-  `loom_working_memory_set` and, where both planes are listed,
-  `loom_tracker_duplicate_check` (the hook that runs it needs the code plane). A
-  roster joined to `coding` that names one of those three lists it and each runs
-  through `loom_op`; all four stay callable by name. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
+  `coding` roster without the tools the plugin's hooks run: `loom_context_pack` and
+  `loom_working_memory_set`. A roster joined to `coding` that names one of those two
+  lists it and each runs through `loom_op`; all three stay callable by name.
+  `LOOM_MCP_SCHEMA_PROFILE` does not take it.
 - `?mode=` narrows a `plugin` connection on a toolset with a `coding` part to one
   plane, for a plugin installed in that mode. `memory` lists that listing without
-  its `code.*` tools, and `loom_tracker_duplicate_check`, and loads none up front. `code` lists the `code.*` tools
+  its `code.*` tools and loads none up front. `code` lists the `code.*` tools
   alone, with the repository header or without it, and no prompt and no
   resource. The startup paragraph says that plane's sentence, and in `code` it is
   the whole of the instructions: the caller's authored profile is not read. The
@@ -76,7 +75,7 @@ The listing of code tools alone leaves out:
 
 | Part                                | Left out                                                                                                                                                                                                                                                              |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tools/list`                        | `loom_op`, `loom_search`, `loom_context_pack`, `loom_activate`, the memory tools and `loom_tracker_duplicate_check`.                                                                                                                                                  |
+| `tools/list`                        | `loom_op`, `loom_search`, `loom_context_pack`, `loom_activate`, the memory tools and `loom_decision_record`.                                                                                                                                                          |
 | `prompts/list` and `resources/list` | Every entry: both are empty.                                                                                                                                                                                                                                          |
 | Startup instructions                | Memory, workspace and `loom_op` guidance. They carry the source workflows and the repository binding. The `loom` prompt, `loom://primer` and `loom_activate`, asked for by name, carry the same source workflows.                                                     |
 | `loom_code_grep` arguments          | Beyond what every compact coding listing leaves out: `namespace`, which the binding fills; `namespaces`, which only a presence check across several repositories takes; and `path_prefix` and `langs`, which `path_globs` expresses. The call still accepts all four. |
@@ -139,12 +138,46 @@ session primer (`initialize` instructions, `server/discover`, the `loom` prompt,
 toolset lists it, else the op name marked "(via loom_op)", and leaves out an op
 `loom_op` does not route there.
 
+The profile sections of the session primer are read under the token's
+[read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace),
+as `profile.render` reads them for that token, on each of those five surfaces. A
+token that reads the whole namespace gets every section of its default namespace.
+A token pinned to one user (`read_user_id`, with no `own_session` claim) gets that
+user's sections and the ones written for the namespace under no user. A token whose
+read scope needs a user or a session the handshake cannot name (`own_user` with no
+pin, or `own_session`) gets no profile section, and reads its profile with
+`profile.render` or `context.pack` on a call that names them.
+
 Coding connections describe implicit code and memory scopes as defaults in
 `initialize` and `server/discover`. The routing text can be reused across
 sessions with different default bindings. When a call needs a namespace
 argument, the instructions name the available namespaces. Authored profiles
 remain in the instructions, except on a plugin connection in code mode. Usage
 hints are available in tool results and through `mentor.brief`.
+
+On a toolset without `coding`, other than `assistant`, the `initialize` instructions carry
+a short form of the Loom-first rules: the routing paragraph, when to call
+`loom_context_pack` and `loom_search`, where each kind of write goes or the read-only
+line, and what to do with a listed skill. A client writes the instructions into the prompt
+of every session, and one that defers tool schemas reads no tool description, so they keep
+each rule that decides a call and leave the detail to the tool descriptions. The `loom`
+prompt, `loom://primer` and `loom_activate` carry the full rules.
+
+On the `core`, `atomic`, `readonly` and `all` toolsets, the `initialize` instructions of
+a verified caller with a default namespace end with up to five of that namespace's
+pinned and newest memories. They come from a `loom_context_pack` call made as the
+caller's own: it takes the caller's rate charge, tenant slot, read scope and history
+policy, and its read receipts record what it served. It is not a call the client made,
+so it writes no row to the request ledger, and nothing bills it, counts it toward a
+policy rule or grades it as the agent's use of Loom; it opens no session run either. The
+section is left out when the call is refused or fails, or has not finished 1.5 seconds
+after it started. It is also left out while the same server process holds a recall for
+the same token, agent (the client's name as its slug, or the default agent) and
+default namespace from the last five minutes: one still running, or one that
+answered, with memories or without. So a client that opens a
+session for each tool call pays one pack. A coding plugin's connection (`X-Loom-Client:
+claude-code` or `codex`) gets no section, since the plugin's session-start hook prints
+its own; `server/discover` runs no recall.
 
 Methods served: `initialize`, `notifications/initialized`,
 `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `prompts/list`,
@@ -167,7 +200,7 @@ instructions.
 
 | Mode                 | Bearer required on                                                                                                                                           |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `required` (default) | every method except notifications                                                                                                                            |
+| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                  |
 | `discovery_only`     | `tools/call` only; every other method is open                                                                                                                |
 | `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, which is refused |
 
@@ -269,9 +302,15 @@ What a client gets with and without a plugin is in
 ## Sessions and identity
 
 - **Session id.** `initialize` assigns an `Mcp-Session-Id` and every response
-  echoes it. The client's `clientInfo.name` is cached against it and becomes the
+  echoes it. A session id is 1 to 1,024 visible ASCII characters (`0x21` to `0x7E`):
+  a header of any other value is read as no header, on `POST /mcp` and `DELETE /mcp`,
+  so no response echoes it and `initialize` assigns an id as for a client that sent
+  none. The client's `clientInfo.name` is cached against the id and becomes the
   `agent` of later calls, slugified (`Cursor` → `cursor`; absent →
-  `claude-desktop`). The cache is in-process and bounded.
+  `claude-desktop`). A name that is blank or cannot be listed (the rule for a name
+  under [Errors](#errors)) names no client: the session writes as the agent it already
+  has, else the agent its id names, else the default agent. The cache is in-process and
+  bounded.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
@@ -296,7 +335,9 @@ What a client gets with and without a plugin is in
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
   own org, an org-wide (`*`) token or a token that wields `platform_admin`
   ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin))
-  in any org, the same rule as over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other
+  in any org, the same rule as over HTTP (`authz.may_act_in_org`). The refusal names the
+  org the call sent as an error names any name ([Errors](#errors)): whole when it can be
+  listed, else `(name not shown)`. A restricted namespace still refuses every other
   org, platform admins included. `loom_search` takes no `namespace` argument: it
   searches the caller's home namespace and its other memory-kind namespaces, up to the
   fan-out cap. Naming another org, it searches the caller's namespaces of that org, the
@@ -355,9 +396,11 @@ What a client gets with and without a plugin is in
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
   names its own run, `code.*`, which acts as the deployment's code identity,
   `working_memory.*` and `conversation.update`, where `run_id` scopes or binds the
-  row, `session.brief_save`, where it names the run whose summary the save fills, and
+  row, `session.brief_save`, where it names the run whose summary the save fills,
   `knowledge.reports.submit` in a namespace other than the run's, which
-  [checks its run there](../features/runs.md#mcp-sessions)), and reads are
+  [checks its run there](../features/runs.md#mcp-sessions), and a `decision.record`
+  naming no run, which takes the run `X-Loom-Run-Id` claims when that run is the
+  caller's active run in the default namespace), and reads are
   labelled with it but not filtered, the reads that write a read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
   `memory.get_by_id`, `memory.for_file`, `procedure.match`). A run opened with `run.begin` has an id
   of its own and records the session's run in `metadata.session_run`, so the
@@ -418,11 +461,11 @@ listing of code tools alone ([Endpoint](#endpoint)), where they stay callable by
 A `plugin` connection on a toolset with a `coding` part leaves `loom_activate` out
 of every listing, callable by name:
 
-| Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom_search`   | One call searches memory, profile, knowledge and conversations in parallel and returns all four sections. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory had recorded at another time, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                                                                                                                                                                                                            |
-| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments. A key either form does not read that holds a value (`args`, an op argument beside `arguments`, `query` beside an op) is refused with `UNKNOWN_ARGUMENT`, and an op's `arguments` that is neither an object nor empty (a JSON string) with `VALIDATION_FAILED` and a `hint`; neither runs anything. An empty `arguments` (`null`, `""`, `[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is none. |
+| Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom_search`   | One call searches memory, profile, knowledge and conversations in parallel and returns all four sections. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory had recorded at another time, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments; a `query` that is not valid UTF-8 or is past the bound of a name an error repeats ([Errors](#errors)) is refused with `VALIDATION_FAILED` and matched against nothing. A key either form does not read that holds a value (`args`, an op argument beside `arguments`, `query` beside an op) is refused with `UNKNOWN_ARGUMENT`, and an op's `arguments` that is neither an object nor empty (a JSON string) with `VALIDATION_FAILED` and a `hint`; neither runs anything. An empty `arguments` (`null`, `""`, `[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is none. |
 
 `loom_search` is the registry's `search.query` operation (`POST /v1/search.query`
 over HTTP, the same sections without the text summary). Over MCP it runs the same
@@ -509,7 +552,7 @@ routes read ops only.
 | Toolset     | Lists                                                                                                                                                                                                                                                                                                                                                                                                                                              | For                                            |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `core`      | The memory loop: `memory.set/update/delete/get`, `blacklist.add`, `context.pack`. A standing fact is `memory.set` with `pinned=true`. Every other op runs through `loom_op`; no tool listed on `core` logs conversation turns. The code tools join with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                | chat clients (the default)                     |
-| `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `tracker.duplicate_check`, `code.bisect_candidates`, `code.pr_check`, `code.impact`, `code.read`, `code.edit_context`, `code.rename_plan`.                                                                                                                       | coding agents                                  |
+| `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, `decision.record`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `code.bisect_candidates`, `code.pr_check`, `code.impact`, `code.read`, `code.edit_context`, `code.rename_plan`. `tracker.duplicate_check` runs through `loom_op`.                                                                             | coding agents                                  |
 | `tracker`   | `tracker.answer`, `binding`, `component`, `duplicate_check`, `flaky`, `item`, `links`, `release`, `similar`, `test_signal`, plus `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                                                                                                                         | sessions working a failing test, crash or PR   |
 | `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`, `run.active`, `question.ask`.                                                                                                                                                                                                                                                                                                                             | a session acting as an agent with a task inbox |
 | `atomic`    | `memory.set/get/delete/ask`, `working_memory.set/append`, `run.begin/complete`.                                                                                                                                                                                                                                                                                                                                                                    | minimal, policy-shaped agents                  |
@@ -578,7 +621,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   client's token with the `viewer` role to make the same limit hold on every other
   surface.
 - **Its calls are ledgered as consumer `loom-assistant`**, whatever the call sends, a
-  refused call to a registry tool included (an unknown tool name writes no row).
+  refused call to a registry tool included (an unknown tool name writes no row for its
+  `UNKNOWN_OP` refusal; a call to one that is refused at its early charge is filed under
+  `tools/call`).
   `namespace.audit`, `namespace.summary`, `mentor.brief` and
   `knowledge.reads` leave that consumer's and the dashboard's (`loom-ui`) reads out of
   their usage counts, so looking at a namespace does not change its grade (a change to a
@@ -665,8 +710,30 @@ arguments."` followed by each field error, every unknown key with the field
   ```
 
   `structuredContent` carries the same parts: `errors`, `op`, `required`,
-  `optional`, `unknown` (key → suggestion) and `example`. An op that changes
-  state (any op that is not read-only) given a near-miss key is refused before
+  `optional`, `unknown` (key → suggestion) and `example`. `errors` lists the
+  first 20 errors as the HTTP `detail.errors` does, none with `input`, and
+  `errors_more` counts the errors left out
+  ([the error envelope](./errors.md#the-error-envelope-over-http)). The text
+  shows the first four errors and then `(+N more errors)`, a count of every
+  other error, listed or not. Each error is one line of the text: a key of its
+  path or a message that holds a line break or another non-printing character
+  is written quoted with that character escaped, or as `(name not shown)` when
+  it cannot be listed (the rule for a name under Transport errors). The example
+  is left out when it cannot be written as UTF-8. In the example, at any depth,
+  a non-empty string, array or object under an argument whose name marks a
+  credential (such as `password`, `client_secret` or `access_token`) reads `…`,
+  in the text and in `structuredContent`, so a retry puts the value back; an
+  argument the op declares with a fixed set of values, such as
+  `credential_mode`, keeps its value. The name is read both as the caller wrote
+  it and as the example corrects it, and in each of these spellings: lower
+  snake case, camel case, upper case or another separator (`clientSecret`,
+  `CLIENT_SECRET`, `X-Api-Key`), a run of capitals before a lower-case word
+  (`APIkey`) and a capital inside a word (`passWord`). After an example that
+  hides a value the caller sent, the text has one more line,
+  `A "…" where you sent a value hides that value: send your own value there again.`,
+  and `structuredContent` has no member for it: where the example reads `…` in
+  place of a value the caller sent, the retry sends that value. An op that
+  changes state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and
   objects is refused there too, with `VALIDATION_FAILED` and the argument as
@@ -686,7 +753,12 @@ arguments."` followed by each field error, every unknown key with the field
   `NAMESPACE_NOT_ACCESSIBLE`. On a code or tracker namespace, or a shared
   collection (not someone else's personal one), the refusal says how to get access.
   A mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) takes no grant,
-  so its refusal gives the reason HTTP gives and no way in.
+  so its refusal gives the reason HTTP gives and no way in. A `namespace` argument
+  too long to be listed (past the bound of a name under Transport errors) is refused
+  `NAMESPACE_NOT_ACCESSIBLE` on every tool but `loom_search`, which drops the argument,
+  before any grant is read, as `namespace (name not shown) is not in your accessible list.`
+  with no `namespace` field and no `next` step: a namespace is named by its name, at most
+  128 characters.
 - **Transport errors** stay JSON-RPC errors: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request or a
   batch outside 1 to 64 answers 200), method not found `-32601`, unsupported
@@ -699,14 +771,31 @@ arguments."` followed by each field error, every unknown key with the field
   carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
   Loom administrator. For an operation that can change state, it also sets
   `outcome_unknown: true` and asks the caller to verify what was saved before retrying.
-  The server logs the traceback under the request ID.
+  The server logs the traceback under the request ID. A request's `id` is a string of
+  valid UTF-8 and at most 4,096 bytes as JSON with every non-ASCII character escaped, or
+  an integer of at most 128 bits written without a fraction or an exponent. The string
+  `loom-transport` is the transport's own id: a request must not use it. A request whose
+  `id` is outside this rule runs nothing and answers invalid request `-32600` under the
+  id `loom-transport`, the id a parse error also carries. A batch's answers keep the order
+  of the entries that get one: every entry but an object with no `id` and a
+  `notifications/initialized` or `notifications/cancelled` message that is not refused. A
+  refusal under that id is paired with its request by its position among them. An error
+  names a method, tool, op, org, prompt, resource or protocol version the caller sent only
+  when the name is not empty, is valid UTF-8 and is at most 2,046 bytes (the bound of
+  [unknown fields](./http-api.md#unknown-and-removed-fields)). A name that cannot be
+  listed is given as `(name not shown)`, or its field is left out: an unknown tool's
+  refusal then has no `tool` field and an unsupported protocol version's error no
+  `requested` field. Two messages hold fixed words where the method stands:
+  `The request 'params' must be an object` and
+  `missing bearer token (the request requires auth …)`.
 
 Every refusal body with a `code` and every fault's `error.data` also carries `category`
 and `retryable`, as the HTTP envelope does. A tool's refusal text ends with the same class
 in words (`(auth: do not retry unchanged)`), for a host that shows the model only the text;
 `loom_op`'s own refusals carry the fields in their JSON text. A `NAMESPACE_NOT_ACCESSIBLE`
-refusal of a namespace that is not a collection, a mirror or a code store, from a tool that
-is not a code or tracker tool, on a toolset that reaches `loom_op`, also carries a `next` step
+refusal of a namespace whose name can be listed and that is not a collection, a mirror or a
+code store, from a tool that is not a code or tracker tool, on a toolset that reaches
+`loom_op`, also carries a `next` step
 ([errors reference](./errors.md#the-error-envelope-over-http)). Every code, with its
 cause and fix, is in the [errors reference](./errors.md).
 

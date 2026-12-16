@@ -71,6 +71,34 @@ describe("upstream words", () => {
     expect(U.rowsChanged(2)).toBe(" (2 rows at this key changed)");
   });
 
+  it("words a refuted, a set-aside and an unknown change kind, and offers no Compare for them", () => {
+    expect(
+      U.changePhrase(change({ change: "refuted", changed_at: "2026-12-14 10:00:00", changed_by: "human:alice" })),
+    ).toBe(" was refuted on 14 Dec by alice");
+    expect(U.changePhrase(change({ change: "set_aside", changed_at: "2026-12-15 10:00:00", changed_by: null }))).toBe(
+      " was set aside on 15 Dec",
+    );
+    // A kind a later server sends reads as words, never as an identifier.
+    expect(U.changePhrase(change({ change: "a_new_kind", changed_at: "2026-12-03 10:00:00", changed_by: null }))).toBe(
+      " was a new kind on 3 Dec",
+    );
+    expect(U.editLine([change({ change: "set_aside" })])).toBe(
+      "This memory rests on assumption/pg (set aside 12 Dec). Saving a change settles that note too.",
+    );
+    // The upstream is still there: the confirm promises no flag on a later write.
+    const still = U.confirmOf("still", change({ change: "refuted", changed_by: "human:alice" }), 1, U.rowReach(0));
+    expect(still.message).toBe(
+      "assumption/pg was refuted on 12 Dec. Does this memory still hold? This settles the note on every row at this key: 1 row, 0 of them written by others. Their text is not marked verified.",
+    );
+    // An upstream that left can come back, so its confirm keeps the flag promise.
+    for (const kind of ["superseded", "retired"])
+      expect(U.confirmOf("still", change({ change: kind, changed_by: null }), 1, U.rowReach(0)).message).toContain(
+        " If it is written again, they will be flagged.",
+      );
+    for (const kind of ["refuted", "set_aside", "a_new_kind", "expired"]) expect(U.comparable(kind)).toBe(false);
+    for (const kind of ["revised", "superseded", "retired"]) expect(U.comparable(kind)).toBe(true);
+  });
+
   it("says how much of the list shows, at least when capped", () => {
     expect(U.firstLine(3, 12, false)).toBe("3 of 12 changed upstreams, newest change first");
     expect(U.firstLine(1, 1, false)).toBe("1 of 1 changed upstream, newest change first");

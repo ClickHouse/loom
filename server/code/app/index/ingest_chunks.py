@@ -391,6 +391,8 @@ def _chunks_for(
         facets = list(go_directives(pf).facets)
         facets.extend(_code_sql_units(pf).facets)
         return chunks, {}, facets
+    if pf.lang == "java":
+        return chunks, {}, [*_code_sql_units(pf).facets, *_java_route_facets(pf)]
     if pf.lang in CODE_ISLAND_LANGS:
         return chunks, {}, _code_sql_units(pf).facets
     if pf.lang in TS_LANGS:
@@ -510,6 +512,19 @@ def _route_facets(pf: ParsedFile) -> list[Any]:
         return route_facets(pf)
     except Exception as e:  # noqa: BLE001 — a facet is never worth a lost file
         logger.debug("code ingest: route facets failed for %s: %s", pf.path, e)
+        return []
+
+
+def _java_route_facets(pf: ParsedFile) -> list[Any]:
+    """The Spring, JAX-RS and Micronaut routes a Java file serves, as `http_route` facets: an
+    annotation route at its mapping annotation's line, a functional route at its verb's
+    line."""
+    from server.code.domain.extract.java_routes import route_facets
+
+    try:
+        return route_facets(pf)
+    except Exception as e:  # noqa: BLE001 — a facet is never worth a lost file
+        logger.debug("code ingest: java route facets failed for %s: %s", pf.path, e)
         return []
 
 

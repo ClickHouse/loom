@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.knowledge.api.models_anchors import OpenDraftOut
+from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain.worklist import STALE_SECTION
@@ -61,7 +62,7 @@ class WorklistKind(BaseModel):
     groups_total: int | None = None
 
 
-class WorklistItem(DecisionTrustOptional):
+class WorklistItem(DecisionTrustOptional, KindStateOptional):
     """One waiting row under one kind. A key with several live copies lists each copy."""
 
     kind: str

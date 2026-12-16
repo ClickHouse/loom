@@ -2,10 +2,12 @@
 
 One row per (org, namespace, plane), kept at the max write time, fed by the
 ClickHouse client after every INSERT into a plane table and flushed from an
-in-process buffer; `last_writes` reads them. Where the server has a Keeper, a namespace's
-last write is also one key of `loom.namespace_write_keys`, for read-your-writes on
-any replica (`written_within`), and so is the time its identity decisions last changed
-(`identity_keys_within`).
+in-process buffer; `last_writes` reads them. Where the server has a Keeper, the time
+a namespace's identity decisions last changed is one key of `loom.namespace_write_keys`
+(`identity_keys_within`), and on ClickHouse alone so is its last write, for
+read-your-writes on any replica (`written_within`). Under the Postgres authority a
+search's barrier decides read-your-writes (`pg_validation.admit`), so a write sets no
+such key.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
 
+from server.core import pg
 from server.core.background import TaskSet
 from server.core.ch_writes import async_insert_settings, committed_insert_settings
 from server.core.datetimes import as_aware_utc as _utc
@@ -54,8 +57,9 @@ def _interval_s() -> float:
 
 def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
     """Called by the client after a successful INSERT: one mark per distinct
-    (org, namespace) in the batch for the table's plane. Tables outside the
-    planes, and the buffer's own flush, are ignored."""
+    (org, namespace) in the batch for the table's plane, and on ClickHouse alone that
+    namespace's write key, landed before the answer. Tables outside the planes, and the
+    buffer's own flush, are ignored."""
     plane = PLANE_BY_TABLE.get(table)
     if plane is None or not rows:
         return
@@ -70,6 +74,8 @@ def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
             continue
         seen.add((org, ns))
         touch(org, ns, plane, at=now)
+    if pg.enabled():
+        return
     for org, ns in seen:
         _land_key_before_answer(org, ns)
 
@@ -359,8 +365,9 @@ async def bump(
     *,
     ch: _CHClient | None = None,
 ) -> None:
-    """Record a write no plane-table INSERT carries. Best-effort: a failed bump is
-    logged, never raised — the caller is on an erasure or a write path."""
+    """Record a write no plane-table INSERT carries, and on ClickHouse alone set its
+    write key. Best-effort: a failed bump is logged, never raised — the caller is on an
+    erasure or a write path."""
     ch = ch or _default_client()
     try:
         await ch.insert(
@@ -377,4 +384,5 @@ async def bump(
         )
     except Exception as e:  # noqa: BLE001 — telemetry-grade write
         log.warning("namespace_write_marks bump failed (%s/%s/%s): %s", org, namespace, plane, e)
-    await land_key(org, namespace, ch=ch)
+    if not pg.enabled():
+        await land_key(org, namespace, ch=ch)

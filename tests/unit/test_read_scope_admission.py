@@ -176,10 +176,13 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "memory.backlinks",
         "memory.dedup_list",
         "decision.precedents",
+        "decision.review",  # a decision's review records are the namespace's, not a user's
+        "decision.review_queue",  # the namespace's waiting decisions, not a user's
         "profile.activity",
         "erasure.request",
         "erasure.status",
         "erasure.list",
+        "erasure.speaker_preview",  # a speaker's words in every user's meetings and chats
         "audit.list",
         "cost.agent_summary",
         "agents.connected",
@@ -251,6 +254,7 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
         "memory.pin",
         "memory.lock",
         "memory.touch",
+        "session.brief_close",
         "session.brief_delete",
         "working_memory.set",
         "profile.set",
@@ -327,6 +331,7 @@ _ACTS_AS_A_USER = [
     "run.complete",
     # A report resolves its run inside the scope: unresolved, no run is in it.
     "run.progress",
+    "session.brief_close",
     "session.brief_delete",
     "session.brief_save",
     "working_memory.append",
@@ -497,7 +502,9 @@ async def test_history_conflicts_and_briefs_carry_the_scope() -> None:
     await conflicts.conflicted_keys("o", "n", scope=U1, ch=ch)
     await session_briefs.current(ch, "o", "n", "b", scope=U1)
     await session_briefs.by_revision(ch, "o", "n", "b", 2, scope=U1)
-    await session_briefs.listing(ch, "o", "n", scope=U1)
+    await session_briefs.listing(
+        ch, "o", "n", filters=session_briefs.ListFilters(owner_prefix=""), limit=10, scope=U1
+    )
     _bound_to_u1(ch)
 
 
@@ -706,7 +713,13 @@ def _set_write(**body: Any) -> Any:
     inp = MemorySetInput(org="o", namespace="n", agent="a", user_id="u1", value="v", **body)
     # a first write of the key: no live row (`existing`) to revise
     return SimpleNamespace(
-        input=inp, existing=None, retyped_from="", version=1, new_sha="new", memory_id="mine"
+        input=inp,
+        existing=None,
+        retyped_from="",
+        version=1,
+        new_sha="new",
+        memory_id="mine",
+        memory_row={},
     )
 
 

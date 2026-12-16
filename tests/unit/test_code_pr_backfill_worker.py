@@ -76,7 +76,7 @@ def _indexed(*namespaces: str) -> dict[tuple[str, str], str]:
 def _merged(day: str, n: int) -> MergedPR:
     at = datetime.fromisoformat(f"{day}T10:00:00")
     return MergedPR(
-        number=n, title=f"PR {n}", body_excerpt="", author="a", labels=[],
+        number=n, title=f"PR {n}", author="a", labels=[],
         merge_commit_sha="f" * 40, merged_at=at, updated_at=at, files=["a.py"],
     )  # fmt: skip
 

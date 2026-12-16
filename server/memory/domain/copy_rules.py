@@ -13,9 +13,10 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from server.core.datetimes import to_naive_utc_second
+from server.core.input_bounds import ClosedModel
 from server.memory.domain import trust
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
@@ -93,11 +94,9 @@ def scoped_run_subject(subject: Mapping[str, Any]) -> dict[str, Any]:
 _Text = Annotated[str, Field(min_length=1, max_length=256)]
 
 
-class ServedTo(BaseModel):
+class ServedTo(ClosedModel):
     """Memories whose current content was served to at least `readers` readers other
     than the memory's writer within the last `within_days` days."""
-
-    model_config = ConfigDict(extra="forbid")
 
     # Distinct readers other than the writer, 1 to 20.
     readers: int = Field(ge=1, le=MAX_SERVED_READERS)
@@ -105,7 +104,7 @@ class ServedTo(BaseModel):
     within_days: int = Field(ge=1, le=MAX_SERVED_DAYS)
 
 
-class CopyRuleConditions(BaseModel):
+class CopyRuleConditions(ClosedModel):
     """Predicates over the source namespace's live memories; every one given must hold.
 
     `memory_type`, `key_prefix`, `tags_all` and `tags_any` select as the same fields of
@@ -114,8 +113,6 @@ class CopyRuleConditions(BaseModel):
     one of the other six, so it never selects a whole namespace, everything one agent
     wrote or everything that was read.
     """
-
-    model_config = ConfigDict(extra="forbid")
 
     # Memories of this type; `profile` and `definition` are refused.
     memory_type: Annotated[str, Field(min_length=1, max_length=64)] | None = None
@@ -302,12 +299,13 @@ def served_to_enough(conditions: CopyRuleConditions, row: Any, readers: frozense
 def verified_by_another(row: Any) -> bool:
     """Whether a person other than the row's writer attested the row's current content:
     the one signal a writer cannot produce alone. A service account's attestation, the
-    writer's own and one bound to an earlier hash do not count."""
+    writer's own (in any case: a decision's attestation is stored case-folded) and one
+    bound to an earlier hash do not count."""
     by = row.verified_by or ""
     return (
         trust.attests(by, row.verified_sha256, row.content_sha256)
         and by.startswith(trust.HUMAN_PREFIX)
-        and by != (row.actor or "")
+        and trust.fold_principal(by) != trust.fold_principal(row.actor or "")
     )
 
 

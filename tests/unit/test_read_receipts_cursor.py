@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.core import instances
-from server.core.ch_writes import batched_insert_settings
+from server.core.ch_writes import async_insert_settings
 from server.erasure.store.predicates import RECEIPT_READER
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import CODE_CATCH_UP, MEMORY
@@ -80,8 +80,8 @@ def test_a_position_is_a_waited_insert(monkeypatch: pytest.MonkeyPatch) -> None:
         ch = _Ch()
         asyncio.run(store.insert_cursor([{"org": "o"}], ch=ch))
         [(table, rows, sent)] = ch.inserts
-        assert (table, rows, sent) == (store.TABLE, [{"org": "o"}], batched_insert_settings())
-        assert sent.get("wait_for_async_insert", 1) == 1
+        assert (table, rows, sent) == (store.TABLE, [{"org": "o"}], async_insert_settings())
+        assert sent["wait_for_async_insert"] == 1
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

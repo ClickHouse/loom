@@ -41,7 +41,6 @@ class RateLimited(GitHubError):
 class MergedPR:
     number: int
     title: str
-    body_excerpt: str
     author: str
     labels: list[str]
     merge_commit_sha: str
@@ -56,8 +55,9 @@ class MergedPR:
     # who often leaves no inline comment, this is the primary "who reviewed"
     # signal.
     assignees: list[str] = field(default_factory=list)
-    # The FULL description: the stored excerpt is capped, and the issues a
-    # PR closes are read from all of it.
+    # The full description: the PR history worker stores an excerpt of it and
+    # reads the issues a PR closes from it, both without its Loom decisions
+    # block, and its `Loom-Run:` trailers from all of it.
     body: str = ""
     # The branch the PR merged into (GitHub's `base.ref`):
     # `master`, a release branch (`26.3`), the backport bot's staging branch
@@ -67,6 +67,9 @@ class MergedPR:
     # calls work on that branch unfinished and ends that branch's scoped memories.
     # '' = a fork's PR, or not read.
     head_ref: str = ""
+    # GitHub's `author_association` of the PR's author (OWNER, MEMBER, COLLABORATOR,
+    # CONTRIBUTOR, ...), upper case; '' when the forge gives none (Forgejo).
+    author_association: str = ""
 
 
 def _headers(token: str) -> dict[str, str]:
@@ -281,7 +284,6 @@ async def _hydrate_pr(
     return MergedPR(
         number=int(pr["number"]),
         title=str(pr.get("title") or "")[:500],
-        body_excerpt=str(pr.get("body") or "")[:2000],
         author=str((pr.get("user") or {}).get("login") or ""),
         labels=[str(lb.get("name") or "") for lb in pr.get("labels") or []][:20],
         merge_commit_sha=str(pr.get("merge_commit_sha") or ""),
@@ -295,7 +297,17 @@ async def _hydrate_pr(
         body=str(pr.get("body") or ""),
         target_branch=pr_base_ref(pr),
         head_ref=pr_head_ref(pr),
+        author_association=str(pr.get("author_association") or "").upper()[:32],
     )
+
+
+async def merged_pr(repo: str, token: str, number: int) -> MergedPR | None:
+    """One PR of `repo` (owner/name) with its files, or None when it is not merged."""
+    pr = await _get_object(f"{_API}/repos/{repo}/pulls/{int(number)}", token)
+    merged = _parse_dt(pr.get("merged_at"))
+    if merged is None:
+        return None
+    return await _hydrate_pr(repo, token, pr, merged, _parse_dt(pr.get("updated_at")))
 
 
 def pr_base_ref(pr: dict[str, Any]) -> str:

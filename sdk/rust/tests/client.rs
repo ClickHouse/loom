@@ -387,6 +387,60 @@ async fn explicit_search_filters_override_authorship_without_replacing_scope() {
 }
 
 #[tokio::test]
+async fn a_search_hit_carries_a_decisions_origin_confirmation_and_check_flags() {
+    let server = Server::new(vec![response(
+        200,
+        json!({"results": [
+            {"memory_key": "d1", "memory_type": "decision", "content_excerpt": "Ship on Tuesday.",
+             "distance": 0.2, "similarity": 0.8, "origin": "meeting",
+             "confirmation": {"state": "unconfirmed", "by": []},
+             "check_flags": [{"category": "number", "text": "Tuesday", "field": "outcome",
+                              "char_start": 8, "char_end": 15}]},
+            {"memory_key": "f1", "memory_type": "semantic", "content_excerpt": "Deploys run Tue.",
+             "distance": 0.4, "similarity": 0.6},
+            {"memory_key": "d2", "memory_type": "decision", "content_excerpt": "Use 8 shards.",
+             "distance": 0.5, "similarity": 0.5, "origin": "meeting",
+             "confirmation": {"state": "a_state_this_build_does_not_know", "by": []},
+             "check_flags": [{"category": "a_category", "text": "8", "field": "a_field",
+                              "char_start": 4, "char_end": 5}]}
+        ], "embedding_model": "embed"}),
+        "",
+    )]);
+    let results = server
+        .client()
+        .search(SearchRequest::new("when do we ship?"))
+        .await
+        .unwrap()
+        .results;
+    let decision = &results[0];
+    assert_eq!(decision.origin, "meeting");
+    assert_eq!(
+        decision.confirmation.as_ref().unwrap().state,
+        clickhouse_loom::ConfirmationState::Unconfirmed
+    );
+    assert_eq!(decision.check_flags.len(), 1);
+    assert_eq!(decision.check_flags[0].text, "Tuesday");
+    let fact = &results[1];
+    assert_eq!(fact.origin, "");
+    assert!(fact.confirmation.is_none());
+    assert!(fact.check_flags.is_empty());
+    // A value a newer server adds reads as Unknown instead of failing the search.
+    let newer = &results[2];
+    assert_eq!(
+        newer.confirmation.as_ref().unwrap().state,
+        clickhouse_loom::ConfirmationState::Unknown
+    );
+    assert_eq!(
+        newer.check_flags[0].category,
+        clickhouse_loom::CheckFlagOutCategory::Unknown
+    );
+    assert_eq!(
+        newer.check_flags[0].field,
+        clickhouse_loom::CheckFlagOutField::Unknown
+    );
+}
+
+#[tokio::test]
 async fn missing_memories_and_empty_search_are_successful() {
     let server = Server::new(vec![
         response(200, json!({"found":false}), ""),

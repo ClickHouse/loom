@@ -97,6 +97,7 @@ def add_parser(sub: Any) -> None:
     p.add_argument("target", metavar="PATH:L1[-L2]", help="the file and its lines, 1-based")
     p.add_argument(
         "--repo",
+        type=_checkout.without_user_info,
         help="the repository: owner/name, host/owner/name, a remote URL or a code namespace "
         "(default: the checkout's origin)",
     )
@@ -170,14 +171,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         at = at or _checkout.pushed_commit(checkout)
         differs = bool(at) and _checkout.differs(checkout, path, at)
     else:
-        repo = _checkout.canonical_remote(repo) or repo
+        try:
+            repo = _checkout.repo_reference(repo)
+        except ValueError as e:
+            return _usage(str(e))
     if not repo and not args.namespace:
-        where = (
-            "this checkout has no origin that names a repository"
-            if checkout is not None
-            else "this directory is not a checkout of a repository"
-        )
-        return _usage(f"pass --repo; {where}")
+        return _usage(_checkout.no_repository(checkout))
     ask = _Ask(path, (first, last), repo, at, pushed=pushed, differs=differs)
     return asyncio.run(_run(args, base_url, ask))
 

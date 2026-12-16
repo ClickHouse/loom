@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from loom.client import MemoryOps
+from loom import client
 
 from server.memory.api.models_copy_rules import CopyRuleRow, MemoryCopyRuleRunOutput
 from server.operations.reach_manifest import STATIC_REACH
@@ -50,6 +50,7 @@ ACTIONS = [
     "Request a run of a scheduled rule (a service account that writes the destination)",
     "Pause, resume",
     "Delete",
+    "List the past previews and runs",
     "Decide a proposal a run wrote",
 ]
 # The counts over the source that a withheld answer serves as `null`.
@@ -96,9 +97,12 @@ def test_every_cell_names_an_op_or_command_that_exists(capsys: pytest.CaptureFix
         named = re.findall(r'op="([^"]+)"', row["MCP"])
         assert set(named) <= {op}, f"{action}: the MCP cell names {named}"
 
-        method = op.removeprefix("memory.").replace(".", "_")
+        # The class of the operation's group holds the method: `AuditOps`, `MemoryOps`.
+        group, _, name = op.partition(".")
+        method = name.replace(".", "_")
+        holder = getattr(client, f"{group.capitalize()}Ops")
         assert re.findall(r"\.(\w+)\(\.\.\.\)", row["Python SDK"]) == [method]
-        assert callable(getattr(MemoryOps, method, None)), f"{action}: no Python method {method}"
+        assert callable(getattr(holder, method, None)), f"{action}: no Python method {method}"
         assert re.findall(r"\.(\w+)\(\.\.\.\)", row["TypeScript SDK"]) == [ts_methods()[op]]
 
         lines = [span for span in code_spans(row["CLI"]) if span.startswith("loom ")]

@@ -351,10 +351,10 @@ const shortName = (symbol) =>
     .filter(Boolean)
     .at(-1) || symbol;
 
-/** The epoch ms of a server time, read as UTC where it names no zone; NaN
- *  for none. */
-function timeOf(iso) {
-  const s = String(iso || "");
+/** The epoch ms of a server time, ISO or ClickHouse's "YYYY-MM-DD HH:MM:SS",
+ *  read as UTC where it names no zone; NaN for none. */
+export function msOf(at) {
+  const s = typeof at === "string" ? at.trim().replace(" ", "T") : "";
   return s ? Date.parse(/(?:[zZ]|[+-]\d\d:?\d\d)$/.test(s) ? s : `${s}Z`) : Number.NaN;
 }
 
@@ -364,7 +364,7 @@ function whoOf(o, now) {
   const client = plain(o.client);
   const branch = plain(o.branch);
   const run = `${client ? `${client} ` : ""}run${branch ? ` on branch ${branch}` : ""}`;
-  const at = timeOf(o.last_activity_at);
+  const at = msOf(o.last_activity_at);
   const active = Number.isFinite(at) ? ` (active ${agoText(now - at)})` : "";
   if (o.own === true) return `your other ${run}${active}`;
   const person = plain(String(o.actor || "").replace(ACTOR_KIND, "")) || "another person";

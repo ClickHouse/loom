@@ -123,6 +123,13 @@ def _output(
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
+def bytes_read(setup: list[str], sql: str, params: dict[str, Any] | None = None) -> int:
+    """The bytes ClickHouse read to answer `sql` after the `setup` statements, subqueries
+    and lazily read columns included."""
+    lines = _output(setup, sql, params, path=None, fmt="JSONEachRowWithProgress")
+    return int([line for line in lines if "progress" in line][-1]["progress"]["read_bytes"])
+
+
 # one embedding at the codec's declared width, and the setup its table needs
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))

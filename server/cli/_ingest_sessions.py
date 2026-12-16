@@ -25,14 +25,15 @@ from server.cli._client import (
     SDK_SERVER_OPTIONS,
     agent_mode,
     connect,
+    given_token_org,
     jwt_claims,
     loom_config,
     not_signed_in,
     option,
     printed_command,
     refused_for_agent,
+    sdk_words,
     server_shown,
-    session_words,
 )
 from server.cli._ingest_extract import Window, extracts, window_body, windows
 from server.cli._ingest_http import (
@@ -357,7 +358,9 @@ class ImportTarget:
     batch: str
     token: str = field(default="", repr=False)
     profile: str = ""  # the `--profile` the run was given
-    # The `--server` and `--profile` the run was given, as a printed `loom call` repeats them.
+    # The org the `--token` the run was given signs for; '' for a run given none.
+    token_flag_org: str = ""
+    # The `--server` and `--profile` a printed `loom call` carries (`sdk_words`).
     session: tuple[str, ...] = ()
 
 
@@ -385,7 +388,8 @@ def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTar
         batch=batch,
         token=token,
         profile=str(_arg(args, "profile") or ""),
-        session=tuple(session_words(args, SDK_SERVER_OPTIONS)),
+        token_flag_org=given_token_org(args),
+        session=tuple(sdk_words(args, SDK_SERVER_OPTIONS)),
     )
 
 
@@ -394,15 +398,16 @@ def undo_line(target: ImportTarget) -> str:
     server is always named, since a shell given none resolves its own, from its
     `LOOM_BASE_URL`, its `loom login` session or its config file. The `--profile` is
     named when the import was given one, so the undo signs with that session on its
-    server, and the org when it is not the token's. The line holds no token, no
-    `user:password@` of the server's address, and no `--apply`: as printed it counts the
-    batch's turns."""
+    server, and the org when it is not the token's, or when the import was given
+    `--token`, which the shell of the undo need not resolve, and that token names an org.
+    The line holds no token, no `user:password@` of the server's address, and no
+    `--apply`: as printed it counts the batch's turns."""
     argv = ["loom", "ingest-transcript", "--undo", target.batch]
     argv += option("--namespace", target.namespace)
     argv += option("--server-url", server_shown(target.base))
     if target.profile:
         argv += option("--profile", target.profile)
-    if target.org != _token_org(target.token):
+    if target.org != _token_org(target.token) or target.token_flag_org:
         argv += option("--org", target.org)
     return "undo: " + printed_command(argv)
 
@@ -553,7 +558,7 @@ def recording_off_line(
     session: Sequence[str] = (),
 ) -> str:
     """Recording is off: who turns it on, and how. The call names its org in a field, so
-    `session` is the `--server` and `--profile` the run was given."""
+    `session` is the `--server` and `--profile` of `sdk_words`."""
     head = f"Record conversations is off for {namespace}, so nothing is stored."
     fields = [f"org={org}", f"namespace={namespace}", "enabled=true"]
     call = printed_command(["loom", "call", "conversation.set_logging", *fields], session)

@@ -61,6 +61,9 @@ client = Loom::Client.new(namespace: "user-42") # an argument wins over the conf
 | `session_protection`, `declare_session_protection` | None and `false`; arguments of `Client.new` only; see [Session protection](#session-protection) |
 
 An argument to `Client.new` wins over `Loom.configure`, which wins over the environment.
+`Client.new` raises `ArgumentError` for a `base_url` that is no http(s) URL with a host,
+and for one with an `@` after its host, which is written `%40`; the message does not
+repeat the value.
 
 ### Tokens
 
@@ -175,7 +178,10 @@ unless the client declares [session protection](#session-protection).
   [Session protection](#session-protection)).
 - `Loom::Generated::OPS` holds every op's spec: idempotency, read-only, role, maturity,
   its fields and the required ones. `client.call("some.op", { ... })` calls an op this
-  version of the gem does not know yet.
+  version of the gem does not know yet. An op name is a String of two or more parts joined
+  by a dot, each an ASCII letter followed by ASCII letters, digits and underscores. Any
+  other name raises `ArgumentError` and nothing is sent; the message repeats the name only
+  when it is 1 to 64 characters of printable ASCII. The client calls ops only.
 
 `client.search` with no argument is the `search.*` group (`client.search.query(...)`).
 
@@ -295,13 +301,22 @@ end
 | `info`  | One line per completed call: `memory.get 200 12 ms attempts=1 rid=...`                                    |
 | `warn`  | Each retry (`memory.get attempt 1/3 503 OVERLOADED; retrying in 250 ms ...`) and 429 wait                 |
 | `error` | The failure a call raises: `memory.get failed after 30 ms: ResourceNotFound RESOURCE_NOT_FOUND (404) ...` |
-| `debug` | Each request: the URL, the attempt, the body size and the headers                                         |
+| `debug` | Each request: the server and the op, the attempt, the body size and the headers                           |
 
 `LOOM_LOG_LEVEL` takes the same names as the server and the Python SDK (`warning`,
 `critical`, ...); a value it can't read is logged as a warning and `:warn` applies. The
-API key never reaches the logger: credential headers (`Authorization`, `X-Api-Key`,
-cookies) show only their scheme and last four characters, and any bearer token in a line
-is rewritten the same way (`Loom::Logging.redact_headers`, `Loom::Logging.redact_text`).
+API key never reaches the logger: a credential header (`Authorization`,
+`Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…` followed by
+the last four characters of the last word of its value, and by none when that word is
+eight characters or fewer; `Authorization` and `Proxy-Authorization` keep their scheme
+word when it is `Bearer`, `Basic` or `Token` in any letter case (`Bearer …1234`), a
+`Basic` credential shows no character, and a value of one word is all secret. Any bearer
+token in a line is rewritten the same way (`Loom::Logging.redact_headers`,
+`Loom::Logging.redact_text`).
+The `debug` line names the server and the op, not the request address. It,
+`client.inspect` and `Loom.configuration.inspect` name the server without any
+`user:password@`, query or fragment (`Loom::Logging.server_shown`), and neither `inspect`
+holds the key; `client.base_url` is the address as given.
 
 ## Errors
 
@@ -342,6 +357,6 @@ unit suite) fails when they are stale.
 cd sdk/ruby && bundle install && bundle exec rake test
 ```
 
-The tests run against a local fake server and need no running Loom. The session
-protection vector test reads `sdk/testdata/session_protection_vectors.json`, so the tests
-run from a checkout that holds `sdk/testdata/`.
+The tests run against a local fake server and need no running Loom. The two vector tests
+read `sdk/testdata/session_protection_vectors.json` and `sdk/testdata/op_name_vectors.json`,
+so the tests run from a checkout that holds `sdk/testdata/`.

@@ -317,6 +317,12 @@ SCOPED_OPS = frozenset(
         "memory.search_trace",
         "memory.stack",
         "memory.statuses",
+        # A suggestion is listed only while both its ends lie inside the scope; one that
+        # names a row outside it is counted in `hidden` and `total` and never named, and a
+        # key filter keeps only the keys the scope reads. `since` and `workstream` narrow
+        # those counts with no scope check, so such a token can test whether another
+        # user's captures used a workstream name.
+        "memory.suggestions",
         "memory.timeline",
         # The oldest version and the change counts carry the scope: a caller scoped to
         # its own user reads where its own rows start.
@@ -330,6 +336,9 @@ SCOPED_OPS = frozenset(
         "profile.render",
         "profile.structured",
         "search.query",
+        # A close reads and marks the brief at the stored key, which carries the owner
+        # prefix of a narrowed token: another user's brief reads as missing.
+        "session.brief_close",
         "session.brief_delete",
         "session.brief_get",
         "session.brief_list",
@@ -398,6 +407,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo.remote_branches": _CODE_INDEX,
     "code.repo.set_access": _CODE_INDEX,
     "code.repo.set_documents": _CODE_INDEX,
+    "code.repo.set_pr_decisions": _CODE_INDEX,
     "code.repo.set_source": _CODE_INDEX,
     "code.repo_group.delete": _CODE_INDEX,
     "code.repo_group.list": _CODE_INDEX,
@@ -580,6 +590,9 @@ NARROW_REFUSED_OPS = frozenset(
         # namespace's watermark.
         "memory.instructions_sync",
         "knowledge.source.live",
+        # A source's retention deletes every reader's copies: only a namespace-scoped
+        # token sets it.
+        "knowledge.source.set_retention",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.put",

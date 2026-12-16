@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "../test/rtl";
+import { act, cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemoryListEntry } from "../api";
@@ -22,7 +22,10 @@ const entry: MemoryListEntry = {
 const identity = { org: "acme", namespace: "team", agent: "loom-ui" };
 
 describe("MemoryCard", () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    getMemory.mockReset();
+  });
 
   it("opens on the card and filters on a tag, with no control inside another", async () => {
     const onSelect = vi.fn();
@@ -124,6 +127,24 @@ describe("MemoryCard", () => {
     );
     const open = screen.getByRole("button", { name: /prefs\/coffee/ });
     expect(open).not.toContainElement(screen.getByRole("button", { name: "Why this result" }));
+  });
+
+  it("reads a missing preview under the row's user and session", async () => {
+    const row = { ...entry, user_id: "u1", session_id: "s1" };
+    getMemory.mockResolvedValueOnce({ ...row, found: true, value: "oat milk" });
+    render(<MemoryCard identity={identity} entry={row} onSelect={vi.fn()} active={false} />);
+    await screen.findByText("oat milk");
+    expect(getMemory.mock.calls[0]?.[0]).toEqual({ ...identity, agent: "bot", user_id: "u1", session_id: "s1" });
+  });
+
+  it("leaves the preview empty when the lookup returns another session's row", async () => {
+    const row = { ...entry, user_id: "u1", session_id: "s1" };
+    getMemory.mockResolvedValueOnce({ ...row, found: true, session_id: "s2", value: "other session" });
+    await act(async () => {
+      render(<MemoryCard identity={identity} entry={row} onSelect={vi.fn()} active={false} />);
+    });
+    expect(getMemory).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("other session")).toBeNull();
   });
 
   it("says a high row is sensitive and leaves its read to the inspector", () => {

@@ -237,6 +237,7 @@ export function LibraryCollections({
   claimCreateVersion,
   onCreated,
   besideTree = false,
+  makes = true,
   takenUp,
   onTakeUp,
 }: {
@@ -273,6 +274,9 @@ export function LibraryCollections({
   /** The tree beside the page lists the places and makes new ones: the select and its New
    *  collection button step aside, and the path names where the page is. */
   besideTree?: boolean;
+  /** Whether New collection is offered: a trunk code namespace's page offers no write but
+   *  its review. */
+  makes?: boolean;
   /** Collections the page took up since the list was read. */
   takenUp?: ReadonlySet<string>;
   /** Take the collection up (a visit): the coding plugins' file hook then offers its
@@ -502,7 +506,7 @@ export function LibraryCollections({
           />
         )}
         {/* Its words only where there is room; a phone shows the plus. */}
-        {!besideTree && (
+        {!besideTree && makes && (
           <Button
             type="secondary"
             htmlType="button"

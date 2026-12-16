@@ -31,7 +31,7 @@ describe("a link token where the page sends none", () => {
     Element.prototype.scrollTo = vi.fn();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ authenticated: false }), { status: 200 })),
+      vi.fn(async () => new Response(JSON.stringify({ authenticated: false, rows: [] }), { status: 200 })),
     );
   });
   afterEach(() => {
