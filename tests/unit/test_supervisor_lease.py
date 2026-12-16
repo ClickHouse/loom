@@ -1089,6 +1089,20 @@ async def test_a_renewal_that_fails_still_stops_the_workers_at_the_deadline(
 TTL = 30
 
 
+def test_a_keeper_supervisor_lock_renews_from_its_thread() -> None:
+    lease = _auto(_Lock([True]))
+    assert lease.renews_on_thread()
+
+
+def test_a_keeper_renewal_that_loses_the_key_clears_held_at_once() -> None:
+    lock = _Lock([True])
+    lease = _auto(lock)
+    lease.step()
+    lock.lost = True
+    lease.renew()  # the thread's call
+    assert not lease.held and lease.reason == "workers_supervisor: its key was lost"
+
+
 class _Session:
     """The election's own session: renewals and releases on the lease table, logged in
     `sent`; `stall` makes its next statement hang, `fail` makes it raise."""
@@ -1277,6 +1291,27 @@ async def test_a_second_contender_takes_the_row_only_after_expiry_with_a_larger_
     await postgres.step(second, TTL + 1)  # the first stopped renewing
     assert second.held and second.token is not None and first.token is not None
     assert second.token > first.token
+
+
+async def test_under_postgres_a_renewal_call_leaves_the_row_election_to_the_steps(
+    postgres: _Postgres,
+) -> None:
+    """The thread's `renew` does nothing for a row election: its renewal finds the row
+    gone on the loop's own step, which ends the term before any new one is taken."""
+    lease = postgres.lease()
+    await postgres.step(lease)
+    first = lease.token
+    postgres.rows.rows.clear()  # loom reconcile --restored postgres
+    await asyncio.to_thread(lease.renew)  # what the supervisor renewal thread would call
+    assert postgres.sessions == [] and postgres.pooled == ["take"]
+    assert lease.held and lease.token == first
+    assert _election(lease).held and _election(lease)._term is not None
+    assert not lease.renews_on_thread()
+    await postgres.step(lease, TTL / 6)
+    assert not lease.held and lease.token is None
+    assert lease.reason == "workers_supervisor: its row is gone; a later round takes a new term"
+    assert postgres.pooled == ["take"] and len(postgres.sessions) == 1
+    assert postgres.sessions[0].ended == "closed"
 
 
 async def test_a_renewal_that_finds_no_row_ends_the_term_and_takes_none_that_round(
