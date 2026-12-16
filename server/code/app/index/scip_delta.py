@@ -711,10 +711,11 @@ async def _mark_stale(
     bytes the build did not compile, or that nothing here can tie to `commit` where the
     mirror cannot be read (`uncovered_of`), and the mark of each other file in
     `refreshed` emptied (this delta applied or deleted it, or the entry no longer keeps
-    it), as is the mark of a file the commit holds no file at (one the previous build
-    deleted, which no apply of this build names again). `marked` is the tier's marks read
-    once by the caller (`apply_delta`), before the rounds ran. Another tier's marks are
-    never read or written, so tiers applying side by side keep both."""
+    it), as is the mark of a file the commit holds no file at once its compiler rows are
+    gone too (one the previous build deleted, which no apply of this build names again).
+    `marked` is the tier's marks read once by the caller (`apply_delta`), before the
+    rounds ran. Another tier's marks are never read or written, so tiers applying side
+    by side keep both."""
     # the rows newer than the watermark this build moves are read when it moves
     # (`mark_uncovered`), up to the stamp it writes: past it they read stale by age. A
     # tier dated by indexed_at ties none: its stamp reads them (`INDEXED_AT_TIERS`)
@@ -724,6 +725,11 @@ async def _mark_stale(
     refreshed -= skipped | uncovered
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     gone = await _gone_at(org, ns, commit, marked - refreshed - skipped - uncovered)
+    if gone:
+        # a file the commit lacks keeps its mark while its compiler rows stand: a late
+        # batch of an older commit, before the file was added, tombstones none of them
+        with own_write_reads():
+            gone -= await repo.scip_covered_paths(org, ns, sorted(gone))
     rows = {prefix + p: commit for p in sorted(skipped)}
     rows.update({prefix + p: REVISION_MARK + commit for p in sorted(uncovered)})
     rows.update({prefix + p: "" for p in sorted((marked & refreshed) | gone)})

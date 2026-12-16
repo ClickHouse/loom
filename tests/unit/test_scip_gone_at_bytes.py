@@ -214,3 +214,32 @@ async def test_a_gitlink_at_a_marked_path_is_gone(
     assert b"160000 commit" in _tree(work, second)
     await apply_delta(repo, ORG, NS, ScipDelta(commit=second, files=[_file(second)]), tier="clang")
     assert await _marks(repo) == set()
+
+
+async def test_a_late_batch_of_a_commit_before_the_file_keeps_its_revision_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second commit adds `LATE`, and its apply marked the file against it, as a move
+    marks a fast-tier row of a later commit whose bytes the build lacks. A late, empty
+    batch of the first commit, before the file was added, tombstones none of the second's
+    rows: the mark stands while they do, and the deletion that retires them ends it."""
+    from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
+
+    work = _mirror(tmp_path)
+    (work / LATE).unlink()
+    first = _commit(work, "one")
+    (work / LATE).write_text("int z;\n")
+    second = _commit(work, "add late")
+    repo = _world(tmp_path, monkeypatch, work)
+    delta = ScipDelta(commit=second, files=[_file(second, LATE)])
+    await apply_delta(repo, ORG, NS, delta, tier="clang")
+    await repo.set_states(ORG, NS, {f"{SCIP_STALE_PREFIX}clang:{LATE}": REVISION_MARK + second})
+    assert await _marks(repo) == {LATE}
+
+    await apply_delta(repo, ORG, NS, ScipDelta(commit=first), tier="clang")
+    assert await _marks(repo) == {LATE}
+
+    (work / LATE).unlink()
+    third = _commit(work, "delete late")
+    await apply_delta(repo, ORG, NS, ScipDelta(commit=third, deleted_files=[LATE]), tier="clang")
+    assert await _marks(repo) == set()
