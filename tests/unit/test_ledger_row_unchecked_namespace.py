@@ -61,6 +61,7 @@ _DIGEST = f"/{len(_TEXT)}"  # a text-class entry is `sha256:<16 hex>/<length>`
 
 # The code ops that skip the gate's namespace check and declare no `namespace` field.
 _CODE_OPS_NAMING_NONE = (
+    "code.draft_targets",
     "code.repo.add",
     "code.repo.remote_branches",
     "code.repo_group.delete",

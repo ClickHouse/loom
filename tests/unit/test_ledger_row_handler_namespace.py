@@ -1363,6 +1363,7 @@ _FILED_UNDER_NO_NAMESPACE = {
     "code.agent_sessions": _SEVERAL_CODE_NAMESPACES,
     "code.agent_use": _SEVERAL_CODE_NAMESPACES,
     "code.draft_doc": "the handler reads the repository's trunk and writes a target it resolves",
+    "code.draft_targets": "the handler's check on the repository's trunk notes no namespace",
     "code.repos": _SEVERAL_CODE_NAMESPACES,
     "code.session_timeline": _SEVERAL_CODE_NAMESPACES,
     "collection.create": _NO_ROLE_NEEDED,
