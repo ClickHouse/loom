@@ -79,29 +79,23 @@ async def test_a_fixture_never_indexed_fails_the_seed_by_name(
     assert seeding.tiers == []
 
 
-@pytest.mark.parametrize(
-    "switch",
-    [
-        "code_scip_delta_enabled",
-        "code_scip_ts_delta_enabled",
-        "code_scip_py_delta_enabled",
-        "code_scip_go_delta_enabled",
-        "code_scip_jvm_delta_enabled",
-    ],
+_COMPILER_SWITCHES = (
+    "code_scip_delta_enabled",
+    "code_scip_ts_delta_enabled",
+    "code_scip_py_delta_enabled",
+    "code_scip_go_delta_enabled",
+    "code_scip_jvm_delta_enabled",
 )
+
+
+@pytest.mark.parametrize("switch", _COMPILER_SWITCHES)
 async def test_the_smoke_fails_when_a_compiler_worker_is_disabled(
     monkeypatch: pytest.MonkeyPatch, switch: str
 ) -> None:
     """The image runs every compiler tier by default: the smoke refuses a stack with one
     switched off before it reads anything."""
     settings = docker_code_smoke.settings
-    for name in (
-        "code_scip_delta_enabled",
-        "code_scip_ts_delta_enabled",
-        "code_scip_py_delta_enabled",
-        "code_scip_go_delta_enabled",
-        "code_scip_jvm_delta_enabled",
-    ):
+    for name in _COMPILER_SWITCHES:
         monkeypatch.setattr(settings, name, name != switch)
     with pytest.raises(AssertionError, match="A compiler worker is disabled"):
         await docker_code_smoke.main()

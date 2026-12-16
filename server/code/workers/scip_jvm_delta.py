@@ -551,8 +551,9 @@ def _note_outdated(state: IndexState) -> bool:
     _tools reads the toolchain): its root rules are higher, or it finds a build tool that
     pass did not. Lower stored rules never rebuild, so an older build that runs the entry
     during a roll leaves a newer build's key alone, and a lost tool can only build less.
-    False when the tier skips on this host: a window then skips with the toolchain's
-    reason, and a current pass keeps its record."""
+    False when this host has no JVM toolchain (_tools gives none): a window then skips
+    with the toolchain's reason, and a current pass keeps its record. The cache root is
+    checked later, in _resolve_paths, after a rebuild has cleared the watermark."""
     tools, _ = _tools()
     if tools is None:
         return False

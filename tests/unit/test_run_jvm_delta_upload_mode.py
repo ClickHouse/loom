@@ -2559,7 +2559,7 @@ def _maven_skips() -> list[str]:
     return out.split("\0")[:-1]
 
 
-_GOALS = ["--batch-mode", "--no-transfer-progress", "package", "-DskipTests"]
+_GOALS = ["--batch-mode", "--no-transfer-progress", "-U", "package", "-DskipTests"]
 
 
 def _runs(calls: str, tool: str) -> list[list[str]]:

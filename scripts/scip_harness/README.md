@@ -284,7 +284,7 @@ Maven's `package`:
 ```bash
 scip-java index --build-tool=Maven --targetroot <rw>/tr --output <rw>/idx.scip \
   --aggregate-allow-empty-index \
-  -- --batch-mode --no-transfer-progress package -DskipTests <MAVEN_SKIPS>
+  -- --batch-mode --no-transfer-progress -U package -DskipTests <MAVEN_SKIPS>
 ```
 
 Its index documents the Java of every module in the reactor, relative to the root,
@@ -471,7 +471,9 @@ allowlist. `JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
 job may run (default 7200); a job past it is stopped, and its root's log is one line
 that names the limit. Every build resolves its dependencies into `JVM_M2` when
 it is set (default: a directory under the pass's temporary directory); the worker sets
-it to the entry's `m2/`, which it keeps across passes. With
+it to the entry's `m2/`, which it keeps across passes. Maven runs with `-U`, so a
+build looks again for a dependency an earlier pass of the entry did not find and
+for a newer snapshot instead of reusing what Maven cached there. With
 `JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
 temporary directory inside its root build's own directory, as job mode does (below),
 so a rerun by hand builds within the worker's limits. In these modes each root's log

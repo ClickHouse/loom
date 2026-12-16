@@ -1004,7 +1004,7 @@ root with Java runs, in its directory:
 ```bash
 scip-java index --build-tool=Maven --targetroot <rw>/tr --output <rw>/idx.scip \
   --aggregate-allow-empty-index \
-  -- --batch-mode --no-transfer-progress package -DskipTests <MAVEN_SKIPS>
+  -- --batch-mode --no-transfer-progress -U package -DskipTests <MAVEN_SKIPS>
 ```
 
 scip-java runs `./mvnw` when it is executable, else `mvn`, and adds
@@ -1099,12 +1099,15 @@ holding the marker `.loom-tier-cache` whose first line is `tier=jvm`. It keeps t
 entry's dependency caches across passes: `m2/`, the Maven repository, and `m2-user/`, the
 Maven wrapper's distributions (`MAVEN_USER_HOME`), each mounted writable into the build on
 its own, never the entry directory itself, which holds the marker. A window builds with
-what earlier passes downloaded; the caches are the entry's alone, never another
-repository's, since a build that can write a cache could plant an artifact the next build
-reuses. A pass writes its delta, its build's `HOME` (with the build's `~/.m2`) and each
-root build's own directory (scip-java's target root, the root's index and each JVM's
-`java.io.tmpdir`) in the entry's `work/`, which it removes after the pass, whether the
-pass applied or failed. A full run (the first pass, one whose base commit is
+what earlier passes downloaded. Each build runs Maven with `-U`, so a pass looks again for
+a dependency an earlier pass did not find and for a newer snapshot, where Maven would
+otherwise reuse the miss or the snapshot it cached until the repository's update interval
+passes, a day by default; a release it downloaded stays cached. The caches are the
+entry's alone, never another repository's, since a build that can write a cache could
+plant an artifact the next build reuses. A pass writes its delta, its build's `HOME`
+(with the build's `~/.m2`) and each root build's own directory (scip-java's target root,
+the root's index and each JVM's `java.io.tmpdir`) in the entry's `work/`, which it
+removes after the pass, whether the pass applied or failed. A full run (the first pass, one whose base commit is
 gone, and a rebuild after a note's inputs changed, _Notes_ below) empties the entry first,
 the marker kept, so it downloads the entry's dependencies again. The tier refuses, with
 kind `permission`, an existing entry directory that holds anything and that it did not
@@ -1392,11 +1395,12 @@ Bounds: a host whose mirror round does not run (`LOOM_GIT_HISTORY=none`, or
 entry is gone stays until it is removed by hand; a JVM entry directory whose marker a job
 deleted while the worker died before writing it again is refused and not swept, so remove
 it by hand; a cache a build filled with a bad artifact stays until the entry's next full
-run or until its directory is removed by hand; processes that share a cache root must
-agree on its tier's switch, since one with the switch off removes every directory the
-other keeps there; and workers pods under the Postgres authority must not share a cache
-root at all, since each removes the caches of the entries another pod's shard holds, a
-pass still running there included.
+run or until its directory is removed by hand, while a dependency missing at one pass is
+looked for again at the next, since each build runs Maven with `-U`; processes that share
+a cache root must agree on its tier's switch, since one with the switch off removes every
+directory the other keeps there; and workers pods under the Postgres authority must not
+share a cache root at all, since each removes the caches of the entries another pod's
+shard holds, a pass still running there included.
 
 ### Repository-job sandbox
 

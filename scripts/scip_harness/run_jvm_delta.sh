@@ -26,10 +26,10 @@
 #                 builds run directly in <checkout>, which the worker moved to
 #                 <head> and cleaned; no worktree, no build-job helper.
 #
-# An upload yields to the in-process worker: where the code_scip_jvm_delta worker
-# of the install it reads the settings of owns the entry (switched on, on Linux),
-# it prints `>> <namespace>: the code_scip_jvm_delta worker owns the jvm tier —
-# skipping` and exits 0 before it fetches anything.
+# An upload yields to the in-process worker: where the install whose settings it
+# reads runs the code_scip_jvm_delta worker for the entry (switched on, on Linux,
+# and the worker owns the entry), it prints `>> <namespace>: the code_scip_jvm_delta
+# worker owns the jvm tier — skipping` and exits 0 before it fetches anything.
 #
 # The build commands (mvn, scip-java) run the repository's own build code:
 # they never see LOOM_API_KEY — the writer credential stays with the
@@ -500,7 +500,10 @@ build_root_maven() {
     && grep -qE '(^|[[:space:]])-Xmx' "$cfg"; then
     opts=${opts#-Xmx* }
   fi
-  local goals=(--batch-mode --no-transfer-progress package -DskipTests "${MAVEN_SKIPS[@]}")
+  # -U: the worker's local repository outlives the pass, and without it Maven reuses a
+  # miss or a snapshot it cached there until the repository's update interval passes (a
+  # day by default); a release it downloaded stays cached either way
+  local goals=(--batch-mode --no-transfer-progress -U package -DskipTests "${MAVEN_SKIPS[@]}")
   langs=$(jvm_roots langs --root="$dir")
   if [[ " $langs " != *" java "* ]]; then
     # Scala and no Java outside resources: the build writes the payloads, and
