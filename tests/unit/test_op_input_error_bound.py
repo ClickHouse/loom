@@ -1,8 +1,9 @@
 """The validation of one op input builds at most `ERRORS_BUILT_MAX` errors.
 
-A list or object whose items can be refused states a maximum length or stops at its
-first invalid item (`Field(fail_fast=True)`), an object of typed values and a set
-always stop there, and a nested object that takes no unknown key is a `ClosedModel`.
+A list whose items can be refused states a maximum length or stops at its first
+invalid item (`Field(fail_fast=True)`); an object of typed keys or values, a set, a
+frozenset and a variable tuple always stop there; and a nested object that takes no
+unknown key is a `ClosedModel`.
 The registry cases read every op's input model through its field annotations and
 compute the most errors it can build; the transport cases send refused calls through
 the real router and the real MCP tool call and count what the refusal holds."""
@@ -15,6 +16,7 @@ from types import NoneType, UnionType
 from typing import (
     Annotated,
     Any,
+    ForwardRef,
     Literal,
     TypeAliasType,
     Union,
@@ -44,8 +46,10 @@ from server.operations.registry import ALL_OPERATIONS
 from tests.unit.nesting_transports import IDENT, Transports, probe, wire
 
 _REAL = {op.name: op for op in ALL_OPERATIONS}
-_LISTS = (list, set, frozenset)
+_SETS = (set, frozenset)
+_LISTS = (list, *_SETS)
 _FAIL_FAST = "Field(fail_fast=True): only a list checks its maximum before its items"
+_MAXIMUM_OR_FAIL_FAST = "max_length or Field(fail_fast=True)"
 
 
 @dataclass(frozen=True)
@@ -64,7 +68,7 @@ class _Collection:
             return ""
         if self.kind != "list":
             return _FAIL_FAST
-        return "" if self.max_length is not None else "max_length or Field(fail_fast=True)"
+        return "" if self.max_length is not None else _MAXIMUM_OR_FAIL_FAST
 
 
 @dataclass
@@ -113,9 +117,7 @@ def _declarer(model: type[BaseModel], name: str) -> str:
 def _model_errors(model: type[BaseModel], path: tuple[type[BaseModel], ...], walk: _Walk) -> float:
     """The most errors one object of `model` can build: those of its fields, and for a
     closed model one more for each field (a required one missing) and for each unknown
-    key it names. A model already on the path counts 1."""
-    if model in path:
-        return 1
+    key it names."""
     total: float = 0
     for name, info in model.model_fields.items():
         where = f"{_declarer(model, name)}.{name}"
@@ -151,9 +153,10 @@ def _errors(
     walk: _Walk,
 ) -> float:
     """The most errors a value declared as `kind` can build: 1 for a scalar, a closed
-    set of values or free-form content, the sum of the arms of a union and of the
-    positions of a fixed tuple. `metadata` is what the field, or the `Annotated` around
-    `kind`, states for it."""
+    set of values, or a list, a tuple or an object of free-form items, the sum of the
+    arms of a union and of the positions of a fixed tuple. `metadata` is what the field,
+    or the `Annotated` around `kind`, states for it. A shape it cannot count fails by
+    name: one it does not read, and a model that holds itself, whose levels multiply."""
     if isinstance(kind, TypeAliasType):
         return _errors(kind.__value__, metadata, path, where, walk)
     origin = get_origin(kind)
@@ -173,9 +176,13 @@ def _errors(
             _errors(arm, (), path, f"{where}[{position}]", walk)
             for position, arm in enumerate(get_args(kind))
         )
+    if kind in _SETS:
+        # A bare set holds free-form items.
+        return _collection_errors(kind.__name__, 1, metadata, where, walk)
     if origin in _LISTS or origin is tuple:
         item = get_args(kind)[0]
-        if _plain(item) is Any:
+        # A list or a tuple of free-form items refuses none of them; a set can.
+        if origin not in _SETS and _plain(item) is Any:
             return 1
         item_errors = _errors(item, (), path, where + "[]", walk)
         # Named by its kind: only a list checks its maximum before its items.
@@ -189,8 +196,12 @@ def _errors(
             entry_errors += _errors(value, (), path, where + "{}", walk)
         return _collection_errors("object", entry_errors, metadata, where, walk)
     unread = origin is not None or is_typeddict(kind) or is_dataclass(kind)
+    unread = unread or isinstance(kind, str | ForwardRef)
     assert not unread, f"{where}: {kind!r} is a shape this walk does not read"
     if isinstance(kind, type) and issubclass(kind, BaseModel):
+        assert kind not in path, (
+            f"{where}: {kind.__name__} holds itself, a shape this walk does not count"
+        )
         return _model_errors(kind, path, walk)
     return 1
 
@@ -208,8 +219,8 @@ def test_a_collection_that_can_refuse_an_item_states_a_maximum_or_stops_at_its_f
     None
 ):
     """Fails when a list of an op input whose items can be refused states neither
-    `max_length` nor `fail_fast`, or an object of typed values or keys, or a set, has no
-    `fail_fast`."""
+    `max_length` nor `fail_fast`, or an object of typed keys or values, a set, a
+    frozenset or a variable tuple has no `fail_fast`."""
     unbounded = sorted(
         f"{declared.where} ({declared.kind}): add {declared.missing}"
         for declared in _FOUND.collections
@@ -267,9 +278,12 @@ class _Refused:
     listed: tuple[dict[str, Any], ...] = ()
 
 
-_MANY = 10_000
+# More invalid items than a refusal lists.
+_MANY = ERRORS_LISTED + 2
 _WRONG_TEXT = {"type": "string_type", "msg": "Input should be a valid string"}
 _DEFAULTS_FIELDS = len(NamespaceRetrievalDefaults.model_fields)
+# Two keys more than a closed object names one by one: its fields and `UNKNOWN_KEYS_NAMED`.
+_DEFAULTS_KEYS = _DEFAULTS_FIELDS + UNKNOWN_KEYS_NAMED + 2
 # More unknown keys than a closed model names, on an object that holds no field.
 _UNKNOWN = _keyed(UNKNOWN_KEYS_NAMED + 2)
 _REFUSED = [
@@ -307,7 +321,12 @@ _REFUSED = [
     ),
     _Refused(
         "namespace.register",
-        {"org": "o", "namespace": "n", "owner_email": "a@b.c", "retrieval_defaults": _keyed(_MANY)},
+        {
+            "org": "o",
+            "namespace": "n",
+            "owner_email": "a@b.c",
+            "retrieval_defaults": _keyed(_DEFAULTS_KEYS),
+        },
         collection="retrieval_defaults",
         items=set(),
         built=1,
@@ -315,8 +334,8 @@ _REFUSED = [
             {
                 "type": "too_many_keys",
                 "loc": ["retrieval_defaults"],
-                "msg": f"Object should have at most {_DEFAULTS_FIELDS} keys, not {_MANY}",
-                "ctx": {"max_keys": _DEFAULTS_FIELDS, "keys": _MANY},
+                "msg": f"Object should have at most {_DEFAULTS_FIELDS} keys, not {_DEFAULTS_KEYS}",
+                "ctx": {"max_keys": _DEFAULTS_FIELDS, "keys": _DEFAULTS_KEYS},
             },
         ),
     ),
@@ -358,6 +377,31 @@ _REFUSED = [
         collection="subjects",
         items={0},
         built=len(_UNKNOWN) + _required(KnowledgeSourceCrawlSubject),
+    ),
+]
+
+# The declarations that state `fail_fast` inside the annotation: on an item of a list,
+# on one arm of a wider union and on an arm of an object's value. Each is the op, the
+# field, a call whose collection is invalid in every item, and the errors of its first
+# invalid item, where a union adds one for its other arm.
+_STATED_INSIDE: list[tuple[str, str, dict[str, Any], int]] = [
+    ("code.tests_for", "facets", {**IDENT, "facets": [_keyed(_MANY)]}, 1),
+    (
+        "knowledge.update_metadata",
+        "hidden_visible",
+        {"org": "o", "namespace": "n", "source_uri": "u", "hidden_visible": list(range(_MANY))},
+        2,
+    ),
+    (
+        "memory.set_from_messages",
+        "record_schema",
+        {
+            **IDENT,
+            "messages": [{"content": "c"}],
+            "memory_key": "k",
+            "record_schema": {"k": list(range(_MANY))},
+        },
+        2,
     ),
 ]
 
@@ -441,11 +485,18 @@ def test_a_refusal_holds_the_errors_of_the_first_invalid_item(
 
 def test_the_estimate_is_not_below_what_validation_builds() -> None:
     """Fails when the estimate the ceiling is held against undercounts: a refused body
-    builds more errors than the estimate of its op, or a closed model sent its fields
-    and `UNKNOWN_KEYS_NAMED` keys, all unknown, builds more than the model's estimate."""
+    builds more errors than the estimate of its op, a collection that states `fail_fast`
+    inside its annotation builds more than its first invalid item's errors or than the
+    estimate of its field, or a closed model sent its fields and `UNKNOWN_KEYS_NAMED`
+    keys, all unknown, builds more than the model's estimate."""
     for case in _REFUSED:
         built = _refusal(_REAL[case.op].input_model, case.arguments).error_count()
         assert built <= _ESTIMATES[case.op], case.op
+    for op, name, arguments, first in _STATED_INSIDE:
+        stated = _REAL[op].input_model
+        built = _refusal(stated, arguments).error_count()
+        assert built == first, op
+        assert built <= _declared(stated, name)[0] <= _ESTIMATES[op], op
     for model in (ApplyRowRef, KnowledgeSourceCrawlSubject):
         most = len(model.model_fields) + UNKNOWN_KEYS_NAMED
         built = _refusal(model, _keyed(most)).error_count()
@@ -479,7 +530,7 @@ def _declared(model: type[BaseModel], name: str) -> tuple[float, list[str]]:
     info = model.model_fields[name]
     walk = _Walk()
     errors = _errors(info.annotation, tuple(info.metadata), (), name, walk)
-    return errors, [declared.missing for declared in walk.collections]
+    return errors, sorted(declared.missing for declared in walk.collections)
 
 
 @pytest.mark.parametrize(
@@ -503,6 +554,77 @@ def test_only_a_list_is_counted_by_its_maximum(
     assert _declared(_Stated, name) == (estimate, [missing])
     assert _refusal(_Stopped, {name: wrong}).error_count() == 1
     assert _declared(_Stopped, name) == (1, [""])
+
+
+class _Shaped(BaseModel):
+    """One field for each other shape the walk reads: an object and a set of free-form
+    items with a maximum, a bound stated on a union of two collections, and `fail_fast`
+    stated inside the annotation."""
+
+    counted: dict[str, str] = Field(default_factory=dict, max_length=_HELD)
+    loose: set[Any] = Field(default_factory=set, max_length=_HELD)
+    loose_frozen: frozenset[Any] = Field(default_factory=frozenset, max_length=_HELD)
+    bare: set = Field(default_factory=set, max_length=_HELD)
+    loose_stopped: set[Any] = Field(default_factory=set, max_length=_HELD, fail_fast=True)
+    either: list[str] | dict[str, str] = Field(default_factory=list, max_length=_HELD)
+    inside_item: list[Annotated[dict[str, str], Field(fail_fast=True)]] = Field(
+        default_factory=list, max_length=_HELD
+    )
+    inside_arm: Annotated[list[str], Field(fail_fast=True)] | Literal["all"] | None = None
+    inside_value: dict[str, str | Annotated[list[str], Field(fail_fast=True)]] | None = Field(
+        default=None, fail_fast=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "estimate", "missing"),
+    [
+        ("counted", math.inf, [_FAIL_FAST]),
+        ("loose", math.inf, [_FAIL_FAST]),
+        ("loose_frozen", math.inf, [_FAIL_FAST]),
+        ("bare", math.inf, [_FAIL_FAST]),
+        ("loose_stopped", 1, [""]),
+        ("either", math.inf, [_FAIL_FAST, _MAXIMUM_OR_FAIL_FAST]),
+        ("inside_item", _HELD, ["", ""]),
+        ("inside_arm", 2, [""]),
+        ("inside_value", 2, ["", ""]),
+    ],
+    ids=[
+        "object with a maximum",
+        "set of free-form items",
+        "frozenset of free-form items",
+        "bare set",
+        "set of free-form items that stops",
+        "bound on a union of two collections",
+        "fail_fast on an item of a list",
+        "fail_fast on one arm of a union",
+        "fail_fast on an arm of an object's value",
+    ],
+)
+def test_the_walk_counts_each_declared_shape(
+    name: str, estimate: float, missing: list[str]
+) -> None:
+    """Fails when the walk counts an object by its maximum, passes over a set of
+    free-form items, which can still refuse one, lets a bound stated on a union of two
+    collections reach an arm, or misses a `fail_fast` stated inside an annotation: on an
+    item of a list, on one arm of a wider union, on an arm of an object's value."""
+    assert _declared(_Shaped, name) == (estimate, missing)
+
+
+class _Node(BaseModel):
+    """A model that holds itself."""
+
+    children: list[_Node] = Field(default_factory=list, max_length=_HELD)
+
+
+def test_the_walk_refuses_a_shape_it_cannot_count() -> None:
+    """Fails when the walk counts a model that holds itself once, where each level of it
+    multiplies, or reads a name that is not resolved to a type as a scalar."""
+    with pytest.raises(AssertionError, match=r"_Node\.children\[\]: _Node holds itself"):
+        _model_errors(_Node, (), _Walk())
+    for unresolved in (ForwardRef("Later"), "Later"):
+        with pytest.raises(AssertionError, match="later: .* is a shape this walk does not read"):
+            _errors(unresolved, (), (), "later", _Walk())
 
 
 class _Two(ClosedModel):
