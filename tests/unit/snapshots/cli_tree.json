@@ -3824,16 +3824,157 @@
            "metavar": null
           }
          ]
+        },
+        "extract-pr": {
+         "prog": "loom decisions extract-pr",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.decisions:_cmd_extract_pr"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org",
+            "namespace",
+            "pr",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "The repository's org",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "The repository's trunk code namespace",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--pr"
+           ],
+           "dest": "pr",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": true,
+           "help": "The merged PR's number",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "write the decision records (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
-        "extract": "loom decisions extract"
+        "extract": "loom decisions extract",
+        "extract-pr": "loom decisions extract-pr"
        },
        "choices_help": [
         {
          "dest": "extract",
          "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
          "metavar": "extract"
+        },
+        {
+         "dest": "extract-pr",
+         "help": "Read one merged pull request's description into decision records, as read-back would: its title and description without the Loom decisions block, HTML comments, checkbox lines and CI blocks, at most 5 decisions a PR, counting those an earlier read wrote that the description still states, each with an exact quote of its outcome and reason, written undecided into the repository's trunk code namespace citing pr:<host>/<owner>/<name>#<n>. A description under LOOM_CODE_PR_DECISIONS_MIN_CHARS calls no model and leaves the decisions an earlier read wrote as they are. Dry run by default (still calls the model); --apply writes. Runs whether read-back is on or off, for any merged PR. Exits 1 when it could not run (not a trunk code namespace, a repository whose PRs are on neither GitHub nor a Forgejo host, the PR not merged or not readable on the forge, no usable model), 2 when a write or a read it needed was refused or failed.",
+         "metavar": "extract-pr"
         }
        ]
       }
@@ -4538,6 +4679,8 @@
                 "recording_links",
                 "recording_links",
                 "credential_file",
+                "retention_days",
+                "retention_scope",
                 "dry_run",
                 "no_mining",
                 "backfill_days",
@@ -4780,6 +4923,39 @@
                "type": null,
                "required": true,
                "help": "The file holding the source's read-only credential (slack: the app's xoxb- bot token, bare or as JSON); - reads it from stdin",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--retention-days"
+               ],
+               "dest": "retention_days",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "Delete each document for good D days after its own time (a meeting's start, a document's last change); default none",
+               "metavar": "D"
+              },
+              {
+               "option_strings": [
+                "--retention-scope"
+               ],
+               "dest": "retention_scope",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "discussions",
+                "all"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "What retention reaches: meeting transcripts and Slack items, or every document (notion and linear need all); default the kind's",
                "metavar": null
               },
               {
@@ -47167,7 +47343,7 @@
     "namespace": {
      "prog": "loom namespace",
      "usage": null,
-     "description": "`loom namespace`: the namespaces you reach, a namespace's settings, its tune drafts and\ntaking a namespace up.\n\n  loom namespace list\n  loom namespace show support\n  loom namespace set support retention_days=30 proposal_policy.mode=auto --apply\n  loom namespace tune support --out drafts.json\n  loom namespace tune support --from drafts.json --only 1 --apply\n  loom namespace take-up support\n\n`list` prints one line for each namespace you reach: your role on it, its kind and\nwhether it is in your sessions. A join request that waits for an admin is printed as\n`<role> requested, waiting`, not as a role you hold.\n\n`show` prints the settings a namespace's row holds, one line a field, each value as the\ntoken that sets it: the owner, the tags, the visibility, the retention, the review rule,\nthe curator's mode, the reminder inbox, the proposal rule, the user-correction switch\nand the coverage sweep first, then every other field the server answers.\n\n`set` changes settings of a registered namespace, written as `name=value` tokens. It\nreads the row and sends the stored owner and tags with only the fields that differ, so\nevery other setting keeps its value. It is a dry run until `--apply`, which sends a\nperson's change (`protected_prefixes`) only once the person at the terminal agrees.\n\n`tune` reads the drafts of changes to the namespace's guide, categories and other\nsettings, and writes nothing. `--out FILE` keeps them with the values they were read\nwith. `--from FILE` prints the drafts you choose, and with `--apply` sends their ids,\nnever a text, so the server applies only a draft it still proposes.\n\n`take-up` records your visit to a namespace, which puts a namespace you hold a grant on\nin your sessions.\n\nEvery action takes `--json`, which prints what the server answered, or for a dry run of\n`set` and of `tune --from` the body `--apply` would send, and `--org`, `--server` and\n`--profile`; `loom namespace <action> --help` describes each action.\n\nExit codes: 0 when the row, a dry run, a listing or the drafts were printed, a change\nwas applied or had nothing to change, every chosen draft is `applied` or `noop`, or the\nvisit was recorded; 1 when the namespace has no row, the server refused the call or\ndid not apply a changed field, the person at the terminal said no, or a chosen draft\nis `refused`, `not_proposed`, `not_applicable` or `failed`; 2 for a usage error,\nbefore any request, or a person's change with no terminal.\n",
+     "description": "`loom namespace`: the namespaces you reach, a namespace's settings, its tune drafts and\ntaking a namespace up.\n\n  loom namespace list\n  loom namespace show support\n  loom namespace set support retention_days=30 proposal_policy.mode=auto --apply\n  loom namespace tune support --out drafts.json\n  loom namespace tune support --from drafts.json --only 1 --apply\n  loom namespace take-up support\n\n`list` prints one line for each namespace you reach: your role on it, its kind and\nwhether it is in your sessions. A join request that waits for an admin is printed as\n`<role> requested, waiting`, not as a role you hold.\n\n`show` prints the settings a namespace's row holds, one line a field, each value as the\ntoken that sets it: the owner, the tags, the visibility, the retention, the review rule,\nthe curator's mode, the reminder inbox, the proposal rule, the user-correction switch,\nthe link-suggestion switch and the coverage sweep first, then every other field the\nserver answers.\n\n`set` changes settings of a registered namespace, written as `name=value` tokens. It\nreads the row and sends the stored owner and tags with only the fields that differ, so\nevery other setting keeps its value. It is a dry run until `--apply`, which sends a\nperson's change (`protected_prefixes`) only once the person at the terminal agrees.\n\n`tune` reads the drafts of changes to the namespace's guide, categories and other\nsettings, and writes nothing. `--out FILE` keeps them with the values they were read\nwith. `--from FILE` prints the drafts you choose, and with `--apply` sends their ids,\nnever a text, so the server applies only a draft it still proposes.\n\n`take-up` records your visit to a namespace, which puts a namespace you hold a grant on\nin your sessions.\n\nEvery action takes `--json`, which prints what the server answered, or for a dry run of\n`set` and of `tune --from` the body `--apply` would send, and `--org`, `--server` and\n`--profile`; `loom namespace <action> --help` describes each action.\n\nExit codes: 0 when the row, a dry run, a listing or the drafts were printed, a change\nwas applied or had nothing to change, every chosen draft is `applied` or `noop`, or the\nvisit was recorded; 1 when the namespace has no row, the server refused the call or\ndid not apply a changed field, the person at the terminal said no, or a chosen draft\nis `refused`, `not_proposed`, `not_applicable` or `failed`; 2 for a usage error,\nbefore any request, or a person's change with no terminal.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -47330,7 +47506,7 @@
         "show": {
          "prog": "loom namespace show",
          "usage": null,
-         "description": "Print the settings a namespace's row holds.\n\n  loom namespace show support\n  loom namespace show support --json\n\nThe command posts `namespace.get` and prints one line a field: its name and its value.\nA setting is named as `namespace.register` takes it and its value is the token that sets\nit; the answer also holds fields no setting changes, such as `own`, `classification` and\n`guide_revision`. A text is printed as it is; an empty text, a number, a switch, a list,\nan object and `null` are printed as JSON, the form `name:=json` takes. First come the\nowner, the tags, the visibility, the retention, the review rule, the curator's mode, the\nreminder inbox, the proposal rule, the user-correction switch and the coverage sweep;\nthen, after a blank line, every other field the server answers, in its order. A field\nthe server does not serve prints no line.\n\n`--json` prints the operation's answer. The caller is a viewer of the namespace.\n\nExit codes: 0 when the row was printed, 1 when the namespace has no row or the server\nrefused the call, 2 for a usage error.\n",
+         "description": "Print the settings a namespace's row holds.\n\n  loom namespace show support\n  loom namespace show support --json\n\nThe command posts `namespace.get` and prints one line a field: its name and its value.\nA setting is named as `namespace.register` takes it and its value is the token that sets\nit; the answer also holds fields no setting changes, such as `own`, `classification` and\n`guide_revision`. A text is printed as it is; an empty text, a number, a switch, a list,\nan object and `null` are printed as JSON, the form `name:=json` takes. First come the\nowner, the tags, the visibility, the retention, the review rule, the curator's mode, the\nreminder inbox, the proposal rule, the user-correction switch, the link-suggestion switch\nand the coverage sweep; then, after a blank line, every other field the server answers,\nin its order. A field the server does not serve prints no line.\n\n`--json` prints the operation's answer. The caller is a viewer of the namespace.\n\nExit codes: 0 when the row was printed, 1 when the namespace has no row or the server\nrefused the call, 2 for a usage error.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -47452,7 +47628,7 @@
         "set": {
          "prog": "loom namespace set",
          "usage": null,
-         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register`: the stored owner and tags, which a register replaces, and only\nthe fields that differ from the stored row, so every other setting keeps its value.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\n`protected_prefixes` is a person's change: `--apply` asks the person at the terminal\nbefore it sends one, and without a terminal sends nothing and exits 2.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\n`--json` prints the row a dry run would send, and with `--apply` the operation's answer.\nThe caller is an admin of the namespace; a refusal is printed as the server gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, the server refused the call or did not apply a changed\nfield, or the person at the terminal said no; 2 for a usage error, before any request,\nor a person's change with no terminal.\n",
+         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register`: the stored owner and tags, which a register replaces, and only\nthe fields that differ from the stored row, so every other setting keeps its value.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\n`protected_prefixes` is a person's change: `--apply` asks the person at the terminal\nbefore it sends one, and without a terminal sends nothing and exits 2.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\n`--json` prints the row a dry run would send, and with `--apply` the operation's answer.\nThe caller is an admin of the namespace; a refusal is printed as the server gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, the server refused the call or did not apply a changed\nfield, or the person at the terminal said no; 2 for a usage error, before any request,\nor a person's change with no terminal.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,

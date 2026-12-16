@@ -4,7 +4,8 @@ cascade's trace and no content refusal, edges `retired`), keeps each one a perso
 behind (pinned, attested, edited, outcome recorded) with that reason and leaves another
 writer's decision citing it as it was, lists the document as recently deleted with the
 decisions a restore brings back, and its restore brings them back with their ids; a
-privacy removal purges the unpinned decision and keeps the pinned one with no quote;
+privacy removal purges the unpinned decision and keeps the pinned one with no quote, of
+a document at an address of a PR's shape too, before and after the document purge;
 `decisions_of` and the namespace report count them. A delete under a deferred privacy
 record retires them as `deleted`, and once the record is cancelled the restore brings
 them back. A document an older build deletes and restores (its own tombstone and row)
@@ -334,6 +335,37 @@ async def test_a_privacy_removal_purges_the_unpinned_decision_and_keeps_no_quote
         KnowledgeRestoreInput(org=org, namespace=NS, source_uri=URI)
     )
     assert (out.restored, out.reason) == (False, "purged")
+
+
+@pytest.mark.parametrize("purged", [False, True], ids=["removed", "purged"])
+async def test_a_privacy_removal_of_a_document_at_a_pr_address_purges_its_decisions(
+    org: str, purged: bool
+) -> None:
+    """A document stored at an address of a PR's shape reads as any document: its privacy
+    removal purges the decisions mined from it, and so does the removal record once the
+    document purge has taken every row of it."""
+    from server.knowledge.app import document_removals
+    from server.knowledge.workers import document_purge
+
+    uri = "pr:github.com/acme/shop#7"
+    with lineage.as_person(org, [NS], ANA):
+        await lineage.add(org, NS, uri)
+    keys = await lineage.mine(org, NS, uri)
+    assert keys
+    await lineage.privacy_remove(org, NS, uri)
+    if purged:
+        records = await document_removals.removals_where(org, NS, state="removed", limit=10)
+        assert await document_purge._purge_batch(org, NS, records, "p_pr") == (1, 0, 0)
+        assert await document_state.head_facts(org, NS, [uri]) == {}
+    for _ in range(30):
+        await _pass(org)
+        states = {e["memory_key"]: e for e in await lineage.edges(org, namespace=NS)}
+        if all(states[k]["state"] == "deleted" for k in keys):
+            break
+    assert {(states[k]["state"], states[k]["cause"], states[k]["quotes"]) for k in keys} == {
+        ("deleted", "retention", "[]")
+    }
+    assert not set(keys) & set(await lineage.rows(org, NS))
 
 
 async def test_a_delete_whose_privacy_removal_was_deferred_then_cancelled_restores_its_decisions(

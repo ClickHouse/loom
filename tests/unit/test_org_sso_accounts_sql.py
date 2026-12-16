@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.auth import grant_claims, jit, login, sso_links
-from server.core import pg
+from server.core import grant_cache, pg
 from server.settings import settings
 from tests.unit import org_connection_fake
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -159,10 +159,10 @@ async def test_a_link_a_connection_makes_carries_its_issuer(
     ch.create(_account("acme", "eve", "eve@b.example", "argon2-hash"))
     monkeypatch.setattr(grant_claims, "account_change", lambda *_a, **_k: contextlib.nullcontext())
 
-    async def no_policy_bump(*_a: Any) -> None:  # no Postgres here
+    async def no_generation_bump(*_a: Any) -> None:  # no Postgres here
         pass
 
-    monkeypatch.setattr(pg, "bump_policy", no_policy_bump)
+    monkeypatch.setattr(grant_cache, "_changed_in_postgres", no_generation_bump)
     linked = await sso_links.link_live(
         "eve@b.example", [("acme", "eve"), ("beta", "victim")], "self", issuer=ACME_ISSUER
     )

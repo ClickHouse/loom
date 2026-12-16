@@ -15185,6 +15185,7 @@ type NamespaceEntry struct {
 	CuratorMode          *string           `json:"curator_mode,omitempty"`
 	ReviewPolicy         *string           `json:"review_policy,omitempty"`
 	UserCorrections      Optional[bool]    `json:"user_corrections,omitempty"`
+	LinkSuggestions      Optional[bool]    `json:"link_suggestions,omitempty"`
 	CreatedAt            string            `json:"created_at"`
 	UpdatedAt            string            `json:"updated_at"`
 }
@@ -15239,6 +15240,7 @@ type NamespaceGetOutput struct {
 	CaptureGenerationIo                 Optional[bool]                         `json:"capture_generation_io,omitempty"`
 	CoverageSweep                       Optional[bool]                         `json:"coverage_sweep,omitempty"`
 	UserCorrections                     Optional[bool]                         `json:"user_corrections,omitempty"`
+	LinkSuggestions                     Optional[bool]                         `json:"link_suggestions,omitempty"`
 	ConsolidationEnabled                Optional[bool]                         `json:"consolidation_enabled,omitempty"`
 	DailyCostCapUsd                     Optional[float64]                      `json:"daily_cost_cap_usd,omitempty"`
 	DailyUserCostCapUsd                 Optional[float64]                      `json:"daily_user_cost_cap_usd,omitempty"`
@@ -15550,6 +15552,7 @@ type NamespaceRegisterInput struct {
 	CaptureGenerationIo        Optional[bool]                       `json:"capture_generation_io,omitempty"`
 	CoverageSweep              Optional[bool]                       `json:"coverage_sweep,omitempty"`
 	UserCorrections            Optional[bool]                       `json:"user_corrections,omitempty"`
+	LinkSuggestions            Optional[bool]                       `json:"link_suggestions,omitempty"`
 	ConsolidationEnabled       Optional[bool]                       `json:"consolidation_enabled,omitempty"`
 	DailyCostCapUsd            Optional[float64]                    `json:"daily_cost_cap_usd,omitempty"`
 	DailyUserCostCapUsd        Optional[float64]                    `json:"daily_user_cost_cap_usd,omitempty"`
