@@ -155,7 +155,7 @@ async def test_two_writers_that_read_one_value_one_lands_and_the_other_decides_a
 
 async def test_many_writers_on_one_key_lose_no_update(store: ControlStore) -> None:
     key = _key()
-    assert await store.create(key, {"n": 0})
+    assert await store.create(key, {"ids": []})
     lost = 0
     real = type(store).cas
 
@@ -168,19 +168,26 @@ async def test_many_writers_on_one_key_lose_no_update(store: ControlStore) -> No
     type(store).cas = counting  # type: ignore[method-assign]
     try:
 
-        async def decide(cur: Versioned | None) -> Change[None]:
-            assert cur is not None
-            return write({**cur.body, "n": cur.body["n"] + 1}, None)
+        def decide_for(uid: str) -> Any:
+            async def decide(cur: Versioned | None) -> Change[None]:
+                assert cur is not None
+                ids = list(cur.body["ids"])
+                if uid in ids:
+                    return keep(None)
+                return write({"ids": [*ids, uid]}, None)
 
-        async def writer() -> None:
-            for _ in range(10):
-                await mutate(store, key, decide)
+            return decide
 
-        await asyncio.gather(*(writer() for _ in range(8)))
+        async def writer(who: int) -> None:
+            for i in range(10):
+                await mutate(store, key, decide_for(f"{who}-{i}"))
+
+        await asyncio.gather(*(writer(w) for w in range(8)))
     finally:
         type(store).cas = real  # type: ignore[method-assign]
     got = await store.read(key)
-    assert got is not None and got.body["n"] == 80 and got.rev == 81
+    assert got is not None and got.rev == 81
+    assert sorted(got.body["ids"]) == sorted(f"{w}-{i}" for w in range(8) for i in range(10))
     assert lost > 0, "eight writers on one key raced and the losers decided again"
 
 

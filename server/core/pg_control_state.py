@@ -10,15 +10,18 @@ delete. A row is never physically deleted: `read`/`read_prefix` skip tombstones,
 revives a tombstone by `UPDATE` from its revision and generation with a new `gen` and
 `rev = tombstone rev + 1`, and `cas`/`delete_if` never match a tombstone, so a key's revision
 never restarts. Each statement is its own short transaction on the pool (`pg.fetchrow`), and no
-ClickHouse call waits inside one.
+ClickHouse call waits inside one. Every write (the insert, the revive, a compare-and-set and a
+delete) is refused past the request's write deadline, so a revive cannot make a tombstone live
+after erasure assumed writes stopped.
 """
 
 from __future__ import annotations
 
+import json
 import secrets
 from typing import Any, Literal
 
-from server.core import pg
+from server.core import pg, write_deadline
 from server.core.control_state import TOMBSTONE_BODY, Versioned, is_tombstone
 
 READ = "SELECT key, rev, by, gen, body FROM loom.control_state"
@@ -41,7 +44,8 @@ TOMBSTONE_UPDATE = (
 
 
 def _versioned(r: Any) -> Versioned:
-    return Versioned(str(r["key"]), int(r["rev"]), str(r["gen"]), str(r["by"]), dict(r["body"]))
+    body = json.loads(json.dumps(r["body"]))
+    return Versioned(str(r["key"]), int(r["rev"]), str(r["gen"]), str(r["by"]), body)
 
 
 def _reject_tombstone_body(body: dict[str, Any]) -> None:
@@ -101,6 +105,7 @@ class PgControlState:
     async def _revive(
         self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
     ) -> int | Literal[False]:
+        write_deadline.check("a control-state revive")
         row = await pg.fetchrow(
             REVIVE, key, tombstone.rev, tombstone.gen, by, gen, body, TOMBSTONE_BODY
         )
@@ -111,12 +116,14 @@ class PgControlState:
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         _reject_tombstone_body(body)
+        write_deadline.check("a control-state write")
         return (
             await pg.fetchrow(UPDATE, key, rev, gen, secrets.token_hex(8), body, TOMBSTONE_BODY)
             is not None
         )
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+        write_deadline.check("a control-state delete")
         row = await pg.fetchrow(
             TOMBSTONE_UPDATE,
             key,

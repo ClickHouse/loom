@@ -438,18 +438,18 @@ async def mutate[T](
     once. A body equal to the current body is a no-op too: nothing is written and the answer
     carries the revision read. `decide` runs between the read and the write and may wait on
     anything: what it saw is only used if the key is still at the `rev` and `gen` it was read
-    at when the write lands. `before_write` is called before each write is sent, for a caller
+    at when the write lands. The body read is snapshotted before `decide`, so a decision may
+    edit the object it was handed in place: the comparison is against the body as read.
+    `before_write` is called before each write is sent, for a caller
     that must know the write may land from there on whatever the answer."""
     for attempt in range(ATTEMPTS):
         cur = await state.read(key)
+        original = None if cur is None else json.dumps(cur.body, sort_keys=True)
         change = await decide(cur)
         body = change.body
         if body is not None:
             _reject_tombstone_body(body)
-        if body is None or (
-            cur is not None
-            and json.dumps(body, sort_keys=True) == json.dumps(cur.body, sort_keys=True)
-        ):
+        if body is None or (cur is not None and json.dumps(body, sort_keys=True) == original):
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
             before_write()
@@ -503,7 +503,9 @@ async def sweep_dead(
     examined from it), so a call that moves across k prefixes can spend up to k * budget_s
     seconds of document work. The page fetch has its own time budget, so a slow page cannot
     consume the page's document budget and leave the same cursor with no document examined.
-    The sweep keeps a cursor (prefix index, last key examined) across calls: a page
+    Each document's predicate and delete await are bounded by the page time remaining, so a
+    stalled key cannot hold the pass open past its budget. The sweep keeps a cursor (prefix
+    index, last key examined) across calls: a page
     of live documents does not restart the next pass at the first key, and an exhausted
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
     predicate or delete raises is skipped and the cursor moves past it."""
@@ -537,13 +539,20 @@ async def sweep_dead(
         deadline = time.monotonic() + budget_s
         last = page_after
         for doc in docs:
-            if seen >= max_docs or time.monotonic() >= deadline:
+            left = deadline - time.monotonic()
+            if seen >= max_docs or left <= 0:
                 _sweep_cursor = (i, last)
                 return deleted
             seen += 1
             last = doc.key
             try:
-                if await is_dead(doc) and await state.delete_if(doc.key, doc.rev, doc.gen):
+                if not await asyncio.wait_for(is_dead(doc), timeout=left):
+                    continue
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    _sweep_cursor = (i, last)
+                    return deleted
+                if await asyncio.wait_for(state.delete_if(doc.key, doc.rev, doc.gen), timeout=left):
                     deleted += 1
             except Exception:  # noqa: BLE001 — one bad document must not starve later keys
                 continue

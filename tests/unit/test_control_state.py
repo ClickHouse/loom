@@ -8,7 +8,9 @@ promises hold on a real Keeper in `tests/integration/test_control_state_live_ch.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from typing import Any, Literal
 
 import pytest
@@ -239,8 +241,9 @@ async def test_a_sweep_is_bounded_in_documents_and_in_time(
         return True
 
     cs.register_dead("f:", slow)
-    assert await cs.sweep_dead(max_docs=100, budget_s=1.0) == 1
-    assert len(deleted) == 1
+    assert await cs.sweep_dead(max_docs=100, budget_s=1.0) == 0
+    assert len(deleted) == 0
+    assert cs._sweep_cursor == (0, "f:k0")
 
 
 def _prefix_of(row: dict[str, Any]) -> Any:
@@ -529,6 +532,80 @@ async def test_mutate_treats_an_equal_body_as_a_no_op(
 
     assert await cs.mutate(keys, "f:k", same) == cs.Done("same", 7)
     assert keys.sends == 0
+
+
+async def test_mutate_stores_a_nested_edit_and_its_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision that shallow-copies the body and edits a nested object writes a new body
+    at the next revision; the baseline it is compared against is the body as read."""
+
+    class _Fresh:
+        def __init__(self) -> None:
+            self.rev, self.gen, self.body = 1, "g0", {"nested": {"ready": False}}
+
+        async def read(self, key: str) -> cs.Versioned | None:
+            return cs.Versioned(key, self.rev, self.gen, "w", json.loads(json.dumps(self.body)))
+
+        async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
+            raise AssertionError("the key exists")
+
+        async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
+            assert (rev, gen) == (self.rev, self.gen)
+            self.rev += 1
+            self.body = json.loads(json.dumps(body))
+            return True
+
+    keys = _Fresh()
+
+    async def mark_ready(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is not None
+        body = dict(cur.body)
+        body["nested"]["ready"] = True
+        return cs.write(body, "ok")
+
+    done = await cs.mutate(keys, "f:k", mark_ready)
+    assert done == cs.Done("ok", 2)
+    assert (keys.rev, keys.body) == (2, {"nested": {"ready": True}})
+
+
+@pytest.mark.parametrize("stall", ["predicate", "delete"])
+async def test_a_stalled_key_cannot_starve_the_next_key(
+    monkeypatch: pytest.MonkeyPatch, stall: str
+) -> None:
+    """A predicate or delete await is bounded by the remaining page time: a key that never
+    returns ends the pass at its own key and the next pass moves on to the next one."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    docs = [cs.Versioned(f"f:{name}", 1, f"g{name}", "x", {"dead": True}) for name in ("a", "b")]
+    deleted: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [doc for doc in docs if after_key is None or doc.key > after_key]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+            if stall == "delete" and key == "f:a":
+                await asyncio.sleep(60)
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if stall == "predicate" and doc.key == "f:a":
+            await asyncio.sleep(60)
+        return True
+
+    cs.register_dead("f:", is_dead)
+    started = time.monotonic()
+    first = await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=0.05), timeout=2.0)
+    assert first == 0 and time.monotonic() - started < 1.0
+    assert deleted == []
+    second = await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=1.0), timeout=2.0)
+    assert second == 1 and deleted == ["f:b"]
 
 
 async def test_the_sweep_cursor_continues_past_a_live_page_and_across_prefixes(
@@ -1099,3 +1176,71 @@ async def test_a_postgres_revival_rechecks_the_fence_at_dispatch(
     revive_at = log.index("send:revive")
     assert log[insert_at - 2] == "conn" and log[insert_at - 1] == "check"
     assert log[revive_at - 2] == "conn" and log[revive_at - 1] == "check"
+
+
+async def test_pg_revive_past_the_write_deadline_is_refused_before_its_update(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.core import pg, write_deadline
+    from server.core.errors import RequestDeadlineError
+    from server.core.pg_control_state import PgControlState
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(write_deadline, "DEADLINE_S", 600.0)
+    sent: list[str] = []
+
+    class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            sent.append(sql)
+            if sql.startswith("INSERT"):
+                return []
+            clock.advance(600.0)  # the deadline passes before the revive
+            return [
+                {
+                    "key": "f:k",
+                    "rev": 4,
+                    "gen": "old-gen",
+                    "by": "x",
+                    "body": dict(cs.TOMBSTONE_BODY),
+                }
+            ]
+
+    @asynccontextmanager
+    async def connection() -> Any:
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "connection", connection)
+    write_deadline.start()
+    with pytest.raises(RequestDeadlineError):
+        await PgControlState().create("f:k", {"n": 1})
+    assert sent[0].startswith("INSERT")
+    assert sent[1].startswith("SELECT key, rev, by, gen, body")
+    assert all(not sql.startswith("UPDATE") for sql in sent), "no revive UPDATE after the deadline"
+
+
+async def test_pg_control_state_cas_and_delete_are_refused_past_the_write_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg_control_state, write_deadline
+    from server.core.errors import RequestDeadlineError
+    from server.core.pg_control_state import PgControlState
+
+    calls: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> Any:
+        calls.append(sql)
+        return None
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
+    state = PgControlState()
+    with pytest.raises(RequestDeadlineError):
+        await state.cas("f:k", 1, "g1", {"n": 1})
+    with pytest.raises(RequestDeadlineError):
+        await state.delete_if("f:k", 1, "g1")
+    assert calls == []
