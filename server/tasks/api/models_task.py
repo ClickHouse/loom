@@ -155,7 +155,7 @@ class InboxRegisterInput(_Caller):
     posters: list[str] = Field(default_factory=list, max_length=200)
     # The `disclosure` levels a task may carry to land here; a create or reassign
     # with any other level is refused (422).
-    accept_disclosure: list[Disclosure] = Field(default_factory=_all_disclosures)
+    accept_disclosure: list[Disclosure] = Field(default_factory=_all_disclosures, fail_fast=True)
     # Seconds a claim or heartbeat holds the lease when the call names no
     # `lease_seconds`.
     default_lease_seconds: int = Field(default=1800, ge=30, le=86_400)
@@ -570,7 +570,7 @@ class TaskListInput(_Caller):
     # the track record shown beside a triage decision.
     posted_by: str | None = Field(default=None, max_length=256)
     # Only these statuses; empty lists every status.
-    statuses: list[TaskStatus] = Field(default_factory=list)
+    statuses: list[TaskStatus] = Field(default_factory=list, fail_fast=True)
     # Only these kinds; empty lists every kind.
     kinds: list[str] = Field(default_factory=list, max_length=64)
     # Only tasks currently claimed by this agent.

@@ -670,7 +670,9 @@ def edge_author() -> str:
 def edge_row(
     input: MemoryLinkInput, from_key: str, to_key: str, relation: str, author: str
 ) -> dict[str, Any]:
-    """The `loom.operator_edges` row a call's own fields make."""
+    """The `loom.operator_edges` row a call's own fields make, declared now. A write of a
+    live `depends_on` or `derived_from` edge keeps the stored `declared_at` instead
+    (`upstream_settle.plan_link`, `kind_edges.link_structural`)."""
     now = naive_utc_now()
     return {
         "org": input.org,
@@ -691,6 +693,9 @@ def edge_row(
         "run_id": (input.run_id or "-").strip() or "-",
         "created_at": now,
         "tombstoned_at": now if input.tombstone else None,
+        # `operator_edges.watched_edge_rows` selects every column written here: a copy of a
+        # stored edge spreads its row, and a column left out would be written as its default.
+        "declared_at": now,
     }
 
 

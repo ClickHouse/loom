@@ -12,7 +12,10 @@ The harness runs this helper from the Loom root in its own environment, so the
 settings `run_job` reads resolve as the server's do (the `.env` there,
 `LOOM_SETTINGS_FILE`). The build itself sees only `build_env`'s allowlist of that
 environment: no writer token, no deployment credential. In the sandbox the command
-runs behind `jvm_env.sh`, which gives the JVM tools the relay.
+runs behind `jvm_env.sh`, which gives the JVM tools the relay. The job's output, its
+last MiB (the sandbox's `_TAIL_BYTES`), is printed: on stdout when the command passes,
+on stderr when it does not. A job that runs past `--timeout` is stopped, and one line
+naming the limit is printed in place of its output.
 
     jvm_build.py --cwd DIR --checkout DIR [--readonly DIR] --writable DIR
         --m2 DIR --timeout SECONDS -- <command> [args...]
@@ -38,6 +41,12 @@ _PASSED = (
     "HOME",
     "JAVA_HOME",
     "MAVEN_OPTS",
+    # jvm_opts's per-build JVM options in a run given JVM_HEAP_MB: scip-java's own JVM
+    # options (SCIP_JAVA_OPTS), and the heap and temporary directory every JVM of the
+    # build gets (JVM_HEAP_MB, JVM_TMP)
+    "SCIP_JAVA_OPTS",
+    "JVM_TMP",
+    "JVM_HEAP_MB",
     "LANG",
     "TMPDIR",
     "HTTP_PROXY",
@@ -131,25 +140,39 @@ def main() -> int:
             writable.append(cache)
     # The refusal above is the only one: `sandbox_available` keeps its answer, so
     # `run_job` starts the job and never raises SandboxRequiredError here.
-    result = asyncio.run(
-        run_job(
-            in_sandbox(argv) if sandboxed else argv,
-            env=env,
-            timeout_s=args.timeout,
-            writable=writable,
-            readonly=readonly,
-            cwd=cwd,
-            merge_stderr=True,
-            network=True,
+    try:
+        result = asyncio.run(
+            run_job(
+                in_sandbox(argv) if sandboxed else argv,
+                env=env,
+                timeout_s=args.timeout,
+                writable=writable,
+                readonly=readonly,
+                cwd=cwd,
+                merge_stderr=True,
+                network=True,
+            )
         )
-    )
-    if result.returncode != 0:
-        # merge_stderr=True puts the merged stream on stdout; report both so
-        # the compiler diagnostic reaches the harness's log either way.
-        out = (result.stdout + b"\n" + result.stderr).decode("utf-8", "replace")[-2000:]
-        print(f"jvm_build.py: {argv[0]} failed: {out}", file=sys.stderr)
-        return result.returncode
-    return 0
+    except TimeoutError:
+        # run_job killed the job and kept none of its output: this line is the log's
+        # last, which `failure` reads as the cause, so the record names the limit
+        print(
+            f"jvm_build.py: the build ran past JVM_BUILD_TIMEOUT ({args.timeout:g} s) "
+            "and was stopped",
+            file=sys.stderr,
+        )
+        return 1
+    # The job's output, its last MiB (the sandbox's `_TAIL_BYTES`), is the build's log,
+    # which the harness keeps per root and reads a failed build's cause from
+    # (`jvm_roots.py failure`), as in job mode: no line of this helper's own comes after
+    # it, where the cause is read. merge_stderr=True puts the merged stream on stdout;
+    # both are written, so the compiler diagnostic reaches the log either way.
+    out = sys.stdout if result.returncode == 0 else sys.stderr
+    out.flush()
+    out.buffer.write(result.stdout)
+    out.buffer.write(result.stderr)
+    out.flush()
+    return result.returncode
 
 
 if __name__ == "__main__":
