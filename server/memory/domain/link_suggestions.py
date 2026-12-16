@@ -20,6 +20,7 @@ from typing import Any, Final, Literal
 from server.core.hashing import sha256_text
 from server.memory.domain import prompt_fence
 from server.memory.domain.decision_extract import MIN_SPAN_CHARS, document_span
+from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.extraction_policy import with_policy
 from server.memory.domain.memory_stage import said_by_of
 from server.memory.domain.memory_types import KIND_TYPES
@@ -35,21 +36,20 @@ EVIDENCE: Final = ("supports", "refutes", "tests")
 LINK_RELATIONS: Final = (*STRUCTURAL, *EVIDENCE)
 
 # Links one new row may take from one reply.
-MAX_LINKS_PER_ROW: Final = 3  # not a setting: the prompt states it; precision is recorded at it
+MAX_LINKS_PER_ROW: Final = 3  # not a setting: the prompt states it; prompt_digest pins the prompt
 # Suggestions one reply may make.
-MAX_PER_REPLY: Final = 20  # not a setting: the prompt states it; precision is recorded at it
+MAX_PER_REPLY: Final = 20  # not a setting: the prompt states it; prompt_digest pins the prompt
 # Characters of a link's quote: short enough to be copied exactly, and at least
 # MIN_SPAN_CHARS, since a shorter quote grounds nothing.
-QUOTE_CHARS: Final = 120  # not a setting: the prompt states it; precision is recorded at it
+QUOTE_CHARS: Final = 120  # not a setting: the prompt states it; prompt_digest pins the prompt
 # Characters of a suggestion's reason: one plain sentence.
-REASON_CHARS: Final = 200  # not a setting: the prompt states it; precision is recorded at it
+REASON_CHARS: Final = 200  # not a setting: the prompt states it; prompt_digest pins the prompt
 
-# Named in each stored suggestion, so a suggestion can be traced to the prompt that made
-# it. Change it with PROMPT, `render_prompt` or RESPONSE_FORMAT.
+# Names this prompt's wording; change it with PROMPT, `render_prompt` or RESPONSE_FORMAT.
 PROMPT_VERSION: Final = "suggest-1"
-# The effort the recorded replies and their precision floor were measured at, sent
-# whatever the deployment's llm_openai_reasoning_effort says; openai.effort_for raises it
-# to the model's floor.
+# The effort to send with PROMPT, whatever the deployment's llm_openai_reasoning_effort
+# says (openai.effort_for raises it to the model's floor); prompt_digest covers it, so a
+# recorded reply replays only at this effort.
 REASONING_EFFORT: Final = "none"
 
 PROMPT: Final = (
@@ -218,7 +218,7 @@ class Reply:
 
 
 class ReplyError(ValueError):
-    """The reply is not an object holding lists of kinds and links. The job fails at once."""
+    """The reply is not an object holding lists of kinds and links."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,7 +354,8 @@ def _kind(
     if row.kind:
         return "has_kind"
     if row.label in kept:
-        return "two_kinds"
+        # The same row and kind again is the same suggestion, whatever its status.
+        return "duplicate" if kept[row.label].kind == item.kind else "two_kinds"
     if item.status not in _SUGGESTED_STATUSES[item.kind]:
         return "status"
     reason = one_line(item.reason, REASON_CHARS)
@@ -402,7 +403,7 @@ def _link(
         return "planned_outcome"
     if not relation_allowed(item.relation, from_kind, to_kind):
         return "direction"
-    if not MIN_SPAN_CHARS <= len(" ".join(item.quote.split())) <= QUOTE_CHARS:
+    if not MIN_SPAN_CHARS <= len(collapse_ws(item.quote)) <= QUOTE_CHARS:
         return "quote"
     new_ends = [r for r in (a, b) if r.is_new]
     # Only the new rows' own text grounds a quote: one copied from a stored row fails. The
@@ -454,18 +455,18 @@ def validate(
     seen: set[tuple[str, str, str]] = set()
     for link_item in reply.links:
         got = _link(link_item, rows, suggested)
-        if isinstance(got, Proposed):
-            pair = (got.from_key, got.relation, got.to_key)
-            if pair in seen:
-                got = "duplicate"
-            elif per_row[got.memory.label] >= MAX_LINKS_PER_ROW:
-                got = "row_cap"
-            else:
-                seen.add(pair)
-                per_row[got.memory.label] += 1
-                links.append(got)
-                continue
-        drops[got] += 1
+        if isinstance(got, str):
+            drops[got] += 1
+            continue
+        fingerprint = (got.from_key, got.relation, got.to_key)
+        if fingerprint in seen:
+            drops["duplicate"] += 1
+        elif per_row[got.memory.label] >= MAX_LINKS_PER_ROW:
+            drops["row_cap"] += 1
+        else:
+            seen.add(fingerprint)
+            per_row[got.memory.label] += 1
+            links.append(got)
     kept = [*kinds.values(), *links]
     if len(kept) > MAX_PER_REPLY:
         drops["reply_cap"] += len(kept) - MAX_PER_REPLY

@@ -2,7 +2,7 @@
 
 Each file under fixtures/link_suggestions/validator holds the rows of one prompt, a
 hand-written reply, and the suggestions the validator must keep and leave out. A new
-row's `tags` give its `said_by` through `said_by_tag`, as the pass reads it."""
+row's `tags` give its `said_by` through `said_by_tag`."""
 
 from __future__ import annotations
 
