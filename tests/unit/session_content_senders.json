@@ -97,6 +97,10 @@
       "category": "delivery",
       "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
     },
+    "integrations/claude-code-plugin/lib/pr-offer.mjs:decision.pr_block:fb956d71d4dac2aaafcb:1": {
+      "category": "scope",
+      "reason": "Sends the repository, the PR number, the session's run id when it reported the PR, and the PR's changed paths as gh lists them, with whether the list is whole (paths, never file content); no prompt or transcript."
+    },
     "integrations/claude-code-plugin/lib/repo-row.mjs:memory.get:733c215076d9da7c126b:1": {
       "category": "reference",
       "reason": "Reads a repository's one row of a kind, the test cost row, the command conventions row or the command cost row, by its key, which the caller builds from the repository's id, with the scoped identity and a fixed field list; no prompt, transcript, command, path or file content is sent."
@@ -216,6 +220,10 @@
     "integrations/codex-plugin/lib/loom-client.mjs:<dynamic>:b5bbd1f046e85f2b3dad:1": {
       "category": "delivery",
       "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
+    },
+    "integrations/codex-plugin/lib/pr-offer.mjs:decision.pr_block:fb956d71d4dac2aaafcb:1": {
+      "category": "scope",
+      "reason": "Sends the repository, the PR number, the session's run id when it reported the PR, and the PR's changed paths as gh lists them, with whether the list is whole (paths, never file content); no prompt or transcript."
     },
     "integrations/codex-plugin/lib/repo-row.mjs:memory.get:733c215076d9da7c126b:1": {
       "category": "reference",
@@ -509,6 +517,7 @@
     "integrations/claude-code-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/claude-code-plugin/lib/loom-client.mjs": "13f62268cdd994c5829d6152af20de5044917f65c87e1071ee6cab2dc19b47b6",
     "integrations/claude-code-plugin/lib/namespace-health.mjs": "c8a9aab01f1e996c97643aee7b8f367bf6447f7a6c74dec01a70dc50a0caa182",
+    "integrations/claude-code-plugin/lib/pr-offer.mjs": "27ad905e71c036d5b3ddf084a3c4e60062669e5cc479ca56975fc2a418c92cef",
     "integrations/claude-code-plugin/lib/prompt-pack.mjs": "834d3e5269b151177fb9c9f53697e9d0d9835b04ae99d3b960dc9cfdaeba9b69",
     "integrations/claude-code-plugin/lib/repo-row.mjs": "18a7332f82d8589e5ba3d3ca2601815aaf7c297cadecadb6e5238a7a7abb5605",
     "integrations/claude-code-plugin/lib/repo-scope.mjs": "ac0abc255cf09bfc86459747dc0b03c67809786d77e3df0b7165b046180ed0a9",
@@ -532,6 +541,7 @@
     "integrations/codex-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/codex-plugin/lib/loom-client.mjs": "13f62268cdd994c5829d6152af20de5044917f65c87e1071ee6cab2dc19b47b6",
     "integrations/codex-plugin/lib/namespace-health.mjs": "c8a9aab01f1e996c97643aee7b8f367bf6447f7a6c74dec01a70dc50a0caa182",
+    "integrations/codex-plugin/lib/pr-offer.mjs": "27ad905e71c036d5b3ddf084a3c4e60062669e5cc479ca56975fc2a418c92cef",
     "integrations/codex-plugin/lib/prompt-pack.mjs": "834d3e5269b151177fb9c9f53697e9d0d9835b04ae99d3b960dc9cfdaeba9b69",
     "integrations/codex-plugin/lib/repo-row.mjs": "18a7332f82d8589e5ba3d3ca2601815aaf7c297cadecadb6e5238a7a7abb5605",
     "integrations/codex-plugin/lib/repo-scope.mjs": "ac0abc255cf09bfc86459747dc0b03c67809786d77e3df0b7165b046180ed0a9",
