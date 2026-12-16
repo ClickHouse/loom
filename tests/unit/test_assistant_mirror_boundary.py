@@ -191,6 +191,40 @@ def test_mcp_failures_keep_the_mark_after_protocol_unwrapping(
         assert next(iter(result["error"]["data"])) == "mirrored"
 
 
+def test_a_mirrored_refusal_text_writes_non_ascii_text_as_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the JSON text block of a marked refusal escapes the non-ASCII text that
+    its `structuredContent` carries as itself."""
+    import json
+
+    from server.core.diagnostics import private_work
+    from server.core.errors import AuthInsufficientError
+    from server.transport import mcp_outcome
+
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **kw: None)
+    with request_work.bind(request_work.RequestWork()):
+        request_work.mark_mirrored()
+        with private_work():
+            result = mcp_outcome._handler_failed(
+                AuthInsufficientError("notes de l'équipe"),
+                1,
+                "loom_assistant_ask",
+                SimpleNamespace(name="assistant.ask", idempotent=False, read_only=False),
+                {},
+                None,
+                _caller(),
+                "request",
+                "session",
+                rl_ns="notes",
+                rl_org="example",
+                elapsed_ms=1,
+            )
+    text = result["result"]["content"][0]["text"]
+    assert "notes de l'équipe" in text and "\\u" not in text
+    assert json.loads(text) == result["result"]["structuredContent"]
+
+
 @pytest.mark.parametrize("name", ["knowledge.get", "knowledge.search"])
 @pytest.mark.parametrize("marked", [False, True])
 def test_http_success_serialization_retains_the_server_owned_mark(name, marked):

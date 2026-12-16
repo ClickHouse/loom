@@ -16,13 +16,13 @@ undecided one. `explain=true` on the call keeps everything.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable
 from datetime import datetime
 from functools import lru_cache
 from typing import Any, get_args
 
+from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
 from server.core.past_time import Coverage
 from server.knowledge.domain import mark_notes
@@ -174,8 +174,9 @@ def keep_coverage(output_model: Any, full: Any, leaned: Any) -> Any:
 def tool_text(output_model: Any, leaned: Any) -> str:
     """The text block of a tool result: the result as JSON, after the coverage
     sentence when the answer carries the block, so a reader of the text alone sees what
-    the answer covers first."""
-    text = json.dumps(leaned, default=str)
+    the answer covers first. Non-ASCII text is written as itself, as `structuredContent`
+    carries it, except what renders as nothing (`json_literal`)."""
+    text = json_literal(leaned, default=str)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None
     summary = block.get("summary") if isinstance(block, dict) else None

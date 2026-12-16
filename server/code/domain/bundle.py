@@ -1,8 +1,8 @@
 """A scope bundle (`code.read` with `prefix`): the indexed files under a directory as one
 reply within a token budget. Whole when the scope fits; else each file's outline plus
 the bodies of its most-called units. Estimates plan the bundle, and an exact pass over
-the text the reply carries, measured as an MCP client receives it (`json.dumps`,
-ASCII-escaped), holds it to the budget.
+the text the reply carries, measured ASCII-escaped (`json.dumps`), which bounds what an
+MCP client receives, holds it to the budget.
 
 Pure: `server.code.app.read_bundle` reads the rows and the blobs and serializes."""
 
@@ -160,9 +160,9 @@ def rate(path: str) -> float:
 
 
 def escaped_len(text: str) -> int:
-    """The length of `text` inside a JSON string as the MCP text block writes it,
-    quotes excluded. Escaping is per character, so a concatenation's is the sum of its
-    parts'."""
+    """The length of `text` inside an ASCII-escaped JSON string, quotes excluded: at
+    least its length in the MCP text block, which writes a visible non-ASCII character as
+    itself. Escaping is per character, so a concatenation's is the sum of its parts'."""
     return len(json.dumps(text)) - 2
 
 
@@ -865,7 +865,7 @@ class _Reply:
 
 def json_lengths(row: Any) -> tuple[int, int]:
     """A row's JSON length compact, as `estimate_json_tokens` reads it, and ASCII-escaped,
-    as the MCP text block writes it (`reply_chars`)."""
+    which bounds the MCP text block (`reply_chars`)."""
     return len(json.dumps(row, separators=(",", ":"), ensure_ascii=False)), reply_chars(row)
 
 

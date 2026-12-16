@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from typing import Any
 
 Ranges = tuple[tuple[int, int], ...]
 
@@ -75,13 +76,15 @@ def escape_invisible(text: str) -> str:
     return _INVISIBLE.sub(lambda m: f"⟨U+{ord(m.group()):04X}⟩", text)
 
 
-def json_literal(value: object) -> str:
+def json_literal(value: object, *, default: Callable[[Any], Any] | None = None) -> str:
     """`value` as JSON with non-ASCII text as itself, which costs fewer tokens than
     `\\uXXXX` runs, except what renders as nothing and the line and paragraph separators:
     those are `\\uXXXX` escapes, so a ready-to-run call stays one valid line that
-    `escape_invisible` leaves alone. In dumped JSON such characters occur only inside
-    strings, so each is replaced in place."""
-    text = json.dumps(value, ensure_ascii=False)
+    `escape_invisible` leaves alone, and a model reading a tool result sees each one. In
+    dumped JSON such characters occur only inside strings, so each is replaced in place.
+    `default` is `json.dumps`'s: what it returns for a value JSON has no type for is
+    written, and escaped, the same way."""
+    text = json.dumps(value, ensure_ascii=False, default=default)
     return _JSON_ESCAPED.sub(lambda m: json.dumps(m.group())[1:-1], text)
 
 

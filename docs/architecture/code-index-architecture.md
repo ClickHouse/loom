@@ -1228,7 +1228,8 @@ so one spelling names the same scope in both ops.
   as unreadable do not count. It is always narrower than the scope: for a prefix without
   its `/`, such as `lib`, a file under `lib/` counts toward its child of `lib/`.
 - **Exact pass.** Once the sources are read, every line's JSON-escaped length (as
-  `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so
+  `json.dumps` writes it, ASCII-escaped) is measured once. It bounds the MCP text block,
+  which writes a visible non-ASCII character as itself. Escaping is per character, so
   a block's length is a sum of its lines' and no block is serialized while fitting. A
   file block costs its escaped text at the file's rate plus its other fields. Until the
   reply fits its effective tokens and, over MCP, its 48,000 characters, the outline of a

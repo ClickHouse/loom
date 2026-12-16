@@ -5,6 +5,7 @@ as `\\uXXXX` escapes, and that the fixture its ports read holds every range it t
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 from server.core.invisible_chars import escape_invisible, json_literal
@@ -36,6 +37,20 @@ def test_a_json_literal_escapes_what_renders_as_nothing() -> None:
     literal = json_literal(value)
     assert literal == ('["Größe 日本", "a\\udb40\\udc41b\\u202ec\\u200bd\\u2028e\\u2029f"]')
     assert json.loads(escape_invisible(literal)) == value
+
+
+def test_a_json_literal_writes_a_value_json_lacks_through_its_default() -> None:
+    """Fails when a value JSON has no type for (a datetime in a tool result) is refused
+    although a `default` is given, or when what the default returns carries a character
+    that renders as nothing raw."""
+
+    class _Shown:
+        def __str__(self) -> str:
+            return "a‮b"
+
+    at = datetime(2030, 3, 1, tzinfo=UTC)
+    literal = json_literal({"at": at, "by": "Jürgen", "tag": _Shown()}, default=str)
+    assert literal == '{"at": "2030-03-01 00:00:00+00:00", "by": "Jürgen", "tag": "a\\u202eb"}'
 
 
 def test_the_fixture_holds_every_range_the_rule_takes() -> None:
