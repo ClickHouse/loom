@@ -1379,11 +1379,17 @@ type DecisionChainInput = wire.DecisionChainInput
 // DecisionChainOutput is the response from decision.chain.
 type DecisionChainOutput = wire.DecisionChainOutput
 
+// DecisionChangeOut is a model used by Loom operations.
+type DecisionChangeOut = wire.DecisionChangeOut
+
 // DecisionOutcomeInput is the request to decision.outcome.
 type DecisionOutcomeInput = wire.DecisionOutcomeInput
 
 // DecisionOutcomeOutput is the response from decision.outcome.
 type DecisionOutcomeOutput = wire.DecisionOutcomeOutput
+
+// DecisionPartOut is a model used by Loom operations.
+type DecisionPartOut = wire.DecisionPartOut
 
 // DecisionPrBlockInput is the request to decision.pr_block.
 type DecisionPrBlockInput = wire.DecisionPrBlockInput
@@ -4474,6 +4480,9 @@ type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
+
+// RestsOnOut is a model used by Loom operations.
+type RestsOnOut = wire.RestsOnOut
 
 // RetentionByType is a model used by Loom operations.
 type RetentionByType = wire.RetentionByType

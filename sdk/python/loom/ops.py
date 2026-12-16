@@ -8693,6 +8693,7 @@ class UseGuidance(TypedDict, total=False):
                 "code_recheck_needed",
                 "event_recheck_needed",
                 "upstream_recheck_needed",
+                "decision_recheck_needed",
                 "review_pending",
                 "review_hash_mismatch",
                 "required_evidence_unknown",
@@ -8746,6 +8747,7 @@ class GuidanceFreshness(TypedDict, total=False):
     ]
     event: NotRequired[Literal["closed", "not_applicable"]]
     upstream: NotRequired[Literal["changed", "unchanged", "unknown", "not_applicable"]]
+    decision: NotRequired[Literal["changed", "outcome_recorded", "not_applicable"]]
 
 
 class DefinitionDisputeDetail(TypedDict, total=False):
@@ -17005,6 +17007,8 @@ class PartOut(TypedDict, total=False):
     returned_at: NotRequired[Optional[str]]
     closed: NotRequired[Optional["CloseOut"]]
     source: NotRequired[Optional["DerivedFromOut"]]
+    decision: NotRequired[Optional["DecisionPartOut"]]
+    note: NotRequired[str]
 
 
 class PlaceOut(TypedDict, total=False):
@@ -17070,6 +17074,30 @@ class DerivedFromOut(TypedDict, total=False):
     title: NotRequired[str]
     revision: NotRequired[int]
     revision_now: NotRequired[int]
+
+
+class DecisionPartOut(TypedDict, total=False):
+    "The decision a decision part names, as you may know of it."
+
+    readable: Required[bool]
+    unread: NotRequired[bool]
+    namespace: NotRequired[str]
+    key: NotRequired[str]
+    change_kind: NotRequired[
+        Union[
+            Literal["superseded", "revised", "outcome_recorded", "retired", "expired"], Literal[""]
+        ]
+    ]
+    changed_at: NotRequired[Optional[str]]
+    scenario: NotRequired[str]
+    outcome: NotRequired[str]
+    worked: NotRequired[Optional[bool]]
+    successor: NotRequired[str]
+    successor_readable: NotRequired[bool]
+    successor_scenario: NotRequired[str]
+    version_seen: NotRequired[int]
+    version_now: NotRequired[int]
+    changed_by: NotRequired[str]
 
 
 class CheckStateOut(TypedDict, total=False):
@@ -17538,6 +17566,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     derived_from: NotRequired[Optional[list["DerivedFromOut"]]]
     replaced_by: NotRequired[Optional["ReplacedByOut"]]
     replaces: NotRequired[Optional[list["ReplacesOut"]]]
+    rests_on: NotRequired[Optional[list["RestsOnOut"]]]
     protected: NotRequired[Optional[bool]]
     protected_by: NotRequired[Optional[str]]
     protected_at: NotRequired[Optional[str]]
@@ -17561,6 +17590,36 @@ class KnowledgeGetOutput(TypedDict, total=False):
     discussion: NotRequired[Optional["DiscussionDocument"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
+
+
+class RestsOnOut(TypedDict, total=False):
+    "One decision the document's frontmatter names, as you may know of it."
+
+    state: Required[
+        Literal[
+            "current", "changed", "kept", "not_linked", "not_linked_yet", "unread", "unreadable"
+        ]
+    ]
+    readable: Required[bool]
+    namespace: NotRequired[str]
+    key: NotRequired[str]
+    declared: NotRequired[str]
+    scenario: NotRequired[str]
+    stage: NotRequired[Union[Literal["decided", "proposed"], Literal[""]]]
+    changed_kind: NotRequired[
+        Union[
+            Literal["superseded", "revised", "outcome_recorded", "retired", "expired"], Literal[""]
+        ]
+    ]
+    changed_at: NotRequired[Optional[str]]
+    successor: NotRequired[str]
+    successor_scenario: NotRequired[str]
+    kept_by: NotRequired[str]
+    kept_at: NotRequired[Optional[str]]
+    reason: NotRequired[
+        Literal["", "unknown", "not_live", "own_namespace_only", "not_a_key", "limit_exceeded"]
+    ]
+    message: Required[str]
 
 
 class DocumentPassage(TypedDict, total=False):
@@ -19702,6 +19761,7 @@ class SearchHit(TypedDict, total=False):
     stale_anchors: NotRequired[list["PartOut"]]
     derived_from_changes: NotRequired[list["DerivedFromOut"]]
     replaced_by: NotRequired[Optional["ReplacedByOut"]]
+    decision_changes: NotRequired[list["DecisionChangeOut"]]
     text_owner: NotRequired[Optional["TextOwner"]]
     stale_note: NotRequired[str]
     doc_version: NotRequired[Optional[int]]
@@ -19734,6 +19794,19 @@ class CodeLink(TypedDict, total=False):
     suggestion: NotRequired[str]
     was_path: NotRequired[str]
     was_symbol: NotRequired[str]
+
+
+class DecisionChangeOut(TypedDict, total=False):
+    "A changed decision the hit's document rests on, as you may know of it."
+
+    key: NotRequired[str]
+    kind: NotRequired[
+        Union[
+            Literal["superseded", "revised", "outcome_recorded", "retired", "expired"], Literal[""]
+        ]
+    ]
+    successor: NotRequired[str]
+    readable: Required[bool]
 
 
 class VectorIndexSkip(TypedDict, total=False):
