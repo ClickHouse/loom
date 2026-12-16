@@ -266,8 +266,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.reads.append(("page", ns))
         return {d.uri: d.loaded() for d in w.gone(ns) if d.uri in uris}
 
-    async def heads_of(org: str, ns: str, uris: Any) -> dict[str, DocumentRow]:
-        return {d.uri: d.row() for d in w.docs if d.ns == ns and d.uri in uris}
+    async def heads_of(org: str, ns: str, uris: Any) -> dict[str, docs.HeadLabel]:
+        return {
+            d.uri: docs.HeadLabel(d.title, d.revision, NOW, d.deleted)
+            for d in w.docs
+            if d.ns == ns and d.uri in uris
+        }
 
     async def top_labels(org: str, ns: str, *, source_names: Any, per_source: int) -> set[str]:
         return {r.label for r in w.labels if r.source_tag.removeprefix("source:") in source_names}
@@ -943,10 +947,19 @@ async def test_past_1000_owed_heads_the_namespace_is_unchecked(world: World) -> 
 
 
 async def test_a_namespace_with_no_match_reads_no_document(world: World) -> None:
+    """Nor does an earlier answer that names it with no document make it a full block."""
     world.discussion = ["eng", "ops"]
     world.docs = [_ana("eng")]
     world.reads.clear()
-    await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+    await _preview(
+        world,
+        caller=ORG_ADMIN,
+        namespaces=["*"],
+        selection={"ops": {}},
+        earlier={"eng": {"zoom://1/a": []}, "ops": {}},
+        earlier_revisions={"eng": {"zoom://1/a": 1}, "ops": {}},
+    )
+    assert ("S1", "eng") in world.reads
     assert not [r for r in world.reads if r[1] == "ops"]
 
 

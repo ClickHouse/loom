@@ -280,6 +280,15 @@ def test_new_turns_by_others_are_counted_per_kind() -> None:
     ]
 
 
+def test_a_moved_document_with_turns_left_out_is_never_said_to_have_turns_by_others_only() -> None:
+    """The selection leaves out Ana's "ana r." turns, which are never compared: one of them
+    may be new, so the line does not say "none by this person"."""
+    now = _doc(2, {"a", "c"}, selected={"a"}, labels={"c": "ana r."})
+    assert sm.change_lines({"u": ["a"]}, {"u": 1}, {"u": now}, {}) == [
+        "Weekly changed since the preview"
+    ]
+
+
 def test_a_new_document_is_counted() -> None:
     assert sm.change_lines(
         {"u": ["a"]}, {"u": 1}, {"u": _doc(1, {"a"}), "v": _doc(1, {"b"})}, {}
@@ -287,7 +296,8 @@ def test_a_new_document_is_counted() -> None:
 
 
 def test_a_deleted_document_is_named_with_its_day() -> None:
-    gone = sm.GoneDoc(title="Board prep", item_time=datetime(2026, 11, 4, tzinfo=UTC), deleted=True)
+    day = datetime(2026, 11, 4, tzinfo=UTC)
+    gone = sm.GoneDoc(title="Board prep", revision=1, item_time=day, deleted=True)
     assert sm.change_lines({"u": ["a"]}, {"u": 1}, {}, {"u": gone}) == [
         "Board prep · 2026-11-04 was deleted"
     ]
@@ -297,7 +307,16 @@ def test_a_deleted_document_is_named_with_its_day() -> None:
 
 
 def test_a_document_that_no_longer_matches_counts_its_turns_as_changed() -> None:
-    gone = sm.GoneDoc(title="Board prep", item_time=None, deleted=False)
+    gone = sm.GoneDoc(title="Board prep", revision=2, item_time=None, deleted=False)
     assert sm.change_lines({"u": ["a", "b"]}, {"u": 1}, {}, {"u": gone}) == [
         "Board prep: 2 of this person's turns changed since the preview"
     ]
+    assert sm.change_lines({"u": []}, {"u": 1}, {}, {"u": gone}) == [
+        "Board prep changed since the preview"
+    ]
+
+
+def test_a_document_no_longer_listed_at_the_same_revision_did_not_change() -> None:
+    """Other identifiers, or the cap, left it out: its sources did not move."""
+    gone = sm.GoneDoc(title="Board prep", revision=1, item_time=None, deleted=False)
+    assert sm.change_lines({"u": ["a", "b"]}, {"u": 1}, {}, {"u": gone}) == []

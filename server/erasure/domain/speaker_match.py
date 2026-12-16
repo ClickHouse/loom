@@ -373,11 +373,13 @@ class ChangeDoc:
 
 @dataclass(frozen=True, slots=True)
 class GoneDoc:
-    """A document an earlier preview listed that no longer matches."""
+    """The newest row of a document an earlier preview listed that the preview lists no
+    more."""
 
     title: str
+    revision: int
     item_time: datetime | None
-    deleted: bool  # True also when no row is left
+    deleted: bool
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -392,11 +394,13 @@ def change_lines(
 ) -> list[str]:
     """What changed in one namespace's sources since an earlier preview, as sentences.
     `gone` holds each address of `earlier` that `now` lacks, None for one with no row
-    left. A document at the revision the earlier preview read did not change: a turn
-    matched or selected only now is the identifiers' or the selection's doing. In one that
-    moved, a turn selected only now is new when the earlier preview selected turns of its
-    label that are still there; else a name added since may select it, and the line says
-    only that it is selected."""
+    left. A live document at the revision the earlier preview read did not change: a turn
+    matched or selected only now, or the document left off the list, comes from the
+    request (its identifiers, its selection, the list's cap). In one that moved, a turn selected only now is new when the
+    earlier preview selected turns of its label that are still there; else a name added
+    since may select it, and the line says only that it is selected. The turns the
+    selection leaves out are never compared, so a moved document that holds some is never
+    said to have new turns by others only."""
     if not earlier and not earlier_revisions:
         return []
     lines: list[str] = []
@@ -405,7 +409,7 @@ def change_lines(
         before = frozenset(earlier.get(uri, ()))
         doc = now.get(uri)
         if doc is None:
-            lines.extend(_gone_line(uri, gone.get(uri), len(before)))
+            lines.extend(_gone_line(uri, gone.get(uri), len(before), earlier_revisions.get(uri)))
             continue
         if earlier_revisions.get(uri) == doc.revision:
             continue
@@ -427,7 +431,12 @@ def change_lines(
             turns = _plural(more, "more turn of this person is", "more turns of this person are")
             lines.append(f"{doc.title}: {turns} selected")
         if uri in earlier_revisions and not (changed or added or more):
-            replied["chat" if doc.kind == "chat" else "meeting"] += 1
+            if doc.labels.keys() - doc.selected:
+                # A new turn of a label left out would be unseen: "none by this person"
+                # could be false.
+                lines.append(f"{doc.title} changed since the preview")
+            else:
+                replied["chat" if doc.kind == "chat" else "meeting"] += 1
     if replied["chat"]:
         n = replied["chat"]
         lines.append(f"{_plural(n, 'thread has', 'threads have')} new replies, none by this person")
@@ -442,12 +451,16 @@ def change_lines(
     return lines
 
 
-def _gone_line(uri: str, doc: GoneDoc | None, turns: int) -> list[str]:
+def _gone_line(uri: str, doc: GoneDoc | None, turns: int, revision: int | None) -> list[str]:
     if doc is None:
         return [f"The document at {uri} was deleted"]
     if doc.deleted:
         day = doc.item_time.strftime("%Y-%m-%d") if doc.item_time else "no date"
         return [f"{doc.title} · {day} was deleted"]
+    if doc.revision == revision:
+        return []
+    if not turns:
+        return [f"{doc.title} changed since the preview"]
     return [f"{doc.title}: {turns} of this person's turns changed since the preview"]
 
 

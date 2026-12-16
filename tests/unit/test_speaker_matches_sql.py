@@ -130,7 +130,7 @@ def test_s4_samples_a_document_where_the_label_speaks(spoken_first: bool) -> Non
     attended = [
         _map("eng", f"zoom://quiet-{n}", 1, 1, [label, "name:ben"], ["Ben"]) for n in range(3)
     ]
-    spoke = [_map("eng", "zoom://spoke", 1, 1, [label], ["Ana  Ruiz "])]
+    spoke = [_map("eng", "zoom://spoke", 1, 1, [label, "name:ben"], ["Ben", "Ana  Ruiz "])]
     heads = [
         _doc("eng", uri, 1, tags=["source:Weekly"])
         for uri in ("zoom://quiet-0", "zoom://quiet-1", "zoom://quiet-2", "zoom://spoke")

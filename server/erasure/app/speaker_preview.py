@@ -14,7 +14,6 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any, cast
 
 from server.auth import authz
@@ -55,7 +54,7 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, hold_l
 from server.knowledge.domain.sources import json_object
 from server.memory.app import speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
-from server.memory.domain.lineage import item_time_of, item_type_of
+from server.memory.domain.lineage import item_type_of
 from server.operations.base import Role
 
 PAGE = 20  # not a setting: documents held in memory at once by one block
@@ -149,7 +148,9 @@ async def _triage(
     needles = title_token_sequences(person.names, person.emails)
     titles = await docs.titles_naming_org(org, namespaces, needles, limit_by=MAX_TITLES)
     full = set(matching)
-    full |= set(input.selection) | set(input.earlier) | set(input.earlier_revisions)
+    for named in (input.selection, input.earlier, input.earlier_revisions):
+        # A namespace whose map names no document compares nothing: it stays light.
+        full |= {ns for ns, by_uri in named.items() if by_uri}
     if person.names:
         full |= {
             ns
@@ -523,20 +524,10 @@ async def _changes(ctx: _Ctx, ns: str, now: Mapping[str, sm.ChangeDoc]) -> list[
     if not earlier and not revisions:
         return []
     lost = sorted((set(earlier) | set(revisions)) - set(now))
-    rows = await docs.heads_of(ctx.input.org, ns, lost)
-    gone: dict[str, sm.GoneDoc | None] = {}
-    for uri in lost:
-        row = rows.get(uri)
-        gone[uri] = (
-            None
-            if row is None
-            else sm.GoneDoc(row.title, _row_time(row), deleted=row.superseded_at is not None)
-        )
+    gone: dict[str, sm.GoneDoc | None] = dict.fromkeys(lost)
+    for uri, h in (await docs.heads_of(ctx.input.org, ns, lost)).items():
+        gone[uri] = sm.GoneDoc(h.title, h.revision, h.item_time, h.deleted)
     return sm.change_lines(earlier, revisions, now, gone)
-
-
-def _row_time(row: Any) -> datetime | None:
-    return item_time_of(json_object(row.metadata))
 
 
 # ============================================================

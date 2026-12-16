@@ -94,11 +94,13 @@ export function narrowedSelection(
   return out;
 }
 
-/** What a later preview compares with: each listed document's turn hashes and revision. */
+/** What a later preview compares with: each listed document's turn hashes and revision.
+ * A namespace that listed none is left out, so the server keeps it a light block. */
 export function earlierOf(answer: SpeakerPreview): Pick<SpeakerPreviewBody, "earlier" | "earlier_revisions"> {
   const earlier: PerDocument<string[]> = {};
   const earlier_revisions: PerDocument<number> = {};
   for (const b of answer.namespaces) {
+    if (b.documents.length === 0) continue;
     earlier[b.namespace] = Object.fromEntries(b.documents.map((d) => [d.source_uri, d.turn_sha256s]));
     earlier_revisions[b.namespace] = Object.fromEntries(b.documents.map((d) => [d.source_uri, d.revision]));
   }

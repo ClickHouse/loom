@@ -2504,7 +2504,9 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     namespaces whose maps do (S1m), the unmapped heads (S2), what cannot be checked per
     source (S3m), the most common labels of the unchecked sources (S4t), the counts and
     samples of the labels kept (S4), the titles that name the person in one namespace and
-    in several (S5, S5m), and the map keys of the heads ClickHouse is still owed (S7)."""
+    in several (S5, S5m), the map keys of the heads ClickHouse is still owed (S7), and the
+    labels of the documents an earlier answer listed, deleted ones included."""
+    from server.knowledge.store import documents
     from server.knowledge.store import speaker_matches as store
 
     keys = ["email:ana@acme.com", "name:ana ruiz", "slack_id:u0123abc"]
@@ -2522,6 +2524,7 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.titles_naming(ORG, NS, needles, limit=200, ch=ch)
     await store.titles_naming_org(ORG, [NS, "n2"], needles, limit_by=200, ch=ch)
     await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
+    await documents.head_labels(ORG, NS, ["doc://a"], include_superseded=True, ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:

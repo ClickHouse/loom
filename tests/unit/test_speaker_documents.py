@@ -160,6 +160,30 @@ async def test_a_turnless_section_map_is_read_from_the_paragraphs(
     assert loaded["zoom://a"].source_names == frozenset({"Weekly"})
 
 
+async def test_an_earlier_listed_documents_labels_are_read_without_its_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tombstone is named too; the read selects the label columns, never `content`."""
+    day = datetime(2026, 11, 4, 15, tzinfo=UTC)
+    metadata = json.dumps({"source_modified_at": day.isoformat()})
+    rows = [
+        {"source_uri": "zoom://a", "version": 3, "superseded_at": NOW, "revision": 3,
+         "title": "Board prep", "tags": [], "metadata": metadata},
+        {"source_uri": "zoom://b", "version": 1, "superseded_at": None, "revision": 1,
+         "title": "Weekly", "tags": [], "metadata": "{}"},
+    ]  # fmt: skip
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = RecordingCH().on("FROM loom.documents FINAL", rows).install(monkeypatch)
+    heads = await docs.heads_of("acme", "eng", ["zoom://a", "zoom://b"])
+    assert heads == {
+        "zoom://a": docs.HeadLabel("Board prep", 3, day, deleted=True),
+        "zoom://b": docs.HeadLabel("Weekly", 1, None, deleted=False),
+    }
+    [read] = ch.statements("FROM loom.documents FINAL")
+    assert "content" not in read.sql
+    assert "superseded_at IS NULL" not in read.sql
+
+
 def _source(name: str, kind: str, access: str = NAMESPACE_ACCESS) -> KnowledgeSource:
     return KnowledgeSource(
         org="acme", namespace="eng", name=name, kind=kind, source_id=f"id-{name}", access=access

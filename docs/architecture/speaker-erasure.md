@@ -115,7 +115,9 @@ others run per namespace that may hold the person:
 
 S4t reads only the speaker keys and the heads' tags, since it runs over every map of a
 namespace. S4 reads the turn labels for its sample, but only of the maps that hold one of
-the few labels kept.
+the few labels kept, and keeps only those labels, so its memory grows with the labels
+kept. A kept label can still sit in most maps of a namespace, such as the person's own
+label in a daily meeting: S4 then reads the turn labels of those maps.
 
 S5 and S5m match a title by whole words: one re2 pattern (`title_pattern`) holds a
 needle's words as consecutive words of the title, case ignored, the way
@@ -163,11 +165,14 @@ with the names added since, so a name added from a suggestion is selected wherev
 matches. `earlier` with `earlier_revisions` make the answer's `changes` say what moved in
 the sources since: turns of the person that changed, new turns by them, threads or
 transcripts with new turns by others only, new documents that match, and documents
-deleted. A document still at the revision the earlier answer read has no line: a turn
-matched or selected only now is the identifiers' or the selection's doing. In a document
-that moved, a turn selected only now is new when the earlier answer selected turns of its
-label that are still there; any other, such as the turn of a name added since, is only
-said to be selected.
+deleted. A live document still at the revision the earlier answer read has no line,
+listed or not: a turn matched or selected only now, or the document left off the list,
+comes from the request (its identifiers, its selection, the list's cap). In a document that moved, a turn selected only
+now is new when the earlier answer selected turns of its label that are still there; any
+other, such as the turn of a name added since, is only said to be selected. The turns a
+selection leaves out are never compared, so a moved document that holds some is only
+said to have changed. A namespace whose `earlier` or `selection` names no document is
+searched as if neither named it.
 
 ## What the preview writes
 

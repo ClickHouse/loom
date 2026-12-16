@@ -115,6 +115,14 @@ describe("the helpers", () => {
     });
   });
 
+  it("names no namespace that listed no document among what a later preview compares", () => {
+    const a = answer(block({ documents: [doc("zoom://a", { revision: 4 })] }), block({ namespace: "ops" }));
+    expect(earlierOf(a)).toEqual({
+      earlier: { eng: { "zoom://a": ["a".repeat(64)] } },
+      earlier_revisions: { eng: { "zoom://a": 4 } },
+    });
+  });
+
   it("sends only the narrowed documents, each with the names added since", () => {
     const a = answer(
       block({

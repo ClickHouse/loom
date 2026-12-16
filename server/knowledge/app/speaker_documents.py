@@ -210,13 +210,34 @@ async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
     return await _loaded(org, ns, [r for r in rows if r.superseded_at is not None])
 
 
-async def heads_of(org: str, ns: str, uris: Sequence[str]) -> dict[str, DocumentRow]:
-    """The newest row of each of `uris`, a tombstone included: for naming a document an
-    earlier preview listed."""
+@dataclass(frozen=True, slots=True)
+class HeadLabel:
+    """What naming a document an earlier preview listed reads of its newest row."""
+
+    title: str
+    revision: int
+    item_time: datetime | None
+    deleted: bool
+
+
+def _head_label(row: Mapping[str, Any]) -> HeadLabel:
+    raw = row.get("metadata")
+    metadata = raw if isinstance(raw, dict) else json_object(str(raw or ""))
+    return HeadLabel(
+        title=str(row.get("title") or ""),
+        revision=int(row.get("revision") or 0),
+        item_time=item_time_of(metadata),
+        deleted=row.get("superseded_at") is not None,
+    )
+
+
+async def heads_of(org: str, ns: str, uris: Sequence[str]) -> dict[str, HeadLabel]:
+    """The labels of the newest row of each of `uris`, a tombstone included, for naming a
+    document an earlier preview listed: its title and metadata columns, never its text."""
     if not uris:
         return {}
-    rows = await documents_store.get_many_by_uris(org, ns, list(uris), include_superseded=True)
-    return {r.source_uri: r for r in rows}
+    rows = await documents_store.head_labels(org, ns, list(uris), include_superseded=True)
+    return {uri: _head_label(row) for uri, row in rows.items()}
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,6 +408,7 @@ def _miss(team: _Workspace | None) -> SlackMissReason | None:
 
 __all__ = [
     "MAX_OWED_HEADS",
+    "HeadLabel",
     "LabelCount",
     "LoadedDoc",
     "OwedHead",

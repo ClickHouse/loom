@@ -135,9 +135,11 @@ ORDER BY items DESC, label LIMIT {per_source:UInt32} BY source_tag"""
 
 # S4: the item count of each label (a `name:` key) per source, and a sample document. A
 # participant's name is a `name:` key too, so the sample is a document where the label
-# speaks when one does: `spoken` lower-cases and trims the turn labels, which matches the
-# Python normalization for most names, and a miss only costs the sample. At most one row
-# a label and source.
+# speaks when one does: `spoken` holds the bound labels a map's turns speak under, its
+# distinct turn labels lower-cased and trimmed, which matches the Python normalization
+# for most names; a miss only costs the sample. Only bound labels are kept, so memory
+# grows with the candidates, not with every label of the maps read. At most one row a
+# label and source.
 LABEL_COUNTS = """SELECT arrayFirst(x -> startsWith(x, 'source:'), d.tags) AS source_tag, label,
        uniqExact(t.source_uri) AS items,
        argMax(t.source_uri, has(t.spoken, label)) AS sample_uri
@@ -145,9 +147,9 @@ FROM (
     SELECT source_uri,
            groupUniqArrayArray(arrayFilter(k -> has({labels:Array(String)}, k), speaker_keys))
                AS keys,
-           groupUniqArrayArray(arrayMap(
+           groupUniqArrayArray(arrayFilter(k -> has({labels:Array(String)}, k), arrayMap(
                s -> concat('name:', lowerUTF8(trimBoth(replaceRegexpAll(s, '[[:space:]]+', ' ')))),
-               turn_speaker)) AS spoken
+               arrayDistinct(turn_speaker)))) AS spoken
     FROM loom.discussion_turns
     WHERE org = {org:String} AND namespace = {ns:String}
       AND hasAny(speaker_keys, {labels:Array(String)})
