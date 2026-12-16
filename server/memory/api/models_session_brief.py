@@ -220,8 +220,8 @@ class SessionBriefListInput(_Identity):
     )
     # `open` leaves out closed workstreams, `closed` keeps only them; `any` = both.
     state: Literal["any", "open", "closed"] = "any"
-    # Only briefs saved from this repository: the newest save's, or with `branch` any revision's
-    # since the brief was created.
+    # Only briefs saved from this repository: the newest save's, or with `branch` the repository
+    # of that branch's revision.
     repo: str = Field(default="", max_length=300)
     # Only briefs with a revision saved from this branch (and `repo`, when given) since the brief
     # was created.
@@ -258,9 +258,11 @@ class SessionBriefSummary(BaseModel):
     closed_at: datetime | None = None
     # Who closed it, as `actor` reads.
     closed_by: str = ""
-    # The newest revision saved from the requested `branch` (and `repo`); None without `branch`.
+    # When the newest revision from the requested `branch` (and `repo`) was saved; None without
+    # `branch`.
     branch_saved_at: datetime | None = None
-    # True when the caller saved the newest revision.
+    # True when the caller saved the newest revision, and for every brief on a server without
+    # sign-in.
     mine: bool = False
 
 

@@ -1377,21 +1377,30 @@ def test_a_summary_names_ten_branches_and_five_repositories_and_counts_every_bra
     assert item.repos == [f"org/r{n}" for n in range(5)]
 
 
-def test_mine_is_true_only_for_the_callers_saves(mem) -> None:
+def test_mine_is_true_only_for_the_callers_saves(mem, monkeypatch) -> None:
+    from server.settings import settings
     from tests.unit.principals import acting_as, principal
 
     def person(name: str) -> Any:
         return principal("writer", org="o", namespaces=("ns",), subject=f"{name}@example.com")
+
+    def auth(on: bool) -> None:
+        monkeypatch.setattr(type(settings), "auth_actually_required", lambda _s: on)
 
     alice, bob = person("alice"), person("bob")
     with acting_as(alice):
         _save(brief_key="work/a", sections={"goal": "a"})
     with acting_as(bob):
         _save(brief_key="work/b", sections={"goal": "b"})
+    # What a save on a server without sign-in records: the process actor.
+    _save(brief_key="work/c", sections={"goal": "c"})
+    auth(True)
     with acting_as(alice):
-        assert {b.brief_key: b.mine for b in _list()} == {"work/a": True, "work/b": False}
-    # A call that names no principal is no writer's.
-    assert not any(b.mine for b in _list())
+        mine = {b.brief_key: b.mine for b in _list()}
+        assert mine == {"work/a": True, "work/b": False, "work/c": False}
+    # Without sign-in every brief is the one user's, as `others_writer` reads it.
+    auth(False)
+    assert {b.brief_key: b.mine for b in _list()} == dict.fromkeys(mine, True)
 
 
 def test_an_owner_prefix_is_applied_to_every_key_prefix(mem) -> None:

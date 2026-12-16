@@ -725,24 +725,23 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
 
 
 async def _listed(
-    ch: Any, inp: SessionBriefListInput, heads: list[dict[str, Any]], scope: ReadFilters
+    ch: Any, org: str, namespace: str, heads: list[dict[str, Any]], scope: ReadFilters
 ) -> list[SessionBriefSummary]:
     """The summaries of the briefs phase 1 listed, from one read each of their sections,
     branch history and marks (phases 2 and 3)."""
-    from server.memory.app.provenance import writer_actor
+    from server.memory.app.provenance import others_writer
 
     keys = [str(h["brief_key"]) for h in heads]
     created = {str(h["brief_key"]): h["created_at"] for h in heads}
     sections, rows, marks = await asyncio.gather(
-        repo.sections_for(ch, inp.org, inp.namespace, keys),
-        repo.branch_rows(ch, inp.org, inp.namespace, created),
+        repo.sections_for(ch, org, namespace, keys),
+        repo.branch_rows(ch, org, namespace, created),
         # Only a workstream brief can hold a mark.
-        repo.marks_for(ch, inp.org, inp.namespace, [k for k in keys if sb.work_name(k)]),
+        repo.marks_for(ch, org, namespace, [k for k in keys if sb.work_name(k)]),
     )
     by_key: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         by_key.setdefault(str(r["brief_key"]), []).append(r)
-    me = writer_actor()
     items: list[SessionBriefSummary] = []
     for h in heads:
         key = str(h["brief_key"])
@@ -771,7 +770,8 @@ async def _listed(
                 closed_by=closed_by,
                 # Phase 1's join: the newest revision from the branch, never one from history.
                 branch_saved_at=h.get("branch_saved_at"),
-                mine=bool(me) and h["actor"] == me,
+                # The caller's save, and on a server without sign-in every save.
+                mine=others_writer(str(h["actor"])) == "",
             )
         )
     return items
@@ -796,7 +796,7 @@ async def handle_session_brief_list(inp: SessionBriefListInput) -> SessionBriefL
     )
     if not heads:
         return SessionBriefListOutput()
-    items = await _listed(ch, inp, heads, scope)
+    items = await _listed(ch, inp.org, inp.namespace, heads, scope)
     lines = [
         f"- {item.brief_key} (rev {item.revision}, {ago(item.age_seconds)}"
         + (f", {item.agent}" if item.agent and item.agent != "-" else "")

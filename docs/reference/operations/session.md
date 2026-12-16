@@ -124,7 +124,7 @@ List the session briefs in this namespace, newest first: key, revision, age, age
 | `limit` | `int` | `10` | At most this many briefs (1-50). |
 | `key_prefixes` | `list[str]` | *(computed)* | Only briefs whose key starts with one of these (at most 4), such as `work/`; empty = every key. |
 | `state` | `Literal['any', 'open', 'closed']` | `'any'` | `open` leaves out closed workstreams, `closed` keeps only them; `any` = both. |
-| `repo` | `str` | `''` | Only briefs saved from this repository: the newest save's, or with `branch` any revision's since the brief was created. |
+| `repo` | `str` | `''` | Only briefs saved from this repository: the newest save's, or with `branch` the repository of that branch's revision. |
 | `branch` | `str` | `''` | Only briefs with a revision saved from this branch (and `repo`, when given) since the brief was created. |
 | `saved_within_days` | `int` | `0` | Only briefs saved within this many days: with `branch`, a revision from it; else the newest save. 0 = any age. |
 

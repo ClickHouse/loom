@@ -492,16 +492,17 @@ brief stamped in that same millisecond still counts.
 **Listing.** `session.brief_list` serves each brief's key, revision, goal, status, who
 saved it and when, the repository of its newest save, and its branches (at most 10, with
 `branches_count` for them all) and repositories (at most 5) since it was created, with
-`closed_at` and `closed_by` for a closed workstream and `mine` when the caller saved its
-newest revision. Its filters combine: `project`, `mine_only` (the calling agent's
-briefs), `key_prefixes` (at most 4, such as `work/`, each behind the caller's owner
-prefix, so a token bound to one user lists only that user's briefs), `state` (`open`
-leaves closed workstreams out, `closed` keeps only them), `repo` (the newest save's),
-`branch` and `saved_within_days`. With `branch`, a brief is listed when a revision from
-that branch, and from `repo` when given, was saved since the brief was created, within
-`saved_within_days` when given, and `branch_saved_at` is the newest such revision; a
-name deleted and saved again is not listed for a branch only its earlier life was saved
-from. Without `branch`, `saved_within_days` bounds the newest save. The list reads the
+`closed_at` and `closed_by` for a closed workstream. `mine` is true when the caller saved
+its newest revision, and for every brief on a server without sign-in, where every brief is
+the one user's. Its filters combine: `project`, `mine_only` (the calling agent's briefs),
+`key_prefixes` (at most 4, such as `work/`, each behind the caller's owner prefix, so a
+token bound to one user lists only that user's briefs), `state` (`open` leaves closed
+workstreams out, `closed` keeps only them), `repo` (the newest save's), `branch` and
+`saved_within_days`. With `branch`, a brief is listed when a revision from that branch,
+and from `repo` when given, was saved since the brief was created, within
+`saved_within_days` when given, and `branch_saved_at` is when the newest such revision was
+saved; a name deleted and saved again is not listed for a branch only its earlier life was
+saved from. Without `branch`, `saved_within_days` bounds the newest save. The list reads the
 small columns of each brief's newest version first, and the sections, branches and marks
 of the page's briefs alone after it.
 

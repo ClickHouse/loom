@@ -2,9 +2,14 @@
 
 On a namespace of 2,000 briefs saved three times each, the list reads at most a quarter
 of the bytes the one statement it replaced read, with a key prefix and without; its first
-statement names neither text column; a key prefix is a primary-key range; and a
-workstream deleted and saved again from another branch is listed for that branch only.
-Read sizes come from `system.query_log`. Needs LOOM_BASE_URL (skips otherwise).
+statement names neither text column; a key prefix is a primary-key range; a workstream
+deleted and saved again from another branch is listed for that branch only; a closed
+workstream leaves the open list until it is deleted and saved again; and `repo` and
+`saved_within_days` without `branch` select on the newest save. The quarter holds while
+each brief's versions are unmerged: after `OPTIMIZE … FINAL` the list reads about 43% of
+the old statement's bytes (21.5% with `work/`), because its second statement reads whole
+granules of `sections`. Read sizes come from `system.query_log`. Needs LOOM_BASE_URL
+(skips otherwise).
 """
 
 from __future__ import annotations
@@ -208,7 +213,9 @@ def test_the_prefix_is_a_primary_key_range(ch_client: Any) -> None:
     from server.memory.store import session_briefs as repo
 
     params: dict[str, Any] = {"org": unique_org("brief-list-plan"), "ns": NS, "lim": LIMIT}
-    sql = repo._listing_sql(repo.ListFilters(key_prefixes=("work/",)), WHOLE_NAMESPACE, params)
+    sql = repo._listing_sql(
+        repo.ListFilters(owner_prefix="", key_prefixes=("work/",)), WHOLE_NAMESPACE, params
+    )
     explained = ch_client.query(f"EXPLAIN indexes = 1 {sql}", parameters=params)
     plan = [str(row[0]) for row in explained.result_rows]
     at = next(i for i, line in enumerate(plan) if "PrimaryKey" in line)
@@ -250,3 +257,54 @@ async def test_a_workstream_recreated_is_not_listed_for_a_branch_only_its_earlie
     saved_at = datetime.fromisoformat(item["branch_saved_at"])
     assert saved_at == datetime.fromisoformat(item["updated_at"])
     assert saved_at >= created.replace(tzinfo=None)
+
+
+async def test_state_repo_and_age_select_on_the_marks_and_the_newest_save(
+    desks: Any, ch_client: Any
+) -> None:
+    desk, key = desks(), f"work/x-{uuid.uuid4().hex[:6]}"
+    # A brief last saved ten days ago from another repository, written as a save writes it.
+    ch_client.command(
+        "INSERT INTO loom.session_briefs (org, namespace, brief_key, agent, user_id,"
+        " session_id, project, repo, branch, revision, trigger, author, goal, sections,"
+        " actor, created_at, updated_at, version)"
+        " VALUES ({org:String}, {ns:String}, 'auto/docs/main', {agent:String}, '-', '-',"
+        " 'docs', 'org/docs', 'main', 1, 'manual', 'model', 'old', '{}',"
+        " 'human:dev@loom.test', now64(3) - toIntervalDay(10), now64(3) - toIntervalDay(10), 1)",
+        parameters={"org": desk.org, "ns": NS, "agent": AGENT},
+    )
+
+    async def save() -> None:
+        r = await desk.call(
+            "session.brief_save",
+            brief_key=key,
+            repo="org/app",
+            branch="main",
+            trigger="manual",
+            sections={"goal": "ship it"},
+        )
+        assert r.json()["changed"], r.json()
+
+    async def keys(**extra: Any) -> set[str]:
+        _, briefs = await desk.listed(**extra)
+        return {b["brief_key"] for b in briefs}
+
+    async def by_state() -> tuple[set[str], set[str]]:
+        return await keys(state="open"), await keys(state="closed")
+
+    await save()
+    assert await keys(repo="org/app") == {key}
+    assert await keys(repo="org/docs") == {"auto/docs/main"}
+    assert await keys(saved_within_days=7) == {key}
+    assert await keys(saved_within_days=11) == {key, "auto/docs/main"}
+    # A brief with no mark reads open.
+    assert await by_state() == ({key, "auto/docs/main"}, set())
+
+    await desk.call("session.brief_close", brief_key=key, state="closed")
+    assert await by_state() == ({"auto/docs/main"}, {key})
+
+    # The re-created brief starts after the close: the old mark no longer closes it.
+    deleted = await desk.call("session.brief_delete", brief_key=key)
+    assert deleted.json()["deleted"]
+    await save()
+    assert await by_state() == ({key, "auto/docs/main"}, set())

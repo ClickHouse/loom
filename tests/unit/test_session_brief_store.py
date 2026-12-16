@@ -102,13 +102,25 @@ def _phase_one(
 
 def test_phase_one_names_neither_sections_nor_rendered() -> None:
     for filters in (
-        repo.ListFilters(),
+        repo.ListFilters(owner_prefix=""),
         _EVERY,
         replace(_EVERY, branch="", state="open"),
         repo.ListFilters(owner_prefix="~u~"),
     ):
         sql, _ = _phase_one(filters)
         assert not re.search(r"\b(sections|rendered)\b", sql), sql
+
+
+def test_phase_one_binds_exactly_the_parameters_it_writes() -> None:
+    for filters in (
+        repo.ListFilters(owner_prefix=""),
+        _EVERY,
+        replace(_EVERY, branch=""),
+        replace(_EVERY, repo="", saved_within_days=0),
+        replace(_EVERY, owner_prefix="", key_prefixes=(), state="any"),
+    ):
+        sql, params = _phase_one(filters)
+        assert set(re.findall(r"\{(\w+):", sql)) == set(params), filters
 
 
 def test_every_phase_filters_on_the_sort_key_prefix_and_carries_a_limit() -> None:
@@ -151,7 +163,7 @@ def test_every_phase_filters_on_the_sort_key_prefix_and_carries_a_limit() -> Non
     owned, owned_params = _phase_one(repo.ListFilters(owner_prefix="~u~"))
     assert "AND namespace = {ns:String} AND (startsWith(brief_key, {p0:String})) " in owned
     assert owned_params["p0"] == "~u~"
-    wide, wide_params = _phase_one(repo.ListFilters())
+    wide, wide_params = _phase_one(repo.ListFilters(owner_prefix=""))
     assert "AND namespace = {ns:String} ORDER BY brief_key, version DESC" in wide
     assert "startsWith" not in wide and "position(" not in wide and "p0" not in wide_params
 

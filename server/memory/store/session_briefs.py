@@ -321,7 +321,7 @@ class ListFilters:
     """What a listing selects on. Each requested key prefix is stored behind the
     caller's owner prefix, so a token bound to one user lists only its own briefs."""
 
-    owner_prefix: str = ""  # the caller's owner prefix; "" for a namespace-wide token
+    owner_prefix: str  # the caller's owner prefix; "" for a namespace-wide token
     key_prefixes: tuple[str, ...] = ()
     project: str = ""
     agent: str = ""
@@ -363,49 +363,56 @@ def _head_where(f: ListFilters, scope: ReadFilters, params: dict[str, Any]) -> l
     if f.from_session:
         where.append("has(h.source_sessions, {sid:String})")
         params["sid"] = f.from_session
-    if f.repo:
+    if f.repo and not f.branch:
+        where.append("h.repo = {repo:String}")
         params["repo"] = f.repo
-        if not f.branch:
-            where.append("h.repo = {repo:String}")
-    if f.saved_within_days:
+    if f.saved_within_days and not f.branch:
+        where.append(f"h.updated_at >= {_SINCE}")
         params["days"] = f.saved_within_days
-        if not f.branch:
-            where.append(f"h.updated_at >= {_SINCE}")
     return where
 
 
-def _branch_join(f: ListFilters, ranges: str, params: dict[str, Any], where: list[str]) -> str:
-    """Each brief's newest revision from `f.branch` (and `f.repo`), kept only when no older
-    than the head's `created_at`, so a name deleted and re-created never matches on its
-    earlier life, and within `f.saved_within_days`."""
+def _branch_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[str, list[str]]:
+    """The join to each brief's newest revision from `f.branch` (and `f.repo`) and its
+    predicates: that revision is no older than the head's `created_at`, so a name deleted
+    and re-created never matches on its earlier life, and within `f.saved_within_days`."""
     params["branch"] = f.branch
-    where.append("b.branch_at >= h.created_at")
+    preds = ["b.branch_at >= h.created_at"]
     if f.saved_within_days:
-        where.append(f"b.branch_at >= {_SINCE}")
-    repo = " AND repo = {repo:String}" if f.repo else ""
-    return f"""
+        preds.append(f"b.branch_at >= {_SINCE}")
+        params["days"] = f.saved_within_days
+    repo = ""
+    if f.repo:
+        repo = " AND repo = {repo:String}"
+        params["repo"] = f.repo
+    return (
+        f"""
         INNER JOIN (
             SELECT brief_key, max(updated_at) AS branch_at
             FROM {REVISIONS}
             WHERE org = {{org:String}} AND namespace = {{ns:String}} {ranges}
               AND branch = {{branch:String}}{repo} AND tombstoned_at IS NULL
             GROUP BY brief_key
-        ) AS b ON b.brief_key = h.brief_key"""
+        ) AS b ON b.brief_key = h.brief_key""",
+        preds,
+    )
 
 
-def _state_join(f: ListFilters, ranges: str, params: dict[str, Any], where: list[str]) -> str:
-    """Each brief's newest mark; it closes the brief only when no older than the head's
-    `created_at`. With no mark the join's defaults ('' and 1970) read open, so
-    `join_use_nulls` stays off."""
+def _state_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[str, list[str]]:
+    """The join to each brief's newest mark and its predicate: a mark closes the brief only
+    when no older than the head's `created_at`. With no mark the join's defaults ('' and
+    1970) read open, so `join_use_nulls` stays off."""
     params["closed"] = int(f.state == "closed")
-    where.append("((m.last_state = 'closed' AND m.last_at >= h.created_at) = {closed:UInt8})")
-    return f"""
+    return (
+        f"""
         LEFT JOIN (
             SELECT brief_key, argMax(state, version) AS last_state, argMax(at, version) AS last_at
             FROM {MARKS}
             WHERE org = {{org:String}} AND namespace = {{ns:String}} {ranges}
             GROUP BY brief_key
-        ) AS m ON m.brief_key = h.brief_key"""
+        ) AS m ON m.brief_key = h.brief_key""",
+        ["((m.last_state = 'closed' AND m.last_at >= h.created_at) = {closed:UInt8})"],
+    )
 
 
 def _listing_sql(f: ListFilters, scope: ReadFilters, params: dict[str, Any]) -> str:
@@ -413,9 +420,11 @@ def _listing_sql(f: ListFilters, scope: ReadFilters, params: dict[str, Any]) -> 
     ranges = _prefix_ranges(f, params)
     where = _head_where(f, scope, params)
     branch_col = ", b.branch_at AS branch_saved_at" if f.branch else ""
-    joins = _branch_join(f, ranges, params, where) if f.branch else ""
+    joined = [_branch_join(f, ranges, params)] if f.branch else []
     if f.state != "any":
-        joins += _state_join(f, ranges, params, where)
+        joined.append(_state_join(f, ranges, params))
+    joins = "".join(sql for sql, _ in joined)
+    where += [p for _, preds in joined for p in preds]
     sessions = ", source_sessions" if f.from_session else ""
     return f"""
         /* session_brief_list:1 */

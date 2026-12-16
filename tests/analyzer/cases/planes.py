@@ -1738,10 +1738,11 @@ async def _brief_listing(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.session_briefs import ListFilters, listing, sections_for
 
     filters = {
-        "none": ListFilters(),
+        "none": ListFilters(owner_prefix=""),
         "prefixes": ListFilters(owner_prefix="~u1~", key_prefixes=("work/", "auto/")),
-        "branch": ListFilters(repo="org/app", branch="main", saved_within_days=30),
+        "branch": ListFilters(owner_prefix="", repo="org/app", branch="main", saved_within_days=30),
         "state": ListFilters(
+            owner_prefix="",
             project="p",
             agent="a",
             from_session="s",
