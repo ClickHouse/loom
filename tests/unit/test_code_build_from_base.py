@@ -292,6 +292,43 @@ async def test_a_finish_stopped_before_its_stamps_replays_without_writing_a_head
     id_seed.reset()
 
 
+@pytest.mark.parametrize("stopped", ("stamps", "stage", "head"))
+async def test_a_finish_stopped_before_its_later_writes_keeps_the_last_slice_cursor(
+    monkeypatch: pytest.MonkeyPatch, stopped: str
+) -> None:
+    """The slice cursor is blanked only after the stamps, the stage and the watermark are
+    written: a failure in any of them leaves the last slice's cursor, so the next pass
+    retries the finish instead of treating the non-numeric cursor as zero and indexing
+    every file again."""
+    from server.code.app.index import bootstrap
+
+    class _Stopping(_FinishRepo):
+        async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+            if stopped == "stage":
+                raise RuntimeError(f"stopped at {stopped}")
+            return await super().chunk_embed_coverage(org, ns)
+
+        async def set_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            if stopped == "head" and key == "git_head":
+                raise RuntimeError(f"stopped at {stopped}")
+            await super().set_state(org, ns, key, value, detail)
+
+    if stopped == "stamps":
+
+        async def stamps(*_a: Any, **_kw: Any) -> None:
+            raise RuntimeError(f"stopped at {stopped}")
+
+        monkeypatch.setattr(bootstrap, "record_backfill_stamps", stamps)
+
+    repo = _Stopping({"code-feat": {bootstrap.CURSOR_KEY: {"value": "3"}}})
+    with pytest.raises(RuntimeError, match=f"stopped at {stopped}"):
+        await bootstrap.finish_first_index(repo, _ORG, "code-feat", "c" * 40, total=3)
+    assert await repo.get_state(_ORG, "code-feat", bootstrap.CURSOR_KEY) == "3"
+    assert "git_head" not in repo.state.get("code-feat", {})
+
+
 @pytest.mark.seeding_read
 async def test_a_seeded_rewind_clears_the_watermark_and_readers_wait(
     monkeypatch: pytest.MonkeyPatch, seed_control: Any
@@ -1133,6 +1170,56 @@ async def test_a_copied_seed_document_over_a_finished_head_is_settled_by_refresh
     assert doc["phase"] == seed_state.DONE
     assert not ({"chunk_id_seed", "carried_from", "copy_mark"} & set(doc))
     assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
+    id_seed.reset()
+
+
+@pytest.mark.seeding_read
+async def test_a_refresh_leaves_a_live_rewind_unsettled_and_readers_refused(
+    monkeypatch: pytest.MonkeyPatch, seed_control: Any
+) -> None:
+    """A branch whose head moved after its finish wrote `git_head` rewinds by moving the
+    document to `heal` and only then clearing the watermark. A refresh in that window sees
+    a `heal` document naming the moved head while the old `git_head` is still set: it must
+    not settle the document as an N-1 full build (dropping `chunk_id_seed`), or the
+    cleared watermark would leave a `done` document and `seeding` would allow reads."""
+    import importlib
+
+    from server.code.app import common
+    from server.code.app.index import id_seed
+
+    store = importlib.import_module("server.code.store.index")
+    old_head, new_head = "a" * 40, "b" * 40
+    _hold(
+        seed.HEAL,
+        base="code-main",
+        chunk_id_seed="code-main",
+        carried_from="code-main",
+        copy_mark=41,
+        head=new_head,
+    )
+    repo = _StateRepo({"code-feat": {"git_head": {"value": old_head}}})
+
+    class _Gate:
+        async def state_versions(
+            self, pairs: list[tuple[str, str]], keys: list[str]
+        ) -> dict[Any, dict[str, tuple[str, int]]]:
+            return {
+                (o, n): {
+                    k: (str((repo.state.get(n, {}).get(k) or {}).get("value") or ""), 0)
+                    for k in keys
+                }
+                for o, n in pairs
+            }
+
+    monkeypatch.setattr(store, "CodeRepo", lambda *a, **kw: _Gate())
+    id_seed.reset()
+    await id_seed.refresh(repo)
+    assert _doc()["phase"] == seed.HEAL
+    assert _doc()["chunk_id_seed"] == "code-main"
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+
+    await repo.set_state(_ORG, "code-feat", "git_head", "")
+    assert await common.seeding(_ORG, "code-feat") is True
     id_seed.reset()
 
 

@@ -850,19 +850,22 @@ async def finish_first_index(
     is still owed at the watermark; every other finish leaves the namespace with no seed
     state (`seed.clear`), and it goes before the watermark: a crash between the two would
     leave a namespace whose rows are built in full with the seed armed, and the next ingest
-    of every file it touches would read the base's namespace (rule 4). The watermark is
-    written last, so it is the one row a crash can leave half made."""
+    of every file it touches would read the base's namespace (rule 4). The slice cursor is
+    blanked last: a crash before the watermark leaves the last slice's cursor intact, so
+    the next pass replays the finish (stamps, stage, head) instead of indexing from zero."""
     from server.code.app.index import seed as seed_build
 
     if not seeded:
         await seed_build.clear(org, ns)
-    await repo.set_state(org, ns, CURSOR_KEY, "")
     await record_backfill_stamps(repo, org, ns)
     stage = await _write_embed_stage(repo, org, ns, total=total, head=head[:12])
-    # The watermark is written last: a crash before it leaves the namespace with no head,
-    # so the seed document's `finish` is not completed by a refresh and the next pass
-    # replays the stamps and the stage before writing the head.
+    # The watermark is written before the slice cursor is blanked: a crash before it
+    # leaves the namespace with no head (so the seed document's `finish` is not completed
+    # by a refresh and the next pass replays the stamps and the stage before writing the
+    # head) and with the last slice's cursor intact, so the next pass retries the finish
+    # instead of treating the empty cursor as zero and re-indexing every file.
     await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
+    await repo.set_state(org, ns, CURSOR_KEY, "")
     logger.info(
         "bootstrap: %s/%s initial index complete at %s (%d files) → %s",
         org,
