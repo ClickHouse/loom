@@ -91,10 +91,10 @@ decider and their note. A pending suggestion expires 14 days after it was made a
 stored 7 days past that; a decided one is stored 30 days past its decision, which blanks
 the reason and the quote. A rejection also writes a row to
 `loom.memory_suggestion_rejections`, so the pair is not suggested again: the suggestion's
-fingerprint (a hash of the namespace with the two keys and the relation, or with the key
-and the kind) and the user and session ids of its ends, no text, with no TTL. The jobs that
-make suggestions (`loom.memory_suggestion_jobs`) hold row ids, line tags and the capture's
-principals, and expire 3 days after they were queued. An erasure deletes all three
+fingerprint (a hash of the org and namespace with the two keys and the relation, or with
+the key and the kind) and the user and session ids of its ends, no text, with no TTL. The
+jobs that make suggestions (`loom.memory_suggestion_jobs`) hold row ids, line tags and the
+capture's principals, and expire 3 days after they were queued. An erasure deletes all three
 (`link_suggestions.delete`): a `namespace` erasure the namespace's rows; a `session`
 erasure the session's jobs and rejections and every suggestion one of whose versions names
 the session; a `user_id` erasure the jobs of the user's captures, the rejections naming a
@@ -500,10 +500,10 @@ deletes the cached `memory.ask` answers and precedents that quoted them too.
 
 A `session` erasure removes one session's raw turns from one namespace: its conversation
 turns, its thread rows and turn embeddings, its evidence rows, its queued extraction, the
-user corrections read from it and the link and kind suggestions made from it. The memories extracted from the session stay and keep
-answering; erase them by key, user or namespace. Session search's word statistics hold
-hashed terms and turn counts, no words, and a session erasure does not reduce them. The
-session id is never `-`, which means no session.
+user corrections read from it and the link and kind suggestions made from it. The memories
+extracted from the session stay and keep answering; erase them by key, user or namespace.
+Session search's word statistics hold hashed terms and turn counts, no words, and a session
+erasure does not reduce them. The session id is never `-`, which means no session.
 
 While a session erasure is unfinished (a failed one until the recovery worker ends it),
 memory intake holds back the late writes of that session only: other sessions of the

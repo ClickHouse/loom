@@ -14,8 +14,9 @@ whether it is in your sessions. A join request that waits for an admin is printe
 
 `show` prints the settings a namespace's row holds, one line a field, each value as the
 token that sets it: the owner, the tags, the visibility, the retention, the review rule,
-the curator's mode, the reminder inbox, the proposal rule, the user-correction switch
-and the coverage sweep first, then every other field the server answers.
+the curator's mode, the reminder inbox, the proposal rule, the user-correction switch,
+the link-suggestion switch and the coverage sweep first, then every other field the
+server answers.
 
 `set` changes settings of a registered namespace, written as `name=value` tokens. It
 reads the row and sends the stored owner and tags with only the fields that differ, so
@@ -161,9 +162,9 @@ it; the answer also holds fields no setting changes, such as `own`, `classificat
 `guide_revision`. A text is printed as it is; an empty text, a number, a switch, a list,
 an object and `null` are printed as JSON, the form `name:=json` takes. First come the
 owner, the tags, the visibility, the retention, the review rule, the curator's mode, the
-reminder inbox, the proposal rule, the user-correction switch and the coverage sweep;
-then, after a blank line, every other field the server answers, in its order. A field
-the server does not serve prints no line.
+reminder inbox, the proposal rule, the user-correction switch, the link-suggestion switch
+and the coverage sweep; then, after a blank line, every other field the server answers,
+in its order. A field the server does not serve prints no line.
 
 `--json` prints the operation's answer. The caller is a viewer of the namespace.
 

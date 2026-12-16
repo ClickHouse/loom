@@ -73,6 +73,8 @@ from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWE
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
 from server.memory.domain.entity_identity import PERSON_KINDS
+from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
+from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -1255,11 +1257,6 @@ async def delete_raw_evidence_by_session(
 # note. The jobs and the rejections name the people of every version alike (a job's
 # versions keep its principals, and a rejection is written once), so a predicate reaches
 # every version; a suggestion's versions do not (`_delete_suggestion_versions`).
-_SUGGESTION_JOBS = "loom.memory_suggestion_jobs"
-_SUGGESTIONS = "loom.memory_suggestions"
-_SUGGESTION_REJECTIONS = "loom.memory_suggestion_rejections"
-
-
 async def delete_link_suggestions_by_user(
     org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -1282,7 +1279,7 @@ async def delete_link_suggestions_by_namespace(
     """Hard-delete a namespace's suggestion jobs, suggestions and rejections. `namespace` is
     in each sort key, so the predicate reaches every version. Returns rows deleted."""
     total = 0
-    for table in (_SUGGESTION_JOBS, _SUGGESTIONS, _SUGGESTION_REJECTIONS):
+    for table in (JOBS_TABLE, SUGGESTIONS_TABLE, REJECTIONS_TABLE):
         total += await delete_scoped(
             table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
         )
@@ -1316,10 +1313,10 @@ async def _delete_link_suggestions(
 ) -> int:
     """The jobs and rejections each predicate matches, and every version of each suggestion
     one of whose versions `suggestions` matches."""
-    n = await delete_scoped(_SUGGESTION_JOBS, org=org, scope_where=jobs, params=params, ch=ch)
+    n = await delete_scoped(JOBS_TABLE, org=org, scope_where=jobs, params=params, ch=ch)
     n += await _delete_suggestion_versions(org, suggestions, params, ch=ch)
     return n + await delete_scoped(
-        _SUGGESTION_REJECTIONS, org=org, scope_where=rejections, params=params, ch=ch
+        REJECTIONS_TABLE, org=org, scope_where=rejections, params=params, ch=ch
     )
 
 
@@ -1337,7 +1334,7 @@ async def _delete_suggestion_versions(
     client = ch or _default_client()
     with sequential_reads():
         found = await client.query_all(
-            f"SELECT DISTINCT namespace, fingerprint FROM {_SUGGESTIONS}"
+            f"SELECT DISTINCT namespace, fingerprint FROM {SUGGESTIONS_TABLE}"
             f" WHERE org = {{org:String}} AND {match}",
             params={**params, "org": org},
         )
@@ -1349,7 +1346,11 @@ async def _delete_suggestion_versions(
         for chunk in chunks(pairs):
             # The pairs are bound: a mutation takes no subquery.
             n += await delete_scoped(
-                _SUGGESTIONS, org=org, scope_where=SUGGESTION_FPS, params={"pairs": chunk}, ch=ch
+                SUGGESTIONS_TABLE,
+                org=org,
+                scope_where=SUGGESTION_FPS,
+                params={"pairs": chunk},
+                ch=ch,
             )
     return n
 
