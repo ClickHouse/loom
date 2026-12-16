@@ -3,7 +3,12 @@ to /oauth/token, and when it asks for a new hour-long token."""
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import re
 import sys
+import traceback
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk" / "python"))
 
 from loom import machine
-from loom.errors import AuthInvalid
+from loom.errors import AuthInvalid, LoomError
 
 
 @pytest.fixture
@@ -422,3 +427,199 @@ def test_a_secret_stored_as_binary_is_a_configuration_error(signed, monkeypatch)
     monkeypatch.setenv("LOOM_CLIENT_KEY_SECRET", "loom/triage")
     with pytest.raises(AuthInvalid, match="stored as text"):
         machine.machine_login("https://loom.example").token()  # type: ignore[union-attr]
+
+
+# ---- a bot's token and the runner's request token on the Authorization header ----
+
+_NOT_HEADER_TEXT = (
+    "must be printable ASCII: it holds a line break or another character outside printable ASCII"
+)
+_FAILED_LINE = r"/v1/memory\.set failed after \d+ ms: AuthInvalid AUTH_INVALID \(rid=[0-9a-f-]+\)"
+_Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def _no_part(text: str) -> bool:
+    """Whether `text` holds no part of the made-up token these cases issue."""
+    return "sk-made" not in text and "up-key" not in text
+
+
+def _assert_refusal(err: LoomError, source: str, caplog: pytest.LogCaptureFixture) -> None:
+    """Asserts that `err` is the SDK's auth refusal naming `source`, with no cause, and
+    that neither its printed traceback nor a log record holds a part of the token or
+    warns of a retry."""
+    assert type(err) is AuthInvalid
+    assert (err.category, err.retryable) == ("auth", False)
+    assert str(err) == f"{source} {_NOT_HEADER_TEXT}"
+    assert err.__cause__ is None and err.__context__ is None
+    assert _no_part("".join(traceback.format_exception(err)))
+    for record in caplog.records:
+        assert _no_part(record.getMessage()) and _no_part(repr(record.args))
+        assert (record.name, record.levelno) != ("loom", logging.WARNING)
+
+
+def _loud(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """The SDK's records at WARNING and above."""
+    return [r for r in caplog.records if r.name == "loom" and r.levelno >= logging.WARNING]
+
+
+def _get(auth: httpx.Auth, op: _Handler) -> None:
+    """One request of httpx's blocking client, authorized by `auth`."""
+    with httpx.Client(base_url="https://loom.example", transport=httpx.MockTransport(op)) as c:
+        c.get("/v1/ping", auth=auth)
+
+
+async def _send(how: str, auth: httpx.Auth, op: _Handler) -> None:
+    """One request authorized by `auth` to a server that answers with `op`: an operation
+    call of a `Transport`, or httpx's blocking client."""
+    import loom.transport as tmod
+
+    if how == "blocking":
+        return await asyncio.to_thread(_get, auth, op)
+    t = tmod.Transport("https://loom.example", auth=auth)
+    # The transport alone: a new client would drop `auth`.
+    t._client._transport = httpx.MockTransport(op)
+    try:
+        await t.post("/v1/memory.set", {"key": "k", "value": "v"})
+    finally:
+        await t.close()
+
+
+class _Op:
+    """An op's handler: answers each status of `statuses` in turn, then 200, and keeps
+    the `Authorization` header of every request."""
+
+    def __init__(self, *statuses: int) -> None:
+        self.statuses = list(statuses)
+        self.bearers: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.bearers.append(request.headers.get("authorization", ""))
+        return httpx.Response(self.statuses.pop(0) if self.statuses else 200, json={})
+
+
+def _issues(monkeypatch: pytest.MonkeyPatch, *tokens: str) -> None:
+    """A token endpoint that issues `tokens` in turn to a bot with a CI token."""
+    left = list(tokens)
+
+    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+        return httpx.Response(200, json={"access_token": left.pop(0), "expires_in": 3600})
+
+    monkeypatch.setattr(machine.httpx, "post", post)
+    monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "made-up-proof")
+
+
+@pytest.mark.parametrize("how", ["post", "blocking"])
+async def test_a_bot_s_token_that_is_not_printable_ascii_is_refused_before_any_request(
+    monkeypatch, caplog, how: str
+) -> None:
+    """Fails when a request is built on a bot's token that holds a character outside
+    printable ASCII, when the refusal is another class, is retried or carries a cause,
+    or when the error, its traceback or a log record holds a part of the token."""
+    _issues(monkeypatch, "sk-made\nup-key")
+    op = _Op()
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await _send(how, machine.MachineLogin("https://loom.example", "deploy"), op)
+    _assert_refusal(refused.value, "the token from bot:deploy", caplog)
+    assert op.bearers == []
+    assert [r.levelname for r in _loud(caplog)] == (["ERROR"] if how == "post" else [])
+    assert all(re.fullmatch(_FAILED_LINE, r.getMessage()) for r in _loud(caplog))
+
+
+@pytest.mark.parametrize("how", ["post", "blocking"])
+async def test_a_bot_s_fresh_token_that_is_not_printable_ascii_is_refused_after_the_401(
+    monkeypatch, caplog, how: str
+) -> None:
+    """Fails when the request resent after a 401 is built on a second issued token that
+    holds a character outside printable ASCII: only the first request reaches the server."""
+    _issues(monkeypatch, "t1", "sk-made\nup-key")
+    op = _Op(401)
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await _send(how, machine.MachineLogin("https://loom.example", "deploy"), op)
+    _assert_refusal(refused.value, "the token from bot:deploy", caplog)
+    assert op.bearers == ["Bearer t1"]
+
+
+async def test_a_bot_s_blocking_request_is_resent_once_with_a_fresh_token_after_a_401(
+    monkeypatch,
+) -> None:
+    """Fails when a bot's token is not sent as issued, or a 401 is not followed by one
+    resend that carries the next issued token."""
+    _issues(monkeypatch, "t1", "t2")
+    op = _Op(401)
+    await _send("blocking", machine.MachineLogin("https://loom.example", "deploy"), op)
+    assert op.bearers == ["Bearer t1", "Bearer t2"]
+
+
+class _Runner:
+    """The CI runner's token request: keeps the `Authorization` header of every ask."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, request_token: str) -> None:
+        self.bearers: list[str] = []
+        monkeypatch.setattr(machine.httpx, "get", self)
+        monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://ci.example/token")
+        monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", request_token)
+
+    def __call__(self, url: str, *, headers: dict[str, str], timeout: float) -> httpx.Response:
+        self.bearers.append(headers["Authorization"])
+        return httpx.Response(200, json={"value": "ci-token"}, request=httpx.Request("GET", url))
+
+
+@pytest.mark.parametrize("inside", ["\n", "\t", "\u00e9"], ids=["a line feed", "a tab", "U+00E9"])
+async def test_a_runner_s_request_token_that_is_not_printable_ascii_is_refused_before_it_is_asked(
+    token_endpoint, monkeypatch, caplog, inside: str
+) -> None:
+    """Fails when the runner is asked with a request token that holds a character outside
+    printable ASCII, when the call is made again, or when the refusal, its traceback or
+    a log record holds a part of the value."""
+    import loom.transport as tmod
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(tmod.asyncio, "sleep", no_sleep)
+    runner = _Runner(monkeypatch, f"sk-made{inside}up-key")
+    login = machine.MachineLogin("https://loom.example", "deploy", audience="loom")
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        login.token()
+    _assert_refusal(refused.value, "ACTIONS_ID_TOKEN_REQUEST_TOKEN", caplog)
+    assert _loud(caplog) == []
+    op = _Op()
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await _send("post", login, op)
+    _assert_refusal(refused.value, "ACTIONS_ID_TOKEN_REQUEST_TOKEN", caplog)
+    assert runner.bearers == [] and token_endpoint == [] and op.bearers == []
+    assert [r.levelname for r in _loud(caplog)] == ["ERROR"]
+    assert re.fullmatch(_FAILED_LINE, _loud(caplog)[0].getMessage())
+
+
+def test_a_runner_s_request_token_is_sent_with_its_ends_stripped(
+    token_endpoint, monkeypatch
+) -> None:
+    """Fails when the runner's request token goes on the header with the whitespace at
+    its ends."""
+    runner = _Runner(monkeypatch, "job-bearer\n")
+    machine.MachineLogin("https://loom.example", "deploy", audience="loom").token()
+    assert runner.bearers == ["Bearer job-bearer"]
+
+
+def test_a_blank_runner_s_request_token_counts_as_not_set(token_endpoint, monkeypatch) -> None:
+    """Fails when a request token of whitespace only is sent to the runner instead of
+    being refused as a missing source."""
+    runner = _Runner(monkeypatch, "  \t ")
+    with pytest.raises(AuthInvalid, match="LOOM_CLIENT_KEY_FILE.*LOOM_WORKLOAD_AUDIENCE"):
+        machine.MachineLogin("https://loom.example", "deploy", audience="loom").token()
+    assert runner.bearers == [] and token_endpoint == []
+
+
+def test_a_bot_keeps_its_token_when_a_renewal_refuses_the_runner_s_request_token(
+    token_endpoint, monkeypatch
+) -> None:
+    """Fails when a renewal that refuses the runner's request token drops a bot's token
+    that has not run out, or asks the runner with that request token."""
+    runner = _Runner(monkeypatch, "job-bearer")
+    login = machine.MachineLogin("https://loom.example", "deploy", audience="loom")
+    assert login.token() == "t1"
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "sk-made\nup-key")
+    login._renew_at = 0  # due for renewal, and not yet run out
+    assert login.token() == "t1"
+    assert runner.bearers == ["Bearer job-bearer"] and len(token_endpoint) == 1

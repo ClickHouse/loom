@@ -576,12 +576,18 @@ whose body has neither, or one the SDK raised itself:
 - an `api_key` (the argument, `LOOM_API_KEY`, or the first line of `~/.loom/token`) that
   holds a character outside printable ASCII once it is stripped, such as a line break
   inside the argument or a tab inside that first line, is refused the same way when the
-  transport is built, and the message holds no part of it. A key's ends lose what
-  `str.strip` removes, and `~/.loom/token` is read without a byte order mark at its
-  start. The TypeScript client trims with `String.prototype.trim`, whose set differs:
-  U+001C to U+001F and U+0085 at an end are removed here and kept there, and U+FEFF is
-  kept here and removed there, so a key with one of them at an end is sent by one client
-  and refused by the other;
+  transport is built, and the message holds no part of it. A token of a stored login or
+  of a bot that holds one once it is stripped raises an `AuthInvalid`, not retryable,
+  that names it (`login:<profile>`, `bot:<client id>`) before the request is built, from
+  a call and from `whoami()`. A CI runner's request token
+  (`ACTIONS_ID_TOKEN_REQUEST_TOKEN`) that holds one raises an `AuthInvalid`, not
+  retryable, that names the variable before the runner is asked; a blank one counts as
+  not set. A token is sent with its ends stripped, and no message holds any part of the
+  value. A key's or a token's ends lose what `str.strip` removes, and `~/.loom/token` is
+  read without a byte order mark at its start. The TypeScript client trims with
+  `String.prototype.trim`, whose set differs: U+001C to U+001F and U+0085 at an end are
+  removed here and kept there, and U+FEFF is kept here and removed there, so a key with
+  one of them at an end is sent by one client and refused by the other;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;

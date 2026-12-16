@@ -33,7 +33,7 @@ from loom._logging import logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
-from loom.credentials import StoredLogin
+from loom.credentials import StoredLogin, _header_text
 from loom.errors import (
     _NEVER_RETRIED,
     DEFAULT_RETRY_AFTER_S,
@@ -347,7 +347,7 @@ class Transport:
         # A blank or whitespace credential is no credential (an exported but
         # empty LOOM_API_KEY must not send `Bearer ` and confuse the 401).
         api_key = (api_key or "").strip() or None
-        if api_key and not (api_key.isascii() and api_key.isprintable()):
+        if api_key and not _header_text(api_key):
             # Refused when built, so no request is built on it; the refusal holds no
             # part of the key.
             bad = LoomError(
