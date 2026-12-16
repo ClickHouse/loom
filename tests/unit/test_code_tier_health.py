@@ -559,7 +559,7 @@ def test_every_compiler_tier_whose_worker_is_off_is_switched_off(
     assert recorder.switched_off_tiers() == frozenset()
 
 
-def _assert_k9_root_needs(fix: str) -> None:
+def _assert_root_needs(fix: str) -> None:
     """A JVM note's fix says what each skip reason needs: Gradle's wrapper and version,
     the layouts no action makes indexable, and that sbt roots wait for a later version."""
     for words in (
@@ -584,7 +584,7 @@ def test_a_jvm_note_is_unavailable_with_its_own_kind_reason_owner_and_fix() -> N
     assert note.fix.startswith(
         "No build root of this repository built, so its Java, Kotlin and Scala files"
     )
-    _assert_k9_root_needs(note.fix)
+    _assert_root_needs(note.fix)
     assert note.fix.endswith("The note clears at the first pass that builds a root.")
     assert tier_health.parse("jvm", note.to_json()) == note
     # a note without a kind is still a dependency the tier cannot fetch
@@ -1408,7 +1408,7 @@ def test_partly_built_note() -> None:
     assert tier_health.owner(note.kind) == "tenant"
     assert tier_health.reason(note.kind) == "some sources not built"
     assert note.fix.startswith("Part of this repository was not built")
-    _assert_k9_root_needs(note.fix)
+    _assert_root_needs(note.fix)
     assert note.fix.endswith("The note clears at the first pass that leaves no source out.")
     later = T0 + timedelta(hours=1)
     after = tier_health.unavailable(

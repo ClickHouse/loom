@@ -623,7 +623,7 @@ def test_gradle_build_logic_is_not_a_source_for_the_scala_check(tmp_path: Path) 
     """Kotlin under `buildSrc/` or a build the settings file includes is build logic,
     which scipCompileAll never indexes: a Scala root with it is still skipped. A Kotlin
     source of the build's own makes it build, and a change to build logic re-reads the
-    root as a build file's change does."""
+    root as a build file's change does, retiring the sources the build does not index."""
     files: dict[str, str | bytes] = {
         "build.gradle.kts": "plugins { scala }\n",
         "src/main/scala/S.scala": "object S\n",
@@ -643,13 +643,12 @@ def test_gradle_build_logic_is_not_a_source_for_the_scala_check(tmp_path: Path) 
     tree = _Tree(tmp_path / "builds", files | included | {"app/src/main/kotlin/A.kt": "class A\n"})
     assert tree.roots == [jvm_roots.Root("gradle", ".", "", ("build-logic",))]
     assert tree.window({"buildSrc/src/main/kotlin/Conv.kt": "class Conv2\n"}) == (
+        ["app/src/main/kotlin/A.kt"],
         [
-            "app/src/main/kotlin/A.kt",
             "build-logic/src/main/kotlin/Conventions.kt",
             "buildSrc/src/main/kotlin/Conv.kt",
             "src/main/scala/S.scala",
         ],
-        [],
     )
 
 
@@ -753,10 +752,53 @@ def test_kotlin_under_maven(tmp_path: Path) -> None:
     )
 
 
+_MAVEN_MIXED: dict[str, str | bytes] = {
+    "pom.xml": _pom("m"),
+    "src/main/java/J.java": "class J {}\n",
+    "src/main/kotlin/A.kt": "class A\n",
+    "src/main/resources/Gen.java": "class Gen {}\n",
+}
+_GRADLE_MIXED: dict[str, str | bytes] = {
+    "build.gradle.kts": "plugins { java; scala }\n",
+    "src/main/java/J.java": "class J {}\n",
+    "src/main/scala/S.scala": "object S\n",
+    "src/test/resources/F.kt": "class F\n",
+    **_wrapper(),
+}
+
+
+@pytest.mark.parametrize(
+    ("files", "path"),
+    [
+        (_MAVEN_MIXED, "src/main/kotlin/A.kt"),
+        (_MAVEN_MIXED, "src/main/resources/Gen.java"),
+        (_GRADLE_MIXED, "src/main/scala/S.scala"),
+        (_GRADLE_MIXED, "src/test/resources/F.kt"),
+    ],
+    ids=["maven-kotlin", "maven-resource", "gradle-scala", "gradle-resource"],
+)
+def test_a_source_its_root_does_not_index_retires_without_a_build(
+    tmp_path: Path, files: dict[str, str | bytes], path: str
+) -> None:
+    """A changed source the build of its root does not index (Kotlin under Maven, Scala
+    under Gradle, resources) retires at once: a window that changes it alone builds no
+    root, and one that changes Java beside it builds the root and still retires it."""
+    tree = _Tree(tmp_path, files)
+    assert [root.skip for root in tree.roots] == [""]
+    changed, deleted = tree.window({path: "// edited\n"})
+    assert (changed, deleted) == ([], [path])
+    assert tree.touched(changed) == []
+    assert tree.expanded([path], []) == ([], [path])
+    java = "src/main/java/J.java"
+    assert tree.window({path: "// again\n", java: "class J { }\n"}) == ([java], [path])
+    assert tree.touched([java]) == [tree.roots[0].tool, "."]
+
+
 def test_note_line_fits_the_record_with_every_kind(tmp_path: Path) -> None:
     """Every kind of entry with long names: the entries stay within 550 characters, the
     first root's entry whole and the no-root entry there; Kotlin entries go before roots,
-    and the counts add up to what is not named; no entry is cut in its middle."""
+    and the counts add up to what is not named, the Kotlin count without "more" when no
+    Kotlin entry is named; no entry is cut in its middle."""
     from datetime import UTC, datetime
 
     from server.code.domain.index import tier_health
@@ -792,7 +834,7 @@ def test_note_line_fits_the_record_with_every_kind(tmp_path: Path) -> None:
     assert line.startswith(jvm_roots.LEFT_OUT)
     entries = line.removeprefix(jvm_roots.LEFT_OUT)
     assert len(entries) <= jvm_roots.NOTE_CHARS
-    parts = re.split(r"; (?=…|and |\d+ (?:Kotlin )?sources? )", entries)
+    parts = re.split(r"; (?=…|and |\d+ (?:(?:Kotlin )?sources?|Maven roots?) )", entries)
     kotlin_reason = (
         "no Java or Scala source in its default reactor; Kotlin under Maven is not indexed"
     )
@@ -805,11 +847,10 @@ def test_note_line_fits_the_record_with_every_kind(tmp_path: Path) -> None:
     named_roots = [p for p in parts if p.startswith("…")]
     named_kotlin = [p for p in parts if " Kotlin source" in p and "under the Maven root" in p]
     [more_roots] = [p for p in parts if p.startswith("and ") and p.endswith(" more roots")]
-    [more_kotlin] = [p for p in parts if p.endswith(" more Maven roots with Kotlin")]
     assert named_kotlin == []  # dropped before any root
+    assert parts[-1] == "7 Maven roots with Kotlin, which Maven does not index"
     assert len(named_roots) + int(more_roots.split()[1]) == 8
-    assert int(more_kotlin.split()[1]) == 7
-    assert all(p.endswith(")") or p.startswith("and ") for p in parts)
+    assert all(p.endswith(")") or p.startswith("and ") for p in parts[:-1])
     now = datetime(2026, 1, 1, tzinfo=UTC)
     assert (
         tier_health.unavailable(None, "jvm", entries, now, kind="jvm_partly_built").error == entries

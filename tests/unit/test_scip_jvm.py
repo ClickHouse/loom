@@ -1116,7 +1116,9 @@ def test_a_retired_java_path_loses_its_compiler_rows_and_keeps_the_fast_tier_s()
 # scip-java 0.14.2's scheme for the gradle fixture's sources, a package it does not know
 _KT = "scip-java maven . . "
 _ITEM_KT = "app/src/main/kotlin/com/acme/Item.kt"
+_UTIL_KT = "app/src/main/kotlin/com/acme/Util.kt"
 _ITEM_SCOPE = "app.src.main.kotlin.com.acme.Item"
+_GRADLE_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/scip_jvm/gradle"
 # the definitions scip-java 0.14.2 wrote for the fixture's Item.kt, at their ranges
 _ITEM_DEFS = [
     ("com/acme/Item#", 2, 6, 10),
@@ -1132,43 +1134,61 @@ _ITEM_DEFS = [
     ("com/acme/Item#Companion#of().", 8, 12, 14),
     ("com/acme/Item#Companion#of().(id)", 8, 15, 17),
 ]
+# and for Util.kt: its top-level function under the package, with no `UtilKt` facade
+_UTIL_DEFS = [("com/acme/helper().", 2, 4, 10)]
+
+
+def _kt_document(rel: str, defs):
+    """A Kotlin document of the definitions `defs`, each (descriptor, line, start, end)."""
+    return _document(rel, [_occ(_KT + d, line, start, end, 1) for d, line, start, end in defs])
 
 
 def _kotlin_rows(tmp_path: Path, rel: str, defs) -> list[tuple[str, str, int]]:
     """(qualified name, kind, line) of each row the definitions in a Kotlin document
     convert to."""
-    occs = [_occ(_KT + d, line, start, end, 1) for d, line, start, end in defs]
-    (entry,) = _converted(tmp_path, _document(rel, occs))
+    (entry,) = _converted(tmp_path, _kt_document(rel, defs))
     return [(s["qualified_name"], s["kind"], s["line_start"]) for s in entry["symbols"]]
 
 
 def test_kotlin_names_fold_with_the_fast_tier(tmp_path: Path):
-    """The fixture's Item.kt as scip-java 0.14.2 indexes it: the class, its constructors
-    named for it, its members and its companion's under the class, joined with `::` as
-    the fast tier's Kotlin lane spells them. The companion's own class, instance field and
-    constructor name nothing in the source and get no row."""
-    rows = _kotlin_rows(tmp_path, _ITEM_KT, _ITEM_DEFS)
-    assert sorted(set(rows)) == sorted(
-        {
-            (f"{_ITEM_SCOPE}::Item", "class", 3),
-            (f"{_ITEM_SCOPE}::Item::Item", "function", 3),
-            (f"{_ITEM_SCOPE}::Item::id", "field", 3),
-            (f"{_ITEM_SCOPE}::Item::getId", "function", 3),
-            (f"{_ITEM_SCOPE}::Item::Item", "function", 4),
-            (f"{_ITEM_SCOPE}::Item::price", "function", 6),
-            (f"{_ITEM_SCOPE}::Item::of", "function", 9),
-        }
-    )
-    # the fast tier's names for the file, each met by a compiler row
-    fast = {"Item", "Item::Item", "Item::price", "Item::of"}
-    assert {f"{_ITEM_SCOPE}::{n}" for n in fast} <= {name for name, _, _ in rows}
+    """The fixture's Item.kt and Util.kt as scip-java 0.14.2 indexes them, against the
+    fast tier's Kotlin lane over the same sources: every name the lane gives a file is a
+    compiler row of that file. Item's rows are the class, its constructors named for it,
+    its members and its companion's under the class, joined with `::`; the constructor
+    property `id` and its getter, which the lane does not name, keep their rows, so a
+    Java `getId()` call binds. The companion's own class, instance field and constructor
+    get no row."""
+    pytest.importorskip("tree_sitter_kotlin")
+    from server.code.app.index.ingest_parse import parse_for_ingest
+
+    defs = {_ITEM_KT: _ITEM_DEFS, _UTIL_KT: _UTIL_DEFS}
+    entries = _converted(tmp_path, *(_kt_document(rel, ds) for rel, ds in defs.items()))
+    rows = {
+        e["path"]: {(s["qualified_name"], s["kind"], s["line_start"]) for s in e["symbols"]}
+        for e in entries
+    }
+    assert rows[_ITEM_KT] == {
+        (f"{_ITEM_SCOPE}::Item", "class", 3),
+        (f"{_ITEM_SCOPE}::Item::Item", "function", 3),
+        (f"{_ITEM_SCOPE}::Item::id", "field", 3),
+        (f"{_ITEM_SCOPE}::Item::getId", "function", 3),
+        (f"{_ITEM_SCOPE}::Item::Item", "function", 4),
+        (f"{_ITEM_SCOPE}::Item::price", "function", 6),
+        (f"{_ITEM_SCOPE}::Item::of", "function", 9),
+    }
+    for rel in defs:
+        pf, err = parse_for_ingest(rel, (_GRADLE_FIXTURE / rel).read_bytes())
+        assert pf is not None and not err, err
+        lane = {symbol.qualified_name for symbol in pf.symbols}
+        assert lane, rel
+        assert lane <= {name for name, _, _ in rows[rel]}, rel
 
 
 @pytest.mark.parametrize("descriptor", ["com/acme/UtilKt#helper().", "com/acme/helper()."])
 def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: str):
     """A top-level function under the `<Stem>Kt` facade or directly under the package
     (scip-java 0.14.2's shape) is the file's member."""
-    rows = _kotlin_rows(tmp_path, "app/src/main/kotlin/com/acme/Util.kt", [(descriptor, 2, 4, 10)])
+    rows = _kotlin_rows(tmp_path, _UTIL_KT, [(descriptor, 2, 4, 10)])
     assert rows == [("app.src.main.kotlin.com.acme.Util::helper", "function", 3)]
 
 
@@ -1180,7 +1200,7 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
         # the limits: names the fast tier spells otherwise, kept as the descriptor has them
         (_ITEM_KT, "com/acme/ItemKt#slug().", f"{_ITEM_SCOPE}::slug"),
         (
-            "app/src/main/kotlin/com/acme/Util.kt",
+            _UTIL_KT,
             "com/acme/Utils#helper().",
             "app.src.main.kotlin.com.acme.Util::Utils::helper",
         ),
@@ -1240,7 +1260,7 @@ def test_a_java_reference_to_kotlin_resolves_the_kotlin_definition(tmp_path: Pat
         "        return new Item(1).price();\n    }\n}\n"
     )
     root = _source(tmp_path, legacy_rel, legacy)
-    item = _document(_ITEM_KT, [_occ(_KT + d, line, s, e, 1) for d, line, s, e in _ITEM_DEFS])
+    item = _kt_document(_ITEM_KT, _ITEM_DEFS)
     calls = [
         _occ(_KT + "com/acme/Legacy#", *_at(legacy, "Legacy"), 1),
         _occ(_KT + "com/acme/Legacy#cost().", *_at(legacy, "cost"), 1),
@@ -1268,9 +1288,7 @@ def _kt_edges(tmp_path: Path, src: str, nth: int = 0) -> list[tuple[str, str]]:
         _occ(_KT + "com/acme/Item#price().", *_at(src, "price"), 1),
         _occ(_KT + "com/acme/helper().", *_at(src, "helper", nth), 0),
     ]
-    helper = _document(
-        "app/src/main/kotlin/com/acme/Util.kt", [_occ(_KT + "com/acme/helper().", 2, 4, 10, 1)]
-    )
+    helper = _kt_document(_UTIL_KT, _UTIL_DEFS)
     root = _source(tmp_path, _ITEM_KT, src)
     entries = _converted(tmp_path, _document(_ITEM_KT, occs), helper, root=root)
     [item] = [e for e in entries if e["path"] == _ITEM_KT]

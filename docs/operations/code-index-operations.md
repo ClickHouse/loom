@@ -985,9 +985,12 @@ either, a root file of any tool in its own directory. A
 changed or deleted `pom.xml` anywhere, which a module of any root can name as its parent
 by `<relativePath>`, and a `mvnw` or `.mvn/` file outside every root re-read every source
 of every Maven root that builds. Sources under a skipped root or under no root are
-retired: their compiler rows are tombstoned and the fast tier's stay. Only the sources the
-entry keeps count, so a root whose sources the entry's `path_prefixes` or denylist refuse
-is not built and is named in no note line. When no root that builds owns a source, the
+retired: their compiler rows are tombstoned and the fast tier's stay. A changed source
+its root's build does not index (Kotlin under Maven, Scala under Gradle, a source under
+`src/<set>/resources/`, a Gradle build's own logic) is retired too, without a build, so a
+commit that changes only such sources builds no root. Only the sources the entry keeps
+count, so a root whose sources the entry's `path_prefixes` or denylist refuse is not
+built and is named in no note line. When no root that builds owns a source, the
 harness prints
 `>> jvm: no build root builds this tree:` with each skipped root and its reason, and the
 sources under no root: the worker records it as the `jvm_not_built` note (_Notes_
@@ -998,13 +1001,16 @@ as the `jvm_partly_built` note. A note line names up to five skipped roots in by
 then the sources under no root with their count and the first one's path, then the
 Kotlin sources of each Maven root that builds, as
 `<N> Kotlin sources under the Maven root <dir>; Kotlin under Maven is not indexed`; each
-directory
-and path keeps its last 60 characters behind `…`, a root not named is counted as
-`and <N> more roots`, and fewer Kotlin entries, then fewer roots, are named when the
-entries would pass 550 characters, so the record, which keeps the last 600 characters, holds the whole line.
+directory and path keeps its last 60 characters behind `…`, a root not named is counted
+as `and <N> more roots`, a Maven root with Kotlin not named as
+`and <N> more Maven roots with Kotlin` (or, when none is named,
+`<N> Maven roots with Kotlin, which Maven does not index`), and fewer Kotlin entries,
+then fewer roots, are named when the entries would pass 550 characters, so the record,
+which keeps the last 600 characters, holds the whole line.
 
-**Maven builds.** A window builds each Maven root that owns a changed source, and a first
-run each root that owns a source, on a `>> jvm build: <dir> (maven)` line each. A root
+**Maven builds.** A window builds each Maven root that owns a changed source its build
+indexes, and a first run each root that owns a source, on a
+`>> jvm build: <dir> (maven)` line each. A root
 builds once and whole: its default reactor, the modules its pom reaches through
 `<modules>` (or Maven 4's `<subprojects>`), never through a profile, and never one module
 of it with `-pl`. A root's languages are those of the sources in its default reactor,
@@ -1064,9 +1070,9 @@ the output, with nothing published and the watermark where it was.
 
 **Gradle builds.** A Gradle root builds through the repository's own wrapper, Gradle 8.5
 or newer, the first Gradle that runs on JDK 21; the image carries no Gradle. A window
-builds each Gradle root that owns a changed source, and a first run each root that owns a
-source, on a `>> jvm build: <dir> (gradle)` line each. The harness sets `gradlew` to u+x
-when it is a regular file, then runs, in the root's directory:
+builds each Gradle root that owns a changed source its build indexes, and a first run
+each root that owns a source, on a `>> jvm build: <dir> (gradle)` line each. The harness
+sets `gradlew` to u+x when it is a regular file, then runs, in the root's directory:
 
 ```bash
 scip-java index --build-tool=Gradle --targetroot <rw>/tr --output <rw>/idx.scip

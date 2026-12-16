@@ -7,7 +7,8 @@ settings or build script, `build.sbt`) and has no ancestor directory holding one
 tool: roots are top-most across tools. A directory with a path segment named `src` is
 never a root, so a test project or a sample a build keeps as data is never built. A root
 builds or is skipped with a reason, and a source belongs to the deepest root above it, or
-to none. A source no root that builds owns gets no compiler rows: the harness retires it.
+to none. A source no root that builds owns, or that its root's build does not index, gets
+no compiler rows: the harness retires it.
 
 Every list read or written is NUL-separated, as `lib.sh` `git_paths` writes them, and every
 list written is in byte order (`LC_ALL=C sort -z`), so the harness reads it with `comm -z`.
@@ -493,6 +494,16 @@ def is_build_file(root: Root, path: str) -> bool:
     )
 
 
+def indexes(root: Root, path: str) -> bool:
+    """Whether the build of `root`, a Maven or Gradle root that builds, can write a
+    document for the source at `path`: for Gradle what `gradle_compiles` names; for Maven
+    Java or Scala outside `src/<set>/resources/`, as `reactor_langs` counts them, since
+    scip-java reads no Kotlin under Maven and Maven copies resources uncompiled."""
+    if root.tool == "gradle":
+        return gradle_compiles(root, path)
+    return not is_kotlin(path) and not is_resource(path)
+
+
 def expand(
     roots: Mapping[str, Root], paths: Sequence[str], changed: Sequence[str], deleted: Sequence[str]
 ) -> tuple[list[str], list[str]]:
@@ -506,8 +517,10 @@ def expand(
     finds by walking up from the directory it builds in, re-read every Maven root that
     builds: only their poms tell which of them read it. A deleted root file that no root
     at the head holds took its build away: every source under its directory is re-read,
-    so a root below it now builds its own sources from the new top, and a source no
-    building root owns retires."""
+    so a root below it now builds its own sources from the new top. A source no building
+    root owns, or that its root's build does not index (`indexes`: Kotlin under Maven,
+    Scala under Gradle, resources, Gradle's build logic), retires without a build, so a
+    window that changes only such sources builds no root."""
     gone_files = set(deleted)
     out_changed = {p for p in changed if is_source(p)}
     out_deleted = {p for p in deleted if is_source(p)}
@@ -534,7 +547,7 @@ def expand(
                 out_changed.add(path)
     for path in out_changed:
         root = owner(roots, path)
-        if root is None or root.skip:
+        if root is None or root.skip or not indexes(root, path):
             out_deleted.add(path)
     return sorted(out_changed - out_deleted, key=_bytes), sorted(out_deleted, key=_bytes)
 
@@ -624,11 +637,13 @@ def note_line(roots: Mapping[str, Root], paths: Iterable[str]) -> str:
     def entries(n: int, k: int) -> str:  # the first n roots and k Kotlin roots named
         more, more_kotlin = len(named) - n, len(unindexed) - k
         counted = [f"and {_count(more, 'more root', 'more roots')}"] if more else []
-        counted_kotlin = (
-            [f"and {_count(more_kotlin, 'more Maven root', 'more Maven roots')} with Kotlin"]
-            if more_kotlin
-            else []
-        )
+        counted_kotlin: list[str] = []
+        if more_kotlin and k:
+            maven = _count(more_kotlin, "more Maven root", "more Maven roots")
+            counted_kotlin = [f"and {maven} with Kotlin"]
+        elif more_kotlin:  # none named, so none is "more"
+            maven = _count(more_kotlin, "Maven root", "Maven roots")
+            counted_kotlin = [f"{maven} with Kotlin, which Maven does not index"]
         return "; ".join(named[:n] + counted + tail + unindexed[:k] + counted_kotlin)
 
     n, k = min(len(named), NAMED_ROOTS), min(len(unindexed), NAMED_ROOTS)
@@ -945,13 +960,19 @@ def fixed_line(
     return f"{head}: {cause if len(cause) <= room else _tail(cause, room - 1)}"
 
 
-def _read_list(file: str) -> list[str]:
+def _read_fields(file: str) -> list[str]:
+    """Every NUL-separated field of `file`, empty ones too: a list's last field, after
+    its closing NUL, is empty."""
     try:
         with open(file, "rb") as f:
             data = f.read()
     except OSError as e:
         raise ListError(f"cannot read {file}: {e.strerror}") from e
-    return [name.decode("utf-8", "surrogateescape") for name in data.split(b"\0") if name]
+    return [name.decode("utf-8", "surrogateescape") for name in data.split(b"\0")]
+
+
+def _read_list(file: str) -> list[str]:
+    return [name for name in _read_fields(file) if name]
 
 
 def _write_list(file: str, names: Iterable[str]) -> None:
@@ -978,12 +999,7 @@ def _read_roots(file: str) -> dict[str, Root]:
     """`roots`'s records: `tool\\0dir\\0status\\0included\\0`, status `build` or
     `skip:<reason>`, included a Gradle root's included builds joined with `\\n`, empty
     for every other root (so read with its empty fields)."""
-    try:
-        with open(file, "rb") as f:
-            data = f.read()
-    except OSError as e:
-        raise ListError(f"cannot read {file}: {e.strerror}") from e
-    fields = [name.decode("utf-8", "surrogateescape") for name in data.split(b"\0")]
+    fields = _read_fields(file)
     if fields.pop() or len(fields) % 4:  # every record ends in a NUL
         raise ListError(f"{file}: not a list of roots")
     roots = []

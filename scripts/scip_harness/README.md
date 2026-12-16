@@ -274,8 +274,8 @@ packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.
 ONE delta under producer `scip-jvm`; the watermark is `scip_commit_jvm`, and
 it advances only when the whole window's batch applied — a partial
 application cannot strand an un-indexed module. The tree's build roots (below)
-decide what builds: a window builds each Maven root that owns a changed source, a
-full run each root that owns a source, each once and whole, on a
+decide what builds: a window builds each Maven root that owns a changed source its
+build indexes, a full run each root that owns a source, each once and whole, on a
 `>> jvm build: <dir> (maven)` line. A root builds its default reactor, the poms its
 own pom reaches through `<modules>` and Maven 4's `<subprojects>`, never through a
 profile, and never one module of it with `-pl`. A root with Java runs scip-java over
@@ -691,7 +691,10 @@ every Maven root that builds in the change list, since a module of any root can 
 it as its parent by `<relativePath>`; so does a `mvnw` or `.mvn/` file outside every
 root, which the launcher finds by walking up from the directory it builds in. Which
 builds read such a file shows only in their poms, and the roots step reads none. A
-changed source under a skipped root or under no root moves to the deletions.
+changed source under a skipped root or under no root moves to the deletions, and so
+does one its root's build does not index: Kotlin under Maven, Scala under Gradle, a
+source under `src/<set>/resources/`, and Gradle's build logic. A window that changes
+only such sources builds no root.
 
 After its skip lines the roots step prints at most one note line, naming what no
 build covers:
@@ -703,10 +706,11 @@ other sources are left out. The entries are each skipped root that owns a source
 `<N> sources in no build root (no pom.xml, Gradle or sbt build file above them; first: <path>)`,
 then, for each Maven root that builds and owns Kotlin sources, in directory order,
 `<N> Kotlin sources under the Maven root <dir>; Kotlin under Maven is not indexed`
-(the first five, then `and <N> more Maven roots with Kotlin`). Each directory and path
-keeps its last 60 characters behind `…`, and fewer Kotlin entries, then fewer roots,
-are named when the entries would pass 550 characters, so the worker's record, which keeps
-600, holds the whole line.
+(the first five, then `and <N> more Maven roots with Kotlin`, or
+`<N> Maven roots with Kotlin, which Maven does not index` when the bound leaves none
+named). Each directory and path keeps its last 60 characters behind `…`, and fewer
+Kotlin entries, then fewer roots, are named when the entries would pass 550
+characters, so the worker's record, which keeps 600, holds the whole line.
 Those sources are retired. A directory or path on the roots step's lines, a root's
 directory on its build and failure lines, and a module's directory on its skip and
 fail lines print each character that is not printable as its escape (`\n`), so no

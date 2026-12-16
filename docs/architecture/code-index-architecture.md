@@ -668,8 +668,8 @@ mirror round's sweep removes it once no active entry names it, and every one on 
 where the tier is off, and touches only directories the root's tier marked. The Go tier
 keeps its module caches per entry the same way, under `LOOM_CODE_SCIP_GO_MODCACHE`.
 
-The harness builds each Maven or Gradle root that owns a changed source (each root that
-owns a source, on a first run) once and whole, a Maven root's default reactor, each in a directory of its
+The harness builds each Maven or Gradle root that owns a changed source its build indexes
+(each root that owns a source, on a first run) once and whole, a Maven root's default reactor, each in a directory of its
 own under the pass's work directory that holds its targetroot, its index and, in the
 worker's job mode or a run given `JVM_HEAP_MB`, its JVMs' temporary files. In upload and
 offline runs each build is a sandboxed job of its own, and that directory is the only

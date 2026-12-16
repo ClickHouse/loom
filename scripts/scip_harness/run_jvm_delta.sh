@@ -347,13 +347,14 @@ JVM_SOURCE_RE='\.(java|kt|scala)$'
 # its root, and a pom every source of every Maven root that builds, since a
 # module of any root can name it as its parent (a pom can change what the
 # compiler emits from UNCHANGED sources: declaring or removing the semanticdb
-# plugin, compiler excludes); a source no root that builds owns moves to the
-# deletions, which retire its rows. A window with no JVM change at all: no root
-# would build, and without a batch the watermark never reaches head — each pass
-# would read the same window again. An upload carries one empty delta (the
-# python tier's mechanism), whose apply moves the watermark; offline output
-# writes none. The window and its exits read the two commits alone: a pass that
-# builds nothing checks nothing out.
+# plugin, compiler excludes); a source no root that builds owns, or that its
+# root's build does not index (Kotlin under Maven, Scala under Gradle), moves to
+# the deletions, which retire its rows without a build. A window with no JVM
+# change at all: no root would build, and without a batch the watermark never
+# reaches head — each pass would read the same window again. An upload carries
+# one empty delta (the python tier's mechanism), whose apply moves the
+# watermark; offline output writes none. The window and its exits read the two
+# commits alone: a pass that builds nothing checks nothing out.
 if [[ -n "$BASE" ]]; then
   (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA")
   "$PYTHON" "$HARNESS_DIR/jvm_roots.py" expand --roots "$WORK/roots.bin" \
@@ -758,8 +759,8 @@ else
   : >"$WORK/indexed.txt"
 fi
 
-# The one retirement rule: a Java or Scala source of the pass's change list
-# that the pass index holds no document for retires, whatever kept it out
+# The one retirement rule: a Java, Kotlin or Scala source of the pass's change
+# list that the pass index holds no document for retires, whatever kept it out
 # (its pom deleted, a source outside every module, a source under a skipped
 # root or under none, compiler <excludes>, a moved source directory, a module
 # without the SemanticDB plugin, Java no javac compiled such as a pom-packaging
