@@ -120,6 +120,144 @@ def test_a_change_to_a_nested_hub_keeps_the_full_set(tmp_path: Path) -> None:
         assert [p for p in out.stdout.decode().split("\0") if p] == selected
 
 
+@pytest.mark.parametrize("linked", ["file", "directory"])
+def test_retargeting_a_link_to_a_nested_hub_keeps_the_full_set(tmp_path: Path, linked: str) -> None:
+    """The root names `c` and `hubs`, whose tsconfig.json is a tracked link to `one.json`
+    (`files: []`, `../a`), or whose directory is one to `one/`, and the window retargets
+    the link to `two.json` (`../b`) or `two/`: the members go from `a` to `b`, and git
+    reports a change of the link alone. The link is a name of the hub, and the change
+    keeps the full set, so `b` builds, `c` too
+    (`test_a_member_a_retargeted_hub_link_drops_has_its_files_retired` retires a's
+    files)."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "c"}, {"path": "hubs"}]}),
+    )
+    _write(tmp_path, "c/tsconfig.json", json.dumps({"include": ["."]}))
+    for name, member in (("one", "a"), ("two", "b")):
+        hub = f"hubs/{name}.json" if linked == "file" else f"{name}/tsconfig.json"
+        _write(tmp_path, hub, json.dumps({"files": [], "references": [{"path": f"../{member}"}]}))
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["."]}))
+    link, before, after = (
+        ("hubs/tsconfig.json", "one.json", "two.json")
+        if linked == "file"
+        else ("hubs", "one", "two")
+    )
+    (tmp_path / link).symlink_to(before)
+    assert discover_umbrella_projects(tmp_path) == ["c", "a"]
+    (tmp_path / link).unlink()
+    (tmp_path / link).symlink_to(after)
+    members = discover_umbrella_projects(tmp_path)
+    assert members == ["c", "b"]
+    assert link in _MOD.umbrella_configs(tmp_path)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    out = _run("filter", tmp_path, link, "--umbrella", "--", *members)
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == members
+
+
+def test_a_reference_collapses_dot_dot_before_a_link_resolves(tmp_path: Path) -> None:
+    """The root names `lnk/../x`, and `lnk` links to `deep/y`: tsc 5.9.3 `-b --verbose`
+    builds `x`, the path with `..` collapsed, not `deep/x`, where the link leads."""
+    _write(
+        tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "lnk/../x"}]})
+    )
+    for project in ("x", "deep/x"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "deep/y").mkdir()
+    (tmp_path / "lnk").symlink_to("deep/y")
+    assert discover_umbrella_projects(tmp_path) == ["x"]
+
+
+@pytest.mark.parametrize("linked", ["file", "directory", "outside"])
+def test_a_hub_reached_by_a_link_reads_its_references_from_the_link(
+    tmp_path: Path, linked: str
+) -> None:
+    """The root names `hubs`, a link to a hub that names `../a` from another depth (a file
+    link to `../deep/x/one.json`, a directory link to `deep/one`), or from outside the
+    checkout: tsc 5.9.3 `-b --verbose` reads the hub's references from the link's
+    directory and builds `a`, not `deep/a` or nothing."""
+    root, outside = tmp_path / "repo", tmp_path / "elsewhere/hub"
+    _write(root, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hubs"}]}))
+    for project in ("a", "deep/a", "deep/x/a"):
+        _write(root, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    hub, link, target = {
+        "file": (root / "deep/x/one.json", root / "hubs/tsconfig.json", "../deep/x/one.json"),
+        "directory": (root / "deep/one/tsconfig.json", root / "hubs", "deep/one"),
+        "outside": (outside / "tsconfig.json", root / "hubs", str(outside)),
+    }[linked]
+    hub.parent.mkdir(parents=True, exist_ok=True)
+    hub.write_text(json.dumps({"files": [], "references": [{"path": "../a"}]}))
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    assert discover_umbrella_projects(root) == ["a"]
+
+
+@pytest.mark.parametrize("first", ["hubs", "deep/x/one.json"])
+def test_a_hub_reached_by_two_paths_names_the_members_of_each(tmp_path: Path, first: str) -> None:
+    """The root names `hubs`, whose tsconfig.json links to `../deep/x/one.json`, and
+    `deep/x/one.json` itself; the hub names `../a`: tsc 5.9.3 `-b --verbose` builds `a`
+    and `deep/a`, reading the hub's references from each directory it reached it from."""
+    second = "deep/x/one.json" if first == "hubs" else "hubs"
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": first}, {"path": second}]}),
+    )
+    _write(tmp_path, "deep/x/one.json", json.dumps({"files": [], "references": [{"path": "../a"}]}))
+    for project in ("a", "deep/a"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "hubs").mkdir()
+    (tmp_path / "hubs/tsconfig.json").symlink_to("../deep/x/one.json")
+    assert discover_umbrella_projects(tmp_path) == (
+        ["a", "deep/a"] if first == "hubs" else ["deep/a", "a"]
+    )
+
+
+def test_a_member_config_that_is_a_link_is_the_member_by_its_own_name(tmp_path: Path) -> None:
+    """The root names `a/tsconfig.build.json`, a tracked link to `../shared/one.json`
+    (`include: ["."]`): tsc 5.9.3 builds `a/tsconfig.build.json` and compiles a's files,
+    not shared's. A retarget of the link changes its name alone, which the member owns."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "a/tsconfig.build.json"}]}),
+    )
+    _write(tmp_path, "shared/one.json", json.dumps({"include": ["."]}))
+    _write(tmp_path, "a/a.ts", "export const a = 1;\n")
+    (tmp_path / "a/tsconfig.build.json").symlink_to("../shared/one.json")
+    members = discover_umbrella_projects(tmp_path)
+    assert members == ["a/tsconfig.build.json"]
+    assert select_projects_for_delta(members, ["a/tsconfig.build.json"]) == members
+
+
+def test_a_root_tsconfig_that_is_a_link_names_members_from_the_root(tmp_path: Path) -> None:
+    """tsconfig.json links to `configs/root.json`, which names `a`: tsc 5.9.3 reads the
+    references from the root, where it reached the config, and builds `a`."""
+    _write(tmp_path, "configs/root.json", json.dumps({"files": [], "references": [{"path": "a"}]}))
+    for project in ("a", "configs/a"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "tsconfig.json").symlink_to("configs/root.json")
+    assert discover_umbrella_projects(tmp_path) == ["a"]
+    assert _MOD.umbrella_configs(tmp_path) == {"tsconfig.json", "configs/root.json"}
+
+
+def test_a_reference_that_is_a_link_loop_is_a_project_the_harness_skips(tmp_path: Path) -> None:
+    """The root names `loop`, a link to itself, and `a`: tsc 5.9.3 reports the loop and
+    builds `a`; discovery names both, as it names a missing directory, and does not
+    raise."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "loop"}, {"path": "a"}]}),
+    )
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "loop").symlink_to("loop")
+    assert discover_umbrella_projects(tmp_path) == ["loop", "a"]
+
+
 def test_plain_root_tsconfig_is_not_expanded(tmp_path: Path) -> None:
     _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src"], "compilerOptions": {}}))
     _write(tmp_path, "src/index.ts", "export {}\n")

@@ -895,8 +895,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   one would read as current. Under an umbrella root such a window runs only when it changes
   a file a member owns, so a changed file no member owns is listed only beside one. A
   change to an umbrella tsconfig the member list is read from, the root's or a
-  nested one's (`files: []` with references, which no member owns), rebuilds every member:
-  it can drop a member, or turn one into an umbrella, whose files no member owns then. An
+  nested one's (`files: []` with references, which no member owns), or to a link to one
+  or on the way to one, rebuilds every member: it can drop a member, or turn one into an
+  umbrella, whose files no member owns then. An
   `imports` target that names a package rather than a `./`
   path can resolve to any file, and the harness does not follow it: while a config
   extends an entry that can reach one, every window that changes a path other than a

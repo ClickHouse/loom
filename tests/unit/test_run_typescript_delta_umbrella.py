@@ -2093,6 +2093,40 @@ def test_a_member_a_nested_hub_drops_has_its_files_retired(tmp_path: Path) -> No
     assert delta["deleted_files"] == ["packages/group/b/x.ts"]
 
 
+def test_a_member_a_retargeted_hub_link_drops_has_its_files_retired(tmp_path: Path) -> None:
+    """The root names the hub `hubs`, whose tracked tsconfig.json is a link to `one.json`,
+    which names `../a`, and the window retargets the link to `two.json`, which names
+    `../b`: git reports a change of the link alone, and the members go from `a` to `b`.
+    The change rebuilds every member, and the rebuild retires a's file, which no member
+    owns now."""
+    repo, _ = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "hubs"}, {"path": "lib"}]}
+            ),
+            "hubs/one.json": json.dumps({"files": [], "references": [{"path": "../a"}]}),
+            "hubs/two.json": json.dumps({"files": [], "references": [{"path": "../b"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["."]}),
+            "a/a.ts": "export function a() {}\n",
+            "b/tsconfig.json": json.dumps({"include": ["."]}),
+            "b/x.ts": "export function x() {}\n",
+            "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "lib/src/l.ts": "export function l() {}\n",
+        },
+    )
+    link = repo / "hubs/tsconfig.json"
+    link.symlink_to("one.json")
+    base = _commit(repo, "the hub names a")
+    link.unlink()
+    link.symlink_to("two.json")
+    head = _commit(repo, "the hub link names b")
+    assert _git(repo, "diff", "--name-only", base, head) == "hubs/tsconfig.json"
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == ["b/x.ts", "lib/src/l.ts"]
+    assert delta["deleted_files"] == ["a/a.ts"]
+
+
 def test_a_member_that_turns_into_a_hub_has_its_own_files_retired(tmp_path: Path) -> None:
     """`m`'s tsconfig becomes a hub that names `sub`: tsc 5.9.3 `--showConfig` lists no
     file of `m` then, and `sub` takes `m`'s place among the members. The change rebuilds

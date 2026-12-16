@@ -7414,10 +7414,11 @@ full stop covers it.
      for, in any other window that runs the indexer each such file it changed (under an
      umbrella root, one no member owns only beside a changed file a member owns), and
      rebuilds every member for a change to an umbrella tsconfig the member list is read
-     from, a nested one included; a window N-1 runs keeps those rows, which then read as
-     current on both builds, as they do on N-1 alone, until N's next full run, a window N
-     runs that changes the file and runs the indexer, or one that rebuilds the file's
-     project for a config change (any such window, for a file no member owns). When N's
+     from, a nested one included, or to a link to one or on the way to one; a window N-1
+     runs keeps those rows, which then read as current on both builds, as they do on N-1
+     alone, until N's next full run, a window N runs that changes the file and runs the
+     indexer, or one that rebuilds the file's project for a config change (any such
+     window, for a file no member owns). When N's
      one indexer process, with no member list, skipped a project whose config does not
      load, N's harness lists each tracked file the index lacks as failed instead, so it
      keeps its rows, marked stale (`scip_stale:typescript:<path>`, the commit), where

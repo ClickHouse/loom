@@ -172,25 +172,13 @@ def _reference_path(entry: object) -> str | None:
     return None
 
 
-def _project_dir_for_reference(base: Path, rel: str) -> Path | None:
-    target = (base / rel).resolve()
-    if target.is_file():
-        return target.parent
-    if target.is_dir():
-        return target
-    # a missing directory still names a project the harness can skip
-    if rel:
-        return (base / rel).resolve()
-    return None
-
-
 def discover_umbrella_projects(
     checkout: Path, tsconfig: Path | None = None, hubs: set[Path] | None = None
 ) -> list[str]:
     """Member project directories or explicit tsconfig paths of an umbrella
     root, or an empty list if the root tsconfig is a regular project. `hubs`
     collects the umbrella configs the members were read from, the root's and
-    each nested one's, at their real paths."""
+    each nested one's, at each path a reference named them by."""
     checkout = checkout.resolve()
     root = tsconfig or (checkout / "tsconfig.json")
     if not root.is_file():
@@ -201,54 +189,69 @@ def discover_umbrella_projects(
         return []
     if not is_umbrella_tsconfig(data):
         return []
-    return _expand_references(checkout, root, data, seen=set() if hubs is None else hubs)
+    return _expand_references(checkout, root, data, seen=set(), hubs=hubs)
 
 
 def umbrella_configs(checkout: Path) -> frozenset[str]:
-    """The checkout-relative paths of the umbrella configs the member list is read from
+    """The checkout-relative names of the umbrella configs the member list is read from
     (`discover_umbrella_projects`): the root tsconfig.json when it is one, and each nested
-    one a reference reaches. No member owns a nested one, and editing one can add a
-    member or drop one, whose files then no member owns."""
+    one a reference reaches, under each name git can report a change of it by
+    (`_reported_names`), a link on the way included. No member owns a nested one, and
+    editing one, or retargeting a link to one, can add a member or drop one, whose files
+    then no member owns."""
     hubs: set[Path] = set()
     discover_umbrella_projects(checkout, hubs=hubs)
     root = checkout.resolve()
-    return frozenset(hub.relative_to(root).as_posix() for hub in hubs if hub.is_relative_to(root))
+    return frozenset(name for hub in hubs for name in _reported_names(hub, root, root))
 
 
-def _expand_references(checkout: Path, tsconfig: Path, data: dict, seen: set[Path]) -> list[str]:
+def _expand_references(
+    checkout: Path,
+    tsconfig: Path,
+    data: dict,
+    seen: set[tuple[Path, Path]],
+    hubs: set[Path] | None,
+) -> list[str]:
     checkout = checkout.resolve()
-    tsconfig = tsconfig.resolve()
-    if tsconfig in seen:
-        return []
-    seen.add(tsconfig)
+    if hubs is not None:
+        hubs.add(tsconfig)  # a link on the path a reference named it by moves it too
+    # tsc 5.9.3 reads a config's references from the path it reached the config by, with
+    # `..` collapsed before a link on the way resolves. Discovery reads a config once per
+    # real directory it reaches it in, where tsc reads it once per path: a directory link
+    # beside the path it names gives one reading here and two in tsc.
+    # `os.path.realpath`, not `Path.resolve`, which raises on a link loop.
     base = tsconfig.parent
+    read = (Path(os.path.realpath(tsconfig)), Path(os.path.realpath(base)))
+    if read in seen:
+        return []
+    seen.add(read)
     out: list[str] = []
     for entry in data.get("references") or []:
         rel = _reference_path(entry)
         if not rel:
             continue
-        explicit = (base / rel).resolve() if rel.endswith(".json") else None
-        if explicit is not None and explicit.is_file():
-            member_tsconfig = explicit
-            project_dir = explicit.parent
+        path = Path(os.path.normpath(base / rel))
+        target = Path(os.path.realpath(path))
+        if rel.endswith(".json") and target.is_file():
+            # by its own name, as tsc builds the files beside it, not beside a link's target
+            named, member_tsconfig = path, target
+            project = Path(os.path.realpath(path.parent)) / path.name
         else:
-            project_dir = _project_dir_for_reference(base, rel)
-            if project_dir is None:
-                continue
-            member_tsconfig = project_dir / "tsconfig.json"
+            # the directory a file is in, else the one named, a missing one too, which
+            # still names a project the harness can skip
+            project = target.parent if target.is_file() else target
+            member_tsconfig = project / "tsconfig.json"
+            named = member_tsconfig if target.is_file() else path / "tsconfig.json"
         if member_tsconfig.is_file():
             try:
                 member = load_tsconfig(member_tsconfig)
             except (OSError, ValueError, json.JSONDecodeError):
                 member = {}
             if is_umbrella_tsconfig(member):
-                out.extend(_expand_references(checkout, member_tsconfig, member, seen))
+                out.extend(_expand_references(checkout, named, member, seen, hubs))
                 continue
         try:
-            if explicit is not None and explicit.is_file():
-                rel_proj = str(explicit.relative_to(checkout))
-            else:
-                rel_proj = str(project_dir.relative_to(checkout))
+            rel_proj = str(project.relative_to(checkout))
         except ValueError:
             continue
         if rel_proj in (".", ""):
