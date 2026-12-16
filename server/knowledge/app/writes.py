@@ -740,6 +740,9 @@ class PreparedText:
     links: LinkPlan | None = None
     # A person's publish of an agent's draft; None for any other write.
     publish: DraftPublish | None = None
+    # False for a speaker erasure's rewrite: the head's original bytes, which hold the
+    # removed turns, do not carry to the new version.
+    carry_original: bool = True
 
 
 @dataclass(frozen=True)
@@ -766,6 +769,7 @@ async def prepare_text(
     hidden: hidden_text.HiddenMarks | None = None,
     links: LinkPlan | None = None,
     publish: DraftPublish | None = None,
+    carry_original: bool = True,
 ) -> PreparedText | write_outcome.Settled:
     """What a text write does before its source's claim, and takes none for: it reads the
     source (the read under the claim decides; this one refuses early), judges the write
@@ -810,7 +814,7 @@ async def prepare_text(
     async with commit_guard() if commit_guard is not None else nullcontext():
         original = await _resolve_blob(
             body,
-            _original_of(prior, plan.author),
+            _original_of(prior, plan.author) if carry_original else None,
             uploader=stamp["user_id"],  # the writer's, even when the document keeps its author
         )
     text = await _embedded(embedder, chunks, body.title, body.description)
@@ -831,6 +835,7 @@ async def prepare_text(
         hidden=hidden,
         links=links,
         publish=publish,
+        carry_original=carry_original,
     )
 
 
@@ -1016,7 +1021,9 @@ async def commit_text(
             return settled
         if not body.original_bytes_b64:  # the columns carried from the head, no I/O
             original = await _resolve_blob(
-                body, _original_of(head, plan.author), uploader=p.stamp["user_id"]
+                body,
+                _original_of(head, plan.author) if p.carry_original else None,
+                uploader=p.stamp["user_id"],
             )
     if verdict == "draft":
         return await drafts.store_draft(
@@ -1376,6 +1383,8 @@ async def handle_knowledge_upsert(
     hidden: hidden_text.HiddenMarks | None = None,
     turn_map: TurnMap | None = None,
     drafted_by: str = "",
+    stamp: dict[str, str] | None = None,
+    carry_original: bool = True,
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -1427,10 +1436,19 @@ async def handle_knowledge_upsert(
     `drafted_by`: the agent an in-process drafter stamps on what it writes
     (`drafts.CODE_DRAFT_AGENT` for `code_drafts.write_code_draft`), whatever the token's
     agent; the actor stays the caller's. Never a field of the op, so no request sets it.
+
+    `stamp`: the authorship an in-process rewrite stores (a speaker erasure's rewrite keeps
+    the head's identity and writes as `process:erasure`); None stamps the caller's
+    (`authorship`). Never a field of the op, and refused beside `author`.
+
+    `carry_original`: false for a speaker erasure's rewrite, whose new version serves no
+    original download (the head's bytes hold the removed turns). Never a field of the op.
     """
+    if stamp is not None and author:
+        raise ValueError("stamp and author are exclusive")
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
-    stamp = authorship(input)
+    stamp = dict(stamp) if stamp is not None else authorship(input)
     if drafted_by:
         stamp["agent"] = drafted_by
     if author:
@@ -1452,6 +1470,7 @@ async def handle_knowledge_upsert(
         review_route=review_route,
         hidden=hidden,
         links=links,
+        carry_original=carry_original,
     )
     duplicate_of_uri, superseded_count = "", 0
     if isinstance(p, PreparedText) and p.text is not None:  # a draft publishes nothing

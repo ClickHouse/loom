@@ -9,6 +9,7 @@ import { axeViolations } from "../../test/axe";
 import {
   GROUP_PAGE,
   SpeakerErasure,
+  confirmSummary,
   earlierOf,
   foundLine,
   groupsOf,
@@ -19,10 +20,12 @@ import {
 
 vi.mock("../../api/speakerErasure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/speakerErasure")>();
-  return { ...actual, speakerPreview: vi.fn() };
+  return { ...actual, speakerPreview: vi.fn(), requestSpeakerErasure: vi.fn() };
 });
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
-import { speakerPreview } from "../../api/speakerErasure";
+vi.mock("../../components/Toast", () => ({ toast: vi.fn() }));
+import { requestSpeakerErasure, speakerPreview } from "../../api/speakerErasure";
+import { toast } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 
 function doc(uri: string, over: Partial<SpeakerPreviewDocument> = {}): SpeakerPreviewDocument {
@@ -183,7 +186,7 @@ describe("SpeakerErasure", () => {
     expect(
       screen.getByText("27 mentions by other speakers stay: an erasure never removes what others said."),
     ).toBeVisible();
-    expect(screen.getByText("Nothing was erased.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
     await waitFor(() => expect(screen.getByRole("heading", { name: "Erase a person's words" })).toHaveFocus());
   });
 
@@ -445,7 +448,7 @@ describe("SpeakerErasure", () => {
     ).toBeInTheDocument();
   });
 
-  it("has no Reference field, and the answered preview passes axe", async () => {
+  it("asks for a reference before the preview, and the answered preview passes axe", async () => {
     vi.mocked(speakerPreview).mockResolvedValueOnce(
       answer(
         block({
@@ -457,11 +460,11 @@ describe("SpeakerErasure", () => {
       ),
     );
     const { container } = render(<SpeakerErasure onBack={() => undefined} />);
-    expect(screen.queryByLabelText(/reference/i)).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Reference" })).toHaveAccessibleDescription(
+      "The request's ticket id. Don't include the person's name or email.",
+    );
     await preview();
-    await screen.findByText("Nothing was erased.");
-    expect(screen.queryByLabelText(/reference/i)).toBeNull();
-    expect(screen.queryByRole("textbox", { name: /reference/i })).toBeNull();
+    await screen.findByRole("button", { name: "Continue" });
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -486,7 +489,7 @@ describe("SpeakerErasure", () => {
     expect(confirmAction).not.toHaveBeenCalled();
     expect(onBack).toHaveBeenCalledTimes(1);
     await preview();
-    await screen.findByText("Nothing was erased.");
+    await screen.findByRole("button", { name: "Continue" });
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     await userEvent.click(screen.getByRole("button", { name: "Erasures" }));
     expect(confirmAction).toHaveBeenCalledWith(
@@ -494,5 +497,170 @@ describe("SpeakerErasure", () => {
     );
     expect(onBack).toHaveBeenCalledTimes(1);
     await act(async () => undefined);
+  });
+
+  describe("the confirm step", () => {
+    const titled = () =>
+      answer(
+        block({
+          documents: [
+            doc("zoom://a"),
+            doc("zoom://held", { on_hold: true, hold_ids: ["H-7"], turns: 14 }),
+            doc("zoom://gone", { deleted: true, deleted_at: "2026-12-01T00:00:00" }),
+            doc("zoom://n", { match_basis: "name_only", matched_names: ["Ana R."], selected_names: ["Ana R."] }),
+          ],
+          titles_naming: [
+            {
+              source_uri: "zoom://a",
+              title: "Interview: Ana Ruiz",
+              matched_text: "Ana Ruiz",
+              can_retitle: true,
+              decisions_citing: 0,
+            },
+          ],
+          decisions_quoting: [
+            {
+              memory_id: "m1",
+              namespace: "eng",
+              memory_key: "k1",
+              outcome: "",
+              frozen: false,
+              frozen_by: "",
+              source_uri: "zoom://a",
+            },
+          ],
+          decisions_outside_scope: 2,
+        }),
+      );
+
+    it("summarizes the answer on screen and its variants", () => {
+      const lines = confirmSummary(titled(), { keepTitles: [], includeNamingDecisions: false, retitleLater: true });
+      expect(lines[0]).toBe(
+        "Erase this person's words? Their turns are removed from 4 documents, 1 title is rewritten, older versions are purged, and 1 decision is deleted. Later syncs will not bring them back. This cannot be undone.",
+      );
+      expect(lines).toContain(
+        "Future meetings will also drop turns by anyone shown as 'Ana R.' unless their email differs.",
+      );
+      expect(lines).toContain(
+        "Their 14 turns in 1 document on legal hold H-7 stay searchable until the hold is released, then are erased.",
+      );
+      expect(lines).toContain("1 deleted document is removed for good: it can no longer be restored.");
+      expect(lines).toContain(
+        "2 decisions that quote this person are in namespaces you don't administer and stay; an org admin's erasure deletes them.",
+      );
+      const kept = confirmSummary(titled(), {
+        keepTitles: ["eng/zoom://a"],
+        includeNamingDecisions: false,
+        retitleLater: true,
+      });
+      expect(kept[0]).toContain("0 titles are rewritten");
+      expect(kept).toContain("1 title that names them is kept, and the erasure record lists it.");
+    });
+
+    it("disables Continue while the selection changed since the preview", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ documents: [doc("zoom://a")] })));
+      render(<SpeakerErasure onBack={() => undefined} />);
+      await preview();
+      const go = await screen.findByRole("button", { name: "Continue" });
+      expect(go).toBeEnabled();
+      await userEvent.click(screen.getByRole("checkbox", { name: "Every document of Weekly in eng" }));
+      expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+      expect(screen.getByText("Preview again to see what this selection erases.")).toBeInTheDocument();
+    });
+
+    it("erases what the answer on screen shows once the word is typed, and returns to the table", async () => {
+      const onBack = vi.fn();
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e1", status: "in_progress" });
+      const { container } = render(<SpeakerErasure onBack={onBack} />);
+      await userEvent.type(screen.getByRole("textbox", { name: "Reference" }), "PRIV-4411");
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      const erase = screen.getByRole("button", { name: "Erase" });
+      expect(erase).toBeDisabled();
+      await userEvent.click(screen.getByRole("checkbox", { name: "Keep “Interview: Ana Ruiz”" }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      expect(await axeViolations(container)).toEqual([]);
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      await waitFor(() => expect(onBack).toHaveBeenCalledWith(true));
+      const [org, body] = vi.mocked(requestSpeakerErasure).mock.calls[0];
+      expect(org).toBe("dev");
+      expect(body.reference).toBe("PRIV-4411");
+      expect(body.preview_sha256).toBe("f".repeat(64));
+      expect(JSON.parse(body.scope_value).titles).toEqual({ eng: { "zoom://a": "keep" } });
+      expect(toast).toHaveBeenCalledWith("Erasure started; it shows below as in progress until it ends", "ok");
+    });
+
+    it("offers an org admin the erase of the first email's user with the started toast", async () => {
+      signIn(["org_admin"]);
+      const onAlsoUser = vi.fn();
+      vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ documents: [doc("zoom://a")] })));
+      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e1", status: "in_progress" });
+      render(<SpeakerErasure onBack={() => undefined} onAlsoUser={onAlsoUser} />);
+      await userEvent.click(screen.getByRole("radio", { name: "This namespace (eng)" }));
+      await preview("Ana@Acme.com\nana.r@acme.com");
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      await waitFor(() => expect(toast).toHaveBeenCalled());
+      const [text, kind, opts] = vi.mocked(toast).mock.calls[0];
+      expect([text, kind]).toEqual(["Erasure started; it shows below as in progress until it ends", "ok"]);
+      expect(opts?.action?.label).toBe("Also erase this user's memories…");
+      opts?.action?.run();
+      expect(onAlsoUser).toHaveBeenCalledWith("Ana@Acme.com");
+    });
+
+    it("starts with the namespaces and the email an erasure's details reopen it with", () => {
+      signIn(["org_admin"]);
+      render(
+        <SpeakerErasure onBack={() => undefined} start={{ namespaces: ["ops", "gone"], email: "dana@acme.com" }} />,
+      );
+      expect(screen.getByRole("radio", { name: "Chosen namespaces" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "ops" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "gone" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "eng" })).not.toBeChecked();
+      expect(screen.getByLabelText("Email addresses")).toHaveValue("dana@acme.com");
+      cleanup();
+      render(<SpeakerErasure onBack={() => undefined} start={{ namespaces: ["eng"] }} />);
+      expect(screen.getByRole("radio", { name: "This namespace (eng)" })).toBeChecked();
+    });
+
+    it("clears the typed word when a choice changes", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      render(<SpeakerErasure onBack={() => undefined} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      const word = screen.getByRole("textbox", { name: "Type erase to confirm." });
+      await userEvent.type(word, "erase");
+      expect(screen.getByRole("button", { name: "Erase" })).toBeEnabled();
+      await userEvent.click(
+        screen.getByRole("checkbox", { name: "Rewrite the titles of later meetings that name this person" }),
+      );
+      expect(screen.getByRole("textbox", { name: "Type erase to confirm." })).toHaveValue("");
+      expect(screen.getByRole("button", { name: "Erase" })).toBeDisabled();
+    });
+
+    it("goes back to the preview when the person's words changed since it", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      vi.mocked(requestSpeakerErasure).mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: "PRECONDITION_FAILED",
+          message: "changed",
+          detail: { code: "PRECONDITION_FAILED", reason: "preview_stale" },
+        }),
+      );
+      render(<SpeakerErasure onBack={() => undefined} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      expect(
+        await screen.findByText(
+          "This person's words in a selected document changed since the preview. Preview again; your choices are kept.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    });
   });
 });
