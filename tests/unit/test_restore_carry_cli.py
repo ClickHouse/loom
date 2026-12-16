@@ -180,7 +180,8 @@ def _store(
         "sha": "c" * 64,
         "head_sha": "c" * 64,
         "head_served": '"the head"',
-        "head_beside": "d" * 64,
+        "head_quotes": "d" * 64,
+        "head_terms": "f" * 64,
         # The store's `memory.redact` call that marked the version ended after it.
         "ended": 1,
         "ended_at": "2000-01-01 00:00:03.000",
@@ -263,7 +264,7 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert redaction["memory_id"] == "m-0" and redaction["redaction_reason"] == "leak|human:erin"
     # The store's head serves the version's text, by its real hash.
     assert (redaction["head_keeps"], redaction["head_value"]) == (1, "")
-    assert redaction["head_beside"] == "d" * 64
+    assert (redaction["head_quotes"], redaction["head_terms"]) == ("d" * 64, "f" * 64)
     assert redaction["ended_at"] == "2000-01-01T00:00:03+00:00"
     assert "head_sha" not in redaction and "head_served" not in redaction
     # An expiry's anonymized row is no redaction: its marker value under the reason's prefix.
@@ -449,9 +450,14 @@ def _redaction(at: datetime) -> dict[str, Any]:
         "sha": "c" * 64,
         "head_keeps": 0,
         "head_value": "",
-        "head_beside": "",
+        "head_quotes": "",
+        "head_terms": "",
         "ended_at": "",
     }
+
+
+# A copy's head that holds nothing beside its value, as the copy's heads read gives it.
+_NOTHING_BESIDE = {"holds_quotes": 0, "holds_terms": 0, "quotes": "", "terms": ""}
 
 
 def _revoke(at: datetime) -> dict[str, Any]:
@@ -1479,37 +1485,48 @@ def test_an_unfinished_session_erasure_of_the_copy_is_to_send_again(
 
 
 @pytest.mark.parametrize(
-    ("holds", "beside", "scrubs"),
-    [(True, "e" * 64, True), (True, "d" * 64, False), (False, "e" * 64, False)],
+    ("head", "cleared"),
+    [
+        # Other quotes than the store's head: the evidence goes, the terms stay.
+        ({"holds_quotes": 1, "holds_terms": 1, "quotes": "e" * 64, "terms": "f" * 64}, (1, 0)),
+        # Other terms.
+        ({"holds_quotes": 1, "holds_terms": 1, "quotes": "d" * 64, "terms": "a" * 64}, (0, 1)),
+        ({"holds_quotes": 1, "holds_terms": 1, "quotes": "e" * 64, "terms": "a" * 64}, (1, 1)),
+        # What the store's head holds too, or nothing, as a second run finds it.
+        ({"holds_quotes": 1, "holds_terms": 1, "quotes": "d" * 64, "terms": "f" * 64}, None),
+        ({"holds_quotes": 0, "holds_terms": 0, "quotes": "e" * 64, "terms": "a" * 64}, None),
+    ],
 )
 def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_redaction_cleared(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    holds: bool,
-    beside: str,
-    scrubs: bool,
+    head: dict[str, Any],
+    cleared: tuple[int, int] | None,
 ) -> None:
     """Equal values need not share their evidence. v4 held a private quote; the store
     wrote another value, then v4's again without the quote, and redacted v4: its head
     serves v4's value, and the redaction left it. The copy's head is v4 with its quote:
-    what it holds beside the value has another digest than the store's head's. Its value
-    stays, and the rest the redaction cleared goes, with the key's cached answers and
-    precedents, which `memory.redact` deleted; its `memory.redact` row is written. A head
-    that holds what the store's head holds beside it, or nothing, as a second run finds
-    it, is skipped."""
+    its quotes (evidence, rejection reason) or its terms have another digest than the
+    store's head's. Its value stays, and the part that differs goes, with the key's cached
+    answers and precedents, which `memory.redact` deleted, and its `memory.redact` row is
+    written before the head's rows. A head that holds what the store's head holds beside
+    it, or nothing, as a second run finds it, is skipped."""
     import server.memory.store as memory_repo
+    from server.observability import audit
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"mid": m, "version": v, "redacted_at": None} for m, v in params["pairs"]]
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        served = {"served": '"approved"', "holds": int(holds), "beside": beside}
-        return [{"mid": m, "version": v, **served} for m, v in params["pairs"]]
+        return [
+            {"mid": m, "version": v, "served": '"approved"', **head} for m, v in params["pairs"]
+        ]
 
     ch = RecordingCH().on("FROM loom.memory FINAL", heads)
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
-    entry = _redaction(AFTER) | {"head_keeps": 1, "head_beside": "d" * 64}
+    beside = {"head_quotes": "d" * 64, "head_terms": "f" * 64}
+    entry = _redaction(AFTER) | {"head_keeps": 1} | beside
     target = SimpleNamespace(
         memory_id=entry["memory_id"],
         namespace="n",
@@ -1520,19 +1537,22 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
         redacted_at=None,
     )
     scrubbed: list[tuple[Any, ...]] = []
-    deleted: list[tuple[str, ...]] = []
+    writes: list[str] = []
 
     async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
         return target
 
-    async def scrub_beside(key: tuple[str, ...], memory_id: str, version: int, **_: Any) -> int:
-        scrubbed.append((key, memory_id, version))
-        deleted.append(("scrub_beside_value", "o", key[5]))
+    async def scrub_beside(
+        key: tuple[str, ...], memory_id: str, version: int, *, quotes: bool, terms: bool, **_: Any
+    ) -> int:
+        scrubbed.append((key, memory_id, version, int(quotes), int(terms)))
+        writes.append("scrub_beside_value")
         return 2
 
     def deleter(name: str) -> Any:
         async def delete(org: str, memory_key: str, **_: Any) -> int:
-            deleted.append((name, org, memory_key))
+            assert (org, memory_key) == ("o", "k")
+            writes.append(name)
             return 0
 
         return delete
@@ -1546,27 +1566,35 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
     monkeypatch.setattr(memory_repo, "scrub_beside_value", scrub_beside)
     for name in caches:
         monkeypatch.setattr(memory_repo, name, deleter(name))
+    emit = audit.emit_strict  # the copy's recorder
+
+    async def audited(op: str, **kwargs: Any) -> str:
+        writes.append(op)
+        return await emit(op, **kwargs)
+
+    monkeypatch.setattr(audit, "emit_strict", audited)
     path = _record(tmp_path, entry)
     assert _run(path, apply=False, ch=copy.ch) == 0
     dry = capsys.readouterr().out
-    assert scrubbed == deleted == [] and copy.audits == []
+    assert scrubbed == writes == [] and copy.audits == []
     assert _run(path, apply=True, ch=copy.ch) == 0
     out = capsys.readouterr().out
     line = f"v4 at {_iso(AFTER)}: "
     assert copy.names() == []  # no redaction of the value
     heads_read = copy.ch.statements("FROM loom.memory FINAL")
-    assert heads_read and all("toJSONString((evidence" in r.sql for r in heads_read)
-    if not scrubs:
+    assert heads_read and all("toJSONString((entities, concepts))" in r.sql for r in heads_read)
+    if cleared is None:
         status = "skipped: the copy's head, whose text the store's head still serves"
         assert f"{line}{status}\n" in dry and f"{line}{status}\n" in out
-        assert scrubbed == deleted == [] and copy.audits == []
+        assert scrubbed == writes == [] and copy.audits == []
         return
     kept = "its value kept, which the store's head still serves"
     assert f"{line}would issue, {kept}\n" in dry
     assert f"{line}issued, {kept}\n" in out
-    assert scrubbed == [(("o", "n", "a", "u1", "-", "k"), entry["memory_id"], 4)]
-    # The head's rows last: until they are rewritten, a run again finds it not done.
-    assert deleted == [(name, "o", "k") for name in (*caches, "scrub_beside_value")]
+    assert scrubbed == [(("o", "n", "a", "u1", "-", "k"), entry["memory_id"], 4, *cleared)]
+    # The audit row before the head's rows: until those are rewritten, a run again
+    # finds it not done.
+    assert writes == [*caches, "memory.redact", "scrub_beside_value"]
     ((op, row),) = copy.audits
     assert op == "memory.redact" and row["subject"]["restore_carry"] is True
     assert (row["subject"]["memory_id"], row["subject"]["version"]) == (entry["memory_id"], 4)
@@ -1578,33 +1606,43 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
 )
 def test_the_copy_s_heads_read_tells_what_each_holds_beside_its_value() -> None:
     """On clickhouse-local. Equal values need not share their evidence: a head with
-    evidence, a rejection reason or extracted terms holds what a redaction clears beside
-    the value, and one with none of them holds nothing. The digest of it, which the export
-    reads of the store's head the same way, tells two heads that hold the same from two
-    whose evidence differs."""
-    from server.memory.store.redaction import BESIDE_VALUE_DIGEST, HOLDS_BESIDE_VALUE
+    evidence or a rejection reason holds quotes, one with entities or concepts terms, and
+    one with none of them holds nothing beside the value. The digest of each, which the
+    export reads of the store's head the same way, tells two heads that hold the same
+    from two that differ, each part on its own."""
+    from server.memory.store import redaction
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
 
     held: dict[int, dict[str, Any]] = {
-        1: {"evidence": "a private quote"},
+        1: {"evidence": "a private quote", "entities": ["alice"]},
         2: {},
         3: {"rejection_reason": "it quotes the value"},
         4: {"entities": ["alice"]},
         5: {"concepts": ["ssn"]},
-        6: {"evidence": "a private quote"},
-        7: {"evidence": "another quote"},
+        6: {"evidence": "a private quote", "entities": ["alice"]},
+        7: {"evidence": "another quote", "entities": ["alice"]},
     }
     rows = [_version_row("ns1", f"k{v}", _M, v, "a" * 64, **c) for v, c in held.items()]
     setup = [clickhouse_local.ddl("memory"), *(_insert("memory", r) for r in rows)]
     sql = restore_carry._COPY_HEADS.format(
-        served=SERVED_VALUE, holds=HOLDS_BESIDE_VALUE, beside=BESIDE_VALUE_DIGEST
+        served=SERVED_VALUE,
+        holds_quotes=redaction.HOLDS_QUOTES,
+        holds_terms=redaction.HOLDS_TERMS,
+        quotes=redaction.QUOTES_DIGEST,
+        terms=redaction.TERMS_DIGEST,
     )
     got = clickhouse_local.run(setup, sql, {"org": "o", "pairs": [(_M, v) for v in held]})
     by = {int(r["version"]): r for r in got}
-    assert {v: int(r["holds"]) for v, r in by.items()} == {v: int(v != 2) for v in held}
-    assert by[1]["beside"] == by[6]["beside"] != by[7]["beside"]
-    assert len({r["beside"] for r in by.values()}) == 6
+    assert {v: int(r["holds_quotes"]) for v, r in by.items()} == {
+        v: int(v in (1, 3, 6, 7)) for v in held
+    }
+    assert {v: int(r["holds_terms"]) for v, r in by.items()} == {
+        v: int(v in (1, 4, 5, 6, 7)) for v in held
+    }
+    assert by[1]["quotes"] == by[6]["quotes"] != by[7]["quotes"]
+    assert by[1]["terms"] == by[6]["terms"] == by[7]["terms"] == by[4]["terms"]
+    assert by[2]["quotes"] == by[4]["quotes"] != by[3]["quotes"]
 
 
 @pytest.mark.parametrize(
@@ -1668,7 +1706,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         rows = [
-            {"mid": m, "version": v, "served": '"text"', "holds": 0, "beside": ""}
+            {"mid": m, "version": v, "served": '"text"', **_NOTHING_BESIDE}
             for m, v in params["pairs"]
         ]
         return rows if head else []
@@ -2373,7 +2411,7 @@ def test_a_copy_that_is_the_copys_head_is_listed_as_the_apply_scrubs_it(
     one second with other texts are two calls."""
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        head = {"served": '"a"', "holds": 0, "beside": ""}
+        head = {"served": '"a"', **_NOTHING_BESIDE}
         return [{"mid": m, "version": v, **head} for m, v in params["pairs"] if v == 5]
 
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.memory FINAL", heads)))
@@ -2404,17 +2442,18 @@ def test_a_version_stored_with_no_hash_keeps_its_head_by_the_hash_of_its_value(
     hash of the value it serves with the value the copy's head serves."""
     from server.memory.app import curation
 
-    exported = restore_carry._head_keeps("0", "c" * 64, '"the text"', "d" * 64)
+    beside = {"head_quotes": "d" * 64, "head_terms": "f" * 64}
+    exported = restore_carry._head_keeps("0", "c" * 64, '"the text"', beside)
     value = restore_carry._value_sha('"the text"')
-    assert exported == {"head_keeps": 0, "head_value": value, "head_beside": "d" * 64}
-    no_head = {"head_keeps": 0, "head_value": "", "head_beside": ""}
-    assert restore_carry._head_keeps("0", "0", "", "") == no_head
-    # Another text: the digest of what its head holds beside it is of no use.
-    other = {"head_keeps": 0, "head_value": "", "head_beside": ""}
-    assert restore_carry._head_keeps("c" * 64, "e" * 64, '"x"', "d" * 64) == other
+    assert exported == {"head_keeps": 0, "head_value": value, **beside}
+    no_head = {"head_keeps": 0, "head_value": "", "head_quotes": "", "head_terms": ""}
+    empty = {"head_quotes": "", "head_terms": ""}
+    assert restore_carry._head_keeps("0", "0", "", empty) == no_head
+    # Another text: the digests of what its head holds beside it are of no use.
+    assert restore_carry._head_keeps("c" * 64, "e" * 64, '"x"', beside) == no_head
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        head = {"served": served, "holds": 0, "beside": ""}
+        head = {"served": served, **_NOTHING_BESIDE}
         return [{"mid": m, "version": v, **head} for m, v in params["pairs"]]
 
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.memory FINAL", heads)))
@@ -3492,7 +3531,7 @@ def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended
         ANONYMIZED_SHA,
         ANONYMIZED_VALUE,
     )
-    from server.memory.store.redaction import BESIDE_VALUE_DIGEST
+    from server.memory.store import redaction
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
 
@@ -3533,7 +3572,10 @@ def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended
     setup += [_insert("memory", r) for r in heads]
     setup += [_insert("audit_log", r) for r in rows]
     sql = restore_carry._REDACTIONS.format(
-        served=SERVED_VALUE, beside=BESIDE_VALUE_DIGEST, ends=restore_carry._REDACTION_ENDS
+        served=SERVED_VALUE,
+        quotes=redaction.QUOTES_DIGEST,
+        terms=redaction.TERMS_DIGEST,
+        ends=restore_carry._REDACTION_ENDS,
     )
     params = {
         "org": "o",
@@ -3554,7 +3596,8 @@ def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended
         assert (by[v]["ended"], by[v]["ended_at"]) == (1, "2026-01-01 00:00:05.000")
     assert (by[13]["ended"], by[13]["ended_at"]) == (0, "1970-01-01 00:00:00.000")
     assert (by[20]["ended"], by[20]["head_sha"], by[20]["head_served"]) == (0, "", "")
-    assert len(by[1]["head_beside"]) == 64 and by[20]["head_beside"] == ""
+    assert len(by[1]["head_quotes"]) == len(by[1]["head_terms"]) == 64
+    assert by[20]["head_quotes"] == by[20]["head_terms"] == ""
 
     # An apply's own rows, by version, the memory id as ClickHouse spells it.
     carried = json.dumps({"memory_id": _N.upper(), "version": 11, "restore_carry": True})
@@ -3593,7 +3636,7 @@ def test_the_redactions_read_leaves_out_only_an_expiry_shell() -> None:
         ANONYMIZED_VALUE,
     )
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
-    from server.memory.store.redaction import BESIDE_VALUE_DIGEST
+    from server.memory.store import redaction
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
 
@@ -3616,7 +3659,10 @@ def test_the_redactions_read_leaves_out_only_an_expiry_shell() -> None:
     setup = [clickhouse_local.ddl(t) for t in ("memory", "memory_versions", "audit_log")]
     setup += [_insert("memory_versions", r) for r in versions]
     sql = restore_carry._REDACTIONS.format(
-        served=SERVED_VALUE, beside=BESIDE_VALUE_DIGEST, ends=restore_carry._REDACTION_ENDS
+        served=SERVED_VALUE,
+        quotes=redaction.QUOTES_DIGEST,
+        terms=redaction.TERMS_DIGEST,
+        ends=restore_carry._REDACTION_ENDS,
     )
     params = {
         "org": "o",

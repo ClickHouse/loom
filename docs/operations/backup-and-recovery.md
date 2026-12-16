@@ -787,10 +787,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   of the value the head of a redacted version's key serves when the version's row or the
   head has no hash, and of the evidence, rejection reason and extracted terms that head
   holds when it may serve the version's value, which give away a short or guessable value
-  to anyone who hashes the candidates, and in clear the keys, user ids, erasure scopes, blacklist patterns,
-  grant subjects, the actors and requesters of the removals and the reasons given for
-  redactions and patterns: keep it as you keep the blacklist, off the machine with the
-  backup.
+  to anyone who hashes the candidates, and in clear the keys, user ids, erasure scopes,
+  blacklist patterns, grant subjects, the actors and requesters of the removals and the
+  reasons given for redactions and patterns: keep it as you keep the blacklist, off the
+  machine with the backup.
 - `loom restore-carry apply --file <file> --point <time>` issues again in the restored
   copy each entry the copy lacks, a dry run unless `--apply`. Every entry but an erasure
   is checked against the copy whatever its time: a write lands a while after it draws its
@@ -831,9 +831,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   that carries the census time before the receipt, so a run of the saga from that
   checkpoint while it is the saga's latest row, as the recovery worker's once the
   deployment starts, writes the receipt and the completed row and runs no step, whatever
-  a census of the session counts, and one
-  that reads a completed row of the apply writes nothing; while the
-  receipt cannot be written, the worker writes nothing, notes the failure on its pass and
+  a census of the session counts, and one that reads a completed row of the apply writes
+  nothing; while the receipt cannot be written, the worker writes nothing, notes the
+  failure on its pass and
   tries again on its next, for the 6 days it reads a session saga's rows. A saga still
   without a receipt then leaves the ledger, and a later export refuses on its start. A
   restore of a backup taken before the apply replaces the
@@ -867,10 +867,11 @@ audit row), scrubs again a version the copy holds
 unredacted, or holds scrubbed by a redaction that may not have reached its derived rows
 and no apply has ended since, in place when it is the copy's head (the write that
 replaced it was lost with the restore) unless the store's head still serves its text,
-which a redaction leaves: that head keeps its value, and when it holds other evidence,
-rejection reason or extracted terms than the store's head, which equal values need not
-share, loses those, with the cached answers and precedents of its key. A redaction may have stopped when its call ended after the
-backup started, by the store's audit row of the version or of the version on its key
+which a redaction leaves: that head keeps its value, and loses its evidence and
+rejection reason when the store's head holds others, and its extracted terms when the
+store's head holds others, since equal values need not share them, with the cached
+answers and precedents of its key. A redaction may have stopped when its call ended
+after the backup started, by the store's audit row of the version or of the version on its key
 whose call gave it the same mark, else by its time; or when a failed apply's call marked
 it. The apply also writes each refusal fingerprint the copy does not hold for the
 identity that recorded it, adds a pattern the copy does not hold under its own id and

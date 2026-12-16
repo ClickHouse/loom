@@ -80,8 +80,9 @@ a second run finds nothing.
 `scrub_beside_value` clears on one version what the scrub clears beside its value and
 keeps the value: `loom restore-carry apply` runs it on a restored copy whose head is a
 version the store redacted while the store's own head serves the same value, as a
-redaction leaves the live head. The key's search rows serve that value and keep it; the
-terms they copy from the head are re-emitted empty.
+redaction leaves the live head, and only the part, quotes or terms, that differs from what
+the store's head holds. The key's search rows serve that value and keep it; the terms
+they copy from the head are re-emitted empty when the head's are cleared.
 """
 
 from __future__ import annotations
@@ -119,18 +120,22 @@ _VERSIONS_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
     value = '"[REDACTED]"', value_json = '{}', evidence = '', rejection_reason = '',
     entities = [], concepts = []"""
 # What those clear beside the value, for a version whose value stays (`scrub_beside_value`),
-# and a row that still holds any of it.
+# in two parts: its quotes (the evidence and a reviewer's rejection reason, which may quote
+# another text than the value) and the terms extracted with it. Each part is cleared when
+# its flag is set, on a row that still holds some of it; with the digest of each part,
+# which equal values need not share.
 _MEMORY_BESIDE_SCRUB = """ALTER TABLE loom.memory UPDATE
-    evidence = '', rejection_reason = '', entities = [], concepts = []"""
+    evidence = if({quotes:Bool}, '', evidence),
+    rejection_reason = if({quotes:Bool}, '', rejection_reason),
+    entities = if({terms:Bool}, [], entities), concepts = if({terms:Bool}, [], concepts)"""
 _VERSIONS_BESIDE_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
-    evidence = '', rejection_reason = '', entities = [], concepts = []"""
-HOLDS_BESIDE_VALUE = (
-    "(evidence != '' OR rejection_reason != '' OR notEmpty(entities) OR notEmpty(concepts))"
-)
-# A digest of what a row holds beside its value, which equal values need not share.
-BESIDE_VALUE_DIGEST = (
-    "lower(hex(SHA256(toJSONString((evidence, rejection_reason, entities, concepts)))))"
-)
+    evidence = if({quotes:Bool}, '', evidence),
+    rejection_reason = if({quotes:Bool}, '', rejection_reason),
+    entities = if({terms:Bool}, [], entities), concepts = if({terms:Bool}, [], concepts)"""
+HOLDS_QUOTES = "(evidence != '' OR rejection_reason != '')"
+HOLDS_TERMS = "(notEmpty(entities) OR notEmpty(concepts))"
+QUOTES_DIGEST = "lower(hex(SHA256(toJSONString((evidence, rejection_reason)))))"
+TERMS_DIGEST = "lower(hex(SHA256(toJSONString((entities, concepts)))))"
 # The derived rows that do not serve the live head are deleted, not rewritten:
 # an UPDATE of memory_embeddings leaves patch parts that switch the fact leg's
 # codes-first read off, and the erasure purges delete these tables the same
@@ -307,17 +312,23 @@ async def delete_ask_precedents_by_key(
 
 
 async def scrub_beside_value(
-    key: IdentityKey, memory_id: str, version: int, *, ch: _CHClient | None = None
+    key: IdentityKey,
+    memory_id: str,
+    version: int,
+    *,
+    quotes: bool,
+    terms: bool,
+    ch: _CHClient | None = None,
 ) -> int:
     """Clear on the named (memory_id, version) of `key` what a redaction clears beside the
-    value, which stays: its evidence, which may quote another text than the value, the
-    rejection reason and the terms extracted with it. `loom restore-carry apply`, which
-    refuses under the Postgres authority, runs it on a restored copy whose head is a
-    version the store redacted while its own head serves the same value, which a
-    redaction leaves. The key's live search rows copy the head's terms: they are
-    re-emitted without them first, and loom.memory, whose head tells a run again whether
-    it still holds any of it, is rewritten last. Returns the version rows rewritten; a
-    second run finds none."""
+    value, which stays: with `quotes` its evidence and rejection reason, which may quote
+    another text than the value, and with `terms` the entities and concepts extracted with
+    it. `loom restore-carry apply`, which refuses under the Postgres authority, runs it on
+    a restored copy whose head is a version the store redacted while its own head serves
+    the same value, which a redaction leaves. The key's live search rows copy the head's
+    terms: with `terms` they are re-emitted without them first. loom.memory, whose head
+    tells a run again whether it still holds what is cleared, is rewritten last. Returns
+    the version rows rewritten; a second run finds none."""
     from server.memory.store.embeddings import reemit_embedding_rows_for_key
 
     ch = ch or _default_client()
@@ -325,7 +336,8 @@ async def scrub_beside_value(
     where = (
         "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
         "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
-        f"AND memory_id = {{mid:UUID}} AND version = {{v:UInt64}} AND {HOLDS_BESIDE_VALUE}"
+        "AND memory_id = {mid:UUID} AND version = {v:UInt64} "
+        f"AND (({{quotes:Bool}} AND {HOLDS_QUOTES}) OR ({{terms:Bool}} AND {HOLDS_TERMS}))"
     )
     params = {
         "org": org,
@@ -336,6 +348,8 @@ async def scrub_beside_value(
         "key": memory_key,
         "mid": memory_id,
         "v": version,
+        "quotes": quotes,
+        "terms": terms,
     }
     scrubs = [
         Scrub("loom.memory_versions", _VERSIONS_BESIDE_SCRUB, where, params),
@@ -344,9 +358,10 @@ async def scrub_beside_value(
     held = [await ch.query_one(s.count_sql(), params=s.params) for s in scrubs]
     if not any(int((row or {}).get("n") or 0) for row in held):
         return 0
-    await reemit_embedding_rows_for_key(
-        org, namespace, agent, user_id, session_id, memory_key, ch=ch, entities=[], concepts=[]
-    )
+    if terms:
+        await reemit_embedding_rows_for_key(
+            org, namespace, agent, user_id, session_id, memory_key, ch=ch, entities=[], concepts=[]
+        )
     return sum((await run_scrubs(scrubs, apply=True, ch=ch)).values())
 
 

@@ -12,6 +12,8 @@ restored copy, pass it to the builder as an override.
 
 from __future__ import annotations
 
+import json
+
 from server.core.hashing import sha256_value
 
 SWEEP_REASON_PREFIX = "blacklist.sweep:"
@@ -21,6 +23,8 @@ ANONYMIZED_REASON = "expired:anonymize"
 # The value an `anonymize` expiry writes in place of the row's text, and its content hash.
 ANONYMIZED_VALUE = "[EXPIRED]"
 ANONYMIZED_SHA = sha256_value(ANONYMIZED_VALUE)
+# The marker as the shell's `value` column stores it, a JSON string.
+ANONYMIZED_STORED = json.dumps(ANONYMIZED_VALUE)
 
 
 def is_anonymized(content_sha256: str, redaction_reason: str) -> bool:

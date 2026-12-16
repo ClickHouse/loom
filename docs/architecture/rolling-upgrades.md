@@ -6933,8 +6933,8 @@ full stop covers it.
      turns the copy kept, so a copy the apply wrote to is started on N.
      `loom restore-carry export` refuses a session saga whose last `erasure.started` row
      neither its own later `erasure.completed` row, its completed ledger row more than the
-     5-second skew bound after that start, nor another request's receipt of the session
-     from 7 days after that start on closes. N-1 writes
+     5-second skew bound and its second after that start, nor another request's receipt of
+     the session from 7 days after that start on closes. N-1 writes
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the

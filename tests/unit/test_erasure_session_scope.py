@@ -624,7 +624,7 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     """The apply checkpoints every step with the census time it carries, and its receipt
     or its completed row does not land. A census of the copy counts the turns written
     since that census. The recovery worker's run from the apply's checkpoint runs no step,
-    no census and no start, nor does a resume that passes such a census: while the write
+    no census and no start, nor does a run given such a census: while the write
     still fails it writes no row and notes the failure on its pass, so its next pass runs
     from the checkpoint again; then the
     receipt and the completed row, with the checkpoint's census time, so the turns stay,
@@ -713,8 +713,8 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
     assert ran == [] and events == ["erasure.completed"] and len(rows) == 1
     assert result.completed == 0 and not result.errors and noted == ["erasure.carried"]
-    # `loom erasure-re-verify --resume` passes a fresh census, which counts the turns the
-    # apply kept: no step either, no start.
+    # A run given a census of the session, which counts the turns the apply kept: no
+    # step either, no start.
     events.clear()
     resumed = await saga.run_saga(
         input=input,
