@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,7 +36,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
-    base |= {"no_mining": False, "mining": None, "paused": None}
+    base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
     return SimpleNamespace(**(base | kw))
 
 
@@ -1155,6 +1156,122 @@ def test_an_attestation_an_older_server_did_not_apply_ends_with_1(
         "The server that answered did not apply members_notified: a Loom process runs an "
         "older build; retry once the rollout is done."
     )
+
+
+UPDATE_ENG = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme"]
+UPDATE_ENG += ["--name", "eng"]
+
+
+def test_an_update_sends_each_channel_to_read_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng"})
+    again = ["--read-again", "C0123ABCD", "--read-again", "C0456EFGH"]
+    assert cli._cmd_update(_command([*UPDATE_ENG, *again, "--members-notified"])) == 0
+    assert sent[0]["read_again"] == ["C0123ABCD", "C0456EFGH"]
+    assert sent[0]["members_notified"] is True
+    # Read again is a change of its own: --pause refuses it before any call.
+    assert cli._cmd_update(_command([*UPDATE_ENG, *again[:2], "--pause"])) == 2
+    assert len(sent) == 1
+
+
+def test_a_read_again_without_the_attestation_prints_the_notice_and_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    again = ["--read-again", "C0123ABCD", "--read-again", "C0456EFGH"]
+    assert cli._cmd_update(_command([*UPDATE_ENG, *again])) == 1
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0].startswith("Tell each channel's members") and NOTICE in lines
+    command = shlex.split(lines[-1])
+    assert command[-1] == "--members-notified"
+    assert _command(command[1:]).read_again == ["C0123ABCD", "C0456EFGH"]
+
+
+def test_a_read_again_an_older_server_did_not_apply_ends_with_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"name": "eng", "ignored_args": ["read_again"]})
+    argv = [*UPDATE_ENG, "--read-again", "C0123ABCD", "--members-notified"]
+    assert cli._cmd_update(_command(argv)) == 1
+    assert capsys.readouterr().err.strip() == (
+        "The server that answered did not apply read_again: a Loom process runs an "
+        "older build; retry once the rollout is done."
+    )
+
+
+def _slack_source(sync: dict[str, Any], channels: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"name": "eng", "kind": "slack", "sync": sync, "channels": channels}
+
+
+def _list_lines(monkeypatch: pytest.MonkeyPatch, capsys: Any, *sources: Any) -> list[str]:
+    _slack_server(monkeypatch, 200, {"sources": list(sources)})
+    argv = ["knowledge", "source", "list", "--namespace", "eng", "--org", "acme"]
+    assert cli._cmd_list(_command(argv)) == 0
+    return capsys.readouterr().err.strip().split("\n")
+
+
+def test_list_says_how_far_a_slack_source_follows_slack(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    walked = (now - timedelta(hours=20)).isoformat()
+    replies = (now - timedelta(hours=3)).isoformat()
+    sync = {"slack_changes_reflected_at": walked, "slack_reply_edits_reflected_at": replies}
+    lines = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
+    assert lines == [f"eng: Slack deletions and edits reflected up to {walked}"]
+    old = (now - timedelta(hours=27)).isoformat()
+    sync["slack_reply_edits_reflected_at"] = old
+    lines = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
+    assert lines == [f"eng: Behind: Slack deletions and edits since {old} may still show in Loom"]
+    # Before every channel was read again once, no line; nor for another kind.
+    sync["slack_changes_reflected_at"] = ""
+    other = {"name": "decks", "kind": "gdrive", "sync": {"status": "rate_limited"}}
+    assert _list_lines(monkeypatch, capsys, _slack_source(sync, []), other) == [""]
+
+
+def test_list_says_until_when_slack_limited_a_source(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    due = (datetime.now(UTC) + timedelta(minutes=12)).replace(microsecond=0)
+    sync = {"status": "rate_limited", "next_due_at": due.isoformat()}
+    lines = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
+    assert lines == [f"eng: Slack limited the requests; continues at {due.isoformat()}."]
+    sync["next_due_at"] = "2020-01-01T00:00:00+00:00"  # past: the next pass tries
+    assert _list_lines(monkeypatch, capsys, _slack_source(sync, [])) == [""]
+
+
+def test_list_names_each_stopped_channel_with_its_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    channels = [
+        {"id": "C0000OK01", "name": "general", "status": "ok"},
+        {"id": "C0123ABCD", "name": "leadership", "status": "channel_private"},
+        {"id": "C0000EXT1", "name": "partners", "status": "channel_external"},
+        {"id": "C0000DES1", "name": "design", "status": "not_in_channel"},
+        {"id": "C0000GON1", "name": "", "status": "channel_not_found"},
+        {"id": "C0000OLD1", "name": "old-proj", "status": "archived"},
+    ]
+    lines = _list_lines(monkeypatch, capsys, _slack_source({}, channels))
+    assert len(lines) == 5
+    assert lines[0].startswith(
+        "eng: #leadership became private. Loom removes the threads it read from it and "
+        "reads it no more. Once it is public, post the notice (the same command without "
+        "--members-notified prints it) and run: loom knowledge source update"
+    )
+    assert lines[1].startswith("eng: #partners is now shared with another organisation.")
+    assert lines[2].startswith("eng: The app was removed from #design. Invite it back, then run:")
+    assert lines[3].startswith("eng: C0000GON1 was deleted in Slack. Remove it: loom")
+    assert lines[4] == "eng: #old-proj is archived; nothing new is read."
+    for line, cid in zip(lines[:3], ("C0123ABCD", "C0000EXT1", "C0000DES1"), strict=True):
+        again = _command(shlex.split(line.split("run: ")[1])[1:])
+        assert (again.name, again.namespace, again.read_again) == ("eng", "eng", [cid])
+        assert again.members_notified is True and again.org == "acme"
+    remove = _command(shlex.split(lines[3].split("Remove it: ")[1])[1:])
+    assert [json.loads(i) for i in remove.remove_item_json] == [
+        {"type": "channel", "id": "C0000GON1"}
+    ]
 
 
 PRIVATE_TEXT = "This answer holds text from a private source.\n"

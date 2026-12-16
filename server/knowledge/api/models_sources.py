@@ -176,9 +176,31 @@ class KnowledgeSourceSync(BaseModel):
         "bound past which its copies are withheld, `delete` when less often than the bound past "
         "which they are deleted; empty when neither, and for every other source.",
     )
-    # When an assigned source's next sync pass is due, ISO UTC; '' while it waits for a
-    # person or is paused, and for every other source.
-    next_due_at: str = ""
+    next_due_at: str = Field(
+        default="",
+        description="For a source assigned to a worker subject: when its next sync pass is "
+        "due, ISO UTC; empty while it waits for a person or is paused. For a source whose "
+        "last sync pass ended rate_limited (a Slack source): the earliest time its next "
+        "request goes out. Empty for every other source.",
+    )
+    slack_changes_reflected_at: str = Field(
+        default="",
+        description="Slack only: every change Slack's history shows (a message deleted or "
+        "edited, a thread deleted, a reply added or deleted) made before this time is "
+        "reflected in Loom, ISO UTC. It moves about once a day, once Loom has reread each "
+        "readable channel. Empty until each was reread once.",
+    )
+    slack_reply_edits_reflected_at: str = Field(
+        default="",
+        description="Slack only: every edit of a reply made before this time, in a thread "
+        "with a message in the last 7 days, is reflected in Loom, ISO UTC; usually about 20 "
+        "hours behind now. Empty until Loom has reread every such thread once.",
+    )
+    slack_old_reply_edits_reflected_at: str = Field(
+        default="",
+        description="Slack only: the same for threads with no message in the last 7 days; "
+        "usually 7 days or more behind now.",
+    )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
     documents_seen: int = 0
@@ -800,9 +822,16 @@ class KnowledgeSourceUpdateInput(BaseModel):
     members_notified: bool | None = Field(
         None,
         description="slack only: true says the caller posted the notice in each channel "
-        "added; required with add_items or add_links on a slack source (without it the call "
-        "checks the channels and answers the notice, writing nothing), recorded in the audit "
-        "log, and refused on MCP: a person gives it.",
+        "added or read again; required with add_items, add_links or read_again on a slack "
+        "source (without it the call checks the channels and answers the notice, writing "
+        "nothing), recorded in the audit log, and refused on MCP: a person gives it.",
+    )
+    read_again: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_SLACK_CHANNELS,
+        description="slack only: channel ids the source holds to check and read again from "
+        "now, each with its backfill_days before; after a channel turned private, was shared, "
+        "deleted, archived or the app was removed. Needs members_notified.",
     )
 
 

@@ -6338,14 +6338,47 @@ full stop covers it.
      and `tests/unit/test_erasure_holds.py` check the gates; the mixed-version gate does not
      check this rule.
 
-328. **A Go module the tier moved past without building** (no migration): N's
+328. **A Slack source reads its channels** (no migration): N writes each thread and
+     channel-day with its turn map, and keeps new keys in the source's sync state: each
+     channel entry's `since`, `before`, `walk_started_at` and `walked_at`, and
+     `slack_channel_cursor`, `slack_walk_cursor`, `slack_recheck_recent`,
+     `slack_recheck_older`, `slack_purge_below`, `slack_purge_whole` and the three follow
+     times. An N-1 replica of rule 284's build beside N:
+     - runs a Slack turn that checks the token and the channels and reads no message.
+       Its `channel_entry` and `_write_state` keep the keys it does not know, so N's next
+       turn goes on with the walks, reply rounds and purge queues N left. A request that
+       turn serves is settled with nothing read; N's leg 1 lists the last two days at
+       its next turn and its daily walk the rest, so the request costs one turn of
+       freshness and drops nothing.
+     - does not read `read_again`. An update that changes nothing else, which is what
+       the dashboard's Read again and the usual `--read-again` call send, names no change
+       N-1 knows: it is refused with `BAD_CONFIG` "name a channel to add or remove,
+       mine_decisions or repo" and writes nothing. The SDKs raise their `BAD_CONFIG`
+       error, the server CLI prints the refusal and exits 1, and the dashboard's Read
+       again knows those words and says an older build answered. An update with another
+       change N-1 applies is served and names `read_again` in `ignored_args`;
+       `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError` and the server CLI
+       exits 1. Either way no channel is read again.
+     - mines a Slack document N wrote without the six quiet hours. The mined revision is
+       recorded as for any document, and N mines the document again at its next
+       revision, so a conversation still going is mined once early, never left unmined.
+     - has no `("slack", "store_deleted")` or `("slack", "channel_change")` evaluator in
+       its release leg, and a cause with no evaluator keeps its records
+       (`hold_release`): a Slack removal a released hold deferred stays deferred until a
+       leg on N runs. Nothing is removed by guesswork.
+
+     A rollback to N-1 leaves the Slack documents and turn maps searchable and the state
+     keys unread: Slack edits, deletions and stopped channels are followed again once N
+     serves. The mixed-version gate does not check this rule.
+
+329. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 329), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 330), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -6354,7 +6387,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 329)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 330)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -6385,7 +6418,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-329. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+330. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -6400,7 +6433,7 @@ full stop covers it.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 328). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 329). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM batch's, which reads no row, takes and gives up that fence after it

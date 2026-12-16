@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import random
 import subprocess
@@ -21,10 +22,10 @@ from typing import Any
 import pytest
 
 from server.core.errors import LegalHoldError, OverloadedError
-from server.knowledge.app import document_removals, hold_release, legal_holds
+from server.knowledge.app import document_removals, hold_release, legal_holds, slack_release
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import TRANSITIONS, Removal
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.workers import source_governance
 from server.workers import pass_context
 from server.workers.registry import worker_spec
@@ -470,6 +471,40 @@ def test_a_privacy_removal_of_a_deleted_head_is_written_removed(
     leg.head("u1", superseded_at=DEFERRED_AT)
     run_ns(leg)
     assert leg.state("u1") == leg.state("u2") == "removed" and leg.privacy == []
+
+
+SLACK_URI = "slack://T0123ABCD/C0123ABCD/1764590000.000100"
+
+
+@pytest.mark.parametrize(
+    ("read_from", "state"),
+    [
+        ("2026-11-30T00:00:00+00:00", "removed"),  # still private: consent first
+        ("2026-12-01T09:00:00+00:00", "cancelled"),  # read again after it turned private
+    ],
+)
+def test_a_released_slack_channel_change_is_removed_unless_the_channel_was_read_again(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, read_from: str, state: str
+) -> None:
+    stopped_at = "2026-12-01T06:00:00+00:00"
+    item = {"type": "channel", "id": "C0123ABCD", "read_from": read_from}
+    leg.sources["eng-slack"] = KnowledgeSource(ORG, NS, "eng-slack", "slack", "id-1", items=[item])
+    status = "channel_private" if state == "removed" else "ok"
+    entry = {"read_from": read_from, "status": status, "stopped_at": stopped_at}
+    detail = json.dumps({"slack_channels": {"C0123ABCD": entry}})
+
+    async def _states(org: str, ns: str, sources: dict[str, str]) -> dict[str, Any]:
+        return {"eng-slack": {"state_value": "", "detail": detail}}
+
+    monkeypatch.setattr(slack_release.sources_store, "read_states", _states)
+    leg.add(record(SLACK_URI, "channel_change", source="eng-slack"))
+    leg.head(SLACK_URI, "eng-slack")
+    _, result = run_ns(leg)
+    assert leg.state(SLACK_URI) == state
+    if state == "removed":
+        assert [c["uris"] for c in leg.privacy] == [[SLACK_URI]] and result.released == 1
+    else:
+        assert leg.privacy == [] and SLACK_URI in leg.heads and result.cancelled == 1
 
 
 def test_a_short_page_wraps_round_to_the_first_key(leg: Leg) -> None:

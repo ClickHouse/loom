@@ -9,6 +9,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ import httpx
 import pytest
 
 from server.auth import machines
+from server.code.app.index.pass_budget import PassBudget
 from server.core.errors import LoomServerError, ValidationError
 from server.core.hashing import sha256_text
 from server.knowledge.api.models_sources import (
@@ -28,10 +30,17 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRotateInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import slack_sources, source_probes, source_sync_slack
+from server.knowledge.app import (
+    slack_sources,
+    source_exclusions,
+    source_probes,
+    source_sync,
+    source_sync_slack,
+)
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.legal_holds import HeldSet, held_set_of
 from server.knowledge.domain.source_links import parse_links, slack_link_addresses
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
@@ -96,6 +105,15 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
         return []
 
     fake.every_copy = _no_copies  # type: ignore[attr-defined]
+
+    async def _no_holds(org: str, namespace: str) -> HeldSet:
+        return held_set_of([])
+
+    async def _no_exclusions(src: KnowledgeSource) -> tuple[()]:
+        return ()
+
+    monkeypatch.setattr(source_sync_slack.legal_holds, "held_set", _no_holds)
+    monkeypatch.setattr(source_exclusions, "held", _no_exclusions)
     return _World(slack=api, store=fake, fleet=fleet, titles=titles, now=now)
 
 
@@ -383,12 +401,10 @@ def test_an_add_stamps_each_channel_and_starts_its_entries(world: _World) -> Non
     assert src.config == {"backfill_days": 7, "team_id": TEAM} and src.items == out.items
     detail = _detail(world)
     assert detail["slack_config"] == {"team_id": TEAM, "backfill_days": 7}
-    assert detail["slack_channels"][DESIGN] == {
-        "read_from": stamp,
-        "name": "design",
-        "status": "ok",
-        "stopped_at": "",
-    }
+    assert detail["slack_channels"][DESIGN] == slack_domain.channel_entry(
+        read_from=stamp, name="design"
+    )
+    assert detail["slack_channels"][DESIGN]["status"] == "ok"
 
 
 def test_a_slack_row_is_stored_with_no_legacy_kind_and_read_back_whole(world: _World) -> None:
@@ -626,10 +642,79 @@ def test_removing_the_last_channel_is_refused(world: _World) -> None:
     assert "removes every channel" in detail["message"]
 
 
+def test_read_again_checks_the_channel_first_and_writes_nothing_without_the_attestation(
+    world: _World,
+) -> None:
+    _added(world)
+    before = dict(world.store.states)
+    detail = _refusal(app.handle_knowledge_source_update(_update(read_again=[DESIGN.lower()])))
+    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "members_not_notified")
+    assert detail["channels"] == [{"id": DESIGN, "name": "design", "status": "ok"}]
+    assert world.slack.methods() == ["auth.test", "conversations.info"]
+    assert world.store.states == before
+
+
+def test_read_again_restarts_the_channel_from_now_keeping_when_it_stopped(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _added(world)
+    stopped = (T0 + timedelta(hours=1)).isoformat()
+    entry = slack_domain.channel_entry(
+        read_from=T0.isoformat(),
+        name="design",
+        status="channel_private",
+        stopped_at=stopped,
+        walked_at=stopped,
+        removal="done",
+    )
+    world.store.states["eng-slack"]["detail"] = json.dumps({"slack_channels": {DESIGN: entry}})
+    later = T0 + timedelta(days=3)
+    monkeypatch.setattr(slack_sources, "utc_now", lambda: later)
+    # Sent padded and lower-cased: read again, and recorded, as the id the source holds.
+    body = _update(read_again=[f" {DESIGN.lower()} ", DESIGN], members_notified=True)
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    assert out.items == [{"type": "channel", "id": DESIGN, "read_from": later.isoformat()}]
+    assert out.added == [] and [(c.id, c.status) for c in out.channels] == [(DESIGN, "ok")]
+    stored = _detail(world)
+    assert stored["slack_channels"][DESIGN] == slack_domain.channel_entry(
+        read_from=later.isoformat(), name="design", stopped_at=stopped
+    )
+    assert stored["requested_at"] and not stored.get("full")
+    subject = app.source_update_audit_subject(body, out.model_dump())
+    assert subject["read_again"] == [DESIGN]
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({"read_again": [LEADERSHIP]}, f"read_again: {LEADERSHIP} is not a channel"),
+        (
+            {"read_again": [DESIGN], "remove_items": [{"type": "channel", "id": DESIGN}]},
+            f"read_again: {DESIGN} is also removed",
+        ),
+    ],
+)
+def test_read_again_names_only_a_channel_the_source_keeps(
+    world: _World, body: dict[str, Any], message: str
+) -> None:
+    _added(world)
+    detail = _refusal(app.handle_knowledge_source_update(_update(members_notified=True, **body)))
+    assert detail["code"] == "BAD_CONFIG" and message in detail["message"]
+    assert world.slack.requests == []
+
+
+def test_read_again_of_a_channel_still_private_is_refused(world: _World) -> None:
+    _added(world)
+    world.slack.channel(DESIGN, "design", private=True)
+    body = _update(read_again=[DESIGN], members_notified=True)
+    detail = _refusal(app.handle_knowledge_source_update(body))
+    assert (detail["code"], detail["reason"]) == ("SOURCE_UNREACHABLE", "channel_private")
+
+
 def test_an_update_naming_nothing_is_refused(world: _World) -> None:
     _added(world)
     detail = _refusal(app.handle_knowledge_source_update(_update(members_notified=True)))
-    assert "name a channel to add or remove" in detail["message"]
+    assert "name a channel to add, remove or read again" in detail["message"]
 
 
 @pytest.mark.parametrize("paused", [None, True])
@@ -643,7 +728,7 @@ def test_members_notified_on_another_kind_is_refused_before_anything_else(
         org=ORG, namespace=NS, name="decks", members_notified=False, paused=paused
     )
     detail = _refusal(app.handle_knowledge_source_update(body))
-    assert detail["message"] == "members_notified: an option of a slack source"
+    assert detail["message"] == "members_notified and read_again: options of a slack source"
 
 
 def test_a_switch_alone_probes_nothing_and_writes_the_row(world: _World) -> None:
@@ -749,12 +834,18 @@ def test_list_and_inspect_answer_channels_backfill_and_notice(world: _World) -> 
 # ---- the sync turn ----------------------------------------------------------------------
 
 
-def _turn(world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch) -> Any:
+def _turn(
+    world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch, *, left: int = 40
+) -> Any:
     monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
     state = world.store.states.get(src.name) or {}
     world.slack.requests.clear()
-    result = asyncio.run(source_sync_slack.turn(src, state, None))  # type: ignore[arg-type]
+    start = time.monotonic()
+    run = source_sync.Pass(budget=PassBudget(start, start + 450.0), left=left)
+    result = asyncio.run(source_sync_slack.turn(src, state, run))
+    # The turn's state as `_record_turn` keeps it: its own keys and the file waits.
     detail = json.loads(state.get("detail") or "{}") | result.kind_state
+    detail["file_waits"] = result.waits
     world.store.states[src.name] = {"state_value": "", "detail": json.dumps(detail)}
     return result
 
@@ -766,15 +857,19 @@ def test_a_turn_reads_the_app_s_channels_once_and_looks_up_only_a_missing_one(
     src = _added(world, links=links)
     world.slack.channel(RANDOM, "random", member=False)
     result = _turn(world, src, monkeypatch)
-    assert world.slack.methods() == ["auth.test", "users.conversations", "conversations.info"]
+    assert world.slack.methods()[:3] == ["auth.test", "users.conversations", "conversations.info"]
     assert "channel" not in world.slack.requests[1].url.params
     assert world.slack.requests[2].url.params["channel"] == RANDOM
+    # Only the readable channels are listed after the check.
+    listed = {r.url.params["channel"] for r in world.slack.requests[3:]}
+    assert listed == {DESIGN, LEADERSHIP}
     assert (result.status, result.error) == ("failed", "not_in_channel: #random")
     assert result.kind_state["slack_channels"][RANDOM]["status"] == "not_in_channel"
     assert result.kind_state["slack_config"] == {"team_id": TEAM, "backfill_days": 30}
     # A stopped channel is not asked again.
     _turn(world, src, monkeypatch)
-    assert world.slack.methods() == ["auth.test", "users.conversations"]
+    assert world.slack.methods()[:2] == ["auth.test", "users.conversations"]
+    assert "conversations.info" not in world.slack.methods()
 
 
 def test_a_quiet_turn_sends_the_stated_number_of_requests(
