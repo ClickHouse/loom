@@ -167,6 +167,51 @@ def test_a_401_makes_the_next_call_read_the_file_again(
         assert wire.bearers == ["Bearer sa-token-1", "Bearer sa-token-1", "Bearer sa-token-2"]
 
 
+def test_a_rotated_tokens_401_is_not_a_configuration_refusal(
+    token_file, monkeypatch, request, clock_epoch
+) -> None:
+    """The cached bearer's 401 after a rotation clears on the next call, so it must not be
+    answered as PROVIDER_REFUSED, which tells the caller not to resend."""
+    from server.clients._http_errors import ConfigurationRefused
+    from tests.unit.switch_state import switch_off
+
+    process_clock = ManualClock(t=0.0)
+    monkeypatch.setattr("time.monotonic", process_clock.monotonic)
+    switch_off()
+    request.getfixturevalue("clock")
+    wire = request.getfixturevalue("wire")
+    with customer.for_org("gateway-bearer-test"):
+        _chat()
+        token_file.write_text("sa-token-2")
+        wire.refused.add("Bearer sa-token-1")
+        with pytest.raises(httpx.HTTPStatusError, match="401") as raised:
+            _chat()
+        assert not isinstance(raised.value, ConfigurationRefused)
+        _chat()  # the identical call succeeds with the rotated token
+        assert wire.bearers[-1] == "Bearer sa-token-2"
+
+
+def test_a_static_keys_401_is_a_configuration_refusal(wire, monkeypatch) -> None:
+    """Outside the bearer mode the deployment holds the key: its 401 repeats until an
+    operator replaces it."""
+    from server.clients._http_errors import ConfigurationRefused, provider_refusal
+    from server.llm.openai import OpenAILLMClient
+    from tests.unit.switch_state import switch_off
+
+    switch_off()
+    monkeypatch.setattr(settings, "inference_workload_token_mode", "")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-static")
+    wire.refused.add("Bearer sk-static")
+    with customer.for_org("gateway-bearer-test"):
+        for _ in range(2):  # the next identical call is refused too
+            with pytest.raises(ConfigurationRefused) as raised:
+                asyncio.run(OpenAILLMClient(model="gpt-4o-mini").complete("s", "u"))
+    refusal = provider_refusal(raised.value)
+    assert refusal.code == "PROVIDER_REFUSED"
+    assert refusal.to_detail()["provider_status"] == 401
+    assert wire.bearers == ["Bearer sk-static"] * 2
+
+
 def test_an_unreadable_file_serves_the_token_in_hand_and_with_none_is_an_outage(
     token_file, clock
 ) -> None:

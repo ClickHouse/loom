@@ -153,6 +153,15 @@ def raise_for_status_with_detail(response: httpx.Response, provider: str) -> Non
 CONFIGURATION_STATUS: frozenset[int] = frozenset({401, 403, 404})
 
 
+def permanent_refusal(exc: httpx.HTTPStatusError) -> bool:
+    """Whether every later call gets `exc` too until an operator acts: a 403, a 404, or a
+    401 for a key the deployment holds. Not the bearer mode's 401, which makes the next
+    call read the workload token file again (`refused_credentials`): the platform rotated
+    the file, and the same call then succeeds."""
+    status = exc.response.status_code
+    return status in CONFIGURATION_STATUS and (status != 401 or bool(refused_credentials(exc)))
+
+
 class ConfigurationRefused(httpx.HTTPStatusError):
     """The provider's `httpx.HTTPStatusError` for a refused key or an unknown model, tagged
     with the call that met it. Still the client's own error, with the same request and
