@@ -83,7 +83,7 @@ Load a brief: by `brief_key`, else the newest brief a given session wrote (`from
 | `revision` | `int` | The revision returned (the current one unless `revision` was asked for). |
 | `snapshot_id` | `str` | The stored version and content digest of the returned snapshot. |
 | `snapshot_key` | `str` | The stored key used to address this snapshot across caller scopes. |
-| `rendered` | `str` | The brief as text, with the client's compaction summary appended when `full`. |
+| `rendered` | `str` | The brief as text: for a workstream brief (`work/<name>`) a first line names it, its state and its branches; the client's compaction summary is appended when `full`. |
 | `sections` | `BriefSections \| None` | The structured brief; None unless `include_sections` was set. |
 | `project` | `str` | Project stored on the brief. |
 | `branch` | `str` | Branch stored on the brief. |

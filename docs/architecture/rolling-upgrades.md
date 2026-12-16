@@ -6683,8 +6683,10 @@ full stop covers it.
      (`machines.fleet_at`), since N-1's erasure has no step for the table and would leave a
      mark behind: before, the op answers 503 `OVERLOADED` `retry_after_s` 30, and N-1
      answers it 404. N-1 neither reads nor writes marks, so a workstream closed through N
-     reads as open on an N-1 replica. A rollback below the migration leaves the marks unread
-     and the revision columns ignored. The file follows rule 295's numbers rule.
+     reads as open on an N-1 replica. A rollback to N-1 after marks exist leaves them in
+     place, and an erasure N-1 runs then leaves a user's or namespace's marks too, since N-1
+     has no step or census row for the table: run that erasure again once N serves. The
+     revision columns stay unread. The file follows rule 295's numbers rule.
      `tests/unit/test_brief_marks_migration_constant.py` ties the gate to the file, and the
      mixed-version gate checks that a save by either build records its branch and that N
      refuses a close while N-1 serves.

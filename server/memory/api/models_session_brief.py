@@ -156,7 +156,8 @@ class SessionBriefGetOutput(BaseModel):
     snapshot_id: str = ""
     # The stored key used to address this snapshot across caller scopes.
     snapshot_key: str = ""
-    # The brief as text, with the client's compaction summary appended when `full`.
+    # The brief as text: for a workstream brief (`work/<name>`) a first line names it, its
+    # state and its branches; the client's compaction summary is appended when `full`.
     rendered: str = ""
     # The structured brief; None unless `include_sections` was set.
     sections: BriefSections | None = None
