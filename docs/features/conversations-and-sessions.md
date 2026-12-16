@@ -565,11 +565,13 @@ provider the turns are still recorded.
   the earlier one's. A save that waits more than 10 seconds for another save of the brief
   to finish answers 503 `OVERLOADED`. One whose insert was sent and not confirmed answers
   503 with `outcome_unknown: true` and `retry_after_s` 30: the revision may be stored.
-  Sent again after that wait, the save answers `already-saved` when the brief's newest
-  revision holds its session and `event_cursor`; otherwise it is merged again, and items
-  the model words differently are kept twice. A deletion takes no claim and its write is
-  batched: a save that reads the brief again before the deletion has landed writes its
-  revision over it, and the brief is live again with the content it held.
+  The coding plugins do not send that save again, so when the revision was not stored,
+  its window is missing from the brief. Another client sending it again after that wait
+  gets `already-saved` when the brief's newest revision holds its session and
+  `event_cursor`; otherwise it is merged again, and items the model words differently
+  are kept twice. A deletion takes no claim and its write is batched: a save that reads
+  the brief again before the deletion has landed writes its revision over it, and the
+  brief is live again with the content it held.
 
 ## Related
 
