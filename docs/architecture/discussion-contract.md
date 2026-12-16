@@ -137,7 +137,12 @@ when it names any) and its last change as `item_time`.
 
 A `DiscussionItem`'s `metadata` holds the store's `source_*` keys and conversion keys
 such as `text_sha256`, and never a link, a topic, message text or a participant id. A
-recording link, the topic and the participants live in the turn map alone.
+recording link, the topic and the participants live in the turn map alone. A Zoom
+instance adds one key, `source_meeting_id`, its numeric meeting id, which keeps
+through later edits as every `source_*` key does. A transcript stored without it keeps
+none; `sources.meeting_id_of` then reads the id from its
+`Meeting <meeting id> <start time>` title. `ZoomDiscussionSource`
+(`source_sync_recording`) is the contract's reference implementation.
 
 ## Storage
 

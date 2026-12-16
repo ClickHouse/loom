@@ -495,17 +495,18 @@ async def run_checked_list(
 
 
 async def _list_topics(org: str, rows: Sequence[DocumentListRow]) -> dict[Key, str]:
-    """The topic of each transcript among `rows` whose turn map names one, read from the
-    map of the row's revision. One read for the page; none without a transcript row. A
-    mirrored copy reads as no transcript and carries no revision. A failed read lists no
-    topic, and `degraded` names `knowledge.list: topics_unread`."""
+    """The topic of each transcript among `rows` whose turn map names one, by its listed
+    address, read from the map of the row's revision where it is stored (a source's copy
+    in its mirror). One read for the page; none without a transcript row. A failed read
+    lists no topic, and `degraded` names `knowledge.list: topics_unread`."""
     from server.knowledge.store import discussion_turns
 
     wanted: dict[Key, tuple[str, str, int]] = {}
     for r in rows:
-        if r.get("ingested_format") == "transcript" and "revision" in r:
+        fmt = r.get("stored_format", r.get("ingested_format"))
+        if fmt == "transcript" and "revision" in r:
             key = (r["namespace"], r["source_uri"])
-            wanted[key] = (*key, r["revision"])
+            wanted[key] = (*r.get("stored_at", key), r["revision"])
     if not wanted:
         return {}
     try:

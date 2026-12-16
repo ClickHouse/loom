@@ -543,19 +543,21 @@ async def _confirm_by_name(
     apply: str,
 ) -> Mapping[str, Any] | int:
     """A change confirmed with the source's name: `send` once with `confirm` ('' for
-    none). When the server answers CONFIRM_REQUIRED, the line `lead` makes of its detail;
-    then, for a call without a confirm at a terminal, the name asked for and sent again;
-    otherwise `apply`, the command that confirms it, and exit 1. A typed name the server
-    refuses is not asked for again. Answers the server's answer, or the exit code once a
-    refusal is printed."""
+    none). When the server answers CONFIRM_REQUIRED to a call without a confirm, the line
+    `lead` makes of its detail; then at a terminal the name asked for and sent again, and
+    off one `apply`, the command that confirms it, and exit 1. A name the server refuses,
+    given or typed, prints the name to type and, off a terminal, `apply`; it is not asked
+    for again. Answers the server's answer, or the exit code once a refusal is printed."""
     try:
         return await send(confirm)
     except LoomError as e:
         if e.code != "CONFIRM_REQUIRED":
             raise
         detail = e.detail if isinstance(e.detail, Mapping) else {}
+    if confirm:
+        return _wrong_name(name, apply)
     print(lead(detail), file=sys.stderr)
-    if confirm or not on_terminal():
+    if not on_terminal():
         print(apply, file=sys.stderr)
         return EXIT_REFUSED
     try:
@@ -571,7 +573,15 @@ async def _confirm_by_name(
     except LoomError as e:
         if e.code != "CONFIRM_REQUIRED":
             raise
+    return _wrong_name(name, apply)
+
+
+def _wrong_name(name: str, apply: str) -> int:
+    """A confirm the server refused: the name to type, then off a terminal the command
+    that applies the change; exit 1."""
     print(f"Not changed: the name to type is {_line(name)}.", file=sys.stderr)
+    if not on_terminal():
+        print(apply, file=sys.stderr)
     return EXIT_REFUSED
 
 

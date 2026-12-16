@@ -41,7 +41,7 @@ import json
 import shlex
 import sys
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
@@ -1053,17 +1053,33 @@ _LINKS_NOT_ADDED = (
 )
 
 
-def _cmd_add(args: argparse.Namespace) -> int:
+def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
+    """An add's items as its body sends them: a recording source's meetings in `config`,
+    another kind's links and item objects; None, with the reason printed, for items the
+    kind does not take."""
     if args.kind.strip().lower() == "recording":
-        return _cmd_add_recording(args)
+        if args.link or args.item_json:
+            print(_RECORDING_ITEMS, file=sys.stderr)
+            return None
+        if not args.meeting_id:
+            print("give --meeting-id", file=sys.stderr)
+            return None
+        return {"config": {"provider": "zoom", "ids": args.meeting_id}}
     if args.meeting_id or args.recording_links:
         print(_MEETING_ID_ALONE, file=sys.stderr)
-        return 2
+        return None
     if not args.link and not args.item_json:
         print("give --link or --item-json", file=sys.stderr)
-        return 2
+        return None
     items = _item_objects(args.item_json)
     if items is None:
+        return None
+    return {**({"items": items} if items else {}), **({"links": args.link} if args.link else {})}
+
+
+def _cmd_add(args: argparse.Namespace) -> int:
+    fields = _add_items(args)
+    if fields is None:
         return 2
     credential = _text_file(args.credential_file, "--credential-file")
     if credential is None:
@@ -1073,15 +1089,15 @@ def _cmd_add(args: argparse.Namespace) -> int:
         "kind": args.kind,
         "credential": credential,
         "dry_run": args.dry_run,
+        **fields,
     }
-    if items:
-        body["items"] = items
-    if args.link:
-        body["links"] = args.link
     if args.include:
         body["include"] = args.include
     if args.no_mining:
         body["mine_decisions"] = False
+    # Off is the default, so it is never sent.
+    if args.recording_links:
+        body["recording_links"] = True
     if getattr(args, "backfill_days", None) is not None:
         body["backfill_days"] = args.backfill_days
     if getattr(args, "members_notified", False):
@@ -1090,45 +1106,6 @@ def _cmd_add(args: argparse.Namespace) -> int:
         return _slack_dry_run(args, body)
     check = _AppliedCheck(body)
     return check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
-
-
-def _cmd_add_recording(args: argparse.Namespace) -> int:
-    """A recording source's add: its meetings from `--meeting-id`, its links switch from
-    `--recording-links`. An answer whose `ignored_args` names `recording_links` added the
-    source without them: a line on stderr, exit 1."""
-    if args.link or args.item_json:
-        print(_RECORDING_ITEMS, file=sys.stderr)
-        return 2
-    if not args.meeting_id:
-        print("give --meeting-id", file=sys.stderr)
-        return 2
-    credential = _text_file(args.credential_file, "--credential-file")
-    if credential is None:
-        return 2
-    body: dict[str, Any] = {
-        "name": args.name,
-        "kind": "recording",
-        "credential": credential,
-        "dry_run": args.dry_run,
-        "config": {"provider": "zoom", "ids": args.meeting_id},
-    }
-    if args.include:
-        body["include"] = args.include
-    if args.no_mining:
-        body["mine_decisions"] = False
-    if args.recording_links:
-        body["recording_links"] = True
-    missed = False
-
-    def show(out: dict[str, Any]) -> None:
-        nonlocal missed
-        print(json.dumps(out, indent=2, sort_keys=True))
-        missed = "recording_links" in body and "recording_links" in (out.get("ignored_args") or [])
-        if missed:
-            print(_LINKS_NOT_ADDED, file=sys.stderr)
-
-    code = _call(args, "knowledge.source.add", body, show=show, whole=True)
-    return 1 if code == 0 and missed else code
 
 
 def _cmd_rotate(args: argparse.Namespace) -> int:
@@ -1149,8 +1126,14 @@ _NOT_APPLIED = (
     "The server that answered did not apply {field}: a Loom process runs an older build; "
     "retry once the rollout is done."
 )
-# The fields a Slack add or update sends that an older server may not apply.
-_CHECKED_FIELDS = ("members_notified", "backfill_days", "read_again")
+# The fields an add or update sends that an older server may not apply, each with the line
+# it prints then.
+_CHECKED_FIELDS: Mapping[str, str] = {
+    "members_notified": _NOT_APPLIED.format(field="members_notified"),
+    "backfill_days": _NOT_APPLIED.format(field="backfill_days"),
+    "read_again": _NOT_APPLIED.format(field="read_again"),
+    "recording_links": _LINKS_NOT_ADDED,
+}
 
 
 def _again(
@@ -1232,7 +1215,7 @@ class _AppliedCheck:
         ignored = out.get("ignored_args") or []
         self.missed = [f for f in _CHECKED_FIELDS if f in self.body and f in ignored]
         for field in self.missed:
-            print(_NOT_APPLIED.format(field=field), file=sys.stderr)
+            print(_CHECKED_FIELDS[field], file=sys.stderr)
 
     def exit_code(self, code: int) -> int:
         """1 for an answer that left a sent field unapplied, else `code`."""

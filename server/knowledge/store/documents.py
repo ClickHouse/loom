@@ -1068,6 +1068,9 @@ class DocumentListRow(DocumentOwnerRow):
     content_sha256: str
     # Internal, never served: the revision whose turn map names a transcript's topic.
     revision: NotRequired[int]
+    # Internal, never served: a source's copy's `ingested_format` where it is stored; its
+    # `ingested_format` is '', as text no extraction checks.
+    stored_format: NotRequired[str]
 
 
 # What `DocumentOwnerRow` reads of loom.documents.

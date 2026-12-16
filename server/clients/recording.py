@@ -148,19 +148,21 @@ async def zoom_recording(token: str, uuid: str) -> dict[str, Any] | None:
 async def zoom_participants(token: str, uuid: str) -> list[dict[str, Any]]:
     """An ended instance's participants (`name`, `user_email`, `id`), page by page up to
     MAX_PARTICIPANTS; NotFound for an instance past the store's report window or a plan
-    without the report. ValueError for an invalid uuid, before any request."""
+    without the report. ValueError for an invalid uuid, before any request. A page that
+    names no one ends the read, and so does the page bound, whatever the next-page token
+    says."""
     url = f"{_ZOOM_URL}/past_meetings/{uuid_path(uuid)}/participants"
     found: list[dict[str, Any]] = []
-    page = ""
-    while len(found) < MAX_PARTICIPANTS:
-        params: dict[str, Any] = {"page_size": _PARTICIPANTS_PAGE}
-        if page:
-            params["next_page_token"] = page
+    params: dict[str, Any] = {"page_size": _PARTICIPANTS_PAGE}
+    # The full pages MAX_PARTICIPANTS takes, and one more for a page the store cut short.
+    for _ in range(-(-MAX_PARTICIPANTS // _PARTICIPANTS_PAGE) + 1):
         data = await bearer_get(get_client(), url, token, "participants", params=params)
-        found += [p for p in data.get("participants") or [] if isinstance(p, dict)]
+        rows = [p for p in data.get("participants") or [] if isinstance(p, dict)]
+        found += rows
         page = str(data.get("next_page_token") or "")
-        if not page:
+        if not rows or not page or len(found) >= MAX_PARTICIPANTS:
             break
+        params["next_page_token"] = page
     return found[:MAX_PARTICIPANTS]
 
 

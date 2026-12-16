@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { type DiscussionDocument, type DiscussionTurn, getKnowledge, type Identity } from "../api";
-import { listKnowledgeSources } from "../api/knowledgeSources";
 import { type LowConfidenceSpan, lowConfidenceLine, offsetText, spanPieces, turnLink } from "../lib/discussion";
 import { cursorFiltersChanged, errorLine } from "../lib/errorWords";
 import { RECORDING_LINKS_OFF, ZOOM_PASSCODE_LINE } from "../lib/knowledgeSources";
+import { useRecordingSources } from "../lib/recordingSources";
 import { MarkedPieces } from "./SpanMark";
 import { Alert } from "./ui";
 import { ExternalLink } from "./ui/ExternalLink";
@@ -23,24 +23,11 @@ interface Props {
 }
 
 /** A meeting's recording source as the place's source list answers it: whether its
- *  recording links are on; null for a document of no recording source, or when the list
- *  cannot be read. */
+ *  recording links are on; null for a document of no recording source, from a server that
+ *  does not say, or when the list cannot be read. */
 function useRecordingSource(place: Pick<Identity, "org" | "namespace">, name: string, meeting: boolean) {
-  const [links, setLinks] = useState<boolean | null>(null);
-  useEffect(() => {
-    setLinks(null);
-    if (!meeting || !name) return;
-    const ctl = new AbortController();
-    listKnowledgeSources(place, { signal: ctl.signal }).then(
-      (list) => {
-        const src = list.sources.find((s) => s.name === name);
-        if (src?.kind === "recording" && src.recording_links !== undefined) setLinks(src.recording_links);
-      },
-      () => undefined, // the turns read the same without the source's switch
-    );
-    return () => ctl.abort();
-  }, [place.org, place.namespace, name, meeting]);
-  return links;
+  const sources = useRecordingSources(place.org, meeting && name ? [place.namespace] : []);
+  return sources.get(place.namespace)?.get(name) ?? null;
 }
 
 /** The text and fields of the read that answered the first page. Each later page is of the

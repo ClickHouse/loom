@@ -9102,7 +9102,7 @@ export interface KnowledgeSourceInspectOutput {
   retention_unreadable?: boolean;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
-  /** Recording or Slack source: whether the credential reads meeting participants, or Slack members' names and emails; `unavailable` names the missing scope; '' for  */
+  /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
   missing_scope?: string;
@@ -9165,7 +9165,7 @@ export interface KnowledgeSourceEntry {
   retention_unreadable?: boolean;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
-  /** Recording or Slack source: whether the credential reads meeting participants, or Slack members' names and emails; `unavailable` names the missing scope; '' for  */
+  /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
   missing_scope?: string;

@@ -96,6 +96,7 @@ def _span(lo: int, hi: int, **over: Any) -> CitedSpan:
         "title": "Weekly",
         "source_link": None,
         "item_time": None,
+        "link_source": None,
     }
     return CitedSpan(**(fields | over))
 
@@ -737,3 +738,73 @@ def test_a_document_read_serves_its_map_s_link_only_while_the_switch_is_on(
     switch["rows"]["weekly"] = _controls_row(on=False)
     got = asyncio.run(discussion_hits.document_discussion("acme", row, include_turns=False))
     assert got is not None and got.recording_link is None
+
+
+RECORDING_META = {
+    "source_kind": "recording",
+    "source_name": "weekly",
+    "ingested_format": "transcript",
+}
+
+
+def test_a_found_citation_of_a_recording_source_serves_its_link_only_while_the_switch_is_on(
+    stored: dict[str, Any], switch: dict[str, Any]
+) -> None:
+    """Fails when `knowledge.citations.check` places a found quote without the recording
+    source whose switch gates its link, so a link turned off is served with the quote."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import citations
+
+    stored["maps"][("team", "zoom://m/1", 2)] = _map(_speakers("Ben", "Ana"), recording_link=REC)
+    row = SimpleNamespace(
+        namespace="team",
+        source_uri="zoom://m/1",
+        revision=2,
+        title="Weekly",
+        metadata=json.dumps(RECORDING_META),
+    )
+
+    def found() -> CitationAnswer:
+        answer = CitationAnswer(verdict="found")
+        answer._quote_doc_span = (120, 140)
+        answer._cited = citations._cited_span(answer, row, "meeting")  # type: ignore[arg-type]
+        return answer
+
+    on = found()
+    assert on._cited is not None and on._cited.link_source == SOURCE
+    _attach([on])
+    assert on.discussion is not None and on.discussion.recording_link == REC
+    switch["rows"]["weekly"] = _controls_row(on=False)
+    off = found()
+    _attach([off])
+    assert off.discussion is not None and off.discussion.recording_link is None
+
+
+def test_a_decision_quote_s_facts_carry_the_link_only_while_the_switch_is_on(
+    switch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `discussion_reads.item_facts`, which decision quotes read, serves a
+    recording source's stored link whose switch is off, or gates an upload's link."""
+    from server.knowledge.app import discussion_reads
+
+    heads = {
+        "zoom://m/1": {"revision": 2, "title": "Weekly", "metadata": RECORDING_META, "tags": []},
+        "upload://m/2": {"revision": 1, "title": "Upload", "metadata": {}, "tags": []},
+    }
+    turns = {uri: {"recording_link": REC, "recording_files": 1} for uri in heads}
+
+    async def item_rows(org: str, namespace: str, uris: Any) -> dict[str, Any]:
+        return {u: turns[u] for u in uris}
+
+    async def head_labels(org: str, namespace: str, uris: Any) -> dict[str, Any]:
+        return {u: heads[u] for u in uris}
+
+    monkeypatch.setattr(discussion_reads.discussion_turns, "item_rows", item_rows)
+    monkeypatch.setattr(discussion_reads.documents_repo, "head_labels", head_labels)
+    facts = asyncio.run(discussion_reads.item_facts("acme", "team", list(heads)))
+    assert facts["zoom://m/1"].recording_link == REC
+    switch["rows"]["weekly"] = _controls_row(on=False)
+    facts = asyncio.run(discussion_reads.item_facts("acme", "team", list(heads)))
+    assert facts["zoom://m/1"].recording_link == ""
+    assert facts["upload://m/2"].recording_link == REC

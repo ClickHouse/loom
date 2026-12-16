@@ -1700,10 +1700,10 @@ async def handle_knowledge_source_update(
         if src.kind not in domain.ITEM_FIELDS:
             raise ValidationError(f"a {src.kind} source has no items", code="BAD_KIND")
         plan = await _update_plan(src, input)
-    # After every refusal, so a refused update leaves the switch as it was.
-    links = await _update_recording_links(src, input)
+    links = await _recording_links_asked(src, input)
     if (
         plan is None
+        and not links.write
         and input.mine_decisions in (None, src.mine_decisions)
         and repo in (None, src.repo)
     ):
@@ -1713,9 +1713,9 @@ async def handle_knowledge_source_update(
             include=_answered_include(src),
             config=domain.id_list_config(src) or {},
             repo=src.repo,
-            recording_links=links,
+            recording_links=links.value,
         )
-    updated, change = await _commit_update(src, input, plan, repo)
+    updated, change = await _commit_update(src, input, plan, repo, links)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         items=updated.items,
@@ -1725,7 +1725,7 @@ async def handle_knowledge_source_update(
         removed=change.removed,
         probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
         repo=updated.repo,
-        recording_links=links,
+        recording_links=links.value,
     )
 
 
@@ -1742,14 +1742,23 @@ async def recording_links_in_force(src: KnowledgeSource) -> bool:
         return False
 
 
-async def _update_recording_links(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> bool:
-    """Set a recording source's `recording_links` when the update sends it, and answer
-    the value in force. Turning links on needs `confirm` equal to the source's name
-    (CONFIRM_REQUIRED, with the transcripts that would carry one); turning them off needs
-    nothing. The controls are written under the sources lease from the row as it is now,
-    and only when the value changes."""
+class _LinksAsked(NamedTuple):
+    """The `recording_links` an update answers, and whether `_commit_update` writes it."""
+
+    value: bool
+    write: bool
+
+
+async def _recording_links_asked(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> _LinksAsked:
+    """The `recording_links` an update sets, or the value in force when it sends none.
+    Turning links on needs `confirm` equal to the source's name (CONFIRM_REQUIRED, with the
+    transcripts that would carry one); turning them off needs nothing. Writes nothing:
+    `_commit_update` writes a change after its own refusals, so a refused update leaves the
+    switch as it was."""
     if input.recording_links is None:
-        return await recording_links_in_force(src)
+        return _LinksAsked(await recording_links_in_force(src), write=False)
     from server.knowledge.app import source_controls  # it imports this module
 
     await source_controls.require_controls_fleet()
@@ -1763,7 +1772,7 @@ async def _update_recording_links(src: KnowledgeSource, input: KnowledgeSourceUp
         ) from None
     asked = input.recording_links
     if asked == controls.recording_links:
-        return asked
+        return _LinksAsked(asked, write=False)
     if asked and domain.normalize_name(input.confirm) != domain.normalize_name(src.name):
         n = await discussion_turns.source_document_count(
             src.org, src.namespace, domain.source_tag(src.name)
@@ -1774,21 +1783,22 @@ async def _update_recording_links(src: KnowledgeSource, input: KnowledgeSourceUp
             code="CONFIRM_REQUIRED",
             transcripts=n,
         )
-    async with sources_lease(input.org, input.namespace):
-        with sequential_reads():
-            fresh = await _source_or_404(input.org, input.namespace, src.name)
-        if fresh.source_id != src.source_id:
-            raise SourceReplacedError(
-                f"source {src.name!r} was removed and added again; update the current source"
-            )
-        stored = await source_controls.stored_controls(fresh)
-        if stored.controls.recording_links != asked:
-            await source_controls.write_controls(
-                fresh,
-                dataclasses.replace(stored.controls, recording_links=asked),
-                actor=writer_actor(),
-            )
-    return asked
+    return _LinksAsked(asked, write=True)
+
+
+async def _write_recording_links(fresh: KnowledgeSource, asked: bool) -> None:
+    """Write `recording_links` into the source's controls as the store holds them now, its
+    retention and scope carried forward; the caller holds the sources lease."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    stored = await source_controls.stored_controls(fresh)
+    if stored.controls.recording_links != asked:
+        await source_controls.write_controls(
+            fresh,
+            dataclasses.replace(stored.controls, recording_links=asked),
+            actor=writer_actor(),
+            raw_scope=stored.raw_scope,
+        )
 
 
 async def _commit_update(
@@ -1796,6 +1806,7 @@ async def _commit_update(
     input: KnowledgeSourceUpdateInput,
     plan: _UpdatePlan | None,
     repo: str | None,
+    links: _LinksAsked,
 ) -> tuple[KnowledgeSource, _Change]:
     """Write an update under the namespace's sources lease, to the source as it is now:
     its items as `plan` changes them, and its switches. Returns the source as written and
@@ -1810,13 +1821,16 @@ async def _commit_update(
             await _require_no_erasure(input.org, input.namespace)
         if fresh.source_id != src.source_id:
             raise SourceReplacedError(
-                f"source {src.name!r} was removed and added again while its new items were "
-                "probed; update the current source"
+                f"source {src.name!r} was removed and added again during this update; "
+                "update the current source"
             )
         _require_native(fresh)
         # The switch alone ran no probe: it is set on the source as it is now.
         if plan is not None and _moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
+        # After every refusal, so a refused update leaves the links switch as it was.
+        if links.write:
+            await _write_recording_links(fresh, links.value)
         change = (
             _updated(fresh, plan.added, plan.removed, plan.include)
             if plan is not None
@@ -2560,6 +2574,19 @@ async def request_full_sync(src: KnowledgeSource) -> None:
         await _update_state(fresh, state, _asked(full=True))
 
 
+async def save_sync_detail(src: KnowledgeSource, changes: dict[str, Any]) -> bool:
+    """Merge `changes` into the source's sync state now, re-read under the sources lease
+    as every write of it, keeping its stamp and every other key. False, writing nothing,
+    when the source is gone, replaced or a worker source; a failed write raises."""
+    async with sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            fresh = await current_native_source(src)
+        if fresh is None:
+            return False
+        await _update_state(fresh, await _read_state(fresh), changes)
+    return True
+
+
 async def request_full_turn(src: KnowledgeSource) -> None:
     """Record a full sync request for `src`, read under the sources lease the caller
     holds. An assigned source's is a new request, stamped now: a turn already running
@@ -2869,6 +2896,7 @@ __all__ = [
     "failing_sources",
     "retire_sources_of",
     "request_full_sync",
+    "save_sync_detail",
     "assigned_interval",
     "erasure_open",
     "slack_team_ids",

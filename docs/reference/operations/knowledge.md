@@ -1458,7 +1458,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `pending_changes` | `list[PendingChange]` | Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. |
 | `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
-| `participants` | `Literal['', 'available', 'unavailable']` | Recording or Slack source: whether the credential reads meeting participants, or Slack members' names and emails; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
+| `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
 | `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |

@@ -331,8 +331,8 @@ async def _probe_recording(
         documents=min(len(found), 1000),
         sample=titles,
         more=len(found) > 1000,
-        participants="available" if people["state"] == "available" else "unavailable",
-        missing_scope=people["missing_scope"],
+        participants=people.state,
+        missing_scope=people.missing_scope,
     )
 
 

@@ -245,9 +245,9 @@ class KnowledgeSourceChannel(BaseModel):
 
 _PARTICIPANTS = Literal["", "available", "unavailable"]
 _SOURCE_PARTICIPANTS = (
-    "Recording or Slack source: whether the credential reads meeting participants, or Slack "
-    "members' names and emails; `unavailable` names the missing scope; '' for other kinds "
-    "and before the first sync pass."
+    "Recording source: whether the credential reads meeting participants, as its last sync "
+    "pass found; `unavailable` names the missing scope; '' for other kinds and before the "
+    "first sync pass."
 )
 _MISSING_SCOPE = "With participants `unavailable`: the scope the credential lacks; '' otherwise."
 _RECORDING_LINKS = (

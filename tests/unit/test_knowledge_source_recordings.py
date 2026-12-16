@@ -72,9 +72,11 @@ class _Stores:
         self.scopes: dict[str, str | None] = {"zoom.us": ZOOM_SCOPES}
         # A file's text by its download URL; any other URL answers `vtt`.
         self.files: dict[str, str] = {}
-        # The participants pages of an instance, by uuid, or a status it answers.
+        # The participants pages of an instance, by uuid, or a status it answers, or a
+        # whole answer (or a transport error) that stands for the store's.
         self.participants: dict[str, list[dict[str, Any]]] = {}
         self.participants_status: dict[str, int] = {}
+        self.participants_answer: dict[str, httpx.Response | Exception] = {}
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -97,6 +99,10 @@ class _Stores:
     def _zoom(self, path: str, request: httpx.Request) -> httpx.Response:
         if path.startswith("past_meetings/") and path.endswith("/participants"):
             uuid = unquote(unquote(request.url.raw_path.decode().split("/")[3]))
+            if (answer := self.participants_answer.get(uuid)) is not None:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
             if (status := self.participants_status.get(uuid, 200)) != 200:
                 return httpx.Response(status, text="not json")
             pages = self.participants.get(uuid, [])
@@ -908,6 +914,7 @@ def test_a_meeting_stopped_and_started_is_one_document_whose_turns_name_their_fi
         title=inp.title,
         source_link=None,
         item_time=None,
+        link_source=None,
     )
     hit = discussion_hits.hit_discussion(tm, span, all_turns=False)
     assert hit.offset_text == "0:05 into recording 2 of 2"
@@ -1040,11 +1047,11 @@ def test_participants_are_read_with_their_scope_deduplicated_and_lower_cased(
     described, _ = asyncio.run(_zoom_source().describe(_meta()))
     assert (described.participants_known, described.participant_names) == (False, ())
     assert not any(r.url.path.endswith("/participants") for r in stores.requests)
-    assert source_sync_recording.participants_state(_zoom_source().session) == {
-        "state": "unavailable",
-        "missing_scope": PARTICIPANTS_SCOPE,
-    }
-    assert source_sync_recording.participants_state(scoped.session)["state"] == "available"
+    assert source_sync_recording.participants_state(_zoom_source().session) == (
+        "unavailable",
+        PARTICIPANTS_SCOPE,
+    )
+    assert source_sync_recording.participants_state(scoped.session) == ("available", "")
 
 
 @pytest.mark.parametrize("status", [404, 403, 400, 422])
@@ -1078,11 +1085,9 @@ def test_a_participants_rate_limit_stops_the_turn_and_writes_nothing(
     assert _detail(world, "calls")["status"] == "rate_limited"
 
 
-@pytest.mark.parametrize("status", [503, 500])
-def test_a_participants_read_with_no_answer_waits_and_the_next_instance_is_written(
+def test_a_participants_401_is_the_turn_s_refused_credential(
     world: _World,  # noqa: F811
     stores: _Stores,
-    status: int,
 ) -> None:
     world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
     stores.scopes["zoom.us"] = f"{ZOOM_SCOPES} {PARTICIPANTS_SCOPE}"
@@ -1091,7 +1096,38 @@ def test_a_participants_read_with_no_answer_waits_and_the_next_instance_is_writt
         {"uuid": "rec2", "start_time": _ago(4)},
     ]
     stores.recordings = {"rec1": _zoom_recording(), "rec2": _zoom_recording()}
-    stores.participants_status = {"rec1": status}
+    stores.participants_status = {"rec1": 401}
+    asyncio.run(source_sync.run_sync())
+    assert world.upserts == []
+    assert _detail(world, "calls")["status"] == "credential_invalid"
+    # The turn stops: the next instance is not read.
+    assert not any("/rec2/" in r.url.path for r in stores.requests)
+
+
+# What a participants read that gets no answer looks like: a 5xx, a timeout, a 200 whose
+# body is not JSON.
+NO_ANSWER: dict[str, Callable[[], httpx.Response | Exception]] = {
+    "503": lambda: httpx.Response(503, text="not json"),
+    "500": lambda: httpx.Response(500),
+    "timeout": lambda: httpx.ConnectTimeout("slow"),
+    "not-json": lambda: httpx.Response(200, text="<html>maintenance</html>"),
+}
+
+
+@pytest.mark.parametrize("answer", list(NO_ANSWER))
+def test_a_participants_read_with_no_answer_waits_and_the_next_instance_is_written(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    answer: str,
+) -> None:
+    world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
+    stores.scopes["zoom.us"] = f"{ZOOM_SCOPES} {PARTICIPANTS_SCOPE}"
+    stores.instances = [
+        {"uuid": "rec1", "start_time": _ago(5)},
+        {"uuid": "rec2", "start_time": _ago(4)},
+    ]
+    stores.recordings = {"rec1": _zoom_recording(), "rec2": _zoom_recording()}
+    stores.participants_answer = {"rec1": NO_ANSWER[answer]()}
     asyncio.run(source_sync.run_sync())
     assert [i.source_uri for i, _ in world.upserts] == [
         "https://api.zoom.us/v2/meetings/rec2/recordings"
@@ -1099,9 +1135,37 @@ def test_a_participants_read_with_no_answer_waits_and_the_next_instance_is_writt
     detail = _detail(world, "calls")
     assert detail["file_waits"]["rec1"][2] == "participants_unreadable"
     # It waits: the next pass reads it again and writes it once the read answers.
-    stores.participants_status = {}
+    stores.participants_answer = {}
     asyncio.run(source_sync.run_sync())
     assert "https://api.zoom.us/v2/meetings/rec1/recordings" in world.docs
+
+
+def test_participants_with_no_answer_for_three_passes_are_given_up_never_written_as_none(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
+    stores.scopes["zoom.us"] = f"{ZOOM_SCOPES} {PARTICIPANTS_SCOPE}"
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    stores.recordings = {"rec1": _zoom_recording()}
+    stores.participants_status = {"rec1": 503}
+    for _ in range(3):
+        asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert detail["file_waits"]["rec1"][1:] == [3, "participants_unreadable"]
+    assert detail["unconverted_reasons"] == {"participants_unreadable": 1}
+    assert world.upserts == []
+    # Given up: a later pass asks nothing of it, and writes nothing without participants.
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert not any("/rec1/" in r.url.path for r in stores.requests)
+    assert world.upserts == []
+    # A full sync request reads it again, and its answer is what is written.
+    stores.participants_status = {}
+    stores.participants = {"rec1": [[{"id": "u1", "name": "Ana", "user_email": "ana@x.io"}]]}
+    asyncio.run(source_sync.run_sync(full=True))
+    ((inp, _),) = world.upserts
+    assert [p.email for p in world.turn_maps[inp.source_uri].participants] == ["ana@x.io"]
 
 
 def test_a_share_link_keeps_its_path_on_a_store_host_and_nothing_else() -> None:
@@ -1122,6 +1186,14 @@ def test_a_share_link_keeps_its_path_on_a_store_host_and_nothing_else() -> None:
         assert recording.zoom_share_link(bad) == ""
 
 
+def test_a_participants_page_that_names_no_one_ends_the_read(stores: _Stores) -> None:
+    row = {"id": "u", "name": "Ana", "user_email": "ana@example.com"}
+    # Every page after the first names no one and still offers a next page.
+    stores.participants = {"rec1": [[row], *([[]] * 50)]}
+    assert len(asyncio.run(recording.zoom_participants("tok", "rec1"))) == 1
+    assert sum(r.url.path.endswith("/participants") for r in stores.requests) == 2
+
+
 def test_participant_pages_stop_at_the_last_page_and_at_the_bound(
     stores: _Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1136,3 +1208,29 @@ def test_participant_pages_stop_at_the_last_page_and_at_the_bound(
     stores.requests.clear()
     assert len(asyncio.run(recording.zoom_participants("tok", "rec1"))) == 4
     assert sum(r.url.path.endswith("/participants") for r in stores.requests) == 2
+
+
+# a stored instance gone from the store
+
+
+def test_a_stored_instance_is_gone_only_when_the_store_says_so(stores: _Stores) -> None:
+    source = _zoom_source()
+    address = "https://api.zoom.us/v2/meetings/rec1/recordings"
+    stores.recordings = {"rec1": _zoom_recording()}
+    assert asyncio.run(source.gone(address)) is False
+    stores.recordings = {}  # 404 with code 3301
+    assert asyncio.run(source.gone(address)) is True
+    stores.recording_status = {"rec1": 503}
+    assert asyncio.run(source.gone(address)) is None
+    stores.recording_status = {"rec1": 403}
+    assert asyncio.run(source.gone(address)) is None
+    assert asyncio.run(source.gone("https://docs.google.com/document/d/1/edit")) is None
+
+
+@pytest.mark.parametrize("uuid", ["/abc==", "ab//c+d=", "AbC+d/e=="])
+def test_a_stored_address_gives_back_its_instance_uuid(uuid: str) -> None:
+    """Fails when an address `uuid_path` encoded once or twice does not decode to the uuid
+    the store is asked about."""
+    address = f"https://api.zoom.us/v2/meetings/{recording.uuid_path(uuid)}/recordings"
+    assert source_sync_recording._uuid_of(address) == uuid
+    assert source_sync_recording._uuid_of("https://api.zoom.us/v2/meetings/x/other") is None

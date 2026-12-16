@@ -6481,8 +6481,23 @@ full stop covers it.
      the release leg's `("*", "retention")` evaluator is N's, and an N-1 leader leaves a
      deferral of that cause waiting. A rollback leaves the tables, which N-1 never reads:
      documents past a retention set by N stay until N runs again
-     ([source governance](source-governance.md)). The mixed-version gate does not check this
-     rule.
+     ([source governance](source-governance.md)). A recording source's `recording_links`
+     is a column of the same controls row: an add with `recording_links` and an update of
+     it wait on the same gate, and N-1 names `recording_links` of an add in
+     `ignored_args` and refuses a links-only update of a recording source with 422
+     `BAD_KIND` (its item plan), which the SDK CLI and the dashboard report as not
+     changed. The gate opens once every replica runs migration 254, and a build that runs
+     the migration but predates the switch passes it: such a replica serves a stored
+     recording link without reading the switch, and a sync turn it runs neither blanks
+     the links of a source turned off nor adds any, so a link turned off stays readable
+     from it until it is upgraded and the next pass of N blanks the stored links. A
+     reindex or `loom rechunk` such a replica runs over a transcript titled by its topic
+     judges its sections' noise by that title, which can read as dated meeting notes,
+     since it does not judge a recording source's transcript by its sections alone; the
+     next re-chunk by N corrects them.
+     Before a rollback to such a build, turn every source's recording links off and let
+     one sync pass of N run, so no stored link is left for a build that does not check
+     the switch. The mixed-version gate does not check this rule.
 
 335. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before

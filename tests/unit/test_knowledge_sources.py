@@ -27,6 +27,7 @@ from server.core.errors import (
     ErasureRunningError,
     NotFoundError,
     OverloadedError,
+    PreconditionFailedError,
     SourceReplacedError,
     ValidationError,
 )
@@ -3829,3 +3830,66 @@ def test_an_add_sets_links_on_before_the_source_goes_active(
     assert row["source_id"] == _stored(fake, "standup").source_id
     subject = app.source_add_audit_subject(body, out.model_dump())
     assert subject["recording_links"] is True
+
+
+def test_links_over_controls_that_do_not_decode_are_refused_and_nothing_is_written(
+    fake: _Store, links: dict[str, Any]
+) -> None:
+    _switched_on(fake, links)
+    links["row"] = {**links["row"], "recording_links": 7}
+    with pytest.raises(PreconditionFailedError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_links_update(recording_links=False)))
+    assert refused.value.to_detail()["reason"] == "retention_unreadable"
+    assert links["writes"] == []
+
+
+def test_a_links_change_keeps_the_stored_retention_and_reads_the_row_once_under_the_lease(
+    fake: _Store, links: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    _switched_on(fake, links)
+    links["row"] = {**links["row"], "recording_links": 0, "retention_days": 30}
+    links["row"]["retention_scope"] = "all"
+    read = controls_store.read_controls
+    reads: list[int] = []
+
+    async def counted(*args: Any, **kw: Any) -> dict[str, Any]:
+        reads.append(1)
+        return await read(*args, **kw)
+
+    monkeypatch.setattr(controls_store, "read_controls", counted)
+    body = _links_update(recording_links=True, confirm="weekly")
+    assert asyncio.run(app.handle_knowledge_source_update(body)).recording_links is True
+    [(_, [row])] = links["writes"]
+    assert (row["recording_links"], row["retention_days"], row["retention_scope"]) == (1, 30, "all")
+    # One read for the value in force, one under the lease that the write replaces.
+    assert len(reads) == 2
+
+
+@pytest.mark.parametrize("beside", [{}, {"mine_decisions": False}])
+def test_a_links_change_the_update_refuses_under_the_lease_is_not_written(
+    fake: _Store, links: dict[str, Any], monkeypatch: pytest.MonkeyPatch, beside: dict[str, Any]
+) -> None:
+    # Fails when the switch is written before the update's own refusals under the lease:
+    # the source added again meanwhile, or an erasure of the namespace started.
+    key = (ORG, NS, "weekly")
+    first = fake.rows[key]
+    body = _links_update(recording_links=True, confirm="weekly", **beside)
+
+    @contextlib.asynccontextmanager
+    async def _readded(org: str, namespace: str) -> AsyncIterator[None]:
+        fake.rows[key] = dataclasses.replace(first, source_id="another")
+        yield
+
+    monkeypatch.setattr(app, "sources_lease", _readded)
+    with pytest.raises(SourceReplacedError):
+        asyncio.run(app.handle_knowledge_source_update(body))
+    assert links["writes"] == []
+    fake.rows[key] = first
+    monkeypatch.setattr(app, "sources_lease", lambda org, namespace: contextlib.nullcontext())
+    erasing = AsyncMock(side_effect=ErasureRunningError("an erasure will still run"))
+    monkeypatch.setattr(app, "_require_no_erasure", erasing)
+    with pytest.raises(ErasureRunningError):
+        asyncio.run(app.handle_knowledge_source_update(body))
+    assert links["writes"] == [] and _stored(fake, "weekly").mine_decisions is True

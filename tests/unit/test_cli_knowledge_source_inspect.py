@@ -684,7 +684,10 @@ def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
         _plain(kind="recording", participants="unavailable", missing_scope=scope),
     )
     assert "participants: unavailable" in shown and f"missing_scope: {scope}" in shown
-    # `recording_links: no` is every other source's answer: it prints no line.
-    assert not any(line.startswith("recording_links") for line in shown)
+    # A recording source says its links are off; every other kind answers false and
+    # prints no line.
+    assert "recording_links: no" in shown
+    drive = _shown(monkeypatch, capsys, _plain(kind="gdrive", recording_links=False))
+    assert not any(line.startswith("recording_links") for line in drive)
     on = _shown(monkeypatch, capsys, _plain(kind="recording", recording_links=True))
     assert "recording_links: yes" in on

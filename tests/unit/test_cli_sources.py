@@ -521,16 +521,30 @@ def test_a_typed_name_the_server_refuses_is_not_asked_for_again(
     _at_terminal(monkeypatch, "weekly")
     code, _, err = _links(capsys, "--on")
     assert code == 1
-    assert err.splitlines()[-1] == "Not changed: the name to type is weekly-planning."
+    assert err.splitlines()[-1] == WRONG_NAME
     assert len(server.sent(UPDATE)) == 2
 
 
-def test_a_wrong_confirm_off_a_terminal_prints_the_command(
+WRONG_NAME = "Not changed: the name to type is weekly-planning."
+
+
+def test_a_wrong_confirm_off_a_terminal_prints_the_name_and_the_command(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    wired(ScriptedServer(knowledge_source_update=[_confirm_required()]))
+    server = wired(ScriptedServer(knowledge_source_update=[_confirm_required()]))
     code, _, err = _links(capsys, "--on", "--confirm", "wrong")
-    assert code == 1 and err.splitlines() == [LEAD, APPLY]
+    assert code == 1 and err.splitlines() == [WRONG_NAME, APPLY]
+    assert len(server.sent(UPDATE)) == 1
+
+
+def test_a_wrong_confirm_at_a_terminal_prints_the_name_and_asks_nothing(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = wired(ScriptedServer(knowledge_source_update=[_confirm_required()]))
+    shown = _at_terminal(monkeypatch, "weekly-planning")
+    code, _, err = _links(capsys, "--on", "--confirm", "wrong")
+    assert code == 1 and err.splitlines() == [WRONG_NAME] and shown == []
+    assert len(server.sent(UPDATE)) == 1
 
 
 @pytest.mark.parametrize("args", [["--off", "--confirm", "x"], []], ids=["off-confirm", "neither"])

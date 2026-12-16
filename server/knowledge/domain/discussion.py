@@ -293,7 +293,8 @@ class CitedSpan:
     item_time: datetime | None  # the document's source date
     # (namespace, source name) of the recording source whose switch gates the map's
     # recording link; None for any other document (an upload's link is served as stored).
-    link_source: tuple[str, str] | None = None
+    # No default: a span built without it would serve a link its switch turned off.
+    link_source: tuple[str, str] | None
 
 
 # A word of a text: what the compared form keeps between two of its spaces.

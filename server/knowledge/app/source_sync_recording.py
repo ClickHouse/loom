@@ -33,11 +33,11 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal, NamedTuple
 from urllib.parse import unquote, urlsplit
 
 from server.clients import recording
-from server.core.ch import own_write_reads, sequential_reads
+from server.core.ch import own_write_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import discussion_writes, source_controls, source_gate
 from server.knowledge.app import source_sync as sync
@@ -71,6 +71,8 @@ TOPIC_CHARS = 200  # not a setting: a topic's bound in a title and a turn map
 # Maps one statement of the off leg blanks: 10,000 links in 20 batches in one pass.
 LINK_BLANK_BATCH = 500  # not a setting: a bound on one statement
 LINK_FETCHES_PER_TURN = 20  # not a setting: the store's request quota one turn spends on links
+# The turn statuses that mean the store refuses more requests this turn.
+_STORE_STOPPED = ("rate_limited", "credential_invalid")
 
 
 class NoTranscript(Exception):
@@ -124,12 +126,20 @@ async def open_session(provider: str, credential: str) -> Session:
     return Session(provider, got.token, got.scopes)
 
 
-def participants_state(session: Session) -> dict[str, str]:
-    """What the sync state says of the credential's participant reads (inspect's
-    `participants` and `missing_scope`)."""
+class ParticipantsState(NamedTuple):
+    """Whether the credential reads past meetings' participants, and the scope it lacks
+    when it does not: what probe, check, list and inspect answer as `participants` and
+    `missing_scope`."""
+
+    state: Literal["available", "unavailable"]
+    missing_scope: str
+
+
+def participants_state(session: Session) -> ParticipantsState:
+    """The credential's participant reads, from its scopes alone."""
     if session.participants_readable:
-        return {"state": "available", "missing_scope": ""}
-    return {"state": "unavailable", "missing_scope": recording.PARTICIPANTS_SCOPE_NAMED}
+        return ParticipantsState("available", "")
+    return ParticipantsState("unavailable", recording.PARTICIPANTS_SCOPE_NAMED)
 
 
 def _since(stamp: str) -> str:
@@ -438,7 +448,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     except recording.VendorError as e:
         result.fail("failed", sync.client_error(e))
         return result
-    result.kind_state["participants"] = participants_state(session)
+    result.kind_state["participants"] = participants_state(session)._asdict()
     if source.lost:
         result.fail("failed", source.lost[0][:200])
     items = list(source.listed.values())
@@ -461,7 +471,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             break
     # This turn's count: the instances written from their first transcript file alone.
     result.kind_state["transcript_files_skipped"] = source.files_skipped
-    if links and not applied["applied"]:
+    # A turn the store stopped (its rate limit, a refused token) asks it nothing more.
+    if links and not applied["applied"] and result.status not in _STORE_STOPPED:
         result.kind_state["links"] = await _links_on_leg(src, source, applied, run)
     return result
 
@@ -583,17 +594,12 @@ def _applied_links(detail: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def _save_links(src: KnowledgeSource, links: dict[str, Any]) -> dict[str, Any]:
-    """Write `links` into the source's sync state now, every other key kept, under the
-    sources lease as every write of the state. A turn that raises or stops records no
-    `kind_state`, so what the legs rely on is written before they act. SourceGone for a
-    source removed meanwhile; a failed write raises out of the turn."""
-    async with source_ops.sources_lease(src.org, src.namespace):
-        with sequential_reads():
-            fresh = await source_ops.current_native_source(src)
-        if fresh is None:
-            raise sync.SourceGone(f"{src.org}/{src.namespace}/{src.name}")
-        state = await source_ops._read_state(fresh)
-        await source_ops._update_state(fresh, state, {"links": links})
+    """Write `links` into the source's sync state now, every other key kept. A turn that
+    raises or stops records no `kind_state`, so what the legs rely on is written before
+    they act. SourceGone for a source removed meanwhile; a failed write raises out of the
+    turn."""
+    if not await source_ops.save_sync_detail(src, {"links": links}):
+        raise sync.SourceGone(f"{src.org}/{src.namespace}/{src.name}")
     return links
 
 
@@ -647,13 +653,14 @@ async def _links_on_leg(
     from the cursor in address order, each read back. A rate limit, a 401, no answer or a
     map that does not read back ends the leg with the cursor before it; an instance the
     store refuses or that has no share link is passed. Fewer maps than reads left
-    finishes the walk (`applied`)."""
+    finishes the walk (`applied`). A stopped pass raises before the next map."""
     namespace, tag = home(src)
     cursor = str(applied["cursor"])
     keys = await discussion_turns.unlinked_keys(
         src.org, namespace, tag, after=cursor, limit=LINK_FETCHES_PER_TURN
     )
     for key in keys:
+        pass_context.check_stop()
         if run.budget.exhausted() or not await _link_one(src, source, namespace, key):
             return {**applied, "cursor": cursor}
         cursor = key.source_uri
@@ -701,6 +708,7 @@ __all__ = [
     "SETTLE_S",
     "ZOOM_LISTING_DAYS",
     "NoTranscript",
+    "ParticipantsState",
     "ParticipantsUnreadable",
     "Session",
     "TranscriptOffHost",

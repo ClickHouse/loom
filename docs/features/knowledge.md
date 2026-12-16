@@ -2228,14 +2228,16 @@ stored credential can never change the store.
 
 With a scope that reads past meetings' participants
 (`meeting:read:list_past_participants:admin`, or `meeting:read:admin`), each new
-instance stores who joined it: each person's name and email once, up to 1,000.
-`check`, `list` and `inspect` answer `participants: "available"`; without the scope
-they answer `"unavailable"` with the scope in `missing_scope`, the transcript is
-written with no participants, and nothing else changes. A meeting whose participants
-the store refuses is written without them; one whose participants the store does not
-answer waits for a later pass (`participants_unreadable`), and a rate limit ends the
-turn. A reader of the namespace sees the participants' names; their emails go to its
-admins only ([discussion contract](../architecture/discussion-contract.md)).
+instance stores who joined it: each person's name and email once, up to 1,000. `check`,
+`list` and `inspect` answer `participants: "available"`; without the scope they answer
+`"unavailable"` with the scope in `missing_scope`, the transcript is written with no
+participants, and nothing else changes. A meeting whose participants the store refuses
+is written without them; one whose participants the store does not answer waits for a
+later pass (`participants_unreadable`) and is never written as having none. After three
+passes without an answer it is given up, and read again after the next completed full
+listing or a full sync request. A rate limit ends the turn, and so does a refused
+credential. A reader of the namespace sees the participants' names; their emails go to
+its admins only ([discussion contract](../architecture/discussion-contract.md)).
 
 **Recording links.** A source's `recording_links` switch decides whether a citation of
 its transcripts carries the meeting's Zoom share link: the share page's address with
@@ -2247,7 +2249,8 @@ and an agent may paste the link into its answer. The switch is off by default on
 the number of transcripts in `detail.transcripts`; turning it off needs no confirm.
 Links appear over the next sync passes, which add each stored meeting's link. Turning
 them off stops serving them on the next read, and the next pass removes the stored
-links. While the source's controls cannot be read, no link is served. The SDK CLI's
+links. While the source's controls cannot be read, no link is served. While links are
+off, the Library says so on the transcript's row and in its turn list. The SDK CLI's
 `loom sources links --name NAME --on|--off` sets it; `loom sources show` prints it.
 
 A recording its store no longer lists retires nothing: the store deletes recordings

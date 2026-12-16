@@ -11,7 +11,7 @@ from typing import Any, cast
 import pytest
 
 from server.knowledge.api.models_knowledge import KnowledgeListInput
-from server.knowledge.app import document_reads
+from server.knowledge.app import document_reads, source_listing
 from server.knowledge.store import discussion_turns
 from server.knowledge.store.documents import DocumentListRow
 from server.observability import degradations
@@ -67,10 +67,33 @@ async def test_a_transcript_row_names_the_topic_of_its_revision_s_map(
 async def test_a_page_without_a_transcript_reads_no_topic(
     reads: list[list[tuple[str, str, int]]],
 ) -> None:
-    # A mirrored copy reads as text and carries no revision.
-    page = [_row("notes.pdf", fmt="pdf"), _row("copy", fmt="", revision=None)]
+    # A row of a deleted-only list carries no revision.
+    page = [_row("notes.pdf", fmt="pdf"), _row("gone", revision=None)]
     assert await document_reads._list_topics("acme", page) == {}
     assert reads == []
+
+
+async def test_a_source_s_copy_names_the_topic_of_its_map_in_the_mirror(
+    reads: list[list[tuple[str, str, int]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored copy of a transcript (a Drive Meet export in a mirrored
+    source) lists no topic, or its map is read at the address it is served at rather than
+    the one it is stored at."""
+
+    class _Item:
+        namespace = "team"
+        candidate = {"namespace": "mirror", "source_uri": "zoom://m/1"}
+        document = {"dated_at": AT, "version": 1, "revision": 2, "content_sha256": "h"}
+
+    monkeypatch.setattr(source_listing, "_family", lambda item: ("team", "zoom://m/copy"))
+    stored = {"title": "Planner sync", "tags": [], "ingested_at": AT, "chunk_count": 1}
+    copy = source_listing._public({**stored, "ingested_format": "transcript"}, _Item())  # type: ignore[arg-type]
+    # Served as text no extraction checks, read where it is stored.
+    assert copy["ingested_format"] == ""
+    pdf = source_listing._public({**stored, "ingested_format": "pdf"}, _Item())  # type: ignore[arg-type]
+    topics = await document_reads._list_topics("acme", [copy, pdf])
+    assert topics == {("team", "zoom://m/copy"): "Weekly sync"}
+    assert reads == [[("mirror", "zoom://m/1", 2)]]
 
 
 async def test_a_failed_read_lists_no_topic_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
