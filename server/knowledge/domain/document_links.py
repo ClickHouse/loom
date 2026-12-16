@@ -28,13 +28,12 @@ from server.memory.domain.use_guidance import SourceState
 Kind = Literal["derived_from", "replaces", "rests_on"]
 EdgeState = Literal["live", "revised", "deleted", "gone"]
 DeclaredBy = Literal["field", "frontmatter"]
-# the frontmatter keys that declare replaces, and `decisions`, which names the decisions a
-# document rests on
-LinkKey = Literal["replaces", "supersedes", "decisions"]
+ReplacesKey = Literal["replaces", "supersedes"]  # the frontmatter keys that declare replaces
+ReplacesWarningCode = Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]
+# and `decisions`, which names the decisions a document rests on
+LinkKey = Literal[ReplacesKey, "decisions"]
 LinkWarningCode = Literal[
-    "replaces_unknown",
-    "bad_syntax",
-    "limit_exceeded",
+    ReplacesWarningCode,
     # a `decisions` entry not linked (`key` decisions); limit_exceeded is shared
     "unknown",
     "not_live",

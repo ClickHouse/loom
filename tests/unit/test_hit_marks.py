@@ -292,14 +292,17 @@ def test_worked_outcome_says_outcome_recorded_and_is_not_demoted() -> None:
 
 def test_unreadable_change_serves_no_key_anywhere() -> None:
     """AC3, N2.6: a reader who cannot read the decision is told one changed, and no field
-    of the hit names its key, its scenario or the kind of its change."""
+    of the hit names its key, its scenario or the kind of its change: not even an outcome
+    recorded as working, which its freshness reads as `changed`."""
     views = {r: ReaderView(False) for r in READABLE}
-    hit = _hit("doc://hidden")
-    _apply([hit], _decided("doc://hidden", views))
-    wire = json.dumps(hit.model_dump(mode="json"))
-    for secret in ("decision:", SCENARIO, S2_SCENARIO, "superseded"):
-        assert secret not in wire, secret
-    assert hit.decision_changes == [DecisionChangeOut(readable=False)]
-    assert hit.decision_changes[0].kind == ""
-    assert "a decision this document rests on changed" in hit.stale_note
-    assert hit.use_guidance is not None and hit.use_guidance.freshness.decision == "changed"
+    worked = decision_change(state="revised", change_kind="outcome_recorded", successor="")
+    for change in (decision_change(), replace(worked, worked=True)):
+        hit = _hit("doc://hidden")
+        _apply([hit], _decided("doc://hidden", views, change))
+        wire = json.dumps(hit.model_dump(mode="json"))
+        for secret in ("decision:", SCENARIO, S2_SCENARIO, "superseded", "outcome_recorded"):
+            assert secret not in wire, secret
+        assert hit.decision_changes == [DecisionChangeOut(readable=False)]
+        assert hit.decision_changes[0].kind == ""
+        assert "a decision this document rests on changed" in hit.stale_note
+        assert hit.use_guidance is not None and hit.use_guidance.freshness.decision == "changed"

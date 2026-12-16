@@ -593,6 +593,7 @@ _CATALOGUE = frozenset(
                 "outcome_worked",
                 "outcome_failed",
                 "outcome_unknown",
+                "changed",
                 "retired",
                 "expired",
             )

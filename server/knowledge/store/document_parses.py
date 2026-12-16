@@ -211,6 +211,33 @@ async def records(
     return {str(r["source_uri"]): _record(r) for r in rows}
 
 
+class FrontmatterLinks(TypedDict):
+    """What a get's Rests on list reads of a live record."""
+
+    fm_links: list[tuple[str, str]]  # (frontmatter key, address)
+    link_warnings: str  # JSON (`document_links.decode_link_warnings`)
+
+
+async def frontmatter_links(
+    org: str, namespace: str, uri: str, *, ch: _CHClient | None = None
+) -> FrontmatterLinks | None:
+    """The frontmatter links and link warnings of the live record of `uri`, a point read
+    of those two columns; None when it has no live record."""
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT fm_links, link_warnings FROM {TABLE} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND source_uri = {{uri:String}}
+          AND tombstoned_at IS NULL
+        LIMIT 1
+        """,
+        {"org": org, "ns": namespace, "uri": uri},
+    )
+    if not rows:
+        return None
+    links = [(str(link["kind"]), str(link["address"])) for link in rows[0]["fm_links"]]
+    return FrontmatterLinks(fm_links=links, link_warnings=str(rows[0]["link_warnings"]))
+
+
 def _record(row: dict[str, Any]) -> ParseRow:
     """A row read back, its named tuples (which the driver reads as dicts) as tuples."""
     row["sections"] = [SectionCol(**s) for s in row["sections"]]

@@ -174,13 +174,17 @@ def _decision_change(d: ServedDecision | None) -> DecisionChangeOut:
 
 
 def _decision_freshness(view: SectionView) -> DecisionFreshness:
-    """How the decisions under `view` changed, as its open decision marks rank it: a mark
-    that demotes holds a change other than a working outcome. Read from the stored
-    ranking, so a part the reader cannot read is judged as it ranks the hit."""
-    decided = [m for m in view.marks if m.cause == "decision" and m.open_parts]
-    if not decided:
+    """How the decisions under `view` changed, as their reader may know of it:
+    `outcome_recorded` when every open decision part is one they can read and records an
+    outcome that worked, else `changed`, which names no change kind."""
+    parts = [p.decision for m in view.marks if m.cause == "decision" for p in m.open_parts]
+    if not parts:
         return "not_applicable"
-    return "changed" if any(m.demotes for m in decided) else "outcome_recorded"
+    worked = all(
+        d is not None and d.readable and d.change_kind == "outcome_recorded" and d.worked is True
+        for d in parts
+    )
+    return "outcome_recorded" if worked else "changed"
 
 
 def _set_fields(

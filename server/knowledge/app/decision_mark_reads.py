@@ -5,17 +5,18 @@ scenarios, outcomes and who changed a decision come from here (`decision_targets
 
 `page_decisions` reads what the reader may know of every decision a page's decision
 marks name, with a get's Rests on keys and the state of those of them that left;
-`DecisionPage.served` words one part and runs no statement. `rests_on_read` reads a get's
-Rests on list and `rests_on_out` serves it. A failed decision read serves its parts and
-entries as unread: never as current, and never as decisions the reader may not read,
-which would send them to a steward.
+`DecisionPage.served` words one part and runs no statement. `rests_on_read` reads the
+`decisions` entries of a get's Rests on list (its edges come with the get's other links)
+and `rests_on_out` serves it. A failed decision read serves its parts and entries as
+unread: never as current, and never as decisions the reader may not read, which would
+send them to a steward.
 """
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Final, Literal, cast, get_args
 
 from server.auth.authz import row_in_scope
@@ -36,17 +37,17 @@ from server.knowledge.domain.document_links import UNVERIFIED, LinkWarning, deco
 from server.knowledge.domain.mark_notes import (
     UNREAD_DECISION,
     UNREADABLE_DECISION,
-    UNREADABLE_SCENARIO,
     ServedDecision,
     actor_label,
     change_form,
     day,
     decision_hint,
     rests_on_message,
+    successor_scenario,
 )
 from server.knowledge.domain.marks import Mark, Part, parsed_at
-from server.knowledge.store import document_links, document_parses
-from server.knowledge.store.document_links import RESTS_ON, LinkRow
+from server.knowledge.store import document_parses
+from server.knowledge.store.document_links import LinkRow
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import Departure, KeyState, ReaderView, Ref
 from server.memory.domain.decision_schema import is_decision_key
@@ -110,8 +111,7 @@ class DecisionPage:
             return d
         kind = _kind(part["change_kind"])
         s_ref = split_address(part["successor"])
-        named = is_decision_key(s_ref[1])
-        succ = self.decision(s_ref, doc_namespace) if named else None
+        succ = self.decision(s_ref, doc_namespace) if is_decision_key(s_ref[1]) else None
         shown = succ if succ is not None and succ.readable else None
         if kind == "superseded" and shown is not None:
             writer = self.views[s_ref].writer
@@ -127,17 +127,12 @@ class DecisionPage:
             successor=part["successor"] if shown is not None else "",
             successor_printed=shown.printed if shown is not None else "",
             successor_readable=shown is not None,
-            successor_scenario=shown.scenario if shown is not None else _named(named),
+            successor_scenario=successor_scenario(succ),
             successor_outcome=shown.outcome if shown is not None else "",
             changed_by=actor_label(writer),
             revision_used=int(part["revision_used"]),
             revision_now=int(part["revision_now"]),
         )
-
-
-def _named(exists: bool) -> str:
-    """A successor's scenario to a reader who cannot read it."""
-    return UNREADABLE_SCENARIO if exists else ""
 
 
 NO_DECISIONS = DecisionPage()
@@ -179,8 +174,9 @@ async def page_decisions(
     if not refs and not gone:
         return NO_DECISIONS
     try:
-        views, states = await asyncio.gather(
-            decision_targets.reader_view(org, refs), _key_states(org, gone)
+        views, states = cast(
+            tuple[dict[Ref, ReaderView], dict[Ref, KeyState]],
+            await gather_or_cancel(decision_targets.reader_view(org, refs), _key_states(org, gone)),
         )
         later = {(ns, s.successor_key) for (ns, _), s in states.items() if s.successor_key}
         if later := later - views.keys():
@@ -224,6 +220,18 @@ class RestsOnRead:
     addresses: Sequence[str]  # in frontmatter order
     warnings: Sequence[LinkWarning]  # key decisions
 
+    def entries(self, doc_namespace: str) -> dict[str, LinkWarning | None]:
+        """Each address the list serves, with the first warning naming it: the declared
+        addresses in frontmatter order, then those only a warning names, in frontmatter
+        order (each entry of a parse written while links waited for the upgrade, which
+        stores no pair)."""
+        named: dict[str, LinkWarning] = {}
+        for w in self.warnings:
+            ref = parse_ref(w.declared, doc_namespace)
+            if w.code in _NAMING and ref is not None:
+                named.setdefault(join_address(*ref), w)
+        return {a: named.get(a) for a in [*self.addresses, *named]}
+
     def departed(self, mark: Mark | None, doc_namespace: str) -> list[Ref]:
         """The decisions whose state the list words: those a `not_live` warning names,
         and those of edges a confirm kept after their decision left (no open part of
@@ -242,21 +250,16 @@ class RestsOnRead:
 
 
 async def rests_on_read(org: str, key: tuple[str, str]) -> RestsOnRead:
-    """The live rests_on edges of the document at `key` and its parse record's `decisions`
-    pairs and warnings, read together."""
-    ns, uri = key
-    edges, records = await asyncio.gather(
-        document_links.of_documents(org, [key], kinds=RESTS_ON),
-        document_parses.records(org, ns, [uri]),
-    )
-    rec = records.get(uri)
+    """The `decisions` pairs and warnings of the live parse record of the document at
+    `key`, with no edges: a get reads its rests_on edges with its other links
+    (`links_read.page_links`)."""
+    rec = await document_parses.frontmatter_links(org, *key)
     if rec is None:
-        return RestsOnRead(edges, [], [])
-    warnings = decode_link_warnings(rec["link_warnings"])
+        return RestsOnRead((), (), ())
     return RestsOnRead(
-        edges,
+        (),
         [address for kind, address in rec["fm_links"] if kind == FM_KEY],
-        [w for w in warnings if w.key == FM_KEY],
+        [w for w in decode_link_warnings(rec["link_warnings"]) if w.key == FM_KEY],
     )
 
 
@@ -300,26 +303,24 @@ def rests_on_out(
     doc_namespace: str,
     hints: Hints | None,
 ) -> list[RestsOnOut]:
-    """The Rests on list: one entry per declared address in frontmatter order, each in the
-    first state that holds (a link waiting for the upgrade; a live edge unread, unreadable,
-    changed by an open part of `mark`, kept, or current; else not linked, as its warning
-    says), then one per warning that names no address. `hints`: the namespaces each
-    unknown bare key may be named in, None when they could not be read."""
+    """The Rests on list: one entry per address in frontmatter order
+    (`RestsOnRead.entries`), each in the first state that holds (a link waiting for the
+    upgrade; a live edge unread, unreadable, changed by an open part of `mark`, kept, or
+    current; else not linked, as its warning says), then one per warning that names no
+    address. `hints`: the namespaces each unknown bare key may be named in, None when they
+    could not be read."""
     edges = {join_address(e["target_namespace"], e["target_uri"]): e for e in read.edges}
     parts = {p["key"]: p for p in marks.open_parts(mark)} if mark is not None else {}
-    named: dict[str, LinkWarning] = {}
-    for w in read.warnings:
-        ref = parse_ref(w.declared, doc_namespace)
-        if w.code in _NAMING and ref is not None:
-            named.setdefault(join_address(*ref), w)
     entry = _Entry(page, doc_namespace, hints)
-    out = [entry.of(a, edges.get(a), parts.get(a), named.get(a)) for a in read.addresses]
+    out = [
+        entry.of(a, edges.get(a), parts.get(a), w) for a, w in read.entries(doc_namespace).items()
+    ]
     return out + [_loose(w) for w in read.warnings if w.code in _LOOSE]
 
 
 @dataclass(frozen=True)
 class _Entry:
-    """How `rests_on_out` serves one declared address."""
+    """How `rests_on_out` serves one address."""
 
     page: DecisionPage
     doc_namespace: str
@@ -335,13 +336,12 @@ class _Entry:
         if edge is None:
             return self._not_linked(address, d, warning)
         if not d.readable:
-            state: Literal["unread", "unreadable"] = "unread" if d.unread else "unreadable"
-            return RestsOnOut(state=state, readable=False, message=rests_on_message(state))
+            return _withheld(d)
         if part is not None:
             return self._changed(address, self.page.served(part, self.doc_namespace))
         left = self.page.states.get(ref)
         if edge["state"] == "deleted" and left is not None and left.departure is not None:
-            return self._kept(address, d, edge, left)
+            return self._kept(address, d, edge, left, left.departure)
         return self._out("current", address, d, None)
 
     def _out(
@@ -352,24 +352,34 @@ class _Entry:
         warning: LinkWarning | None,
         *,
         message: str = "",
-        **more: object,
+        reason: Literal["", "unknown", "not_live", "own_namespace_only"] = "",
+        changed_kind: ChangeKind | Literal[""] = "",
+        changed_at: datetime | None = None,
+        successor: str = "",
+        successor_scenario: str = "",
+        kept_by: str = "",
+        kept_at: datetime | None = None,
     ) -> RestsOnOut:
         ns, key = split_address(address)
         declared = (
             warning.declared if warning is not None else display_key(address, self.doc_namespace)
         )
-        return RestsOnOut.model_validate(
-            {
-                "state": state,
-                "readable": d.readable,
-                "namespace": ns,
-                "key": key,
-                "declared": declared,
-                "scenario": d.scenario,
-                "stage": d.stage,
-                "message": message or rests_on_message(state),
-                **more,
-            }
+        return RestsOnOut(
+            state=state,
+            readable=d.readable,
+            namespace=ns,
+            key=key,
+            declared=declared,
+            scenario=d.scenario,
+            stage=d.stage,
+            changed_kind=changed_kind,
+            changed_at=changed_at,
+            successor=successor,
+            successor_scenario=successor_scenario,
+            kept_by=kept_by,
+            kept_at=kept_at,
+            reason=reason,
+            message=message or rests_on_message(state),
         )
 
     def _changed(self, address: str, d: ServedDecision) -> RestsOnOut:
@@ -395,11 +405,13 @@ class _Entry:
             return None
         return self.page.decision((ns, state.successor_key), self.doc_namespace)
 
-    def _kept(self, address: str, d: ServedDecision, edge: LinkRow, left: KeyState) -> RestsOnOut:
+    def _kept(
+        self, address: str, d: ServedDecision, edge: LinkRow, left: KeyState, how: Departure
+    ) -> RestsOnOut:
         succ = self._successor(d.namespace, left)
-        s_scenario = _scenario(succ)
+        s_scenario = successor_scenario(succ)
         message = rests_on_message(
-            f"kept.{left.departure}",
+            f"kept.{how}",
             s_scenario=s_scenario,
             who=actor_label(edge["actor"]),
             date=day(edge["checked_at"]),
@@ -410,7 +422,7 @@ class _Entry:
             d,
             None,
             message=message,
-            changed_kind=left.departure,
+            changed_kind=how,
             successor=_address(succ),
             successor_scenario=s_scenario,
             kept_by=edge["actor"],
@@ -422,17 +434,22 @@ class _Entry:
     ) -> RestsOnOut:
         """An address no live edge links: as its warning says (an erasure that ended the
         edge left none: as unknown). A decision that left before it was named is said to
-        have left only to a reader of it."""
+        have left only to a reader of it, and is unread when the decisions could not be
+        read."""
         ns, key = split_address(address)
         code = warning.code if warning is not None else "unknown"
         if code == "own_namespace_only":
             message = rests_on_message(code, doc_ns=self.doc_namespace)
-            return self._out("not_linked", address, d, warning, message=message, reason=code)
+            return self._out(
+                "not_linked", address, d, warning, message=message, reason="own_namespace_only"
+            )
+        if code == "not_live" and d.unread:
+            return _withheld(d)
         left = self.page.states.get((ns, key))
         departure = _departure(warning, left) if code == "not_live" and d.readable else None
         if departure is not None:
             succ = self._successor(ns, left)
-            s_scenario = _scenario(succ)
+            s_scenario = successor_scenario(succ)
             message = rests_on_message(f"not_live.{departure}", s_scenario=s_scenario)
             return self._out(
                 "not_linked",
@@ -440,7 +457,7 @@ class _Entry:
                 d,
                 warning,
                 message=message,
-                reason=code,
+                reason="not_live",
                 changed_kind=departure,
                 successor=_address(succ),
                 successor_scenario=s_scenario,
@@ -459,6 +476,13 @@ class _Entry:
         return self._out("not_linked", address, d, warning, message=message, reason="unknown")
 
 
+def _withheld(d: ServedDecision) -> RestsOnOut:
+    """An entry whose decision its reader may not read, or could not be read just now:
+    named by its state alone."""
+    state: Literal["unread", "unreadable"] = "unread" if d.unread else "unreadable"
+    return RestsOnOut(state=state, readable=False, message=rests_on_message(state))
+
+
 def _departure(warning: LinkWarning | None, state: KeyState | None) -> Departure | None:
     """How a decision left before it was named: as its state reads now, else as the
     warning stored it."""
@@ -466,12 +490,6 @@ def _departure(warning: LinkWarning | None, state: KeyState | None) -> Departure
         return state.departure
     detail = warning.detail if warning is not None else ""
     return cast(Departure, detail) if detail in get_args(Departure) else None
-
-
-def _scenario(succ: ServedDecision | None) -> str:
-    if succ is None:
-        return ""
-    return succ.scenario if succ.readable else UNREADABLE_SCENARIO
 
 
 def _address(succ: ServedDecision | None) -> str:

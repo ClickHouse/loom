@@ -632,7 +632,9 @@ Each part carries `decision`, the decision as the reader may know of it: `namesp
 decision's own for `revised` and `outcome_recorded`). A part whose decision the reader
 cannot read has `readable: false`, every other field empty, `change_kind` included, and
 an opaque `key` (`hidden:<16 hex>`, stable across reads and different in each mark), so
-no answer names the decision or what happened to it. When Loom could not read the
+no answer names the decision or how it changed; the part's `state` (`deleted` when the
+decision left, `revised` when it changed in place) reaches every reader of the document.
+When Loom could not read the
 decisions just now, each part has `unread: true` and the note says to search again
 rather than to ask a steward; the answer's `degraded` names `decisions_unread`.
 
@@ -642,8 +644,9 @@ A hit lists its document's changed decisions in `decision_changes` (`key`, `kind
 `successor`, `readable`; only `readable: false` for one the reader cannot read), and its
 `use_guidance.freshness.decision` is `changed`, with reason `decision_recheck_needed` and
 `next_step: recheck_source`. A mark whose every open part records an outcome that worked
-reads `outcome_recorded`, asks for no recheck and does not rank the hit lower; any other
-change ranks it below its fresh peers ([how a stale section ranks](#how-a-stale-section-ranks)).
+does not rank the hit lower, and to a reader of each of those decisions reads
+`outcome_recorded` and asks for no recheck; any other change ranks it below its fresh
+peers ([how a stale section ranks](#how-a-stale-section-ranks)).
 
 ### The Rests on list
 

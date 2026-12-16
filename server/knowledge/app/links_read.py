@@ -2,13 +2,14 @@
 know of the documents they name (FR-37, FR-37a, FR-39, FR-40).
 
 `page_links` reads the edges the documents declare and, when asked, the replaces edges
-naming them; `serve` decides, in one readability read for every document those name and
-one read of the live ones, what each edge says to the reader: a source they cannot read,
-or one that is no longer available, is named by its state alone, and so is a replacer
-they cannot read. `page_served` does both for a read of marks, and a failed read serves
-the page without its sources and replacers. `derived_from` serves the same sources to a
-read without marks, `derived_into` lists the readable live pages built from a document,
-and `replacers` each document's live replacer.
+naming them and a get's rests_on edges; `serve` decides, in one readability read for
+every document those name and one read of the live ones, what each edge says to the
+reader: a source they cannot read, or one that is no longer available, is named by its
+state alone, and so is a replacer they cannot read. A read of marks runs them in its two
+rounds (`read_links`, then `serve_read`), and a failed read serves the page without its
+sources and replacers. `derived_from` serves the same sources to a read without marks,
+`derived_into` lists the readable live pages built from a document, and `replacers` each
+document's live replacer.
 """
 
 from __future__ import annotations
@@ -49,10 +50,11 @@ DERIVED_INTO_LISTED = 100  # not a setting: the pages built from a document insp
 @dataclass(frozen=True)
 class PageLinks:
     """The edges a page of documents declares, by document, and the replaces edges naming
-    one of them."""
+    one of them; apart, the rests_on edges a get reads, which name decisions."""
 
     declared: Mapping[Key, Sequence[LinkRow]]
     naming: Sequence[LinkRow] = ()
+    rests_on: Mapping[Key, Sequence[LinkRow]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -103,20 +105,24 @@ async def page_links(
     include_ended: bool = False,
     replaces: bool = False,
     replaced_by: bool = False,
+    rests_on: bool = False,
 ) -> PageLinks:
     """The derived_from edges each of `docs` declares, and with `replaces` its replaces
     edges: its live ones, or with `include_ended` each edge's newest version (a history
     names ended ones). With `replaced_by`, the replaces edges naming one of `docs`, the
-    same way."""
+    same way; with `rests_on`, its rests_on edges, in the same statement."""
     kinds: tuple[Kind, ...] = document_links.BOTH_KINDS if replaces else ("derived_from",)
+    if rests_on:
+        kinds += document_links.RESTS_ON
     rows, naming = await asyncio.gather(
         document_links.of_documents(org, docs, kinds=kinds, include_ended=include_ended),
         _naming(org, docs, include_ended=include_ended) if replaced_by else _nothing(),
     )
     out: dict[Key, list[LinkRow]] = defaultdict(list)
+    decided: dict[Key, list[LinkRow]] = defaultdict(list)
     for r in rows:
-        out[(r["namespace"], r["source_uri"])].append(r)
-    return PageLinks(dict(out), naming)
+        (decided if r["kind"] == "rests_on" else out)[(r["namespace"], r["source_uri"])].append(r)
+    return PageLinks(dict(out), naming, dict(decided))
 
 
 async def _naming(org: str, docs: Sequence[Key], *, include_ended: bool = False) -> list[LinkRow]:
@@ -267,21 +273,36 @@ async def replacers(org: str, docs: Sequence[Key]) -> Mapping[Key, ServedReplace
         return {}
 
 
-async def page_served(
+async def read_links(
     org: str,
     docs: Sequence[Key],
     *,
     include_ended: bool = False,
     replaces: bool = False,
     replaced_by: bool = False,
-) -> ServedLinks:
-    """`serve` of the edges `docs` declare and, with `replaced_by`, the replaces edges
-    naming them (`page_links`); LINKS_UNREAD when a read failed, after a degradation
-    note."""
+    rests_on: bool = False,
+) -> PageLinks | None:
+    """`page_links` for a read of marks; None when it failed, after a degradation note."""
     try:
-        links = await page_links(
-            org, docs, include_ended=include_ended, replaces=replaces, replaced_by=replaced_by
+        return await page_links(
+            org,
+            docs,
+            include_ended=include_ended,
+            replaces=replaces,
+            replaced_by=replaced_by,
+            rests_on=rests_on,
         )
+    except Exception as e:  # noqa: BLE001 — a failed links read leaves the sources out, never the marks
+        degradations.partial("knowledge", "links_unread", error_summary(e))
+        return None
+
+
+async def serve_read(org: str, links: PageLinks | None) -> ServedLinks:
+    """`serve` of what `read_links` read; LINKS_UNREAD when it read nothing or `serve`
+    failed, after a degradation note."""
+    if links is None:
+        return LINKS_UNREAD
+    try:
         return await serve(org, links)
     except Exception as e:  # noqa: BLE001 — a failed links read leaves the sources out, never the marks
         degradations.partial("knowledge", "links_unread", error_summary(e))

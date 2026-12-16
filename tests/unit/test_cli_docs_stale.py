@@ -447,7 +447,8 @@ def test_a_decision_mark_names_who_changed_it(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The PRD's sample: the mark, its note, who changed the decision and when, then the
-    confirm line; a part whose changer the server does not name prints no by line."""
+    confirm line; with no change time, no dangling `on`; a part whose changer the server
+    does not name prints no by line."""
     note = (
         'Decision superseded: this document rests on "Retry delay for failed upload parts" '
         f"(code-shop/{DECISION}), superseded on 2026-12-14 by …"
@@ -469,6 +470,10 @@ def test_a_decision_mark_names_who_changed_it(
         "   loom docs confirm knowledge:team/specs/upload.md --document --seen-decision "
         f"code-shop/{DECISION}@4 --note {NOTE}",
     ]
+    changed["decision"]["changed_at"] = None
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    assert "   superseded by alice (person)\n" in capsys.readouterr().out
     changed["decision"]["changed_by"] = ""
     wired(ScriptedServer(knowledge_list=[page(*rows)]))
     assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0

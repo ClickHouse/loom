@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.knowledge.domain.anchor_grammar import AnchorKind, AutoOffBy, Channel, WarningCode
 from server.knowledge.domain.decision_links import ChangeKind
+from server.knowledge.domain.document_links import ReplacesKey, ReplacesWarningCode
 from server.knowledge.domain.drafts import DraftedFrom
 from server.knowledge.domain.marks import CloseHow, PartState
 from server.memory.domain.decision_schema import Stage
@@ -301,9 +302,9 @@ class LinkWarningOut(BaseModel):
     # worker wrote it and the next save by a person or an agent links it), bad_syntax
     # (not a document address; detail says why) or limit_exceeded (detail: how many were
     # declared).
-    code: Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]
+    code: ReplacesWarningCode
     # The frontmatter key that declared it.
-    key: Literal["replaces", "supersedes"]
+    key: ReplacesKey
     # The entry as written; '' for limit_exceeded.
     declared: str
     detail: str = ""
@@ -350,7 +351,9 @@ class DecisionPartOut(BaseModel):
     """The decision a decision part names, as you may know of it.
 
     With readable false every other field is empty, change_kind included: a decision you
-    cannot read is named nowhere, and neither is the kind of its change."""
+    cannot read is named nowhere, and neither is the kind of its change. The part's own
+    state (deleted: it left; revised: it changed in place) reaches every reader of the
+    document, as the stale list serves it."""
 
     readable: bool
     # True when the decision could not be read just now: not a matter of access, so try
@@ -394,10 +397,13 @@ class RestsOnOut(BaseModel):
         "current", "changed", "kept", "not_linked", "not_linked_yet", "unread", "unreadable"
     ]
     readable: bool
-    # The decision's namespace and key; '' when unreadable or unread.
+    # The decision's namespace and key: '' for a linked entry you may not read or that
+    # could not be read just now (unreadable, unread), and for an entry that names no key;
+    # a not_linked or not_linked_yet entry names the address its frontmatter declares.
     namespace: str = ""
     key: str = ""
-    # The entry as the frontmatter writes it; '' when unreadable or unread.
+    # The entry as the frontmatter writes it; '' when unreadable or unread, and for
+    # limit_exceeded.
     declared: str = ""
     scenario: str = ""
     # decided or proposed (shown as Undecided); '' unless readable.
@@ -432,6 +438,9 @@ class PartOut(BaseModel):
     # For a frontmatter anchor, the key that declared it (paths, globs, applyTo,
     # fileMatchPattern, covers); '' otherwise.
     declared_in: str = ""
+    # A code part's state, or a source's or a decision's: revised, deleted (a decision
+    # superseded, withdrawn or expired) or gone. A decision part's state reaches every
+    # reader of the document; how the decision changed only a reader of it (decision).
     state: PartState
     # The part's repository, and whether you can read the change behind this part.
     repo: str = ""

@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from typing import cast
 
 from server.code.app.repo_scope import Repository, repositories_by_id
@@ -44,7 +44,11 @@ from server.knowledge.domain.anchor_grammar import (
 from server.knowledge.domain.anchor_plan import derived
 from server.knowledge.domain.anchor_rows import AnchorRow
 from server.knowledge.domain.chunking import Chunk
-from server.knowledge.domain.document_links import LinkWarning
+from server.knowledge.domain.document_links import (
+    LinkWarning,
+    ReplacesKey,
+    ReplacesWarningCode,
+)
 from server.knowledge.domain.sections import (
     DOCUMENT_KEY,
     DocSection,
@@ -161,7 +165,13 @@ def warning_out(w: AnchorWarning) -> AnchorWarningOut:
 def link_warning_out(w: LinkWarning) -> LinkWarningOut:
     """A frontmatter replaces warning `w` on the wire, with its sentence; a `decisions`
     warning is no such warning and fails validation."""
-    return LinkWarningOut.model_validate(asdict(w) | {"message": mark_notes.link_warning_text(w)})
+    return LinkWarningOut(
+        code=cast(ReplacesWarningCode, w.code),
+        key=cast(ReplacesKey, w.key),
+        declared=w.declared,
+        detail=w.detail,
+        message=mark_notes.link_warning_text(w),
+    )
 
 
 def _warning_served(w: AnchorWarning, *, reads_scope: bool) -> AnchorWarningOut:

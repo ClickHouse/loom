@@ -13,8 +13,10 @@ whose history names no replacer, or names one its reader cannot read."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -269,12 +271,15 @@ def _decided_page(m: Mark, decisions: DecisionPage) -> ServedDocumentMarks:
 
 def test_hidden_part_key_is_stable_and_opaque() -> None:
     """A decision part its reader cannot read is served under a key that names nothing,
-    the same at every read and another in another mark."""
+    the same at every read and another in another mark, and that a reader holding the
+    mark id and the document's `decisions:` keys cannot recompute."""
     views = {split_address(D): ReaderView(False)}
     first, again = (_decided_page(stored_decision_mark(), DecisionPage(views)) for _ in "ab")
     (p,), (q,) = first.marks[0].parts, again.marks[0].parts
     assert p.key == q.key and p.key.startswith("hidden:") and len(p.key) == 23
     assert "3f9a0c2e7b1d4a55" not in p.key and p.decision == mark_notes.UNREADABLE_DECISION
+    guessed = hashlib.sha256(f"m-decision\0{D}".encode()).hexdigest()[:16]
+    assert p.key != f"hidden:{guessed}"
     other = _decided_page(stored_decision_mark(mark_id="m-other"), DecisionPage(views))
     assert other.marks[0].parts[0].key != p.key
     readable = {split_address(D): ReaderView(True, scenario="Retry delay")}
@@ -569,19 +574,24 @@ def test_served_is_pure(monkeypatch: Any) -> None:
 
 
 def _install_reads(
-    monkeypatch: Any, links: Any = None, rests: RestsOnRead | None = None
+    monkeypatch: Any,
+    links: Any = None,
+    rests: RestsOnRead | None = None,
+    asked: dict[str, Any] | None = None,
 ) -> dict[str, frozenset[str]]:
     """Each read of `marks_for` answers one code mark of KEY, a tracked repository the
-    caller reads and its check state; the edges read is `links`, a get's Rests on list
-    `rests` and its decisions none. Each read records the reads finished when it began,
-    and the decision read the keys it was asked (`asked`)."""
+    caller reads and its check state; the edges read is `links`, else KEY's rests_on edges
+    of `rests` and nothing more, a get's Rests on entries those of `rests` and its
+    decisions DECIDED. Each read records the reads finished when it began, and the
+    decision read, in `asked`, the keys and departed keys it was asked."""
     done: set[str] = set()
     began: dict[str, frozenset[str]] = {}
+    read = rests or RestsOnRead([], [], [])
 
     def step(name: str, answer: Any) -> Any:
         async def run(*_a: Any, **k: Any) -> Any:
-            if name == "decisions":
-                ASKED[:] = [*_a[2:3], k.get("departed", ())]
+            if name == "decisions" and asked is not None:
+                asked.update(extra=_a[2], departed=k["departed"])
             began[name] = frozenset(done)
             await asyncio.sleep(0)  # a read begun in the same round begins now
             done.add(name)
@@ -606,15 +616,16 @@ def _install_reads(
     monkeypatch.setattr(marks_read.document_anchors, "tracking_of", step("tracking", {}))
     monkeypatch.setattr(marks_read.CodeReaders, "reads_many", step("reads", {"widgets": True}))
     monkeypatch.setattr(marks_read.check_state, "check_states", step("checks", {"r1": _check()}))
-    monkeypatch.setattr(marks_read.links_read, "page_links", links or step("links", PageLinks({})))
+    edges = PageLinks({}, rests_on={KEY: list(read.edges)})
+    monkeypatch.setattr(marks_read.links_read, "page_links", links or step("links", edges))
     monkeypatch.setattr(marks_read.links_read, "serve", step("sources", NO_LINKS))
     reads = marks_read.decision_mark_reads
-    monkeypatch.setattr(reads, "rests_on_read", step("rests_on", rests or RestsOnRead([], [], [])))
-    monkeypatch.setattr(reads, "page_decisions", step("decisions", DecisionPage()))
+    monkeypatch.setattr(reads, "rests_on_read", step("rests_on", replace(read, edges=())))
+    monkeypatch.setattr(reads, "page_decisions", step("decisions", DECIDED))
     return began
 
 
-ASKED: list[Any] = []  # the decision read's `extra` and `departed`, as `_install_reads` saw them
+DECIDED = DecisionPage({split_address(D): ReaderView(True)})  # what `_install_reads` decides
 
 
 async def test_two_dependent_rounds(monkeypatch: Any) -> None:
@@ -662,16 +673,19 @@ async def test_a_list_page_reads_no_replacers_beside_its_marks_and_a_get_and_a_h
 
 
 async def test_a_get_reads_its_rests_on_list_in_round_one(monkeypatch: Any) -> None:
-    """A get's Rests on list is read beside the open marks, and its decisions (with the
-    list's keys) beside round two's code reads: no third round."""
-    address = "code-shop/decision:" + "a" * 16
-    read = RestsOnRead([], [address], [])
-    began = _install_reads(monkeypatch, rests=read)
+    """A get's Rests on entries are read beside the open marks and its rests_on edges with
+    its other links, and its decisions (with the list's keys, and a kept edge's key as
+    departed) beside round two's code reads: no third round."""
+    kept = ("code-shop", "decision:" + "a" * 16)
+    edge = {"kind": "rests_on", "target_namespace": kept[0], "target_uri": kept[1]}
+    read = RestsOnRead([edge | {"state": "deleted"}], ["/".join(kept)], [])  # type: ignore[list-item]
+    asked: dict[str, Any] = {}
+    began = _install_reads(monkeypatch, rests=read, asked=asked)
     page = await marks_read.marks_for("acme", [KEY], tracking=False, rests_on=True)
-    assert page.rests_on is read and page.hints == {}
-    assert began["rests_on"] == began["marks"] == frozenset()
-    assert began["decisions"] == began["reads"] >= {"marks", "parses", "rests_on"}
-    assert ASKED == [[("code-shop", "decision:" + "a" * 16)], []]
+    assert page.rests_on == read and page.hints == {} and page.decisions is DECIDED
+    assert began["rests_on"] == began["links"] == began["marks"] == frozenset()
+    assert began["decisions"] == began["reads"] >= {"marks", "parses", "rests_on", "links"}
+    assert asked == {"extra": [kept], "departed": [kept]}
 
 
 async def test_a_page_without_a_decision_mark_reads_no_decision(monkeypatch: Any) -> None:

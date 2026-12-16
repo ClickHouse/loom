@@ -188,6 +188,19 @@ def test_outcome_worked_and_failed_and_unknown() -> None:
     )
 
 
+def test_a_change_kind_this_build_does_not_know_is_worded_for_its_reader() -> None:
+    """A readable part whose stored change kind a later build wrote (served with none) is
+    worded as a change to check, never as a decision its reader cannot read."""
+    text = note(changed(""))
+    assert text == (
+        f'Decision changed: "{SCENARIO}" ({D}) changed on 2026-12-14; compare it with what '
+        "this document says; fix it with knowledge.upsert, then confirm it is still accurate"
+    )
+    m = decision_mark(changed(""))
+    hit = mark_notes.hit_note([m], [], owner=LOOM_OWNER, mode="publish", draft_clears=False)
+    assert hit == f" ({text})" and mark_notes.cannot_check_note(m) == ""
+
+
 def test_the_synthesis_line_leads_with_the_first_readable_change() -> None:
     m = decision_mark(UNREADABLE_DECISION, changed("retired"))
     assert mark_notes.synth_stale_line(m) == (

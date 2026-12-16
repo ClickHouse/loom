@@ -26,6 +26,7 @@ Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import json
 import sys
 import uuid
 from collections.abc import Callable
@@ -488,6 +489,30 @@ def test_get_serves_rests_on_and_the_callout_note(
         {"key": a1, "kind": "superseded", "successor": a3, "readable": True}
     ]
     assert hit["use_guidance"]["freshness"]["decision"] == "changed"
+
+
+def test_get_serves_the_entries_waiting_for_the_upgrade(loom: _Loom) -> None:
+    """A record written while links waited for the upgrade holds a not_linked_yet warning
+    per `decisions` entry and no pair: the get serves each, in frontmatter order, as
+    written."""
+    waiting = (loom.address(D), D2)
+    loom.write(S, f"---\ndecisions:\n  - {waiting[0]}\n  - {waiting[1]}\n---\n{S_TEXT}")
+
+    async def gate_closed_build() -> None:
+        rec = (await document_parses.records(loom.org, loom.ns, [S]))[S]
+        warnings = [
+            {"code": "not_linked_yet", "key": "decisions", "declared": d, "detail": ""}
+            for d in waiting
+        ]
+        newer = rec | {"link_warnings": json.dumps(warnings), "version": rec["version"] + 1}
+        await document_parses.insert([newer])
+
+    run(gate_closed_build)
+    got = loom.post("knowledge.get", {"source_uri": S})
+    assert [(e["state"], e["declared"], e["message"]) for e in got["rests_on"]] == [
+        ("not_linked_yet", d, "Not linked yet: links start when the server upgrade finishes")
+        for d in waiting
+    ]
 
 
 def _rows(ch: Any, table: str, where: str, params: dict[str, Any]) -> int:

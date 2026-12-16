@@ -756,14 +756,16 @@ def _decision_changers(mark: Mapping[str, Any]) -> list[str]:
     whose changer the server does not name."""
     if mark.get("cause") != "decision":
         return []
-    return [
-        CLI_TEXT["cli.stale_by_decision"].format(
-            kind=_DECISION_KIND_WORDS[kind], who=who, date=str(d.get("changed_at") or "")[:10]
-        )
-        for p in _open_parts(mark)
-        if (who := (d := p.get("decision") or {}).get("changed_by"))
-        and (kind := d.get("change_kind")) in _DECISION_KIND_WORDS
-    ]
+    lines = []
+    for p in _open_parts(mark):
+        d = p.get("decision") or {}
+        who, kind = d.get("changed_by"), d.get("change_kind")
+        if not who or kind not in _DECISION_KIND_WORDS:
+            continue
+        date = str(d.get("changed_at") or "")[:10]
+        key = "cli.stale_by_decision" if date else "cli.stale_by_decision_undated"
+        lines.append(CLI_TEXT[key].format(kind=_DECISION_KIND_WORDS[kind], who=who, date=date))
+    return lines
 
 
 def _decision_seen(mark: Mapping[str, Any]) -> list[SeenDecisionRow]:

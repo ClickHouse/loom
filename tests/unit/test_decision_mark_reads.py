@@ -120,44 +120,57 @@ def test_rests_on_states() -> None:
         decision_change(addr("b"), successor=b2),
         changed(addr("c"), "revised"),
         replace(changed(addr("d"), "outcome_recorded"), worked=True),
+        replace(changed(addr("1"), "outcome_recorded"), worked=False),
+        changed(addr("6"), "outcome_recorded"),
         changed(addr("e"), "retired"),
         changed(addr("f"), "expired"),
     )
+    gone = addr("9", "ops")
     page = DecisionPage(
-        dict(view(c) for c in "abcdef0782"),
-        dict([left(addr("7"), "retired"), left(addr("8"), "superseded", successor=b2)]),
+        dict([*(view(c) for c in "abcd16ef0734852"), view("9", "ops")]),
+        dict(
+            [
+                left(addr("7"), "retired"),
+                left(addr("3"), "superseded", successor=b2),
+                left(addr("4"), "expired"),
+                left(addr("8"), "superseded", successor=b2),
+            ]
+        ),
     )
-    order = [addr(c) for c in "abcdef07895"]
-    edges = [edge(a) for a in order[:7]] + [edge(addr("7"), "deleted")]
+    order = [*(addr(c) for c in "abcd16ef0734859"), gone]
+    edges = [edge(a) for a in order[:9]] + [edge(a, "deleted") for a in order[9:12]]
     warnings = [
-        warn("unknown", addr("4")),  # names no listed address
         warn("not_live", addr("8"), "superseded"),
+        warn("not_live", addr("5"), "retired"),
         warn("own_namespace_only", addr("9")),
-        warn("not_linked_yet", addr("5")),
+        warn("not_live", gone, "expired"),
         warn("not_a_key", "ADR-12"),
         warn("limit_exceeded", "", "23"),
     ]
     out = rests_on_out(
         RestsOnRead(edges, order, warnings), parts, page, doc_namespace=DOC_NS, hints={}
     )
+    kept = "kept by dana (person) on 2026-12-10; its changes do not mark this document"
     assert [(e.state, e.message) for e in out] == [
         ("current", "Current"),
         ("changed", "Changed: superseded by Scenario 2 on 2026-12-14"),
         ("changed", "Changed: revised on 2026-12-14"),
         ("changed", "Changed: outcome recorded: it worked on 2026-12-14"),
+        ("changed", "Changed: outcome recorded: it did not work on 2026-12-14"),
+        ("changed", "Changed: outcome recorded on 2026-12-14"),
         ("changed", "Changed: withdrawn on 2026-12-14"),
         ("changed", "Changed: expired on 2026-12-14"),
         ("current", "Current"),
-        (
-            "kept",
-            "Withdrawn; kept by dana (person) on 2026-12-10; its changes do not mark this document",
-        ),
+        ("kept", f"Withdrawn; {kept}"),
+        ("kept", f"Superseded by Scenario 2; {kept}"),
+        ("kept", f"Expired; {kept}"),
         ("not_linked", "Not linked: superseded by Scenario 2 before it was named"),
+        ("not_linked", "Not linked: withdrawn before it was named"),
         (
             "not_linked",
             "Not linked: a repository or synced document links only decisions in team-arch",
         ),
-        ("not_linked_yet", "Not linked yet: links start when the server upgrade finishes"),
+        ("not_linked", "Not linked: expired before it was named"),
         ("not_linked", "Not linked: ADR-12 is not a decision key"),
         ("not_linked", "Not linked: decisions: names 23 keys; only the first 20 are linked"),
     ]
@@ -171,16 +184,46 @@ def test_rests_on_states() -> None:
         "decided",
     )
     assert (b.changed_kind, b.successor, b.successor_scenario) == ("superseded", b2, "Scenario 2")
-    kept = out[7]
-    assert (kept.changed_kind, kept.kept_by, kept.kept_at) == ("retired", "human:dana", KEPT_AT)
-    gone = out[8]
-    assert (gone.reason, gone.changed_kind, gone.successor) == ("not_live", "superseded", b2)
-    assert [e.reason for e in out[9:]] == [
+    withdrawn, superseded = out[9], out[10]
+    assert (withdrawn.changed_kind, withdrawn.kept_by, withdrawn.kept_at) == (
+        "retired",
+        "human:dana",
+        KEPT_AT,
+    )
+    assert (superseded.changed_kind, superseded.successor, superseded.successor_scenario) == (
+        "superseded",
+        b2,
+        "Scenario 2",
+    )
+    before = out[12]
+    assert (before.reason, before.changed_kind, before.successor) == ("not_live", "superseded", b2)
+    assert [e.reason for e in out[13:]] == [
+        "not_live",
         "own_namespace_only",
-        "",
+        "not_live",
         "not_a_key",
         "limit_exceeded",
     ]
+
+
+def test_entries_only_a_warning_names_follow_the_declared_ones() -> None:
+    """A parse written while links waited for the upgrade stores a not_linked_yet warning
+    per entry and no pair: each is served, in frontmatter order, as written."""
+    bare = "decision:" + "6" * 16
+    read = RestsOnRead([], [], [warn("not_linked_yet", addr("5")), warn("not_linked_yet", bare)])
+    page = DecisionPage(dict([view("5")]))
+    out = rests_on_out(read, None, page, doc_namespace=DOC_NS, hints={})
+    waiting = "Not linked yet: links start when the server upgrade finishes"
+    assert [(e.state, e.message, e.declared) for e in out] == [
+        ("not_linked_yet", waiting, addr("5")),
+        ("not_linked_yet", waiting, bare),
+    ]
+    assert (out[0].readable, out[0].scenario) == (True, "Scenario 5")
+    assert (out[1].readable, out[1].namespace, out[1].key) == (False, DOC_NS, bare)
+    assert read.entries(DOC_NS) == {
+        addr("5"): read.warnings[0],
+        f"{DOC_NS}/{bare}": read.warnings[1],
+    }
 
 
 def test_a_left_decision_is_said_to_have_left_only_to_its_reader() -> None:
@@ -235,8 +278,15 @@ def test_unverified_entry_says_access_was_not_checked() -> None:
 
 
 def test_a_failed_read_serves_unread_entries() -> None:
-    read = RestsOnRead([edge(addr("a")), edge(addr("b"))], [addr("a"), addr("b")], [])
+    """A live edge, or a decision that left before it was named, whose decisions could not
+    be read is unread: never current, unreadable or a key Loom cannot find."""
+    read = RestsOnRead(
+        [edge(addr("a")), edge(addr("b"))],
+        [addr("a"), addr("b"), addr("8")],
+        [warn("not_live", addr("8"), "superseded")],
+    )
     out = rests_on_out(read, None, DecisionPage(read=False), doc_namespace=DOC_NS, hints={})
+    assert len(out) == 3
     for e in out:
         assert (e.state, e.readable, e.namespace, e.key, e.declared, e.scenario) == (
             "unread",

@@ -203,6 +203,7 @@ TEMPLATES: dict[str, str] = {
         'Decision outcome recorded: "{scenario}" ({key}) had its outcome recorded[ on '
         '{date}][: "{realized}"]'
     ),
+    "decision.lead.changed": 'Decision changed: "{scenario}" ({key}) changed[ on {date}]',
     "decision.lead.retired": 'Decision withdrawn: "{scenario}" ({key}) was withdrawn[ on {date}]',
     "decision.lead.expired": 'Decision expired: "{scenario}" ({key})[ was valid until {date}]',
     "decision.tail.superseded": "; check that this document matches it before relying on it; {fix}",
@@ -1445,7 +1446,8 @@ def _lead(parts: Sequence[tuple[ServedPart, ServedMark]], fix: str) -> str:
 
 # ---- Decision marks ----
 
-# the forms of a decision's change, in the order a note names them
+# the forms of a decision's change, in the order a note names them; `changed` words a
+# change kind a later build wrote
 _DECISION_FORMS = (
     "superseded",
     "retired",
@@ -1453,6 +1455,7 @@ _DECISION_FORMS = (
     "revised",
     "outcome_failed",
     "outcome_unknown",
+    "changed",
     "outcome_worked",
 )
 _DECISION_TAIL = {
@@ -1462,6 +1465,7 @@ _DECISION_TAIL = {
     "revised": "decision.tail.revised",
     "outcome_failed": "decision.tail.outcome_failed",
     "outcome_unknown": "decision.tail.revised",
+    "changed": "decision.tail.revised",
     "outcome_worked": "decision.tail.outcome_worked",
 }
 _OUTCOME_FORM = {True: "outcome_worked", False: "outcome_failed", None: "outcome_unknown"}
@@ -1476,6 +1480,20 @@ def change_form(d: ServedDecision) -> str:
     return d.change_kind
 
 
+def _form(d: ServedDecision) -> str:
+    """How a note words a readable decision's change: its change form, `changed` for a
+    kind this build does not know."""
+    return change_form(d) or "changed"
+
+
+def successor_scenario(succ: ServedDecision | None) -> str:
+    """A successor's scenario as its reader is told it: UNREADABLE_SCENARIO for one they
+    cannot read; '' when there is none."""
+    if succ is None:
+        return ""
+    return succ.scenario if succ.readable else UNREADABLE_SCENARIO
+
+
 def day(at: datetime | None) -> str:
     """The UTC day of `at` (naive UTC or aware) as a note prints it; '' for none."""
     if at is None:
@@ -1484,7 +1502,7 @@ def day(at: datetime | None) -> str:
 
 
 def _decision_lead(d: ServedDecision) -> str:
-    form = change_form(d)
+    form = _form(d)
     if form == "superseded" and not d.successor_readable:
         form = "superseded_unread" if d.successor_scenario else "superseded_none"
     return _fill(
@@ -1501,10 +1519,10 @@ def _decision_lead(d: ServedDecision) -> str:
 
 
 def _worded(parts: Iterable[ServedDecision]) -> list[ServedDecision]:
-    """The parts a note words (readable, with a change it knows), in the order it names
-    them: by form, then by printed key."""
-    known = [d for d in parts if d.readable and change_form(d) in _DECISION_FORMS]
-    return sorted(known, key=lambda d: (_DECISION_FORMS.index(change_form(d)), d.printed))
+    """The parts a note words (readable), in the order it names them: by form, then by
+    printed key."""
+    readable = [d for d in parts if d.readable]
+    return sorted(readable, key=lambda d: (_DECISION_FORMS.index(_form(d)), d.printed))
 
 
 def decision_fix(
@@ -1555,7 +1573,7 @@ def decision_note(
         return ""
     fix = decision_fix(shown, owner, mode, draft_clears=draft_clears)
     if len(parts) == 1:
-        tail = TEMPLATES[_DECISION_TAIL[change_form(shown[0])]]
+        tail = TEMPLATES[_DECISION_TAIL[_form(shown[0])]]
         return _decision_lead(shown[0]) + tail.format(fix=fix)
     named = shown[:NAMED]
     text = ". ".join(_decision_lead(d) for d in named)
@@ -1631,13 +1649,11 @@ def decision_warning_text(
             return text + decision_hint(ref.key, elsewhere)
         return text
     if w.code == "not_live":
-        shown = successor if successor is not None and successor.readable else None
-        named = UNREADABLE_SCENARIO if successor is not None else ""
-        s_scenario = shown.scenario if shown is not None else named
+        s_scenario = successor_scenario(successor)
         text = _fill(f"decision_warning.not_live.{w.detail}", s_scenario=s_scenario, **fields)
-        if shown is None:
+        if successor is None or not successor.readable:
             return text
-        return text + TEMPLATES["decision_warning.name_instead"].format(s_key=shown.printed)
+        return text + TEMPLATES["decision_warning.name_instead"].format(s_key=successor.printed)
     if w.code == "still_names_changed":
         if view is None or not view.readable:
             text = TEMPLATES["decision_warning.still_names.unreadable"].format(**fields)
