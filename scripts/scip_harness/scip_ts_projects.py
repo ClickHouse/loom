@@ -554,22 +554,23 @@ def _walked_config_change(
     content at BASE; without it the selector cannot tell a collapsed hub from
     a leaf that always was one, so it falls back to the tree shape: a stop
     config below another member's scope (a nested hub that collapsed) stays a
-    walked one, and a top-level one keeps the full set."""
+    walked one, and a stop config at the root or in its own member's directory
+    stays narrow."""
     path = posix_path(relpath)
-    if "/" not in path:
-        return False  # a root config is shared already
     name = Path(path).name
     stop = next((p for p in projects if path == _member_stop_config(p)), None)
-    if not (name.startswith("tsconfig") and name.endswith(".json")) and stop is None:
-        return False
     if stop is None:
-        return True
+        return "/" in path and name.startswith("tsconfig") and name.endswith(".json")
     if base_configs is not None:
         base = base_configs.get(path)
         # absent at BASE: the member existed there too (a reference to a
         # directory without a tsconfig is still a member), so its change
         # retires no member; a leaf at BASE was a member there too.
         return base is not None and is_umbrella_tsconfig(base)
+    if "/" not in path:
+        return False  # a root tsconfig is shared already; without BASE the
+        # selector cannot tell a root member that collapsed from one that
+        # always was a leaf
     directory = posix_path(str(PurePosixPath(path).parent))
     return any(
         (scope := project_scope(project)) not in ("", ".")

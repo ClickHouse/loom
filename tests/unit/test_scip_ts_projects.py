@@ -681,6 +681,24 @@ def test_an_explicit_member_named_by_a_non_tsconfig_json_selects_itself() -> Non
         ["app/build.json"],
         {"app/build.json": {"include": ["src"]}},
     ) == ["app/build.json"]
+    # the same collapse one level up: a member the root names by an explicit
+    # .json at the checkout root reads BASE too — the root guard must not
+    # outrank the stop-config lookup
+    assert select_projects_for_delta(
+        ["build.json", "other"],
+        ["build.json"],
+        {"build.json": {"files": [], "references": [{"path": "a"}]}},
+    ) == ["build.json", "other"]
+    # a root member whose BASE config was a leaf retires no member
+    assert select_projects_for_delta(
+        ["build.json", "other"], ["build.json"], {"build.json": {"include": ["src"]}}
+    ) == ["build.json"]
+    # a root tsconfig is shared already: unchanged, the root guard still owns it
+    assert select_projects_for_delta(
+        ["tsconfig.json", "other"],
+        ["tsconfig.json"],
+        {"tsconfig.json": {"files": [], "references": [{"path": "a"}]}},
+    ) == ["tsconfig.json", "other"]
 
 
 def test_a_hub_that_collapsed_to_a_member_change_selects_every_member(tmp_path: Path) -> None:
