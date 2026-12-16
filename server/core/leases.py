@@ -312,7 +312,14 @@ class _ThreadRenewal:
         self._thread.start()
 
     def stop(self) -> None:
+        """End the worker and wait for it: a release sent while its renewal is still
+        being sent races it for the key's version, and under strict mode that conflict
+        can fail the delete and leave the key held until its TTL. The wait is bounded by
+        the renewal's own statement bound plus a margin: a client that never answers must
+        not hold the release past the lease's deadline."""
         self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(self.timeout_s + 1.0)
 
     def _run(self) -> None:
         try:
@@ -356,7 +363,13 @@ class _ThreadRenewals:
                 return
             worker = _ThreadRenewal(lease)
             self._held[lease] = worker
-        worker.start()
+        try:
+            worker.start()
+        except BaseException:
+            # A worker that never started: unwind the registration, so the lease is not
+            # left registered with no renewal behind it.
+            self.discard(lease)
+            raise
 
     def discard(self, lease: Lease) -> None:
         with self._mutex:
@@ -495,10 +508,17 @@ class Lease:
 
     def keep_renewed(self, on_lost: Callable[[], Any] | None = None) -> None:
         """Renew until `release` (from the renewal thread when the client has a blocking
-        twin, else from a task); call `on_lost` once the lease is lost."""
+        twin, else from a task); call `on_lost` once the lease is lost. A renewal thread
+        that fails to start unwinds the monitor task, so the caller's cleanup block
+        (`release`, `let_expire`) still stops it."""
         self._renewer = asyncio.create_task(self._renew_loop(on_lost), name=f"lease {self.name}")
         if self._on_thread:
-            _thread_renewals.add(self)
+            try:
+                _thread_renewals.add(self)
+            except BaseException:
+                self._renewer.cancel()
+                self._renewer = None
+                raise
 
     @asynccontextmanager
     async def renewed(self) -> AsyncIterator[Lease]:
@@ -506,7 +526,13 @@ class Lease:
         when the block's task is cancelled meanwhile. Once the lease is lost the block
         is cancelled and LeaseLost raised."""
         body = asyncio.current_task()
-        self.keep_renewed(on_lost=body.cancel if body is not None else None)
+        try:
+            self.keep_renewed(on_lost=body.cancel if body is not None else None)
+        except BaseException:
+            # The renewal thread never started: give the key back — the block never
+            # entered, so no block cleanup will release it.
+            await finish_cleanup(self.release(), name="lease.renewed.enter")
+            raise
         try:
             yield self
         except asyncio.CancelledError:
@@ -953,7 +979,13 @@ async def _attempts(
             raise LeaseBusy(lease.name, lease.blocker)
         return None
     if renew:
-        lease.keep_renewed()
+        try:
+            lease.keep_renewed()
+        except BaseException:
+            # The renewal thread never started: the caller never gets the lease, so
+            # unwind the acquired key here.
+            await finish_cleanup(lease.release(), name="lease.take.renew.release")
+            raise
     return lease
 
 

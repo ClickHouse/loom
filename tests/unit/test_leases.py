@@ -651,21 +651,32 @@ async def test_held_answers_lease_unavailable_when_the_store_does_not() -> None:
 
 
 class _BlockingKeeper:
-    """The synchronous client the renewal thread sends from, over the same table."""
+    """The synchronous client the renewal thread sends from, over the same table.
+    `slow_s` makes the next renewal take that long, and `inflight` counts the renewals
+    being sent now — the shape a release must not race."""
 
     def __init__(self, table: FakeLockTable) -> None:
         self.table = table
         self.refuse = False
         self.renewals = 0
+        self.slow_s = 0.0
+        self.inflight = 0
 
     def command(self, sql: str, parameters: dict[str, Any]) -> None:
         assert sql == leases.LOCK_RENEW
         if self.refuse:
             raise RuntimeError("Code: 999. Coordination error: connection loss (KEEPER_EXCEPTION)")
-        key = self.table.keys.get(parameters["name"])
-        if key and key["holder"] == parameters["me"]:
-            key["renewed"] = self.table.now()
-            self.renewals += 1
+        self.inflight += 1
+        try:
+            if self.slow_s:
+                time.sleep(self.slow_s)  # the renewal thread's own client blocks here
+                self.slow_s = 0.0
+            key = self.table.keys.get(parameters["name"])
+            if key and key["holder"] == parameters["me"]:
+                key["renewed"] = self.table.now()
+                self.renewals += 1
+        finally:
+            self.inflight -= 1
 
     def query(self, sql: str, parameters: dict[str, Any]) -> Any:
         key = self.table.keys.get(parameters["name"])
@@ -839,20 +850,39 @@ def test_each_lease_times_its_renewal_client_from_its_own_ttl(ttl_s: float, time
     assert leases._renewal_timeout_s(ttl_s) == timeout_s
 
 
+async def _wait_for_renewals(keeper: _BlockingKeeper, at_least: int = 1) -> None:
+    """Bounded wait until the renewal thread has landed `at_least` renewals: a fixed
+    sleep would read zero renewals on a loaded runner and leave its thread running."""
+    for _ in range(200):
+        if keeper.renewals >= at_least:
+            return
+        await asyncio.sleep(0.01)
+    assert keeper.renewals >= at_least
+
+
+def _renewal_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "lease-renewals" and t.is_alive()]
+
+
 async def test_release_stops_the_renewal_thread_and_sends_no_more_renewals(
     keeper: _BlockingKeeper,
 ) -> None:
     lease = await leases.take("job", ttl_s=0.6)
     assert lease is not None
-    lease.keep_renewed()
-    await asyncio.sleep(0.15)
-    assert keeper.renewals >= 1
-    await lease.release()
-    after = keeper.renewals
-    await asyncio.sleep(0.3)
-    assert keeper.renewals == after
-    assert lease not in leases._thread_renewals._held
-    assert not [t for t in threading.enumerate() if t.name == "lease-renewals" and t.is_alive()]
+    try:
+        before = set(_renewal_threads())
+        lease.keep_renewed()
+        started = set(_renewal_threads()) - before
+        assert len(started) == 1  # this test's own thread, kept renewed on it
+        await _wait_for_renewals(keeper)
+        await lease.release()
+        after = keeper.renewals
+        await asyncio.sleep(0.3)
+        assert keeper.renewals == after
+        assert lease not in leases._thread_renewals._held
+        assert not [t for t in _renewal_threads() if t in started]
+    finally:
+        await lease.release()
 
 
 async def test_let_expire_stops_the_renewal_thread_and_sends_no_more_renewals(
@@ -860,12 +890,74 @@ async def test_let_expire_stops_the_renewal_thread_and_sends_no_more_renewals(
 ) -> None:
     lease = await leases.take("job", ttl_s=0.6)
     assert lease is not None
-    lease.keep_renewed()
-    await asyncio.sleep(0.15)
-    assert keeper.renewals >= 1
-    lease.let_expire()
-    after = keeper.renewals
-    await asyncio.sleep(0.3)
-    assert keeper.renewals == after
-    assert lease not in leases._thread_renewals._held
-    assert not [t for t in threading.enumerate() if t.name == "lease-renewals" and t.is_alive()]
+    try:
+        before = set(_renewal_threads())
+        lease.keep_renewed()
+        started = set(_renewal_threads()) - before
+        assert len(started) == 1  # this test's own thread, kept renewed on it
+        await _wait_for_renewals(keeper)
+        lease.let_expire()
+        after = keeper.renewals
+        await asyncio.sleep(0.3)
+        assert keeper.renewals == after
+        assert lease not in leases._thread_renewals._held
+        assert not [t for t in _renewal_threads() if t in started]
+    finally:
+        await lease.release()
+
+
+async def test_release_waits_for_the_renewal_in_flight_before_it_deletes(
+    keeper: _BlockingKeeper,
+) -> None:
+    """`release` must not send LOCK_RELEASE while LOCK_RENEW is still being sent: under
+    strict KeeperMap mode the version conflict can fail the delete and leave the key
+    held until its TTL after the caller already left `cluster_lease`."""
+    lease = await leases.take("job", ttl_s=0.6)
+    assert lease is not None
+    table = keeper.table
+    release_inflight: list[int] = []
+    real_execute = table.execute
+
+    async def execute_while_renewing(sql: str, params: Any = None, **kw: Any) -> None:
+        if sql == leases.LOCK_RELEASE:
+            release_inflight.append(keeper.inflight)
+        await real_execute(sql, params, **kw)
+
+    table.execute = execute_while_renewing  # type: ignore[method-assign]
+    try:
+        lease.keep_renewed()
+        await _wait_for_renewals(keeper)
+        keeper.slow_s = 0.3  # the next renewal is being sent for 0.3 s
+        for _ in range(100):
+            if keeper.inflight:
+                break
+            await asyncio.sleep(0.01)
+        assert keeper.inflight == 1
+        await asyncio.wait_for(lease.release(), 5)
+        assert release_inflight == [0]  # the delete never raced the renewal
+        assert table.keys == {}
+    finally:
+        table.execute = real_execute  # type: ignore[method-assign]
+        await lease.release()
+
+
+async def test_a_renewal_thread_that_fails_to_start_leaves_no_key_and_no_registration(
+    keeper: _BlockingKeeper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`worker.start()` raising must unwind the registration, the monitor task and the
+    acquired key: neither the context entry nor `take(renew=True)` may leave the key
+    held or the lease registered with no renewal behind it."""
+
+    def broken_start(self: leases._ThreadRenewal) -> None:
+        raise RuntimeError("no thread")
+
+    monkeypatch.setattr(leases._ThreadRenewal, "start", broken_start)
+    with pytest.raises(RuntimeError, match="no thread"):
+        async with leases.cluster_lease("job", ttl_s=0.6):
+            pass
+    assert keeper.table.keys == {}
+    assert not leases._thread_renewals._held
+    with pytest.raises(RuntimeError, match="no thread"):
+        await leases.take("job", ttl_s=0.6, renew=True)
+    assert keeper.table.keys == {}
+    assert not leases._thread_renewals._held
