@@ -66,6 +66,10 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
+    ("server/knowledge/store/pg_blobs.py", "record_upload"): "the Postgres upload records",
+    ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",
+    ("server/knowledge/store/pg_blobs.py", "copy_catalog"): "the Postgres document catalog",
+    ("server/knowledge/store/pg_blobs.py", "copy_uploaders"): "the Postgres upload records",
     ("server/knowledge/store/pg_schema_checks.py", "<module>"): (
         "the Postgres schema check definitions"
     ),

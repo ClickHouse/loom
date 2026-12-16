@@ -293,6 +293,8 @@ async def reconcile(
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
     try:
+        if restored == "postgres" and not await _originals(ch, apply=apply, steps=steps):
+            return 2
         if apply and restored == "postgres":
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
@@ -300,6 +302,36 @@ async def reconcile(
         return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
     finally:
         _print_times(steps)
+
+
+async def _originals(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
+    """The document originals the restore would lose to the bucket walk: a refusal while
+    the catalog's first-boot copy has not passed and the bucket holds an original no
+    ClickHouse row holds, else the catalog rows relinked to their moved objects; a dry
+    run counts both. False when the reconcile refuses. With no bucket, nothing."""
+    from server.knowledge.app import originals_restore
+    from server.settings import settings
+
+    if not settings.document_s3_bucket:
+        return True
+    with _timed(steps, "originals") as step:
+        unnamed = await originals_restore.unnamed_in_bucket(ch)
+        if unnamed and apply:
+            print(
+                f"loom reconcile: refused: the bucket holds {unnamed} object(s) of originals "
+                "no ClickHouse loom.document_blobs row holds, and this Postgres has not passed "
+                f"the first boot's {originals_restore.CATALOG_STEP} step: a boot would copy "
+                "no catalog row for them and the sweep would delete them. Restore Postgres "
+                "from a backup taken after the first boot under this release",
+                file=sys.stderr,
+            )
+            return False
+        step.rows = await originals_restore.relink(apply=apply, ch=ch)
+    if not apply:
+        print(f"  objects in the bucket of originals no ClickHouse row holds: {unnamed}")
+    verb = "relinked" if apply else "to relink"
+    print(f"  catalog rows {verb} to their moved originals: {step.rows}")
+    return True
 
 
 async def _forget_leases(steps: list[StepTime]) -> None:

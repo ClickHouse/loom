@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import leases, object_store
+from server.core import leases, object_store, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
@@ -29,6 +29,7 @@ from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
+from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store.ledger import open_user_erasures
 from server.erasure.store.mutations import (
     count_then_mutate,
@@ -1718,16 +1719,20 @@ async def delete_documents_by_user(
     )
 
 
+_Original = tuple[str, str]  # (namespace, sha)
+
 # The (namespace, sha256) of every original the user wrote that no other writer's
 # live document shares (two documents with the same bytes share one row), read
 # from the record of their uploads (`loom.blob_uploads`: a document version that
 # named one may since have been replaced and merged away) and from their
 # documents, originals and extraction artifacts alike, so bytes whose catalog
 # row never landed are found too. `_users_own_originals` closes the statement.
-_USERS_ORIGINALS_HEAD = (
+_USERS_UPLOADED = (
     "SELECT DISTINCT namespace, sha FROM ("
     " SELECT namespace, toString(sha256) AS sha FROM loom.blob_uploads"
     " WHERE org = {org:String} AND user_id = {uid:String}"
+)
+_USERS_WRITTEN_UNSHARED = (
     " UNION ALL SELECT namespace, blob_path AS sha FROM loom.documents"
     " WHERE org = {org:String} AND user_id = {uid:String} AND blob_path != ''"
     " UNION ALL SELECT namespace, artifact_sha256 AS sha FROM loom.documents"
@@ -1751,19 +1756,30 @@ _OTHERS_INGESTIONS_HOLD = (
     " WHERE org = {org:String} AND user_id != {uid:String}"
     " AND state IN ('pending', 'processing')"
 )
+# Under the Postgres authority the user's upload records are Postgres rows: the originals
+# they name are bound (`uploads`) beside loom.blob_uploads, whose rows from before the
+# first boot's copy are read still (after a ClickHouse restore, the restored ones too).
+_BOUND_UPLOADS = (
+    " UNION ALL SELECT tupleElement(p, 1) AS namespace, tupleElement(p, 2) AS sha"
+    " FROM (SELECT arrayJoin({uploads:Array(Tuple(String, String))}) AS p)"
+)
 
 
-def _users_own_originals() -> tuple[str, dict[str, Any]]:
+def _users_own_originals(uploads: list[_Original] | None = None) -> tuple[str, dict[str, Any]]:
     """The statement above, with the legal-hold filter of the block on its outer WHERE,
     whose `sha` is the union's alias: the originals a hold keeps are never read, so neither
     their objects nor their catalog rows are deleted. Under the Postgres authority it leaves
-    out the uploads, which are Postgres's: `_others_owed_originals` reads other users' for
-    the pairs of a batch, so none of theirs is bound into ClickHouse."""
-    from server.core import pg
-
-    uploads = "" if pg.enabled() else _OTHERS_UPLOADS_HOLD
+    out the knowledge uploads, which are Postgres's: `_others_owed_originals` reads other
+    users' for the pairs of a batch, so none of theirs is bound into ClickHouse; and the
+    originals of the user's upload records there are `uploads`, bound."""
+    others = (
+        _OTHERS_INGESTIONS_HOLD if pg.enabled() else _OTHERS_UPLOADS_HOLD + _OTHERS_INGESTIONS_HOLD
+    )
     held, params = doc_filter_sql("loom.document_blobs", sha="sha")
-    return _USERS_ORIGINALS_HEAD + uploads + _OTHERS_INGESTIONS_HOLD + ")" + held, params
+    bound = ""
+    if uploads is not None:
+        bound, params = _BOUND_UPLOADS, {**params, "uploads": uploads}
+    return _USERS_UPLOADED + bound + _USERS_WRITTEN_UNSHARED + others + ")" + held, params
 
 
 # The catalog rows of those originals, by the pairs bound: reading the subquery
@@ -1772,16 +1788,26 @@ _USERS_OWN_BLOBS = (
     "org = {org:String} AND (namespace, toString(sha256)) IN {pairs:Array(Tuple(String, String))}"
 )
 _USERS_UNERASED = ORG_UID + " AND blob_path != '' AND blob_erased_at IS NULL"
-_Original = tuple[str, str]  # (namespace, sha)
 
 
-async def _erasure_bucket(scope_where: str, params: dict[str, object], ch: _CHClient) -> str:
-    """The bucket the scope's objects are deleted from ('' for none configured).
-    The step fails closed when a row of the scope names an object it cannot
-    reach: no bucket is configured, or the row's object lies outside the
-    configured bucket and prefix (written under a former setting)."""
+async def _erasure_bucket(
+    org: str,
+    ch: _CHClient,
+    *,
+    namespaces: Sequence[str] = (),
+    pairs: Sequence[_Original] = (),
+) -> str:
+    """The bucket the objects of the scope, `namespaces` or else the originals `pairs`,
+    are deleted from ('' for none configured). The step fails closed when a row of the
+    scope names an object it cannot reach: no bucket is configured, or the row's object
+    lies outside the configured bucket and prefix (written under a former setting)."""
     bucket = settings.document_s3_bucket
     root = object_store.Location(bucket, object_store.root_prefix()).uri()
+    if namespaces:
+        scope_where = "org = {org:String} AND " + NS_IN
+        params: dict[str, object] = {"org": org, "ns": list(namespaces)}
+    else:
+        scope_where, params = _USERS_OWN_BLOBS, {"org": org, "pairs": list(pairs)}
     row = await ch.query_one(
         "SELECT countIf(location != '') AS stored,"
         # Four segments below the root, as Loom lays a key out; not matched to the scope.
@@ -1793,6 +1819,12 @@ async def _erasure_bucket(scope_where: str, params: dict[str, object], ch: _CHCl
     )
     stored = int((row or {}).get("stored") or 0)
     elsewhere = int((row or {}).get("elsewhere") or 0)
+    if pg.enabled():
+        # The catalog is Postgres's; the rows here are the bytes rows and the frozen copy.
+        counts = await pg_steps.catalog_scope_counts(
+            org, root, namespaces=namespaces, pairs=() if namespaces else pairs
+        )
+        stored, elsewhere = stored + counts[0], elsewhere + counts[1]
     if stored and not bucket:
         raise RuntimeError(
             "originals of this scope are in an object store and LOOM_DOCUMENT_S3_BUCKET is unset"
@@ -1840,7 +1872,13 @@ class _Upload(NamedTuple):
 async def _others_uploads(
     org: str, user_id: str, pairs: list[_Original], ch: _CHClient
 ) -> list[_Upload]:
-    """The objects other users' upload records of `pairs` locate."""
+    """The objects other users' upload records of `pairs` locate: under the Postgres
+    authority, Postgres's."""
+    if pg.enabled():
+        found = await pg_steps.others_uploads(
+            org, user_id, pairs, settings.document_blob_min_age_seconds
+        )
+        return [_Upload(original, location, young) for original, location, young in found]
     rows = await ch.query_all(
         _OTHERS_UPLOADS,
         params={
@@ -1863,7 +1901,10 @@ async def _others_locations(
 
 
 async def _named(org: str, pairs: list[_Original], ch: _CHClient) -> set[tuple[_Original, str]]:
-    """The objects the catalog rows of `pairs` name, with their original."""
+    """The objects the catalog rows of `pairs` name, with their original: under the
+    Postgres authority, Postgres's."""
+    if pg.enabled():
+        return await pg_steps.catalog_named(org, pairs)
     rows = await ch.query_all(
         "SELECT DISTINCT namespace, toString(sha256) AS sha, location FROM loom.document_blobs"
         f" WHERE {_USERS_OWN_BLOBS} AND location != ''",
@@ -1923,7 +1964,9 @@ async def _delete_user_rows(
     one write per upload other users made of it within the sweep's minimum age. The
     batch splits where those outgrow one parameter, each later part read again right
     before its delete. One original's writes alone (about 1,800 of them) fail the step
-    until they age."""
+    until they age. Under the Postgres authority the catalog rows are Postgres's, deleted
+    after this table's (the bytes rows, and the rows the first boot copied) by the same
+    rule, which the delete itself reads there."""
     kept = await _kept(org, user_id, pairs, ch) if bucket else {}
 
     def widths(pair: _Original) -> tuple[int, int]:
@@ -1951,6 +1994,8 @@ async def _delete_user_rows(
             final=False,
             ch=ch,
         )
+    if pg.enabled():
+        n += await pg_steps.delete_user_catalog_rows(org, user_id, pairs)
     return n
 
 
@@ -1980,7 +2025,8 @@ async def _delete_rows_naming(
     """Delete the catalog rows of `pairs` naming an object the step deleted: a write
     of the user's bytes, or one with no record, whose row landed after the mutation.
     Left, it would be the original's latest row, and every document of those bytes,
-    another user's too, would answer 410. Usually none: no mutation is sent."""
+    another user's too, would answer 410. Usually none: no mutation is sent. Under the
+    Postgres authority the catalog rows are Postgres's, deleted after this table's."""
     where = _USERS_OWN_BLOBS + " AND location IN {gone:Array(String)}"
     n = 0
     for part in chunks(gone):
@@ -1993,6 +2039,8 @@ async def _delete_rows_naming(
             final=False,
             ch=ch,
         )
+    if pg.enabled() and gone:
+        n += await pg_steps.delete_catalog_rows_naming(org, pairs, gone)
     return n
 
 
@@ -2045,7 +2093,10 @@ async def _still_own(
     parked) may name one; it is read before ClickHouse, so a row it publishes in
     between is read there."""
     owed = await _others_owed_originals(org, user_id, pairs)
-    sql, held_params = _users_own_originals()
+    # Under the Postgres authority each of `pairs` came from the user's upload records in
+    # Postgres or ClickHouse or from their documents: bound, the batch stands for the
+    # Postgres records read.
+    sql, held_params = _users_own_originals(pairs if pg.enabled() else None)
     rows = await ch.query_all(
         f"SELECT namespace, sha FROM ({sql})"
         " WHERE (namespace, sha) IN {pairs:Array(Tuple(String, String))}",
@@ -2059,8 +2110,6 @@ async def _others_owed_originals(org: str, user_id: str, pairs: list[_Original])
     extraction artifacts of other writers' unpublished commits in the org are, or the
     originals their open ingestion jobs read or their unexpired uploads hold: one batch's
     worth at most, however many deliveries, jobs or uploads are open."""
-    from server.core import pg
-
     # No delivery or job holds an org, or a namespace, Postgres cannot store.
     pairs = [p for p in pairs if not pg.unstorable(list(p))]
     if not pg.enabled() or pg.unstorable([org]) or not pairs:
@@ -2090,17 +2139,21 @@ async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) 
     before it is deleted, so an original another writer's document named since stays.
     With a bucket, its objects go before and after its rows, but for the writes other
     users' upload records locate, which keep their objects and rows; a row left naming
-    a deleted object goes last."""
-    sql, held_params = _users_own_originals()
+    a deleted object goes last. Under the Postgres authority the originals of the user's
+    upload records are read from Postgres, beside those of loom.blob_uploads, and filtered
+    a batch at a time (`_still_own`); each batch's catalog rows are Postgres's, deleted
+    where this table's are."""
+    uploads = await pg_steps.uploaded_by(org, user_id) if pg.enabled() else None
+    sql, held_params = _users_own_originals([] if uploads is not None else None)
     rows = await ch.query_all(sql, params={"org": org, "uid": user_id, **held_params})
-    pairs = sorted((str(r["namespace"]), str(r["sha"])) for r in rows)
+    pairs = sorted({(str(r["namespace"]), str(r["sha"])) for r in rows} | set(uploads or ()))
     n = 0
     # As many originals per statement as one bound parameter carries.
     for part in chunks(pairs):
         batch = await _still_own(org, user_id, part, ch)
         if not batch:
             continue
-        bucket = await _erasure_bucket(_USERS_OWN_BLOBS, {"org": org, "pairs": batch}, ch)
+        bucket = await _erasure_bucket(org, ch, pairs=batch)
         gone: list[str] = []
         if bucket:
             gone = await _erase_user_objects(org, user_id, batch, bucket, ch)
@@ -2128,11 +2181,10 @@ async def delete_document_blobs_by_namespace(
     under its prefixes, then the loom.document_blobs rows."""
     ch = ch or _default_client()
     names = namespaces_of(namespace)
-    scope = "org = {org:String} AND " + NS_IN
     # Sequential: a replica behind a row naming an object outside the bucket
     # would let the step pass instead of failing closed.
     with sequential_reads():
-        bucket = await _erasure_bucket(scope, {"org": org, "ns": names}, ch)
+        bucket = await _erasure_bucket(org, ch, namespaces=names)
     if bucket:
         own = set(names)
         f = current_doc_filter()
@@ -2238,3 +2290,19 @@ async def delete_ingestions_by_user(org: str, user_id: str, *, ch: _CHClient | N
             ch=ch,
         )
     return n
+
+
+async def own_uploaded_originals(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> list[_Original]:
+    """Under the Postgres authority, of the originals the user's upload records name, those
+    still the user's alone (`_still_own`), a batch at a time: the originals whose catalog
+    rows `pg_document_catalog.delete` deletes again, as a Postgres restore can bring back
+    those `documents.tombstone` deleted. Read sequentially consistent, as the step it
+    follows reads."""
+    ch = ch or _default_client()
+    own: list[_Original] = []
+    with sequential_reads():
+        for part in chunks(await pg_steps.uploaded_by(org, user_id)):
+            own += await _still_own(org, user_id, part, ch)
+    return own

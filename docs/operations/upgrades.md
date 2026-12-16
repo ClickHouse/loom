@@ -881,7 +881,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    also copies the document sources' sync states into Postgres, which a boot would do under
    the startup probe's budget, and no sync state is read before that copy ends
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 322, gives the
-   query that sizes it). A router runs `loom router migrate` and
+   query that sizes it). The new build's first boot then copies the originals' catalog
+   rows and upload records into Postgres
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 368), one row
+   per namespace and original and one per uploader of each: measured at about 25,000 rows
+   a second, some 20 million rows within the Helm chart's 15-minute startup probe; a copy
+   the probe stops goes on from its last page at the next boot. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
    new build's fingerprint of its unchanged configuration, which no longer lists its

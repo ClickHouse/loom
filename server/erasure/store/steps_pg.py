@@ -59,6 +59,7 @@ from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS, label_actors
+from server.knowledge.domain.owed_originals import SWEEP_POSITIONS
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
@@ -959,6 +960,230 @@ async def scrub_pg_schema_checks_by_user(org: str, spellings: Sequence[str]) -> 
     return int(status.split()[-1])
 
 
+# The document catalog under the Postgres authority (server/knowledge/store/pg_blobs.py):
+# one row per original saying where its bytes are, and one per end user and object they
+# uploaded. `documents.tombstone` reads them where it reads the ClickHouse catalog and
+# upload records, and deletes the objects, the ClickHouse rows and, in a user's scope, the
+# catalog rows of each batch it erases; the Postgres-only step `pg_document_catalog.delete`,
+# right after it, deletes the namespace's rows or the user's upload records, and is what a
+# Postgres restore's replay runs.
+_CATALOG = "loom.document_catalog"
+_UPLOADERS = "loom.document_uploaders"
+_IN_PAIRS = "(namespace, sha256) IN (SELECT * FROM unnest($2::text[], $3::text[]))"
+
+
+def _storable_pairs(pairs: Sequence[tuple[str, str]]) -> list[list[str]]:
+    held = [p for p in pairs if not pg.unstorable(list(p))]
+    return [[p[0] for p in held], [p[1] for p in held]]
+
+
+async def catalog_scope_counts(
+    org: str, root: str, *, namespaces: Sequence[str] = (), pairs: Sequence[tuple[str, str]] = ()
+) -> tuple[int, int]:
+    """Of the catalog rows of `namespaces` or of `pairs` (namespace, sha), how many name an
+    object, and how many of those name one outside `root` or Loom's layout below it (four
+    segments): `_erasure_bucket`'s two counts."""
+    if pg.unstorable(org):
+        return 0, 0
+    if namespaces:
+        where = "namespace = ANY($2::text[])"
+        args: list[Any] = [[n for n in namespaces if not pg.unstorable(n)]]
+    else:
+        where, args = _IN_PAIRS, _storable_pairs(pairs)
+    n = len(args) + 2
+    row = await pg.fetchrow(
+        "SELECT count(*) FILTER (WHERE location <> '') AS stored, "
+        f"count(*) FILTER (WHERE location <> '' AND NOT (starts_with(location, ${n}) AND "
+        f"cardinality(string_to_array(substr(location, length(${n}) + 1), '/')) = 4)) "
+        f"AS elsewhere FROM {_CATALOG} WHERE org = $1 AND {where}",
+        org,
+        *args,
+        root,
+    )
+    return int(row["stored"] or 0), int(row["elsewhere"] or 0)
+
+
+async def uploaded_by(org: str, user_id: str) -> list[tuple[str, str]]:
+    """The (namespace, sha) of every original the user's upload records name."""
+    if pg.unstorable((org, user_id)):
+        return []
+    rows = await pg.fetch(
+        f"SELECT DISTINCT namespace, sha256 FROM {_UPLOADERS} WHERE org = $1 AND user_id = $2",
+        org,
+        user_id,
+    )
+    return sorted((str(r["namespace"]), str(r["sha256"])) for r in rows)
+
+
+async def others_uploads(
+    org: str, user_id: str, pairs: Sequence[tuple[str, str]], min_age_s: int
+) -> list[tuple[tuple[str, str], str, bool]]:
+    """The objects other users' upload records of `pairs` locate, each with its original
+    and whether a record of it is younger than `min_age_s`."""
+    if pg.unstorable(org):
+        return []
+    # No row holds a user id Postgres cannot store: every record is another user's.
+    rows = await pg.fetch(
+        "SELECT namespace, sha256, location, "
+        "bool_or(created_at > now() - make_interval(secs => $5)) AS young "
+        f"FROM {_UPLOADERS} WHERE org = $1 AND {_IN_PAIRS} AND location <> '' "
+        "AND user_id <> $4 GROUP BY namespace, sha256, location",
+        org,
+        *_storable_pairs(pairs),
+        "" if pg.unstorable(user_id) else user_id,
+        float(min_age_s),
+    )
+    return [
+        ((str(r["namespace"]), str(r["sha256"])), str(r["location"]), bool(r["young"]))
+        for r in rows
+    ]
+
+
+async def catalog_named(
+    org: str, pairs: Sequence[tuple[str, str]]
+) -> set[tuple[tuple[str, str], str]]:
+    """The objects the catalog rows of `pairs` name, with their original."""
+    if pg.unstorable(org):
+        return set()
+    rows = await pg.fetch(
+        f"SELECT namespace, sha256, location FROM {_CATALOG} "
+        f"WHERE org = $1 AND {_IN_PAIRS} AND location <> ''",
+        org,
+        *_storable_pairs(pairs),
+    )
+    return {((str(r["namespace"]), str(r["sha256"])), str(r["location"])) for r in rows}
+
+
+def _pg_blob_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
+    """The Postgres form of the legal-hold filter on an original's rows
+    (`DocFilter.predicate`'s `blob` kind), its arguments numbered from `first`: under
+    `exclude` the held namespaces' originals but those only erasable documents name are
+    left out, under `outside` the held namespaces, and under `include` only the filter's
+    originals are taken."""
+    if f is None:
+        return "", []
+    if f.mode == "outside":
+        return f" AND NOT (namespace = ANY(${first}::text[]))", [list(f.namespaces)]
+    blobs = [b for part in f.blobs for b in part]
+    named = f"(namespace, sha256) IN (SELECT * FROM unnest(${first}::text[], ${first + 1}::text[]))"
+    args: list[Any] = [[ns for ns, _ in blobs], [sha for _, sha in blobs]]
+    if f.mode == "include":
+        return f" AND {named}", args
+    return (
+        f" AND (NOT (namespace = ANY(${first + 2}::text[])) OR {named})",
+        [*args, list(f.namespaces)],
+    )
+
+
+async def _delete_pages(conn: Any, table: str, where: str, args: Sequence[Any]) -> int:
+    """Delete `table`'s rows matching `where` a page of `pg_erasure_page_rows` at a time,
+    each page its own transaction, so no lock is held across a large scope."""
+    limit = settings.pg_erasure_page_rows
+    n = len(args) + 1
+    total = 0
+    while True:
+        status = await conn.execute(
+            f"DELETE FROM {table} WHERE ctid = ANY(ARRAY("
+            f"SELECT ctid FROM {table} WHERE {where} LIMIT ${n}))",
+            *args,
+            limit,
+        )
+        deleted = int(status.split()[-1])
+        total += deleted
+        if deleted < limit:
+            return total
+
+
+# The catalog rows of the user's originals but one naming an object another user's upload
+# record locates, which that user's document still needs.
+_NOT_OTHERS_WRITE = (
+    f"NOT (location <> '' AND EXISTS (SELECT 1 FROM {_UPLOADERS} u "
+    f"WHERE u.org = {_CATALOG}.org AND u.namespace = {_CATALOG}.namespace "
+    f"AND u.sha256 = {_CATALOG}.sha256 AND u.location = {_CATALOG}.location "
+    "AND u.user_id <> $4))"
+)
+
+
+async def delete_user_catalog_rows(
+    org: str, user_id: str, originals: Sequence[tuple[str, str]]
+) -> int:
+    """The catalog rows of the user's own `originals` (namespace, sha), one batch of
+    `documents.tombstone`'s, after their objects went: but one naming an object another
+    user's upload record locates. The rows deleted."""
+    pairs = _storable_pairs(originals)
+    if pg.unstorable(org) or not pairs[0]:
+        return 0
+    status = await pg.execute(
+        f"DELETE FROM {_CATALOG} WHERE org = $1 AND {_IN_PAIRS} AND {_NOT_OTHERS_WRITE}",
+        org,
+        *pairs,
+        "" if pg.unstorable(user_id) else user_id,
+    )
+    return int(status.split()[-1])
+
+
+async def delete_catalog_rows_naming(
+    org: str, originals: Sequence[tuple[str, str]], gone: Sequence[str]
+) -> int:
+    """The catalog rows of `originals` naming an object of `gone`, which the user's erasure
+    deleted: a write whose row landed after the batch's delete. The rows deleted."""
+    pairs = _storable_pairs(originals)
+    if pg.unstorable(org) or not pairs[0]:
+        return 0
+    status = await pg.execute(
+        f"DELETE FROM {_CATALOG} WHERE org = $1 AND {_IN_PAIRS} AND location = ANY($4::text[])",
+        org,
+        *pairs,
+        [g for g in gone if not pg.unstorable(g)],
+    )
+    return int(status.split()[-1])
+
+
+async def delete_pg_document_catalog_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' catalog rows and upload records in Postgres, a page at a time,
+    after `documents.tombstone` deleted their objects and ClickHouse rows: an original a
+    legal hold keeps keeps its rows (`_pg_blob_filter`). Then the sweep's positions in
+    them, a row each at most, which hold no original's content."""
+    names = [
+        n
+        for n in ([namespace] if isinstance(namespace, str) else namespace)
+        if not pg.unstorable(n)
+    ]
+    if pg.unstorable(org) or not names:
+        return 0
+    kept, held_args = _pg_blob_filter(current_doc_filter(), 3)
+    where = "org = $1 AND namespace = ANY($2::text[])" + kept
+    async with pg.dedicated(session_class="long") as conn:
+        n = await _delete_pages(conn, _CATALOG, where, [org, names, *held_args])
+        n += await _delete_pages(conn, _UPLOADERS, where, [org, names, *held_args])
+        async with conn.transaction():
+            await pg_cursors.delete_namespaces(conn, org, SWEEP_POSITIONS, names)
+            await _mark_step(conn, org)
+    return n
+
+
+async def delete_pg_document_catalog_by_user(
+    org: str, user_id: str, originals: Sequence[tuple[str, str]]
+) -> int:
+    """After `documents.tombstone` erased the user's own `originals` (namespace, sha):
+    their catalog rows again (`delete_user_catalog_rows`), which the tombstone deleted
+    unless a Postgres restore brought them back, its replay running this step alone; then
+    every upload record of the user's but those of an original a legal hold keeps."""
+    if pg.unstorable((org, user_id)):
+        return 0
+    n, page = 0, settings.pg_erasure_page_rows
+    for at in range(0, len(originals), page):
+        n += await delete_user_catalog_rows(org, user_id, originals[at : at + page])
+    kept, held_args = _pg_blob_filter(current_doc_filter(), 3)
+    async with pg.dedicated(session_class="long") as conn:
+        n += await _delete_pages(
+            conn, _UPLOADERS, "org = $1 AND user_id = $2" + kept, [org, user_id, *held_args]
+        )
+        async with conn.transaction():
+            await _mark_step(conn, org)
+    return n
+
+
 def _pg_names_user(key: str, param: str) -> str:
     """A document row (`row`) whose `key` (`kind:subject`) names the user under one of
     their spellings (`param`, lower-cased)."""
@@ -1408,9 +1633,13 @@ PG_CENSUS: dict[str, str] = {
     # A user scope counts the definitions the user wrote (`_BY_ACTOR`), as the step
     # rewrites their actor and keeps them.
     "pg:loom.knowledge_schema_checks": "pg_schema_checks.erase",
+    # An original's catalog row has no user column, as loom.document_blobs has none: a
+    # user scope counts only their upload records.
+    f"pg:{_CATALOG}": "pg_document_catalog.delete",
+    f"pg:{_UPLOADERS}": "pg_document_catalog.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
-PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
+PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES, _CATALOG))
 
 
 def pg_census(scope_type: str) -> dict[str, str]:
@@ -1593,9 +1822,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.cursors": (
         "a document source's sync state: stamps, statuses, counters, upstream ids and "
-        "addresses, revisions and reason codes, and the boot copy's record under org ''; "
-        "no memory or document content; deleted by the namespace erasure "
-        "(`pg_knowledge.delete`) and with the org."
+        "addresses, revisions and reason codes, the boot copy's record under org '', "
+        "under org '' the originals sweep's bytes walk position (an org, a namespace and "
+        "an original's sha256, no bytes), and the sweep's position in a namespace (an "
+        "original's sha256); no memory or document content; deleted by the namespace "
+        "erasure (`pg_knowledge.delete`, the positions `pg_document_catalog.delete`) and "
+        "with the org."
     ),
     "loom.cursor_entries": (
         "the entries of a loom.cursors row's maps keyed by document (upstream addresses, "
@@ -1606,10 +1838,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, uploads,
-# datasets, source worker metadata, schema checks, jobs or learnings queue live in, which
-# the in-use check reads. A redaction's row is not among them: it would hold the namespace
-# in use for the journal's horizon after its last memory went. Nor is the journal: each of
-# its rows has its revision, and a statement on it plans and locks every hourly partition.
+# datasets, source worker metadata, schema checks, originals' catalog and upload records,
+# jobs or learnings queue live in, which the in-use check reads. A redaction's row is not
+# among them: it would hold the namespace in use for the journal's horizon after its last
+# memory went. Nor is the journal: each of its rows has its revision, and a statement on
+# it plans and locks every hourly partition.
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_revisions",
@@ -1622,6 +1855,8 @@ PG_IN_USE_TABLES = (
     "loom.knowledge_datasets",
     *_PG_SUITES,
     "loom.knowledge_schema_checks",
+    _CATALOG,
+    _UPLOADERS,
     "loom.jobs",
     "loom.learning_candidates",
     "loom.learning_supporters",
@@ -1643,9 +1878,9 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head, revision or staged vectors, a
     knowledge document head or delivery, an ingestion job, an upload, a dataset catalog
     row, a source worker enrollment challenge, approval, account or reader row, a
-    schema-check definition, a job, or a learning candidate or supporter of (org,
-    namespace): one committed but not yet delivered to ClickHouse is in no census table
-    there."""
+    schema-check definition, an original's catalog row or upload record, a job, or a
+    learning candidate or supporter of (org, namespace): one committed but not yet
+    delivered to ClickHouse is in no census table there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
@@ -1655,6 +1890,10 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
 
 # The Postgres tables an erasure keeps a held document's rows in.
 _PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
+# The tables of originals, which a held namespace keeps but for those only erasable
+# documents name (`_pg_blob_filter`): their rows in a held namespace are not counted, and
+# its erasable originals are left to the step.
+_PG_HELD_BLOB_TABLES = frozenset({_CATALOG, _UPLOADERS})
 
 
 def _not_held(first: int) -> str:
@@ -1671,12 +1910,13 @@ async def pg_residue(
     *,
     spellings: Sequence[str] = (),
     held_documents: Sequence[tuple[str, str]] = (),
+    held_namespaces: Sequence[str] = (),
 ) -> dict[str, int]:
     """Rows still in scope per Postgres substrate; no substrate without the Postgres
     authority. A user's document heads and owed rows include those of any writer that
     name the user (`spellings`, lower-cased) as their publisher, protector or
     hidden-passage reviewer (`PERSON_COLUMNS`). The rows of `held_documents`, which a
-    legal hold keeps, are not residue."""
+    legal hold keeps, are not residue, nor are the originals' rows of `held_namespaces`."""
     if not pg.enabled():
         return {}
     census = pg_census(scope_type)
@@ -1719,7 +1959,15 @@ async def pg_residue(
                 continue
             kept = held_documents if table in _PG_HELD_TABLES else ()
             pairs: list[Any] = [[ns for ns, _ in kept], [uri for _, uri in kept]] if kept else []
-            if scope_type != "namespace" and table in _BY_ACTOR:
+            if table in _PG_HELD_BLOB_TABLES and held_namespaces:
+                in_scope = await conn.fetchval(
+                    f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}"
+                    " AND NOT (namespace = ANY($3::text[]))",
+                    org,
+                    arg,
+                    list(held_namespaces),
+                )
+            elif scope_type != "namespace" and table in _BY_ACTOR:
                 in_scope = await conn.fetchval(
                     f"SELECT count(*) FROM {table} WHERE org = $1 AND {_BY_ACTOR[table]} = ANY($2)",
                     org,
@@ -1791,6 +2039,8 @@ _WRITE_TIMES = {
     "loom.learning_candidates": "greatest(proposed_at, decided_at)",
     "loom.learning_supporters": "created_at",
     "loom.knowledge_schema_checks": "at",
+    _CATALOG: "written_at",
+    _UPLOADERS: "created_at",
 }
 
 

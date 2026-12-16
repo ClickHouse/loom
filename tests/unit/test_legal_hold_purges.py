@@ -239,7 +239,7 @@ def test_the_sweep_skips_a_held_namespace(monkeypatch: pytest.MonkeyPatch) -> No
     async def namespaces(after: Any, limit: int) -> list[tuple[str, str]]:
         return [("a", "held"), ("a", "open"), ("b", "x")] if after == ("", "") else []
 
-    async def sweep(org: str, ns: str, min_age: int) -> int:
+    async def sweep(org: str, ns: str, min_age: int, *, after: str) -> int:
         swept.append((org, ns))
         return 0
 

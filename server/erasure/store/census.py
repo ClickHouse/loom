@@ -1475,10 +1475,15 @@ async def residue_census(
     verify and `evidence_census` add. A session's raw turns are only in ClickHouse."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     if scope_type != "session":
-        held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
         out.update(
             await pg_residue(
-                org, scope_type, scope_value, spellings=spellings or (), held_documents=held
+                org,
+                scope_type,
+                scope_value,
+                spellings=spellings or (),
+                held_documents=held,
+                held_namespaces=held_ns,
             )
         )
         out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
@@ -1492,14 +1497,12 @@ async def _pg_held(
     spellings: Sequence[str],
     *,
     ch: _CHClient | None,
-) -> list[tuple[str, str]]:
-    """The documents a legal hold keeps whose Postgres rows are not residue."""
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """The scope's held namespaces and the documents a legal hold keeps, whose Postgres
+    rows are not residue."""
     if not pg.enabled() or scope_type == "session":
-        return []
-    _, pairs = await steps_held.held_addresses(
-        org, scope_type, scope_value, spellings=spellings, ch=ch
-    )
-    return pairs
+        return [], []
+    return await steps_held.held_addresses(org, scope_type, scope_value, spellings=spellings, ch=ch)
 
 
 async def table_residue(
@@ -1669,10 +1672,15 @@ async def evidence_census(
     if scope_type == "session":  # a session's raw turns are only in ClickHouse
         return out, errors
     try:
-        held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
         out.update(
             await pg_residue(
-                org, scope_type, scope_value, spellings=spellings or (), held_documents=held
+                org,
+                scope_type,
+                scope_value,
+                spellings=spellings or (),
+                held_documents=held,
+                held_namespaces=held_ns,
             )
         )
         out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))

@@ -483,6 +483,18 @@ def _knowledge_schema_checks(ch: Any, unfinished: Unfinished) -> Step:
     return schema_checks_boot.mode_step(ch, unfinished)
 
 
+def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import blobs_boot
+
+    return blobs_boot.catalog_step(ch, unfinished)
+
+
+def _document_uploaders(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import blobs_boot
+
+    return blobs_boot.uploaders_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -493,6 +505,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "run_claims_copied": _run_claims_copied,
     "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
     "heads_copied:knowledge_schema_checks": _knowledge_schema_checks,
+    "heads_copied:document_catalog": _document_catalog,
+    "heads_copied:document_uploaders": _document_uploaders,
 }
 
 

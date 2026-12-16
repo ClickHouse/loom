@@ -541,7 +541,16 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a ClickHouse restore, in the cleanup step: removes again each source worker
   registration whose account Postgres does not hold
   ([above](#connected-account-authority-after-a-restore));
-- after a Postgres restore, first (step `source_states`, right after the lease rows are
+- after a Postgres restore with a document bucket, first, before the lease rows are
+  emptied (step `originals`): relinks each catalog row that places its original's bytes in
+  ClickHouse while ClickHouse holds none, the sweep having freed them after a move to the
+  bucket the restore lost, to the object under its original's prefix, unless a write
+  restamped the row since; and refuses, changing nothing, while the restored Postgres has not passed the
+  first boot's `heads_copied:document_catalog` step and the bucket holds an object of an
+  original no `loom.document_blobs` row holds, which the next boot would not copy and the
+  bucket walk would then delete: restore a Postgres backup taken after that boot. The dry
+  run counts both;
+- after a Postgres restore, then (step `source_states`, right after the lease rows are
   emptied): runs the copy of the document sources' sync states from ClickHouse, which reads
   only its record when the restored Postgres holds its end, and after a restore to a point
   before the copy ended copies the frozen ClickHouse rows again; nothing reads or erases a
