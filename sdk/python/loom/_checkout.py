@@ -98,7 +98,7 @@ def push_remote(root: str, branch: str) -> str:
     name = git(["for-each-ref", "--format=%(push:remotename)", f"refs/heads/{branch}"], root)
     url = git(["remote", "get-url", "--push", "--", name], root) if name else None
     # A name no remote holds is a URL, as `gh pr checkout` sets for a fork's PR
-    return canonical_remote(USER_INFO.sub(r"\1", url or name or ""))
+    return canonical_remote(url or name or "")
 
 
 def trunk_ref(root: str | None = None) -> str:

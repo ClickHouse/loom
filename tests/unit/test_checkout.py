@@ -126,7 +126,7 @@ def _repository_options(
         if isinstance(action, argparse._SubParsersAction):
             for name, sub in action.choices.items():
                 yield from _repository_options(sub, (*command, name))
-        elif any(s == "--repo" or s.endswith("-repo") for s in action.option_strings):
+        elif any(s.endswith("-repo") for s in action.option_strings):
             yield " ".join(command), action
 
 
@@ -145,6 +145,7 @@ def test_every_option_that_takes_a_repository_reference_reads_it_by_the_one_rule
         "docs protect",
         "docs stale",
         "docs unprotect",
+        "pr decisions",
         "runs",
         "skill save",
         "why",

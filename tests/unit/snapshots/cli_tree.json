@@ -60355,7 +60355,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "host/owner/name; default gh's default repository, else origin",
            "metavar": null

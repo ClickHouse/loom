@@ -839,6 +839,19 @@ def test_a_repo_that_names_no_host_is_not_readable(monkeypatch, tmp_path, outsid
     assert gh.calls == [] and server.sent == []
 
 
+def test_a_repo_url_is_named_without_its_user_info(monkeypatch, tmp_path, outside, capsys) -> None:
+    """Fails when the line that names a `--repo` URL holds the user info of the URL or the
+    white space around it."""
+    server, gh = _wire(monkeypatch, tmp_path, _Server(_answer()))
+    assert _pr(capsys, "42", "--repo", " https://ci:made-up@github.com/acme ") == (
+        2,
+        "",
+        "https://github.com/acme is not a repository you can read in Loom;"
+        " pass --repo <host/owner/name>.\n",
+    )
+    assert gh.calls == [] and server.sent == []
+
+
 @pytest.mark.parametrize(
     "auth", [(1, "", "not logged in"), FileNotFoundError("gh"), subprocess.TimeoutExpired("gh", 20)]
 )
