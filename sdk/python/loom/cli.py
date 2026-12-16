@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | review | history | corrections | reports | worklist | holds |
+copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 sources | memory | namespace | instructions | repo-group | docs | agent-use | rename-plan |
 suites | definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
 pr | catch-up | questions`:
@@ -204,6 +204,7 @@ from urllib.parse import parse_qsl, urlsplit
 from loom import (
     _person_only,
     cli_agent_use,
+    cli_audit,
     cli_catch_up,
     cli_copy_rule,
     cli_corrections,
@@ -267,6 +268,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("reports", cli_reports),
     ("worklist", cli_worklist),
     ("holds", cli_holds),
+    ("audit", cli_audit),
     ("sources", cli_sources),
     ("memory", cli_memory),
     ("namespace", cli_namespace),
