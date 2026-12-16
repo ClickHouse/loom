@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import time
+import weakref
 from collections.abc import AsyncIterator, Mapping, Sequence, Set
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -877,33 +878,27 @@ async def settled_age(after: datetime | None = None) -> float:
     return float(age or 0)
 
 
-# The take-backs of a namespace this process is sending, each entry a lock and its users:
-# they wait for one Postgres lock, so they go one at a time and hold one short place.
-_taking_back: dict[tuple[str, str], tuple[asyncio.Lock, int]] = {}
+# The take-backs of a namespace this process is sending: they wait for one Postgres lock, so
+# they take turns on one lock here and hold one short place. Each waiter keeps a reference
+# to the lock, so its entry goes with the last waiter.
+_taking_back: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
 
 
 @asynccontextmanager
 async def _take_back_turn(org: str, namespace: str) -> AsyncIterator[None]:
     """This process's turn to take a commit of the namespace back, waited for until the
     request's write deadline (504 past it)."""
-    key = (org, namespace)
-    lock, users = _taking_back.get(key, (asyncio.Lock(), 0))
-    _taking_back[key] = (lock, users + 1)
+    lock = _taking_back.setdefault((org, namespace), asyncio.Lock())
     try:
-        try:
-            await asyncio.wait_for(lock.acquire(), write_deadline.left_s())
-        except TimeoutError:
-            raise write_deadline.refusal("a Postgres commit") from None
-        try:
-            yield
-        finally:
-            lock.release()
+        await asyncio.wait_for(lock.acquire(), write_deadline.left_s())
+    except TimeoutError:
+        raise write_deadline.refusal("a Postgres commit") from None
+    try:
+        yield
     finally:
-        lock, users = _taking_back[key]
-        if users == 1:
-            del _taking_back[key]
-        else:
-            _taking_back[key] = (lock, users - 1)
+        lock.release()
 
 
 async def _lock_alone_until_deadline(conn: Any, org: str, namespace: str) -> None:

@@ -392,11 +392,50 @@ async def test_a_take_back_in_a_request_waits_for_a_short_place_as_background_wo
 
 
 async def _lock_waits(conn: Any) -> int:
+    """Advisory lock waits in this test's database: the live server may share the Postgres
+    server."""
     return int(
         await conn.fetchval(
-            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
         )
     )
+
+
+async def _until_a_lock_wait(conn: Any) -> None:
+    for _ in range(50):
+        if await _lock_waits(conn):
+            return
+        await asyncio.sleep(0.1)
+    pytest.fail("no take-back came to wait for the namespace's document lock")
+
+
+async def test_a_take_back_stops_waiting_for_its_turn_at_its_write_deadline(
+    conn: Any, dsn: str, loom_sessions: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A take-back waiting for its process's turn, held by one with a later deadline behind
+    an erasure's lock, gives up at its own write deadline with 504 REQUEST_DEADLINE, and the
+    head and its key stay."""
+    import asyncpg
+
+    await _seal(conn)
+    erasure = await asyncpg.connect(dsn)
+    try:
+        async with erasure.transaction():
+            await erasure.execute(
+                f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", "o", "n"
+            )
+            holding = _take_back_in_a_request("kb://b")
+            await _until_a_lock_wait(conn)
+            monkeypatch.setattr(write_deadline, "DEADLINE_S", 1.0)
+            with pytest.raises(RequestDeadlineError):
+                await asyncio.wait_for(_take_back_in_a_request(), 5)
+            assert not holding.done()
+    finally:
+        await erasure.close()
+    await asyncio.wait_for(holding, 5)
+    assert "kb://a" in await pg_documents.heads("o", "n", ["kb://a"])
+    assert ("n", name_key_id("kb://a")) in await _keys(conn)
 
 
 async def test_a_namespaces_take_backs_hold_one_short_place_while_an_erasure_holds_its_lock(
@@ -419,10 +458,7 @@ async def test_a_namespaces_take_backs_hold_one_short_place_while_an_erasure_hol
                 f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", "o", "n"
             )
             take_backs = [_take_back_in_a_request(uri) for uri in uris]
-            for _ in range(50):
-                if await _lock_waits(conn):
-                    break
-                await asyncio.sleep(0.1)
+            await _until_a_lock_wait(conn)
             # Past the statement timeout: how long a fourth session waits for a place.
             await asyncio.sleep(0.6)
             assert await _lock_waits(conn) == 1
