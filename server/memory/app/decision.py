@@ -531,6 +531,7 @@ async def handle_decision_record(
         op="decision.record",
         explanation=lambda dep: f"the decision {outcome!r} rests on {dep}",
         evidence=evidence,
+        stored=check.stored,
         **_edge_options(input),
     )
     edges = await _link_causes(input, key, payload["outcome"], evidence)

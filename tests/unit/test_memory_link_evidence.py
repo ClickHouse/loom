@@ -87,6 +87,20 @@ def test_edge_row_carries_explanation_evidence_confidence_and_run() -> None:
     assert row["label"] == "v2" and row["tombstoned_at"] is None
 
 
+def test_edge_row_declares_the_edge_at_its_write_time() -> None:
+    # Fails when the row leaves `declared_at` out, or writes its columns in another order
+    # than the stored edge is read in: a copy of a stored edge spreads the read row, and
+    # an insert takes its columns from its first row.
+    from server.memory.app import ops as h
+    from server.memory.store import operator_edges
+
+    link = MemoryLinkInput(org="o", namespace="n", from_key="a", to_key="b")
+    row = h.edge_row(link, "a", "b", "supports", "ana")
+    assert row["created_at"] is not None and row["declared_at"] == row["created_at"]
+    read = operator_edges._WATCHED_EDGE_ROWS_SQL.split("SELECT", 1)[1].split("FROM", 1)[0]
+    assert list(row) == ["org", "namespace", *(c.strip() for c in read.split(","))]
+
+
 def test_reversed_verb_flips_the_edge_direction() -> None:
     fake = _FakeCH()
     out = _link(fake, relation="blocked_by")  # "a is blocked by b" == "b blocks a"

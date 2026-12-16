@@ -56,7 +56,9 @@ _TICK: Final = timedelta(microseconds=1)
 
 @dataclass(frozen=True, slots=True)
 class Edge:
-    """One `loom.operator_edges` row. `written_at` is its `created_at`, in whole seconds."""
+    """One `loom.operator_edges` row. `written_at` is its `created_at`, in whole seconds;
+    `declared` is when the edge was first declared, to the microsecond, and None for an
+    edge written without one (by an older build, or as a session's `precedes` order)."""
 
     from_key: str
     to_key: str
@@ -65,6 +67,7 @@ class Edge:
     author: str = ""
     run_id: str = "-"
     tombstoned: bool = False
+    declared: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

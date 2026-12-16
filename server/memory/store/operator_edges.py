@@ -63,7 +63,7 @@ async def list_live(
 # tombstone and a re-link in one second read as the last insert; `argMax` would skip a
 # NULL `tombstoned_at`.
 _WATCHED_EDGES_SQL = """
-        SELECT from_key, to_key, relation, created_at, author, run_id, tombstoned_at
+        SELECT from_key, to_key, relation, created_at, author, run_id, tombstoned_at, declared_at
         FROM loom.operator_edges FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND from_key IN {keys:Array(String)}
@@ -91,6 +91,7 @@ def as_edge(r: dict[str, Any]) -> Edge:
         author=str(r["author"] or ""),
         run_id=str(r["run_id"] or "-"),
         tombstoned=r["tombstoned_at"] is not None,
+        declared=as_aware_utc(r["declared_at"]),
     )
 
 
@@ -112,10 +113,10 @@ async def counted_edges(
 
 
 # Every stored column of the watched edges out of one key, for an edge write that copies a
-# stored edge (a re-affirm, a re-point, a move).
+# stored edge (a re-affirm, a re-point, a move), in the order `ops.edge_row` writes them.
 _WATCHED_EDGE_ROWS_SQL = """
         SELECT from_key, to_key, relation, label, explanation, evidence, confidence, weight,
-               author, run_id, created_at, tombstoned_at
+               author, run_id, created_at, tombstoned_at, declared_at
         FROM loom.operator_edges FINAL
         WHERE org = {org:String} AND namespace = {ns:String} AND from_key = {key:String}
           AND relation IN {watched:Array(String)}
@@ -134,7 +135,7 @@ async def watched_edge_rows(
 
 # The live watched edges into a key list: `to_key` has a bloom index.
 _EDGES_INTO_SQL = """
-        SELECT from_key, to_key, relation, created_at, author, run_id, tombstoned_at
+        SELECT from_key, to_key, relation, created_at, author, run_id, tombstoned_at, declared_at
         FROM loom.operator_edges FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND to_key IN {keys:Array(String)}
@@ -184,7 +185,7 @@ async def window_end(
 # The counted edges of one window of `from_key`s. A LIMIT would not bound it: FINAL over
 # the month partitions reads the whole key range before it limits, so the range is.
 _WINDOW_SQL = """
-        SELECT from_key, to_key, relation, created_at, author, run_id, tombstoned_at
+        SELECT from_key, to_key, relation, created_at, author, run_id, tombstoned_at, declared_at
         FROM loom.operator_edges FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND from_key > {after:String}/*end*/

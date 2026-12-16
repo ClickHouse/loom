@@ -5,7 +5,8 @@ record op."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 from server.core.errors import ValidationError
 from server.memory.api.models_graph import MemoryLinkInput
@@ -70,9 +71,12 @@ async def link_structural(
     evidence: list[str],
     confidence: float,
     run_id: str,
+    stored: Mapping[tuple[str, str], Mapping[str, Any]],
 ) -> dict[str, BaseException]:
     """Write a `relation` edge from `key` to each of `keys`, explained by
-    `explanation(<to key>)`; the failed ones, each with its error, logged under `op`."""
+    `explanation(<to key>)`; the failed ones, each with its error, logged under `op`. An
+    edge live in `stored` (the live stored edges out of `key` by `(to_key, relation)`)
+    keeps when it was declared, as a re-link of it through `memory.link` does."""
     from server.memory.app.ops import edge_author, edge_row, link_edge
 
     author = edge_author()
@@ -89,8 +93,11 @@ async def link_structural(
             confidence=confidence,
             run_id=run_id,
         )
+        row = edge_row(link, key, to_key, relation, author)
+        if (live := stored.get((to_key, relation))) is not None:
+            row["declared_at"] = live["declared_at"]
         try:
-            await link_edge(edge_row(link, key, to_key, relation, author))
+            await link_edge(row)
         except Exception as e:  # noqa: BLE001 — every key is tried; the call fails after
             log.warning("%s: edge %s -%s-> %s failed: %s", op, key, relation, to_key, e)
             failed[to_key] = e

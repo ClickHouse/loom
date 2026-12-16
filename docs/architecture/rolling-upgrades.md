@@ -6720,8 +6720,8 @@ full stop covers it.
 346. **Kind state carries through every write** (migration
      `257_operator_edges_declared_at.sql`, `KINDS_MIGRATION` in
      `server/memory/domain/record_kinds.py`): the migration adds the nullable
-     `operator_edges.declared_at` column, which N neither writes nor reads and N-1
-     ignores. N keeps a head's tags under `kind-status:`, `kind-status-by:`,
+     `operator_edges.declared_at` column, which N-1 ignores (rule 353 says what N writes
+     there). N keeps a head's tags under `kind-status:`, `kind-status-by:`,
      `kind-status-on:`, `set-aside:`, `set-aside-on:` and `set-aside-note:` in exact case
      through `memory.set`, `memory.update`, `memory.update_by_id`, `memory.bulk_set` and
      `memory.import`, and drops a caller's tag under one of them in any case: a lowercase
@@ -6841,6 +6841,22 @@ full stop covers it.
      is read; N-1 repeats the name, and on a code or tracker tool can answer
      `UNKNOWN_NAMESPACE` for it. A rollback leaves nothing behind.
      `tests/unit/test_mcp_request_bounds.py` checks N's answers. The mixed-version gate
+     does not check this rule.
+
+353. **Edges record when they were first declared** (`operator_edges.declared_at`, rule
+     346's column; no migration): N writes the column on every edge write of
+     `memory.link`, `decision.record` and `memory.move`: the write time for an edge with
+     no live stored row and for an edge no note watches (a relation other than
+     `depends_on` and `derived_from`, or a run reflection's edge), and the stored value
+     for a re-affirm, a re-point, a re-link of a live watched edge, a `decision.record`
+     that writes its `depends_on` edge again and a move's copies, so an edge stored
+     without one keeps none. N reads the column with every watched edge, and no note
+     reads it, so both builds raise and settle the same notes. N-1 writes no value: an
+     edge an N-1 replica writes, re-affirms or moves holds NULL from then on. The session
+     `precedes` edges hold NULL on both builds. **Rollback**: the column stays and is
+     ignored, and the values N wrote stay. `tests/unit/test_upstream_notes.py`,
+     `tests/unit/test_memory_move.py`, `tests/unit/test_kind_edges.py` and
+     `tests/integration/test_edge_declared_at.py` check the writes; the mixed-version gate
      does not check this rule.
 
 ## What checks them
