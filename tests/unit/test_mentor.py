@@ -17,7 +17,8 @@ import json
 import logging
 import re
 import textwrap
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,8 @@ from typing import Any
 
 import pytest
 
+from server.auth.context import current_auth_var
+from server.auth.jwt import AuthInfo
 from server.core import ttl_cache
 from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
@@ -964,16 +967,27 @@ def _call(
     session: str = "s1",
     org: str = "o",
     namespace: str = "ns",
+    user: str = "-",
 ) -> tuple[str, str] | None:
     return m.call_hint(
-        op, args, result, session_key=session, org=org, namespace=namespace, agent="a"
+        op,
+        args,
+        result,
+        session_key=session,
+        org=org,
+        namespace=namespace,
+        user_id=user,
+        agent="a",
     )
 
 
-# A session's state is held in the org and namespace of the call: a case marked with this
-# runs against another org and against another namespace of the same org, on one session key.
+# A session's state is held in the org, namespace and user of the call: a case marked with
+# this runs against another org, against another namespace of the same org and against
+# another user of the same namespace, on one session key.
 _elsewhere = pytest.mark.parametrize(
-    "other", [{"org": "o2"}, {"namespace": "ns2"}], ids=["another_org", "another_namespace"]
+    "other",
+    [{"org": "o2"}, {"namespace": "ns2"}, {"user": "u2"}],
+    ids=["another_org", "another_namespace", "another_user"],
 )
 
 
@@ -1042,7 +1056,7 @@ def test_set_rules_duplicate_large_value_and_churn() -> None:
 
 
 @_elsewhere
-def test_set_churn_counts_a_keys_sets_in_one_org_namespace_and_session(
+def test_set_churn_counts_a_keys_sets_in_one_org_namespace_user_and_session(
     other: dict[str, str],
 ) -> None:
     hot = {"memory_key": "hot", "value": "v"}
@@ -1055,7 +1069,9 @@ def test_set_churn_counts_a_keys_sets_in_one_org_namespace_and_session(
 
 
 @_elsewhere
-def test_a_code_is_said_once_a_session_in_each_org_and_namespace(other: dict[str, str]) -> None:
+def test_a_code_is_said_once_a_session_in_each_org_namespace_and_user(
+    other: dict[str, str],
+) -> None:
     miss = {"found": False}
     here = _call("memory.get", {"memory_key": "k"}, miss)
     assert here is not None and here[0] == "get_miss"
@@ -1066,7 +1082,7 @@ def test_a_code_is_said_once_a_session_in_each_org_and_namespace(other: dict[str
 
 
 @_elsewhere
-def test_the_session_cap_counts_the_hints_of_one_org_and_namespace(
+def test_the_session_cap_counts_the_hints_of_one_org_namespace_and_user(
     monkeypatch: pytest.MonkeyPatch, other: dict[str, str]
 ) -> None:
     monkeypatch.setattr(settings, "mentor_max_hints_per_session", 1, raising=False)
@@ -1091,6 +1107,24 @@ def test_a_caller_with_no_session_is_counted_under_its_org_namespace_and_agent()
             agent=agent,
         )
         assert hint is not None and hint[0] == "get_miss"
+
+
+def test_a_sessions_entry_holds_a_bounded_number_of_key_names() -> None:
+    """A key the session set before its entry was full keeps its count and reaches
+    `set_churn`; a key first set once the entry is full is not held or counted."""
+    stored = {"memory_id": "1"}
+    hot = {"memory_key": "hot", "value": "v"}
+    assert _call("memory.set", hot, stored) is None
+    for i in range(mentor_rules.SET_KEYS_MAX + 10):
+        assert _call("memory.set", {"memory_key": f"k{i}", "value": "v"}, stored) is None
+    held = m._session("o", "ns", "-", "s1")["set_keys"]
+    assert len(held) == mentor_rules.SET_KEYS_MAX and "hot" in held
+    late = {"memory_key": "late", "value": "v"}
+    assert [_call("memory.set", late, stored) for _ in range(6)] == [None] * 6
+    assert len(held) == mentor_rules.SET_KEYS_MAX and "late" not in held
+    assert [_call("memory.set", hot, stored) for _ in range(3)] == [None] * 3
+    churn = _call("memory.set", hot, stored)
+    assert churn is not None and churn[0] == "set_churn" and "5 times" in churn[1]
 
 
 def test_run_over_budget_fires_only_when_run_get_names_a_budget() -> None:
@@ -1333,6 +1367,151 @@ def test_http_org_namespace_and_session_are_held_apart_when_a_name_holds_a_slash
         for org, namespace, session in (("a/b", "c", "d"), ("a", "b", "c/d")):
             body = {**_HERE, "org": org, "namespace": namespace, "session_id": session}
             assert _http_code(body) == "get_miss"
+        # With no session the agent's name stands in for it, held apart the same way.
+        for org, namespace, agent in (("a/b", "c", "d"), ("a", "b", "c/d")):
+            body = {**_HERE, "org": org, "namespace": namespace, "agent": agent}
+            assert _http_code(body) == "get_miss"
+    finally:
+        ledger.set_hint_context("")
+
+
+_transports = pytest.mark.parametrize("transport", ["http", "mcp"])
+
+
+def _told(
+    transport: str, op_name: str, body: dict[str, Any], result: dict[str, Any], session: str = "s1"
+) -> tuple[str, str] | None:
+    """The hint a call of `op_name` is told over `transport` under the session id
+    `session`: the MCP session's id, or the HTTP body's `session_id`."""
+    if transport == "mcp":
+        return mcp_outcome._mentor_hint(
+            op_name, body, result, session, mcp_tools.mentor_namer(None)
+        )
+    from fastapi import Response
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http
+
+    resp = Response()
+    http._mentor_headers(OPERATIONS_BY_NAME[op_name], {**body, "session_id": session}, result, resp)
+    code = resp.headers.get("X-Loom-Hint-Code")
+    return (code, resp.headers["X-Loom-Hint"]) if code else None
+
+
+@_transports
+def test_a_call_whose_namespace_the_gate_did_not_check_is_told_nothing_and_holds_no_state(
+    transport: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate checks no namespace for `memory.verify`, so the mentor is handed none for
+    it: whatever namespace the call names, it is told nothing, holds no session state,
+    marks no profile hint said and starts no profile read."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["memory.verify"]
+    assert op.skip_namespace_authz and "namespace" in op.input_model.model_fields
+    warmed: list[tuple[str, ...]] = []
+    monkeypatch.setattr(m, "warm_profile", lambda *identity: warmed.append(identity))
+    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    by_id = {"org": "o", "namespace": "ns", "agent": "a", "memory_id": "m1"}
+    try:
+        # The agent whose profile is cached, then one with no profile cached.
+        told = [
+            _told(transport, op.name, {**by_id, "agent": agent}, {"found": False})
+            for agent in ("a", "b")
+        ]
+        published = ledger.current_hint_code()
+    finally:
+        ledger.set_hint_context("")
+    kept = m._kept("o", "ns", "a")
+    assert kept is not None
+    assert (told, published, len(m._sessions), kept.shown, warmed) == (
+        [None, None],
+        "",
+        0,
+        set(),
+        [],
+    )
+    assert not m._inflight
+
+
+@_transports
+def test_a_call_whose_namespace_the_gate_checked_is_told_its_hints(transport: str) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    assert not OPERATIONS_BY_NAME["memory.list"].skip_namespace_authz
+    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    here = {"org": "o", "namespace": "ns", "agent": "a"}
+    try:
+        of_the_profile = _told(transport, "memory.list", here, {"items": []})
+        assert of_the_profile is not None and of_the_profile[0] == "code_index_unused"
+        miss = _told(transport, "memory.get", {**here, "memory_key": "k"}, {"found": False})
+        assert miss is not None and miss[0] == "get_miss"
+    finally:
+        ledger.set_hint_context("")
+    assert len(m._sessions) == 1
+
+
+@contextmanager
+def _named_by(way: str, user: str) -> Iterator[dict[str, str]]:
+    """What names `user` on a call: a `user_id` in its body, or a token pinned to the user,
+    which its row names whatever `user_id` its body holds."""
+    if way == "body":
+        yield {"user_id": user}
+        return
+    pinned = AuthInfo(
+        subject=f"sa:{user}",
+        org="o",
+        namespaces=("ns",),
+        roles=(),
+        is_service_account=True,
+        read_user_id=user,
+    )
+    token = current_auth_var.set(pinned)
+    try:
+        yield {"user_id": "u9"}
+    finally:
+        current_auth_var.reset(token)
+
+
+@_transports
+@pytest.mark.parametrize("way", ["body", "token"])
+def test_a_sessions_hints_are_counted_for_each_user_of_a_namespace(
+    transport: str, way: str
+) -> None:
+    """Two users of one namespace under one session id, each named by its body or by the
+    token it is pinned in: each has its own count of a key's sets and its own codes said."""
+    hot = {**_HERE, "memory_key": "hot", "value": "v"}
+    stored, miss = {"memory_id": "1"}, {"found": False}
+
+    def code(user: str, op_name: str, body: dict[str, Any], result: dict[str, Any]) -> str | None:
+        with _named_by(way, user) as names:
+            hint = _told(transport, op_name, {**body, **names}, result)
+        return hint[0] if hint else None
+
+    try:
+        assert [code("u1", "memory.set", hot, stored) for _ in range(4)] == [None] * 4
+        assert code("u2", "memory.set", hot, stored) is None
+        assert code("u1", "memory.set", hot, stored) == "set_churn"
+        misses = [code(user, "memory.get", _HERE, miss) for user in ("u1", "u2", "u1", "u2")]
+        assert misses == ["get_miss", "get_miss", None, None]
+    finally:
+        ledger.set_hint_context("")
+    assert m._session("o", "ns", "u1", "s1")["set_keys"] == {"hot": 5}
+    assert m._session("o", "ns", "u2", "s1")["set_keys"] == {"hot": 1}
+
+
+@_transports
+def test_one_users_session_is_told_a_code_once_and_set_churn_at_the_fifth_set(
+    transport: str,
+) -> None:
+    user = {**_HERE, "user_id": "u1"}
+    hot = {**user, "memory_key": "hot", "value": "v"}
+    try:
+        sets = [_told(transport, "memory.set", hot, {"memory_id": "1"}) for _ in range(5)]
+        assert sets[:4] == [None] * 4
+        assert sets[4] is not None and sets[4][0] == "set_churn" and "5 times" in sets[4][1]
+        misses = [_told(transport, "memory.get", user, {"found": False}) for _ in range(2)]
+        assert misses[0] is not None and misses[0][0] == "get_miss" and misses[1] is None
     finally:
         ledger.set_hint_context("")
 

@@ -92,9 +92,11 @@ class _Kept:
 _cache: TtlCache[tuple[str, str, str, int], _Kept] = TtlCache(
     lambda: settings.mentor_ttl_seconds, name="insights.mentor_profiles", maxsize=4096
 )
-# (org, namespace, session key) -> the per-call channel's state: the codes shown, the
-# hints sent and how often each key was set.
-_sessions: TtlCache[tuple[str, str, str], dict[str, Any]] = TtlCache(
+# (org, namespace, user, session key) -> the per-call channel's state: the codes shown,
+# the hints sent and how often each key was set, for at most `SET_KEYS_MAX` keys. The
+# first three are the tenant part of the identity the call is filed under, so one session
+# id sent by two of them is two states.
+_sessions: TtlCache[tuple[str, str, str, str], dict[str, Any]] = TtlCache(
     6 * 3600.0, name="insights.mentor_sessions", maxsize=8192, fresh_s=RECENT_USE_S
 )
 _inflight: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
@@ -172,8 +174,8 @@ def profile_read_applies(org: str, namespace: str) -> bool:
     return _ttl() > 0 and bool(org) and bool(namespace)
 
 
-def _session(org: str, namespace: str, session_key: str) -> dict[str, Any]:
-    key = (org, namespace, session_key)
+def _session(org: str, namespace: str, user_id: str, session_key: str) -> dict[str, Any]:
+    key = (org, namespace, user_id, session_key)
     st = _sessions.get(key)
     if st is None:
         st = {"shown": set(), "count": 0, "set_keys": {}}
@@ -544,13 +546,15 @@ def call_hint(
     org: str,
     namespace: str,
     agent: str,
+    user_id: str = "-",
 ) -> tuple[str, str] | None:
     """(code, text) for this successful call, or None. One hint per call,
     each code at most once per session, at most `mentor_max_hints_per_session`
-    per session, a session's state held in the org and namespace of the call;
-    a profile hint at most once per agent per profile TTL, and only on a call
-    about the agent's work. Cheap: the call's own arguments and result, plus
-    the cached profile — never a read. Never raises."""
+    per session, a session's state held in the org and namespace of the call
+    and for the user it is filed under (`user_id`, "-" for a call that names
+    none); a profile hint at most once per agent per profile TTL, and only on
+    a call about the agent's work. Cheap: the call's own arguments and result,
+    plus the cached profile — never a read. Never raises."""
     try:
         if not public_diagnostics():
             return None
@@ -562,7 +566,7 @@ def call_hint(
         # shown and never reach the agent.
         if startup_recall():
             return None
-        st = _session(org, namespace, session_key or f"{org}/{namespace}/{agent}")
+        st = _session(org, namespace, user_id, session_key or f"{org}/{namespace}/{agent}")
         res = (
             result.model_dump()
             if hasattr(result, "model_dump")

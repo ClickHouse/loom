@@ -2929,7 +2929,8 @@ settings:
   # empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
-  # At most this many hints per session, each code once. [live]
+  # At most this many hints per session, each code once, counted in each namespace the
+  # session calls and for each user it names there. [live]
   # mentor_max_hints_per_session: 6
 
   # ===== Erasure: saga recovery, reclaim, purge and the external backends it cascades to =====

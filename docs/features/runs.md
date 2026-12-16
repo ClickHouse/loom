@@ -107,7 +107,7 @@ client reported. Set the budget in the run's first `run.begin`.
 The first `run.get` in a session that finds an active run over budget also carries the mentor hint
 `run_over_budget`, which the plugins hand to the model as advice. A closed run still reports `over_budget` but gets
 no hint. Like every mentor hint it is said once per session, and a caller that sends no session (the SDK, plain
-HTTP) shares one per namespace and web process, so decide on `over_budget`, not the hint.
+HTTP) shares one per namespace, user and web process, so decide on `over_budget`, not the hint.
 
 Limits:
 

@@ -2441,7 +2441,8 @@ class ContextSettings(BaseModel):
     # (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
     # section, no call hints, empty mentor.brief).
     mentor_ttl_seconds: Annotated[int, LIVE] = 3600
-    # At most this many hints per session, each code once.
+    # At most this many hints per session, each code once, counted in each namespace
+    # the session calls and for each user it names there.
     mentor_max_hints_per_session: Annotated[int, LIVE] = 6
 
 
