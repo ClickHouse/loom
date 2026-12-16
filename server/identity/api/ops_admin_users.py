@@ -18,7 +18,8 @@ admin_users = Operation(
     idempotent=True,
     required_role=Role.ORG_ADMIN,
     audit=False,
-    # Caller is platform/org admin — namespace-level grants don't apply.
+    # An org-level listing: the role is the gate, and the handler leaves out the
+    # restricted namespaces the caller may not read.
     skip_namespace_authz=True,
 )
 

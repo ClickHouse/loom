@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.auth.context import current_auth, restricted_namespaces_hidden_from
 from server.auth.login import platform_roles
 from server.core.ch import get_client
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -15,6 +16,7 @@ from server.identity.api.models_admin_users import (
     UserNamespaceGrant,
     UserSummary,
 )
+from server.identity.app.restricted_access import note_restricted_access
 
 # A subject with a contact email or a password on a namespace it owns; the others are
 # service accounts.
@@ -29,7 +31,9 @@ _HUMANS = """
 def _memberships(where: str, where_owner: str) -> str:
     """Every (subject, namespace, role) the org knows about, from two sources: the
     grants table does not always carry the owner (owners get implicit admin via the
-    namespace row). `where` narrows the grants, `where_owner` the owners."""
+    namespace row). `where` narrows the grants, `where_owner` the owners; both carry
+    `_namespace_filter`'s fragment, so neither half holds a row of a restricted
+    namespace the caller may not read."""
     return f"""
         SELECT subject, namespace, toString(role) AS role, granted_at, pending_role,
                0 AS is_owner
@@ -45,6 +49,35 @@ def _memberships(where: str, where_owner: str) -> str:
     """
 
 
+async def _namespace_filter(input: AdminUsersInput) -> tuple[str, dict[str, Any]] | None:
+    """The WHERE fragment both halves of `_memberships` take, with its parameters: it
+    leaves out the restricted namespaces the caller may not read and, with a namespace
+    named, every other one. None when the restricted set cannot be read.
+
+    Naming a restricted namespace the caller may not read matches no row, as a name the
+    org does not hold: a refusal would tell a token whose claim does not cover the name
+    that it exists. Naming one the caller may read writes its access row before the read.
+    """
+    hidden = await restricted_namespaces_hidden_from(input.org)
+    if hidden == ["*"]:
+        return None
+    # Always bound, empty included, so every caller sends one statement text.
+    where = " AND namespace NOT IN {ns_hidden:Array(String)}"
+    params: dict[str, Any] = {"ns_hidden": hidden}
+    if input.namespace:
+        where += " AND namespace = {ns:String}"
+        params["ns"] = input.namespace
+        if input.namespace not in hidden:
+            await note_restricted_access(
+                current_auth(),
+                op="admin.users",
+                org=input.org,
+                namespace=input.namespace,
+                transport="op",
+            )
+    return where, params
+
+
 async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     """Aggregate subjects from namespace_grants + namespaces.owner_email,
     join in last-active from the audit log, mark configured platform
@@ -53,19 +86,27 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
 
     Pages in subject order: a page reads only its own subjects' rows, and
     `next_cursor` resumes after the last one.
+
+    No grant, pending request or owner row of a restricted namespace the caller may not
+    read is listed or counted, and a call that names one is answered as a call that
+    names a namespace with no members. With the restricted set unread, no user is listed.
     """
     from server.settings import settings as _settings
 
     ch = get_client()
-    admin_emails = _settings.platform_admins_set
+    platform_admins = sorted(_settings.platform_admins_set) if _sees_platform_admins() else []
     scope = ("admin.users", input.org, input.namespace or "", str(input.include_service_accounts))
     after = decode_bound_key(input.cursor, scope) if input.cursor else ""
-    params: dict[str, Any] = {"org": input.org, "after": after, "lim": input.limit + 1}
-
-    ns_filter = ""
-    if input.namespace:
-        ns_filter = " AND namespace = {ns:String}"
-        params["ns"] = input.namespace
+    narrowed = await _namespace_filter(input)
+    if narrowed is None:
+        return AdminUsersOutput(users=[], total=0, platform_admins_configured=platform_admins)
+    ns_filter, ns_params = narrowed
+    params: dict[str, Any] = {
+        "org": input.org,
+        "after": after,
+        "lim": input.limit + 1,
+        **ns_params,
+    }
     everyone = _memberships(ns_filter, ns_filter)
     humans = "" if input.include_service_accounts else _HUMANS
 
@@ -191,14 +232,13 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         truncated=next_cursor is not None,
         total_pending_elevations=pending_count,
         total_active_last_7d=active_count,
-        platform_admins_configured=sorted(admin_emails) if _sees_platform_admins() else [],
+        platform_admins_configured=platform_admins,
     )
 
 
 def _sees_platform_admins() -> bool:
     """The configured platform-admin list names operators of the whole deployment, not
     members of this org: a platform admin (or the auth-off operator) reads it."""
-    from server.auth.context import current_auth
     from server.operations.base import Role
 
     auth = current_auth()
