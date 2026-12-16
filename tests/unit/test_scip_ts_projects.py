@@ -499,6 +499,20 @@ def test_delta_matches_a_trailing_slash_single_star_directory_glob(tmp_path: Pat
     # the star names a directory component, not a file beside the member
     assert select_projects_for_delta(projects, ["shared/x.ts"], checkout=tmp_path) == []
     assert select_projects_for_delta(projects, ["root.ts"], checkout=tmp_path) == []
+    # a star and a fixed directory both end in separators: the entry names the
+    # directories under every directory the star matches, files under any of them
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/*/src/"]}),
+    )
+    assert select_projects_for_delta(projects, ["shared/a/src/x.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/a/src/d/x.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/a/src.ts"], checkout=tmp_path) == []
     # the bare `**` branch spans a newline-containing path as `**/` does
     assert _MOD._entry_matches("shared/a\nb.ts", "shared/**")
     assert _MOD._entry_matches("shared/a\nb/x.ts", "shared/**/*.ts")
