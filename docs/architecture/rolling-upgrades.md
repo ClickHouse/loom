@@ -7353,12 +7353,13 @@ full stop covers it.
      `DELETE /mcp`; no migration, no stored form): N keeps a session's agent and whether
      its reading rule was sent for the token's org and subject and the session id
      together. A client that sends one token on every request of a session is served
-     alike by both builds. One that sends `initialize` with no token, or under another
-     token than its calls, under a session id it chose itself writes on N as the default
-     agent unless a call names `agent`, and on N-1 as the agent its `initialize` named;
-     under an id the server assigned it writes on N as the agent the id names. A
-     rollback leaves nothing behind. `tests/unit/test_mcp_session_state_by_caller.py`
-     checks N's answers. The mixed-version gate does not check this rule.
+     alike by both builds. One that sends `initialize` with no token, or under a token
+     of another org or subject than its calls, under a session id it chose itself writes
+     on N as the default agent unless a call names `agent`, and on N-1 as the agent its
+     `initialize` named; under an id the server assigned it writes on N as the agent the
+     id names. A rollback leaves nothing behind.
+     `tests/unit/test_mcp_session_state_by_caller.py` checks N's answers. The
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

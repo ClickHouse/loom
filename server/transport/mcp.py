@@ -276,7 +276,7 @@ async def _dispatch_request(
     """Process one JSON-RPC request. Returns response or None (notification).
 
     ``client_name`` is the resolved MCP `clientInfo.name` for this request
-    (inline on `initialize`, else cached against `Mcp-Session-Id`). Threaded
+    (inline on `initialize`, else kept for the caller's session). Threaded
     into the write/observability paths so provenance is attributed to the
     actual client rather than the default agent.
 

@@ -3,16 +3,16 @@ together: the agent its client's name gave it, whether the reading rule of `loom
 was sent, and a claimed run's check.
 
 The caller of a request is its token's org and subject; every request with no token is one
-caller. The same session id under another token is another session, served as any new one:
-its `initialize` is answered with the id echoed and names the agent of its own later calls,
-its `DELETE /mcp` drops its own kept agent, and its searches use up its own reading rule.
-A session whose calls come from another caller than its `initialize` reads no kept agent:
-it writes as the agent a server-assigned id names, else as the default agent."""
+caller. The same session id under a token of another org or subject is another session,
+served as any new one: its `initialize` is answered with the id echoed and names the agent
+of its own later calls, its `DELETE /mcp` drops its own kept agent, and its searches use up
+its own reading rule. A session whose calls come from another caller than its `initialize`
+reads no kept agent: it writes as the agent a server-assigned id names, else as the default
+agent."""
 
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,7 @@ from server.transport import mcp, mcp_auth, mcp_call, mcp_identity, mcp_runs, mc
 from server.transport.lean_results import SINGLE_CHANNEL_AGENTS, STRUCTURED_POINTER
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 from tests.unit.nesting_transports import probe, tool, wire
+from tests.unit.principals import principal
 from tests.unit.test_loom_search_mcp_render import _make_harness
 
 _TRANSPORT = Path(mcp.__file__).parent
@@ -45,13 +46,8 @@ _RESULT = '{"ran": true}'
 
 
 def _token(subject: str, org: str = "o", token_id: str = "t1") -> AuthInfo:
-    return AuthInfo(
-        subject=subject,
-        org=org,
-        namespaces=("n", "team", "alice"),
-        roles=(Role.WRITER,),
-        is_service_account=True,
-        token_id=token_id,
+    return principal(
+        Role.WRITER, org=org, namespaces=("n", "team", "alice"), subject=subject, token_id=token_id
     )
 
 
@@ -114,11 +110,6 @@ def _charged(name: str, _auth: Any, _args: Any) -> CallerCharge:
     return CallerCharge(None, None, name, "", None)
 
 
-def _forget() -> None:
-    mcp_identity._MCP_AGENT_BY_SESSION.clear()
-    mcp_tools._INSTRUCTED.clear()
-
-
 @dataclass
 class _Sessions:
     """`/mcp` around a probe write, with the caller and agent each write was filed under
@@ -150,7 +141,7 @@ class _Sessions:
 
 
 @pytest.fixture
-def sessions(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Sessions]:
+def sessions(monkeypatch: pytest.MonkeyPatch) -> _Sessions:
     """A probe write behind `/mcp`, each bearer verified as its made-up token. A call's
     default agent is the one its session's client name gives, as in service."""
     filed: list[tuple[str, str]] = []
@@ -187,9 +178,7 @@ def sessions(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Sessions]:
     monkeypatch.setattr(mcp_auth, "_may_read", _may_read)
     monkeypatch.setattr(mcp_runs, "close_session", _closed)
     monkeypatch.setattr("server.transport.gates.charge_call", _charged)
-    _forget()
-    yield _Sessions(client, write, filed, closed)
-    _forget()
+    return _Sessions(client, write, filed, closed)
 
 
 def _no_auth(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -288,7 +277,7 @@ def test_with_no_token_one_session_id_is_one_session(
 
 
 @pytest.fixture
-def searches(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+def searches(monkeypatch: pytest.MonkeyPatch) -> Any:
     """`loom_search` behind `/mcp` with every I/O edge stubbed and memory hits in each
     answer: what a search of `bearer` under `session` carries, the rule or its pointer."""
     _make_harness(monkeypatch)
@@ -304,9 +293,7 @@ def searches(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
         assert rule is not (mcp_tools.READER_RULE_POINTER.strip() in text)
         return "rule" if rule else "pointer"
 
-    _forget()
-    yield _search
-    _forget()
+    return _search
 
 
 @pytest.mark.parametrize("second", ["another-subject", "token-of-every-org"])
@@ -346,23 +333,51 @@ _NOT_BY_SESSION = {
 }
 
 
+def _caches_of(tree: ast.Module) -> dict[str, str]:
+    """Each module-level `TtlCache` of a module: its name and its annotation, empty for
+    a cache declared without one."""
+    found: dict[str, str] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign | ast.AnnAssign):
+            continue
+        built = node.value
+        if not isinstance(built, ast.Call) or getattr(built.func, "id", "") != "TtlCache":
+            continue
+        target = node.target if isinstance(node, ast.AnnAssign) else node.targets[0]
+        annotation = node.annotation if isinstance(node, ast.AnnAssign) else None
+        found[ast.unparse(target)] = ast.unparse(annotation) if annotation else ""
+    return found
+
+
 def _module_caches() -> dict[str, str]:
     """Each module-level `TtlCache` of the transport package: its name and its annotation."""
     found: dict[str, str] = {}
     for path in sorted(_TRANSPORT.glob("*.py")):
-        for node in ast.parse(path.read_text(encoding="utf-8")).body:
-            if not isinstance(node, ast.AnnAssign) or not isinstance(node.target, ast.Name):
-                continue
-            annotation = ast.unparse(node.annotation)
-            if annotation.startswith("TtlCache["):
-                found[node.target.id] = annotation
+        found.update(_caches_of(ast.parse(path.read_text(encoding="utf-8"))))
     return found
+
+
+def test_the_census_finds_a_cache_however_it_is_declared() -> None:
+    """A cache is found by the call that builds it, so one declared `Final[...]` or
+    with no annotation is in the census too."""
+    source = (
+        "_PLAIN: TtlCache[CallerSession, str] = TtlCache(name='a', ttl_s=1)\n"
+        "_FINAL: Final[TtlCache[str, str]] = TtlCache(name='b', ttl_s=1)\n"
+        "_BARE = TtlCache(name='c', ttl_s=1)\n"
+        "_NO_CACHE: dict[str, str] = {}\n"
+        "_DECLARED: TtlCache[str, str]\n"
+    )
+    assert _caches_of(ast.parse(source)) == {
+        "_PLAIN": "TtlCache[CallerSession, str]",
+        "_FINAL": "Final[TtlCache[str, str]]",
+        "_BARE": "",
+    }
 
 
 def test_every_transport_cache_of_a_session_is_keyed_by_its_caller() -> None:
     """Each module-level cache of the transport is listed here by how it is keyed: by the
     caller's session, or with the reason it needs none. A session id is the client's
-    choice, so what a process keeps for one it keeps for the id's caller."""
+    choice, so what the transport keeps for one it keeps for the id's caller."""
     caches = _module_caches()
     assert set(caches) == _BY_CALLER_SESSION | set(_NOT_BY_SESSION)
     unkeyed = {name for name in _BY_CALLER_SESSION if "CallerSession" not in caches[name]}

@@ -313,13 +313,13 @@ What a client gets with and without a plugin is in
   or, for requests with no token, the one caller they all are. What a server process
   keeps for a session (the agent its client's name gave it, whether the reading rule of
   `loom_search` was sent) and the session's implicit run are kept for that caller and
-  that id together, so the same id under another token is another session, served as
-  any new one. The client's `clientInfo.name` is kept for the session and becomes the
-  `agent` of later calls, slugified (`Cursor` → `cursor`; absent →
+  that id together, so the same id under a token of another org or subject is another
+  session, served as any new one. The client's `clientInfo.name` is kept for the session
+  and becomes the `agent` of later calls, slugified (`Cursor` → `cursor`; absent →
   `claude-desktop`). A name that is blank or cannot be listed (the rule for a name
   under [Errors](#errors)) names no client: the session writes as the agent it already
-  has, else the agent its id names, else the default agent. The cache is in-process and
-  bounded.
+  has, else the agent its id names, else the default agent. What a process keeps for a
+  session is in-process and bounded.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default

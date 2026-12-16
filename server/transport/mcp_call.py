@@ -697,7 +697,7 @@ async def _input_with_readable_run(call: _AdmittedCall) -> BaseModel:
 CLAIM_FIRST_OPS: Final = frozenset({"decision.record"})
 # (the caller's MCP session, org, namespace, claimed run) → the run was the caller's
 # active run when checked. A session id is the client's choice, so the caller is part
-# of the key: another token sending the same id is checked on its own.
+# of the key: another caller sending the same id is checked on its own.
 _CLAIMED: TtlCache[tuple[_mcp_runs.CallerSession, str, str, str], bool] = TtlCache(
     _mcp_runs.CHECK_INTERVAL_S, name="transport.mcp_claimed_runs", maxsize=_mcp_runs.SESSION_RUN_CAP
 )
