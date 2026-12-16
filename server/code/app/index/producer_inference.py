@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # `<sha>:<scope>:<producer>,...`: the tiers the tree of commit `sha` calls for under the
-# entry's `tree_scope`, published by its ingest pass once `sha` is its indexed head
+# entry's `tree_scope`, then `;` and the same for the head the commit replaced
 TREE_KEY = "tree_producers"
 # The head and the tree published with it, read together so one judges the other
 HEAD_KEYS: tuple[str, ...] = ("git_head", TREE_KEY)
@@ -142,18 +142,25 @@ def _tree_row(value: str) -> tuple[str, str, str]:
     return (parts[0], parts[1], parts[2]) if len(parts) == 3 else ("", "", "")
 
 
+def _tree_rows(value: str) -> list[tuple[str, str, str]]:
+    """A `TREE_KEY` value's entries, newest first, each as `_tree_row` reads it; an entry
+    with no commit is left out."""
+    return [row for row in map(_tree_row, value.split(";")) if row[0]]
+
+
 def published_tree(state: IndexState, cfg: RepoConfig) -> list[str] | None:
-    """The tiers the tree of the indexed head (`git_head`) calls for, as the ingest pass
-    published them with that commit, read from one state snapshot and never from the live
-    file rows, which a writer of the next commit may already have changed. None when the
-    published row names another commit or another scope: none was published yet, a writer
-    that does not publish it (a previous build, a bootstrap, a reset) moved the head, or
-    the entry's prefixes or exclusions changed since. A status or coverage answer then
-    waits on every tier the entry may run, so it never makes a commit ready early."""
-    sha, scope, tiers = _tree_row(state_value(state, TREE_KEY))
-    if not sha or sha != state_value(state, "git_head") or scope != tree_scope(cfg):
-        return None
-    return [p for p in tiers.split(",") if p in MARKERS]
+    """The tiers the tree of the indexed head (`git_head`) calls for, from the entry the
+    row holds for that commit, read from one state snapshot and never from the live file
+    rows, which a writer of the next commit may already have changed. None when no entry
+    names the head under the entry's scope: none was published yet, the publish failed, a
+    previous build moved the head, or the entry's prefixes or exclusions changed since. A
+    status or coverage answer then waits on every tier the entry may run, so it never makes
+    a commit ready early."""
+    head, scope = state_value(state, "git_head"), tree_scope(cfg)
+    for sha, row_scope, tiers in _tree_rows(state_value(state, TREE_KEY)):
+        if sha == head and row_scope == scope:
+            return [p for p in tiers.split(",") if p in MARKERS]
+    return None
 
 
 def watermarked_producers(state: IndexState) -> tuple[str, ...]:
@@ -220,23 +227,27 @@ async def publish_tree(
     repo: object, cfg: RepoConfig, sha: str, *, base: str = "", only_if_missing: bool = False
 ) -> None:
     """Publish the tiers commit `sha`'s tree calls for (`commit_producers`) under the entry's
-    scope once `sha` is its indexed head. The ingest pass calls it. With `base`, the commit
-    before `sha`, whose row is published under the same scope, a diff that touches no build
-    or ignore file carries its tiers over. With `only_if_missing` a row that names `sha`
-    and the scope is kept. Soft: when the read or the write fails the row keeps naming an
-    older commit or scope, which reads as unknown."""
+    scope. A writer of `git_head` calls it before it moves the head to `sha`. The row keeps
+    the entry of the head it replaces, so a reader on either side of that move finds the
+    tree of the head it reads. With `base`, the commit before `sha`, whose entry the row
+    holds under the same scope, a diff that touches no build or ignore file carries its
+    tiers over. With `only_if_missing` a row that holds `sha` under the scope is kept. Soft:
+    when the read or the write fails the row keeps its entries, and a head moved to `sha`
+    reads as unknown."""
     org, ns = cfg.org, cfg.namespace
     try:
         scope = tree_scope(cfg)
         published = str(await repo.get_state(org, ns, TREE_KEY) or "")  # type: ignore[attr-defined]
-        prev, prev_scope, tiers = _tree_row(published)
-        if only_if_missing and (prev, prev_scope) == (sha, scope):
+        rows = _tree_rows(published)
+        if only_if_missing and any((s, sc) == (sha, scope) for s, sc, _ in rows):
             return
-        if not (base and (prev, prev_scope) == (base, scope)) or await _tree_inputs_changed(
-            cfg, base, sha
-        ):
+        tiers = next((t for s, sc, t in rows if base and (s, sc) == (base, scope)), None)
+        if tiers is None or await _tree_inputs_changed(cfg, base, sha):
             tiers = ",".join(await commit_producers(cfg, sha))
-        await repo.set_state(org, ns, TREE_KEY, f"{sha}:{scope}:{tiers}")  # type: ignore[attr-defined]
+        head = str(await repo.get_state(org, ns, "git_head") or "")  # type: ignore[attr-defined]
+        kept = [r for r in rows if r[0] == head and r[0] != sha][:1]
+        value = ";".join(":".join(r) for r in [(sha, scope, tiers), *kept])
+        await repo.set_state(org, ns, TREE_KEY, value)  # type: ignore[attr-defined]
     except Exception as e:  # noqa: BLE001 — the commit landed; readers wait on every tier
         degradations.partial("code_index", "compiler_inference_unpublished", e)
         logger.warning("compiler inference not published for %s@%s: %s", ns, sha[:12], e)

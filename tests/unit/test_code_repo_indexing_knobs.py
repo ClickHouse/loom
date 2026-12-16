@@ -118,6 +118,28 @@ def _published_repo(*tiers: str) -> _StateRepo:
     return _StateRepo({"git_head": head, pi.TREE_KEY: row})
 
 
+class _HeadWatch(_StateRepo):
+    """State rows whose every write is checked: once `git_head` names a commit, the tree row
+    must hold that commit's entry. `unknown` lists the keys whose write left it without one."""
+
+    def __init__(self, state: dict[str, str], cfg: Any) -> None:
+        super().__init__(state)
+        self.cfg = cfg
+        self.unknown: list[str] = []
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        self.state[key] = value
+        rows = {k: {"value": v} for k, v in self.state.items()}
+        if self.state.get("git_head") and pi.published_tree(rows, self.cfg) is None:
+            self.unknown.append(key)
+
+    async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+        return {k: {"value": v} for k, v in self.state.items()}
+
+    async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+        return 0, 0
+
+
 @pytest.mark.asyncio
 async def test_worker_ownership_by_name_or_by_marker() -> None:
     repo = _published_repo("go")
@@ -143,10 +165,10 @@ def test_the_tiers_an_entry_runs_follow_its_tree() -> None:
 
 
 def test_the_published_tree_answers_only_for_the_head_and_scope_it_names() -> None:
-    """A row that names another commit (none published yet, or a head moved by a writer
-    that does not publish it) or another scope (the entry's prefixes or exclusions
-    changed) is unknown: a status or coverage answer then waits on every tier the entry
-    may run."""
+    """A row with no entry for the head's commit (none published yet, a failed publish, or a
+    head an older build moved) or only one under another scope (the entry's prefixes or
+    exclusions changed) is unknown: a status or coverage answer then waits on every tier the
+    entry may run."""
     a, b = "a" * 40, "b" * 40
     cfg = _Entry()
     scope = pi.tree_scope(cfg)
@@ -165,15 +187,18 @@ def test_the_published_tree_answers_only_for_the_head_and_scope_it_names() -> No
     assert pi.published_tree(state(f"{b}:go"), cfg) is None
     assert pi.published_tree(state(None), cfg) is None
     assert pi.published_tree({pi.TREE_KEY: {"value": f":{scope}:go"}}, cfg) is None
+    assert pi.published_tree(state(f"{a}:{scope}:go;{b}:{scope}:clang"), cfg) == ["clang"]
+    assert pi.published_tree(state(f"{b}:{scope}:clang;{a}:{scope}:go"), cfg) == ["clang"]
+    assert pi.published_tree(state(f"{a}:{scope}:go;{b}:other:clang"), cfg) is None
 
 
 @pytest.mark.asyncio
-async def test_the_commit_walk_publishes_each_tree_after_its_head_and_before_the_next_rows(
+async def test_the_commit_walk_publishes_each_tree_before_its_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The cursor names each commit before its first file row and is cleared once
-    `git_head` names it; the commit's tree is published then, before the next commit's
-    first row."""
+    """The cursor names each commit before its first file row. Once the commit's rows land,
+    its tree is published, then `git_head` names it and the cursor clears. The row keeps the
+    entry of the head the commit replaced."""
     import server.workers.cost_event as cost_event
     from server.code.app.index import pass_stream
     from server.code.app.index.pass_budget import CodeIngestResult
@@ -216,15 +241,46 @@ async def test_the_commit_walk_publishes_each_tree_after_its_head_and_before_the
     assert events == [
         (slice_key, f"{b}..{c}:0"),
         ("rows", c),
+        (pi.TREE_KEY, f"{c}:{scope}:clang"),
         ("git_head", c),
         (slice_key, ""),
-        (pi.TREE_KEY, f"{c}:{scope}:clang"),
         (slice_key, f"{c}..{d}:0"),
         ("rows", d),
+        (pi.TREE_KEY, f"{d}:{scope}:typescript,clang;{c}:{scope}:clang"),
         ("git_head", d),
         (slice_key, ""),
-        (pi.TREE_KEY, f"{d}:{scope}:typescript,clang"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_no_reader_sees_a_head_the_commit_walk_moved_without_its_tree(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each commit's tree is published before `git_head` names it, and the row keeps the
+    entry of the head it replaces, so a reader between the two writes finds the tree of the
+    head it reads. b touches no build file and carries a's tiers over; c adds package.json."""
+    import server.workers.cost_event as cost_event
+    from server.code.app.index import pass_stream
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    async def ingest_commit(*args: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pass_stream, "_ingest_commit", ingest_commit)
+    monkeypatch.setattr(cost_event, "emit_worker_cost_event_for", lambda **kw: None)
+    a = _commit(tmp_path, {"go.mod": "module t\n"})
+    b = _commit(tmp_path, {"main.go": "package main\n"})
+    c = _commit(tmp_path, {"package.json": "{}\n"})
+    cfg = _Entry(git_dir=str(tmp_path / ".git"), path_prefixes=("",))
+    scope = pi.tree_scope(cfg)
+    repo = _HeadWatch({"git_head": a, pi.TREE_KEY: f"{a}:{scope}:go"}, cfg)
+    stream = pass_stream.CommitStream(cfg, repo, c, a, [b, c], CodeIngestResult())
+    stream._ctx = {}
+    assert await stream.step() is True and await stream.step() is True
+    assert repo.state["git_head"] == c and repo.unknown == []
+    assert repo.state[pi.TREE_KEY] == f"{c}:{scope}:go,typescript;{b}:{scope}:go"
+    assert await pi.worker_owns(repo, cfg, "typescript") is True
+    assert await pi.worker_owns(repo, cfg, "clang") is False
 
 
 @pytest.mark.asyncio

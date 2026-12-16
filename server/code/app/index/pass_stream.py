@@ -241,10 +241,11 @@ class CommitStream:
                 done,
             )
             return None
-        # `git_head` first: a reader sees the cursor or the new head, never neither.
+        # The tree before the head: no reader sees the new head without its tree
+        await publish_tree(self.repo, cfg, sha, base=self.base)
+        # `git_head` before the cursor: a reader sees the cursor or the new head, never neither.
         await self.repo.set_state(org, ns, "git_head", sha, detail=f"base {self.base[:12]}")
         await self.repo.set_state(org, ns, SLICE_KEY, "")
-        await publish_tree(self.repo, cfg, sha, base=self.base)
         self.result.commits += 1
         self.result.commits_done += 1
         self.landed += 1
