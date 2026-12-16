@@ -84,9 +84,45 @@ def test_token_file_and_config_file_overrides(tmp_path: Path) -> None:
     assert _client.resolve_token(None, home, env) == ("alt", str(tmp_path / "alt.tok"))
     env["LOOM_CONFIG_FILE"] = str(tmp_path / "alt.json")
     assert _client.resolve_token(None, home, env) == ("alt", str(tmp_path / "alt.tok"))
-    assert _client.resolve_server_url(None, home, env) == ("https://alt", _client.CONFIG_SOURCE)
+    assert _client.resolve_server_url(None, home, env) == (
+        "https://alt",
+        str(tmp_path / "alt.json"),
+    )
     (tmp_path / "alt.tok").write_text("\n")
-    assert _client.resolve_token(None, home, env) == ("alt-cfg", _client.CONFIG_SOURCE)
+    assert _client.resolve_token(None, home, env) == ("alt-cfg", str(tmp_path / "alt.json"))
+
+
+def test_a_value_read_from_the_file_loom_config_file_names_is_said_to_come_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a line names `~/.loom/config.json` as the source of a token or an
+    address read from the file `LOOM_CONFIG_FILE` names: the person is sent to a file
+    the run did not read."""
+    from server.cli import workers_cmd
+
+    home = empty_home(monkeypatch, tmp_path)
+    work = tmp_path / "work.json"
+    work.write_text(json.dumps({"token": "sk-made\tup-key", "url": "https://alt.example/"}))
+    env = {"LOOM_CONFIG_FILE": str(work)}
+    assert _client.resolve_server_url(None, home, env) == ("https://alt.example", str(work))
+    assert _client.found_token(None, home, env) == ("sk-made\tup-key", str(work))
+    monkeypatch.setenv("LOOM_CONFIG_FILE", str(work))
+    args = argparse.Namespace(server_url=None, token=None, profile=None, worker=None)
+    with pytest.raises(SystemExit) as refused:
+        workers_cmd._cmd_status(args)
+    assert refused.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"the token from {work} must be printable ASCII")
+    assert _client.CONFIG_SOURCE not in err
+
+
+def test_a_value_read_from_the_home_config_file_keeps_its_label(tmp_path: Path) -> None:
+    """Fails when the config file of the home is named by anything but `CONFIG_SOURCE`
+    while `LOOM_CONFIG_FILE` is unset or empty."""
+    home = _home(tmp_path, config={"token": "cfg", "url": "https://cfg/"})
+    for env in ({}, {"LOOM_CONFIG_FILE": ""}):
+        assert _client.resolve_server_url(None, home, env)[1] == _client.CONFIG_SOURCE
+        assert _client.found_token(None, home, env) == ("cfg", _client.CONFIG_SOURCE)
 
 
 def test_server_url_order(tmp_path: Path) -> None:

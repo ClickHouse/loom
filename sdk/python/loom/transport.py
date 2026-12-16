@@ -7,6 +7,12 @@ never exposes the credential through `repr()`, names its server in a `repr()` or
 an error without any `user:password@`, query or fragment
 (`loom._address.server_shown`), parses `Retry-After` as seconds or an HTTP-date,
 and hands back the response metadata (`CallResult`) when a caller asks for it.
+
+Before anything is sent it refuses a route that is not a path on its server
+(`ValueError`) and a header of a call or of a stream that a request cannot carry
+(`check_headers`): a name that is not an HTTP token, or a value that is not printable
+ASCII text with no space at either end. The HTTP library is never handed such a header,
+so the refusal is the same on every HTTP version.
 """
 
 from __future__ import annotations
@@ -29,8 +35,8 @@ from typing import Any
 
 import httpx
 
-from loom._address import sendable, server_shown
-from loom._logging import logger, redact_headers, redact_secret
+from loom._address import path_shown, sendable, server_shown
+from loom._logging import is_header_name, logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
@@ -294,6 +300,53 @@ def unreachable_error(
     return err
 
 
+# The headers the SDK builds from an argument, by the name it writes them under: the
+# refusal of one names that argument.
+_ARGUMENT_HEADERS = {"Idempotency-Key": "idempotency_key", "X-Loom-Namespace": "namespace"}
+
+
+def _is_header_value(value: object) -> bool:
+    """Whether `value` is a header value a request can carry: printable ASCII text with no
+    space at either end, the empty text included. A `bytes` value is read one character a
+    byte."""
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
+    return isinstance(value, str) and _header_text(value) and value == value.strip()
+
+
+def _not_sent(where: str, fault: str) -> LoomError:
+    """The refusal of a request to `where` before anything is sent: `input`, not
+    retryable."""
+    err = LoomError(f"{where}: not sent: {fault}")
+    _set_sdk_class(err, "input", False)
+    return err
+
+
+def check_header_value(where: str, value: object, argument: str) -> None:
+    """Raise unless `value`, which the request to `where` carries as a header, is one a
+    request can carry. The refusal names `argument`, what the caller passed the value
+    as, and holds no part of the value."""
+    if not _is_header_value(value):
+        raise _not_sent(
+            where, f"{argument} must be printable ASCII text with no space at either end"
+        )
+
+
+def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
+    """Raise for the first of `headers` that the request to `where` cannot carry: a name
+    that is not an HTTP token, or a value that is not printable ASCII text with no space
+    at either end. `source` is what the caller passed them as. The refusal names it, or
+    the argument a header of the SDK's own is built from, and holds no header name and
+    no value: a name a caller wrote is caller text as much as a value is. Asked before
+    the HTTP library is handed a header, so the answer is the same on every HTTP
+    version."""
+    for name, value in headers.items():
+        if not is_header_name(name):
+            raise _not_sent(where, f"a header name of {source} is not an HTTP token")
+        argument = _ARGUMENT_HEADERS.get(name, f"a header value of {source}")
+        check_header_value(where, value, argument)
+
+
 # The request header that declares session protection; the server reads exactly `v1`.
 SESSION_PROTECTION_HEADER = "X-Loom-Session-Protection"
 
@@ -542,6 +595,13 @@ class Transport:
         per_token = max(0.0, state.reset_s / max(state.limit, 1))
         return min(per_token, self._MAX_PACING_SLEEP_S)
 
+    def _require_path(self, path: str) -> None:
+        """Raise `ValueError` for a route that is not a path on this server: the
+        credential goes nowhere else. The text repeats the route as `path_shown` shows
+        it."""
+        if not path.startswith("/") or path.startswith("//"):
+            raise ValueError(f"not a path on {server_shown(self._base_url)}: {path_shown(path)}")
+
     async def post(
         self,
         op_path: str,
@@ -551,7 +611,8 @@ class Transport:
         timeout_s: float | None = None,
         retry: RetryPolicy | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """POST to /v1/{op} and return the decoded body; see `post_with_meta`."""
+        """POST to /v1/{op} and return the decoded body; see `post_with_meta`, also for
+        the `op_path` and the `idempotency_key` it refuses before anything is sent."""
         result = await self.post_with_meta(
             op_path, payload, idempotency_key, timeout_s=timeout_s, retry=retry
         )
@@ -600,8 +661,7 @@ class Transport:
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
-        if not path.startswith("/") or path.startswith("//"):
-            raise ValueError(f"not a path on {server_shown(self._base_url)}: {path!r}")
+        self._require_path(path)
         request_id = str(uuid.uuid4())
         headers = {**self._ident_headers, "X-Request-Id": request_id}
         if content is not None:
@@ -660,12 +720,15 @@ class Transport:
         is: the server refuses it before the answer starts.
         Raises the typed error for a 4xx/5xx, and `unreachable_error` for a
         connection that fails before or while the body is read. `read_timeout_s`
-        bounds each read (default: the transport's timeout)."""
+        bounds each read (default: the transport's timeout). A `path` that is not a
+        path on this server raises `ValueError`, and a header of `headers` that a
+        request cannot carry raises the `input` `LoomError` of `check_headers`;
+        nothing is sent for either."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
-        if not path.startswith("/") or path.startswith("//"):
-            raise ValueError(f"not a path on {server_shown(self._base_url)}: {path!r}")
+        self._require_path(path)
+        check_headers(path, headers or {}, "headers")
         request_id = str(uuid.uuid4())
         sent = {
             **self._ident_headers,
@@ -709,11 +772,13 @@ class Transport:
         """POST to /v1/{op} with retries on 5xx/429; return body and metadata.
 
         Args:
-            op_path: Operation path appended to the base URL.
+            op_path: Operation path appended to the base URL: a path on this
+                server, starting with one `/`.
             payload: JSON request body.
             idempotency_key: Sent as the Idempotency-Key header; when omitted,
                 a UUID is generated for an op the server replays (any but a
-                read-only one).
+                read-only one). Printable ASCII text with no space at either
+                end.
             timeout_s: Per-call override of the Transport's timeout. With
                 neither set, an op that declares a longer timeout
                 (`OpSpec.client_timeout_s`) waits that long for its answer;
@@ -722,36 +787,48 @@ class Transport:
                 digits, `.`, `_` or `-`, the form the server keeps; a UUID
                 is sent instead when it is omitted or of another form. The
                 server echoes the id, the log lines name it, and every
-                `LoomError` this call raises carries it as `.request_id`.
+                `LoomError` of a request this call sent carries it as
+                `.request_id`.
             retry: A `RetryPolicy` or a dict of its fields overriding the
                 Transport's policy for this call (`{"max_attempts": 1}`
                 disables retries).
             extra_headers: More request headers for this call, for example
-                `X-Loom-Run-Id`, which labels the call with a run.
+                `X-Loom-Run-Id`, which labels the call with a run. Each name is
+                an HTTP token and each value printable ASCII text with no space
+                at either end, in `str` or in `bytes`.
 
         Returns:
             A `CallResult`: the decoded JSON body plus the request id, the
             server's schema version, its timing and rate-limit reading.
 
         Raises:
+            ValueError: `op_path` is not a path on this server. Nothing is sent.
             RateLimited: On a 429 past the pacing budget (see `Transport`).
             NotAppliedError: On a 2xx answer that shows a field the payload sent
                 was not applied (`OlderReplicaError` for `expected_revision`).
-            LoomError: Any other failure, after the policy's retries.
+            LoomError: Any other failure, after the policy's retries. An
+                `idempotency_key` or a header of `extra_headers` that a request
+                cannot carry is refused before the `before_post` hook runs and
+                before anything is sent, and a header the hook returns when it
+                returns (`check_headers`): `input`, not retryable, naming the
+                argument to fix and holding no header name and no value.
         """
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
+        self._require_path(op_path)
         headers: dict[str, str] = dict(extra_headers or {})
         if idempotency_key is None and _replayed(op_path):
             idempotency_key = str(uuid.uuid4())
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
+        check_headers(op_path, headers, "extra_headers")
         headers["X-Request-Id"] = _request_id_to_send(op_path, request_id)
         payload = self.without_empty_namespace(self.with_consumer(payload))
         if self.before_post is not None:
             with automatic_for(automatic), observation_scope(roots):
                 extra = await self.before_post(op_path, payload)
+            check_headers(op_path, extra or {}, "the before_post hook")
             # A header the caller passed for this call wins over the hook's.
             for _k, _v in (extra or {}).items():
                 headers.setdefault(_k, _v)
