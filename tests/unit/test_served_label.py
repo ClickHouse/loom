@@ -111,11 +111,12 @@ def test_legend_once_dedupes_out_of_date_clause(monkeypatch: pytest.MonkeyPatch)
 
 def test_an_unverified_pr_authors_undecided_row_says_so() -> None:
     unverified = "(undecided, from an unverified PR author)"
-    assert served_label.label("undecided", "", unverified_pr=True) == unverified
-    assert served_label.label("undecided", "", unverified_pr=True, scope="(branch x only)") == (
+    unverified_label = partial(served_label.label, not_current="", unverified_pr=True)
+    assert unverified_label("undecided", "") == unverified
+    assert unverified_label("undecided", "", scope="(branch x only)") == (
         "(undecided, from an unverified PR author, branch x only)"
     )
-    assert served_label.label("decided", "", unverified_pr=True) == ""
+    assert unverified_label("decided", "") == ""
     legend = served_label.legend([unverified, UNDECIDED])
     parts = legend[:-1].split("; ")
     assert parts == [

@@ -1048,12 +1048,12 @@ def _memory_section_lines(
     reading rule rides once, ahead of the block. Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
-    sentence on what was compared. An undecided, out-of-date or upstream-changed hit's
-    line carries its label (`served_label.line_label`) before its served text and no
-    `[use: …]`, under the legend of the labels printed (`served_label.legend`). An
-    out-of-date or upstream-changed line prints no code note, and an out-of-date one
-    names the writer of a row the caller did not write (`by=`, from its event's
-    `writer`, set only on a server with sign-in).
+    sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
+    of date, contradicted, refuted, set aside, upstream changed, undecided or scoped)
+    carries its label before its served text and no `[use: …]`, under the legend of the
+    labels printed (`served_label.legend`). An out-of-date or upstream-changed line prints
+    no code note, and an out-of-date one names the writer of a row the caller did not
+    write (`by=`, from its event's `writer`, set only on a server with sign-in).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one

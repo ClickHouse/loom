@@ -129,8 +129,8 @@ _READ_BYTES = f"if({_WHOLE_ROW}, {{whole_bytes:UInt32}}, {_VALUE_BYTES})"
 
 def _select(scope: str, columns: str = "") -> str:
     """The rows read for a file, of the namespaces `scope` names, on the line
-    `fact_scope.in_line_params` binds: a row off it leaves before the LIMIT, so it takes
-    no served row's place."""
+    `fact_scope.in_line_params` binds: a row off it, and with `standing_only` an undecided,
+    refuted or set-aside row, leaves before the LIMIT, so it takes no served row's place."""
     return f"""
 SELECT
     memory_key, memory_type,
@@ -153,6 +153,8 @@ WHERE org = {{org:String}} AND {scope}
   AND status IN {{statuses:Array(String)}}
   AND (length({{tags:Array(String)}}) = 0 OR hasAny(tags, {{tags:Array(String)}}))
   AND ({{whole_only:UInt8}} = 0 OR {_WHOLE_ROW})
+  AND ({{standing_only:UInt8}} = 0
+       OR NOT ({memory_stage.UNDECIDED_SQL} OR {record_kinds.NOT_CURRENT_SQL}))
   AND {fact_scope.in_line_sql()}
 """
 
@@ -927,6 +929,7 @@ async def _rows_for(
     *,
     line: ServeLine,
     whole_only: bool = False,
+    standing_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
 ) -> list[dict[str, Any]]:
@@ -934,7 +937,8 @@ async def _rows_for(
     (`linked`: memory_id -> its links here, read alongside the files match; None when that
     read failed), each stamped with its namespace, those links (`links`), their worst
     state and the commit that put it there.
-    `whole_only` keeps decisions and constraints only (the rows printed whole)."""
+    `whole_only` keeps decisions and constraints only (the rows printed whole);
+    `standing_only` leaves out undecided, refuted and set-aside rows."""
     statuses = ["active", "conflicted"] if input.include_conflicted else ["active"]
     params = {
         "org": input.org,
@@ -945,6 +949,7 @@ async def _rows_for(
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
         "whole_only": int(whole_only),
+        "standing_only": int(standing_only),
         "full_values": int(full_values),
         "include_source_links": int(include_source_links),
         **fact_scope.in_line_params(line),
@@ -1133,6 +1138,7 @@ async def _merged_rows(
     *,
     line: ServeLine,
     whole_only: bool = False,
+    standing_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
 ) -> tuple[list[dict[str, Any]], bool, int]:
@@ -1154,6 +1160,7 @@ async def _merged_rows(
             linked,
             line=line,
             whole_only=whole_only,
+            standing_only=standing_only,
             full_values=full_values,
             include_source_links=include_source_links,
         )
@@ -1171,6 +1178,7 @@ async def _merged_rows(
                     linked,
                     line=line,
                     whole_only=whole_only,
+                    standing_only=standing_only,
                     full_values=full_values,
                     include_source_links=include_source_links,
                 )
@@ -1260,6 +1268,7 @@ async def _read_own(
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
         "whole_only": 0,
+        "standing_only": 0,
         "full_values": 0,
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
@@ -1384,6 +1393,7 @@ async def _read_taken_up(
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
         "whole_only": 0,
+        "standing_only": 0,
         "full_values": 0,
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
@@ -1551,11 +1561,14 @@ async def listing_rows(
         # The listing serves several sessions alike: the line that names none.
         line=ServeLine(),
         whole_only=whole_only,
+        # A review brief or a lesson is standing guidance, and its header has no place for
+        # a label legend: an undecided, refuted or set-aside row is left out before the
+        # LIMIT, so it takes no standing row's place, and again after the head filter,
+        # whose Postgres head may carry newer tags or pin.
+        standing_only=True,
         full_values=True,
         include_source_links=include_source_links,
     )
-    # A review brief or a lesson is standing guidance, and its header has no place for a
-    # label legend: an undecided, refuted or set-aside row is left out.
     rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
     await guided_file_rows(input.org, rows)
     return [

@@ -8,7 +8,7 @@ from typing import Any, Literal, cast, get_args
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.hashing import hash_text
-from server.memory.domain import proposal_review, trust
+from server.memory.domain import proposal_review, record_kinds, trust
 from server.memory.domain.definition_disputes import State
 from server.memory.domain.event_refs import EventFreshness
 from server.memory.domain.provenance import SOURCE_CLASSES
@@ -188,7 +188,7 @@ def guidance_for_row(
     stage: str = "",
     event_state: str = "not_applicable",
     upstream_state: str = "not_applicable",
-    pursuit: str = "",
+    pursuit: record_kinds.Pursuit = "",
 ) -> UseGuidance:
     """Project facts selected for the served revision. A missing column has unknown coverage.
     `stage` is the row's `memory_stage` value: an undecided row's reasons say so.
@@ -338,7 +338,7 @@ def with_dispute(
     return decided
 
 
-def _pursuit_of(reasons: list[Reason]) -> str:
+def _pursuit_of(reasons: list[Reason]) -> record_kinds.Pursuit:
     """The `pursuit` a guidance was decided with, read back from its reasons."""
     if "evidence_refuted" in reasons:
         return "refuted"
@@ -354,7 +354,7 @@ def _decided(
     *,
     undecided: bool = False,
     replaced: bool = False,
-    pursuit: str = "",
+    pursuit: record_kinds.Pursuit = "",
 ) -> UseGuidance:
     """The step and its reasons for the projected facts: the first rule that applies decides.
     An `undecided` row adds its reason and leaves the step as the rules decide it; a

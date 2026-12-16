@@ -1,11 +1,12 @@
 """Refuted and set-aside rows, end to end: every printed line that serves one carries its
 label under one legend, its use guidance is inspect-only with its own reason, a search
 serves it below a current row of equal relevance, and session start, with a query or
-without, and `memory.stack` leave it out.
+without, and `memory.stack` leave it out, as a reader that lists a file's rows itself
+does before its limit.
 
 The state tags are written through the store in the test process and copied onto the
-row's vector rows, as the kind writers write them (`kinds_ops.add_tags`). Runs against a real Control Plane +
-ClickHouse (LOOM_BASE_URL); the fake embedder and LLM do.
+row's vector rows, as the kind writers write them (`kinds_ops.add_tags`). Runs against a
+real Control Plane + ClickHouse (LOOM_BASE_URL); the fake embedder and LLM do.
 """
 
 from __future__ import annotations
@@ -101,3 +102,28 @@ async def test_neither_appears_in_the_primer(ns: KindsNamespace) -> None:
     stacked = {e["memory_key"] for e in (await ns.call("memory.stack"))["entries"]}
     assert "hyp:open" in stacked
     assert not {"hyp:warm-cache", "exp:warm-cache"} & stacked
+
+
+async def test_a_file_listing_keeps_its_places_for_standing_rows(ns: KindsNamespace) -> None:
+    # Pinned, each would rank first and take one of the two places if the statement kept it.
+    await _write(ns, "hyp:warm-cache", CLAIM, "hypothesis", REFUTED_TAGS, files=[PATH], pinned=True)
+    await _write(
+        ns, "exp:warm-cache", f"Tried: {QUERY}", "experiment", ASIDE_TAGS, files=[PATH], pinned=True
+    )
+    await ns.set("warm_cache_note", f"{CLAIM} on Fridays", "semantic", files=[PATH])
+    await ns.set("warm_cache_rule", "Warm the cache from the replica", "semantic", files=[PATH])
+
+    # A review brief or a lesson lists through `listing_rows`, which no op serves alone.
+    from server.core.ch import get_client
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app.for_file import listing_rows
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        rows, _ = await listing_rows(
+            MemoryForFileInput(org=ns.org, namespace=ns.namespace, path=PATH, top_k=2)
+        )
+    finally:
+        await ch.disconnect()
+    assert {r["memory_key"] for r in rows} == {"warm_cache_note", "warm_cache_rule"}

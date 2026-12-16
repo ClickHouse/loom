@@ -10,8 +10,8 @@ write, however close their texts: both stay active, unmerged and unflagged. Only
 `namespace.worklist` lists both rows with their kind.
 
 The refuted status is written through the store in the test process, where the
-hypothesis writer will write it (`kinds_ops.add_tags`). Runs against a real Control Plane + ClickHouse
-(LOOM_BASE_URL); the fake embedder and LLM do.
+hypothesis writer will write it (`kinds_ops.add_tags`). Runs against a real Control
+Plane + ClickHouse (LOOM_BASE_URL); the fake embedder and LLM do.
 """
 
 from __future__ import annotations
