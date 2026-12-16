@@ -320,11 +320,12 @@ scip-java index --build-tool=Gradle --targetroot <rw>/tr --output <rw>/idx.scip
 whose index, Java and Kotlin relative to the root, merges under the root's directory as
 a Maven root's does. `jvm_roots.py` skips a Gradle root with no tracked `gradlew`, with a
 wrapper whose `distributionUrl` names no Gradle or one older than 8.5, with an Android
-plugin in a build script, settings file or version catalog, or with no Java or Kotlin
-source outside `src/<set>/resources/`, `buildSrc/` and the builds its settings file
-names in `includeBuild` (Scala under Gradle is not indexed, and scip-java fails a build
-that wrote class files and no index). A change under `buildSrc/`, `gradle/` or an included
-build, to a build script, a `gradle.properties` or `gradlew`, re-reads the root. Every
+plugin in a build script or settings file outside a `src` directory or in the version
+catalog, or with no Java or Kotlin source outside `src/<set>/resources/`, `buildSrc/`
+and the builds its settings file names in `includeBuild` (Scala under Gradle is not
+indexed, and scip-java fails a build that wrote class files and no index). A change under
+`buildSrc/`, `gradle/` or an included build, to a build script, a `gradle.properties` or
+`gradlew`, re-reads the root. Every
 Gradle build shares the pass's Gradle user home, `JVM_GRADLE_HOME` when it is set
 (default: a directory under the pass's temporary directory; the worker sets it to the
 entry's `gradle/`); an inherited `GRADLE_USER_HOME` is never used. Before each build,
@@ -402,8 +403,9 @@ symbol and `.` for one outside any artifact) and the Scala converter's
   path's `dotted_scope` (`root.` in front of an undotted scope, as for Scala),
   then the chain joined with `::`
   (`app/src/main/kotlin/com/acme/Item.kt`'s `price` is
-  `app.src.main.kotlin.com.acme.Item::Item::price`). The `<Stem>Kt` facade
-  of the file's top-level functions is dropped (`…Util::helper`), and so is
+  `app.src.main.kotlin.com.acme.Item::Item::price`). The facade of the
+  file's top-level functions, by the name kotlinc gives the file (`main.kt`'s
+  `MainKt`), is dropped (`…Util::helper`), and so is
   a `Companion` after a type, so a companion's members read as their class's
   (`…Item::Item::of`); the companion's own class, object and constructor name
   nothing the fast tier names and get no row. A `.java` document keeps Java's
@@ -420,7 +422,10 @@ symbol and `.` for one outside any artifact) and the Scala converter's
   a split package or a duplicated name, keep their own rows), and a reference
   whose spelling differs from its target's (a Scala reference to a Java
   definition) falls back to the chain map's first definer — the split-package
-  ambiguity;
+  ambiguity. A full symbol that two files define (a Kotlin top-level
+  `private val` that each file of a package declares, which scip-java names
+  under the package, or one name in two subprojects of a Gradle build without
+  a `group`) is in neither map: it gets no row and no edge in any file;
 - a reference to a function is a `calls` edge from the nearest preceding
   callable by line and column only inside that callable's body as the source
   bounds it (the Scala converter writes no enclosing range, and scip-java's

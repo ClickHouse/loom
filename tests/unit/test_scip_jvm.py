@@ -1210,6 +1210,8 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
             "app.src.main.kotlin.com.acme.build-utils::helper",
         ),
         ("1util.kt", "_1utilKt#helper().", "root.1util::helper"),
+        # kotlinc upper-cases an ASCII letter alone
+        ("über.kt", "überKt#helper().", "root.über::helper"),
         # the limits: names the fast tier spells otherwise, kept as the descriptor has them
         (_ITEM_KT, "com/acme/ItemKt#slug().", f"{_ITEM_SCOPE}::slug"),
         (
@@ -1230,6 +1232,41 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
 )
 def test_kotlin_names(tmp_path: Path, rel: str, descriptor: str, want: str):
     assert _kotlin_rows(tmp_path, rel, [(descriptor, 0, 4, 8)])[0][0] == want
+
+
+def test_a_symbol_two_files_define_names_no_row_and_binds_no_edge(tmp_path: Path):
+    """scip-java names a Kotlin top-level member under its package, so a `private val log`
+    and a `private fun fmt()` that two files of `com/acme` each declare are one symbol in
+    both: neither file's scope is the symbol's, so neither file gets a row named for it,
+    and B.kt's call to `fmt()` binds no edge. B.kt's own class keeps its row."""
+    a_rel = "app/src/main/kotlin/com/acme/A.kt"
+    b_rel = "app/src/main/kotlin/com/acme/B.kt"
+    a = "package com.acme\n\nprivate val log = 1\nprivate fun fmt() = log\n"
+    b = (
+        "package com.acme\n\nprivate val log = 2\nprivate fun fmt() = log\n\n"
+        "class B {\n    fun run(): Int { return fmt() }\n}\n"
+    )
+    _source(tmp_path, a_rel, a)
+    root = _source(tmp_path, b_rel, b)
+    shared = [(_KT + "com/acme/log.", "log"), (_KT + "com/acme/fmt().", "fmt")]
+    a_doc = _document(a_rel, [_occ(symbol, *_at(a, token), 1) for symbol, token in shared])
+    b_doc = _document(
+        b_rel,
+        [
+            *(_occ(symbol, *_at(b, token), 1) for symbol, token in shared),
+            _occ(_KT + "com/acme/B#", *_at(b, "B {"), 1),
+            _occ(_KT + "com/acme/B#run().", *_at(b, "run"), 1),
+            _occ(_KT + "com/acme/fmt().", *_at(b, "fmt", 1), 0),
+        ],
+    )
+    entries = {e["path"]: e for e in _converted(tmp_path, a_doc, b_doc, root=root)}
+    b_scope = "app.src.main.kotlin.com.acme.B"
+    assert [s["qualified_name"] for s in entries[a_rel]["symbols"]] == []
+    assert sorted(s["qualified_name"] for s in entries[b_rel]["symbols"]) == [
+        f"{b_scope}::B",
+        f"{b_scope}::B::run",
+    ]
+    assert entries[b_rel]["edges"] == []
 
 
 @pytest.mark.parametrize(

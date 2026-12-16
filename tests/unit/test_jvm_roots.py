@@ -519,6 +519,7 @@ _KOTLIN_APP: dict[str, str | bytes] = {
 }
 _GRADLE_SCALA_ONLY = "no Java or Kotlin source; Scala under Gradle is not indexed"
 _NO_VERSION = "no readable Gradle version in gradle-wrapper.properties"
+_DISTS = "https://services.gradle.org/distributions"
 
 
 @pytest.mark.parametrize(
@@ -537,6 +538,11 @@ _NO_VERSION = "no readable Gradle version in gradle-wrapper.properties"
         ),
         ("https://mirror.example/dists/gradle.zip", _NO_VERSION),
         ("", _NO_VERSION),
+        # a version part past six digits: `int()` refuses one past 4300, and a long one
+        # would write a skip reason past the note's bound
+        pytest.param(f"{_DISTS}/gradle-8.{'9' * 6}-bin.zip", "", id="6-digits"),
+        pytest.param(f"{_DISTS}/gradle-8.{'9' * 4301}-bin.zip", _NO_VERSION, id="4301-digits"),
+        pytest.param(f"{_DISTS}/gradle-7.{'9' * 7}-bin.zip", _NO_VERSION, id="7-digits"),
     ],
 )
 def test_gradle_wrapper_version(tmp_path: Path, url: str, skip: str) -> None:
@@ -563,25 +569,41 @@ def test_gradle_root_without_a_wrapper_is_the_nothing_built_line(tmp_path: Path)
     ]
 
 
+_ANDROID = "an Android build; the image has no Android SDK"
+
+
 @pytest.mark.parametrize(
-    "files",
+    ("files", "skip"),
     [
-        {"app/build.gradle.kts": 'plugins { id("com.android.application") }\n'},
-        {"app/build.gradle": "apply plugin: 'com.android.library'\n"},
-        {
-            "gradle/libs.versions.toml": (
-                '[plugins]\nandroid-app = { id = "com.android.dynamic-feature", version = "8.5.0" }\n'
-            )
-        },
+        ({"app/build.gradle.kts": 'plugins { id("com.android.application") }\n'}, _ANDROID),
+        ({"app/build.gradle": "apply plugin: 'com.android.library'\n"}, _ANDROID),
+        (
+            {
+                "gradle/libs.versions.toml": (
+                    '[plugins]\nandroid-app = { id = "com.android.dynamic-feature", '
+                    'version = "8.5.0" }\n'
+                )
+            },
+            _ANDROID,
+        ),
+        # a build script under `src` is data, as a root file there is
+        (
+            {
+                "app/src/test/resources/android-project/build.gradle": (
+                    "apply plugin: 'com.android.application'\n"
+                )
+            },
+            "",
+        ),
     ],
 )
-def test_gradle_android_build_skipped(tmp_path: Path, files: dict[str, str | bytes]) -> None:
+def test_gradle_android_build_skipped(
+    tmp_path: Path, files: dict[str, str | bytes], skip: str
+) -> None:
     """A build script or the version catalog that names an Android Gradle plugin makes
     an Android build, which the image has no SDK for."""
     tree = _Tree(tmp_path, {**_KOTLIN_APP, **_wrapper(), **files})
-    assert tree.roots == [
-        jvm_roots.Root("gradle", ".", "an Android build; the image has no Android SDK")
-    ]
+    assert tree.roots == [jvm_roots.Root("gradle", ".", skip)]
 
 
 def test_gradle_root_with_kotlin_builds(tmp_path: Path) -> None:
@@ -2019,7 +2041,7 @@ _END = "# root rules: end\n"
 # ROOT_RULES and the digest of the block it counts. An edit to the block fails
 # test_root_rules_pinned until the new digest is recorded here; raise ROOT_RULES with it
 # when a root an earlier release skipped can now build, or a skip reason changed.
-PINNED = (2, "f62d011530525456c8bed97ab99e00c97b21f5f509f965c5fa77f2329aa696bb")
+PINNED = (2, "c00d2411301ba64f3fffa6f040a186e43165077529ce6bcb09ff08c0b9e044fa")
 
 
 def _rules_digest(text: str) -> str:

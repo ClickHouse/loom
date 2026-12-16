@@ -85,8 +85,11 @@ NOT_BUILT = "not built by this Loom version"
 READ_LIMIT = 1 << 20  # a larger blob reads as None (CommitReader applies it)
 # The first Gradle that runs on JDK 21, the tier's JDK.
 GRADLE_FLOOR = (8, 5)
-# The distribution a Gradle wrapper downloads, by its file name.
-GRADLE_DIST = re.compile(r"gradle-(\d+)\.(\d+)(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?-(?:bin|all)\.zip")
+# The distribution a Gradle wrapper downloads, by its file name. A major or minor of
+# more than six digits reads as no version.
+GRADLE_DIST = re.compile(
+    r"gradle-(\d{1,6})\.(\d{1,6})(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?-(?:bin|all)\.zip"
+)
 # The Android Gradle plugin's ids: the image has no Android SDK to build with.
 ANDROID_PLUGIN = re.compile(r"com\.android\.(?:application|library|test|dynamic-feature)")
 # A build a Gradle settings file includes by a literal directory; a computed one is not read.
@@ -311,13 +314,15 @@ def gradle_version(d: str, read: Callable[[str], str | None]) -> tuple[int, int]
 
 def is_android(root: Root, paths: Sequence[str], read: Callable[[str], str | None]) -> bool:
     """Whether a build script, settings file or `gradle/*.versions.toml` catalog among the
-    root's own paths names an Android Gradle plugin."""
+    root's own paths names an Android Gradle plugin. A script under a `src` directory is
+    data, as for `find_roots`, and not read."""
     for path in paths:
         rel = relative(root.dir, path)
         catalog = (
             rel.startswith("gradle/") and rel.count("/") == 1 and rel.endswith(".versions.toml")
         )
-        if catalog or path.endswith((".gradle", ".gradle.kts")):
+        script = path.endswith((".gradle", ".gradle.kts")) and "src" not in rel.split("/")[:-1]
+        if catalog or script:
             text = read(path)
             if text is not None and ANDROID_PLUGIN.search(text):
                 return True

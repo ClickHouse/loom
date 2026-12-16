@@ -698,9 +698,11 @@ JVM, so no JVM outlives the job, and `org.gradle.jvmargs` the root's own value a
 commit, read from git rather than the tree an earlier build may have changed, with the
 build's `HOME` and temporary directory, and the tier's heap when the root sets none.
 Kotlin names fold with the fast tier's: the converter joins a Kotlin chain with `::`
-under the file's dotted scope, drops the `<Stem>Kt` facade and a companion's own entry,
-and writes no row for a companion's object, class or constructor, which name nothing a
-fast-tier row names.
+under the file's dotted scope, drops the facade by the name kotlinc gives the file
+(`main.kt`'s `MainKt`) and a companion's own entry, and writes no row for a companion's
+object, class or constructor, which name nothing a fast-tier row names. A symbol two files
+define, such as a top-level `private val` in each file of a package, which scip-java names
+under the package, gets no row and no edge: neither file's scope is the symbol's.
 
 `scip_to_delta.py` writes `delta_version` 3 for any JVM producer (`scip-jvm`,
 `scip-java`, `jvm`), which a build that applies versions 1 and 2 only refuses instead of

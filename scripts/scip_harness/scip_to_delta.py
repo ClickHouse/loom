@@ -253,7 +253,8 @@ _GO: _GoContext | None = None
 # own scope: two modules may define one chain, and each keeps its own); the
 # chain map serves a reference whose spelling differs from its target's
 # (a Scala reference to a Java definition), resolving to the chain's first
-# definer — the documented ambiguity of a split package.
+# definer — the documented ambiguity of a split package. A full symbol two
+# documents name differently is in neither map.
 _JVM: dict[str, tuple[str, str]] | None = None
 _JVM_DEFS: dict[str, tuple[str, str]] | None = None
 
@@ -575,14 +576,15 @@ def _jvm_scope(rel: str, path_prefix: str = "") -> str:
 def _kotlin_facade(rel: str) -> str:
     """The facade class kotlinc names for a Kotlin file's top-level members: the file name
     without its extension, each character but a letter or an ASCII digit as `_`, the first
-    upper-cased, or `_` put before a digit, then `Kt` (`main.kt` → `MainKt`,
-    `build-utils.kt` → `Build_utilsKt`). A facade renamed by `@file:JvmName` is not
-    derivable from the path."""
+    upper-cased when it is an ASCII letter, or `_` put before a digit, then `Kt`
+    (`main.kt` → `MainKt`, `build-utils.kt` → `Build_utilsKt`, `über.kt` → `überKt`). A
+    facade renamed by `@file:JvmName` is not derivable from the path."""
     stem = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     name = "".join(ch if ch.isalpha() or ch in "0123456789" else "_" for ch in stem)
     if not name or name[0].isdigit():
         return f"_{name}Kt"
-    return f"{name[0].upper()}{name[1:]}Kt"
+    head = name[0].upper() if "a" <= name[0] <= "z" else name[0]
+    return f"{head}{name[1:]}Kt"
 
 
 def _parse_jvm_chain(
@@ -659,10 +661,18 @@ def _jvm_prepass(
     defines the symbol — the fast tier's spelling — so a reference in another
     file resolves to the same row; the kind prefers the document's own
     SymbolInformation table (an interface is an interface, not the class its
-    `#` suggests) and falls back to the descriptor's shape."""
+    `#` suggests) and falls back to the descriptor's shape.
+
+    A full symbol whose defining documents give it different qualified names is
+    ambiguous and leaves both maps: no one document's scope is the symbol's, so it
+    names no row and binds no edge in any file. scip-java writes one for a Kotlin
+    top-level `private val` that each file of a package declares, which it names under
+    the package, and for one name in two subprojects of a Gradle build without a
+    `group` (the package field `.`)."""
     names = _kind_names(scip_pb2)
     out: dict[str, tuple[str, str]] = {}
     exact: dict[str, tuple[str, str]] = {}
+    ambiguous: set[str] = set()
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         scope = _jvm_scope(doc.relative_path, path_prefix)
         lang = _jvm_lang(doc.relative_path)
@@ -681,8 +691,13 @@ def _jvm_prepass(
             chain = _parse_jvm_chain(parts[4], lang, facade)
             if chain is None:
                 continue
-            out.setdefault(parts[4], (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
-            exact.setdefault(occ.symbol, (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
+            entry = (scope + "::" + chain[0], table.get(occ.symbol, chain[1]))
+            out.setdefault(parts[4], entry)
+            if exact.setdefault(occ.symbol, entry)[0] != entry[0]:
+                ambiguous.add(occ.symbol)
+    for symbol in ambiguous:
+        del exact[symbol]
+        out.pop(symbol.split(" ", 4)[4], None)
     return out, exact
 
 

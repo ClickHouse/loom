@@ -1084,13 +1084,13 @@ which runs `./gradlew --no-daemon --init-script <scip-java's script>
 build, and its names fold with the fast tier's (_Limits_ below). A root is skipped, and its
 sources retired, with the reason:
 
-| Reason                                                                     | When                                                                                                                                                           |
-| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no gradlew wrapper; Gradle is not installed for the tier`                 | the root's directory tracks no `gradlew`                                                                                                                       |
-| `no readable Gradle version in gradle-wrapper.properties`                  | the `distributionUrl` of its `gradle/wrapper/gradle-wrapper.properties` names no `gradle-<version>-bin.zip` or `-all.zip`                                      |
-| `Gradle <version> is older than 8.5, the first Gradle that runs on JDK 21` | the wrapper names an older Gradle                                                                                                                              |
-| `an Android build; the image has no Android SDK`                           | a build script, settings file or `gradle/*.versions.toml` catalog of the root names `com.android.application`, `.library`, `.test` or `.dynamic-feature`       |
-| `no Java or Kotlin source; Scala under Gradle is not indexed`              | it holds no Java or Kotlin source outside `src/<set>/resources/`, `buildSrc/` and the builds its settings file includes, which `scipCompileAll` never compiles |
+| Reason                                                                     | When                                                                                                                                                                           |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `no gradlew wrapper; Gradle is not installed for the tier`                 | the root's directory tracks no `gradlew`                                                                                                                                       |
+| `no readable Gradle version in gradle-wrapper.properties`                  | the `distributionUrl` of its `gradle/wrapper/gradle-wrapper.properties` names no `gradle-<version>-bin.zip` or `-all.zip`                                                      |
+| `Gradle <version> is older than 8.5, the first Gradle that runs on JDK 21` | the wrapper names an older Gradle                                                                                                                                              |
+| `an Android build; the image has no Android SDK`                           | a build script or settings file outside a `src` directory, or the `gradle/*.versions.toml` catalog, names `com.android.application`, `.library`, `.test` or `.dynamic-feature` |
+| `no Java or Kotlin source; Scala under Gradle is not indexed`              | it holds no Java or Kotlin source outside `src/<set>/resources/`, `buildSrc/` and the builds its settings file includes, which `scipCompileAll` never compiles                 |
 
 scip-java exits 1 after a Gradle build that wrote class files and no index, so a root
 whose only sources are Scala, or Java and Kotlin that the build reads as data elsewhere,
@@ -1336,7 +1336,9 @@ Limits: the build's output is not removed after a pass; there is no weekly full 
 Kotlin is indexed under Gradle only, and Scala under Maven only; Android builds are not
 built; Kotlin names fold with the fast tier's (`<dotted scope>::Class::member`, a
 companion's members under their class, a top-level function under the file's scope), and a
-companion object gets no row of its own; Gradle build logic (`buildSrc/`, the builds a
+companion object gets no row of its own; a symbol two files define (a top-level `private val`
+in each file of a package, one name in two subprojects of a Gradle build without a `group`)
+gets no compiler row or edge; Gradle build logic (`buildSrc/`, the builds a
 settings file includes) gets no compiler rows; modules a Maven profile adds and Java no
 javac compiles get no compiler rows; a pom directory under a root that the root's
 `<modules>` (or `<subprojects>`) does not list, directly or through a listed module, is
