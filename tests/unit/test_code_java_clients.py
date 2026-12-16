@@ -2,9 +2,9 @@
 (`java_clients`): OpenFeign, OpenFeign core, MicroProfile REST Client and Micronaut
 `@Client`, each under its own gate and its method mappings' gates; the base each client
 reads, a path only after it; the rules that give an interface or a method up rather than
-state a call it may not make (a tree with an error, a supertype, a Feign `@RequestMapping`,
-a relative Micronaut base, a path not read, a method that maps more than one verb or path,
-a Spring HTTP interface); and the fact cap."""
+state a call it may not make (a tree with an error, a supertype, a Feign interface's
+annotation that may carry a mapping, a relative or unread Micronaut base, a path not read, a
+method that maps more than one verb or path, a Spring HTTP interface); and the fact cap."""
 
 from __future__ import annotations
 
@@ -204,6 +204,9 @@ def test_micronaut_client() -> None:
     # a relative value is the application's own server, so the calls never leave it
     assert _calls(f'{MICRONAUT}@Client("/") {body}') == []
     assert _calls(f'{MICRONAUT}@Client(id = "/api") {body}') == []
+    # a value not read may be such a path
+    assert _calls(f"{MICRONAUT}@Client(Ids.SELF) {body}") == []
+    assert _calls(f"{MICRONAUT}@Client(id = SELF) {body}") == []
     no_import = MICRONAUT.replace("import io.micronaut.http.client.annotation.Client;\n", "")
     assert _calls(f'{no_import}@Client("https://users.example/v1") {body}') == []
     # written with its package, the marker counts without the import
@@ -214,9 +217,16 @@ def test_micronaut_client() -> None:
 
 def test_a_client_whose_base_or_prefix_may_come_from_elsewhere_states_nothing() -> None:
     """A supertype can give an interface's methods a base or a prefix, and some Feign
-    versions read a Feign interface's own `@RequestMapping` as one."""
+    versions read a Feign interface's own `@RequestMapping` as one, directly present or on a
+    composed annotation, which any annotation outside the plain list may be."""
     method = '  @GetMapping("/users/{id}") User one(long id);\n}\n'
     assert _calls(f'{FEIGN}@FeignClient("users")\ninterface A extends Base {{\n{method}') == []
+    assert (
+        _calls(f'{FEIGN}@ApiV2 @FeignClient("users") interface A {{ @GetMapping("/x") X x(); }}')
+        == []
+    )
+    plain = '@Headers("Accept: application/json") @Validated @FeignClient("users")'
+    assert _calls(f"{FEIGN}{plain} interface A {{\n{method}") == _exact("GET /users/{}", 5)
     line = '  @RequestLine("GET /x") X x();\n'
     assert (
         _calls(

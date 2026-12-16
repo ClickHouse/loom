@@ -521,6 +521,20 @@ def _java_route_product(value: str) -> Callable[[int], str]:
     return text
 
 
+def _java_constant_references(n: int) -> str:
+    """About n characters of a Spring controller whose one mapping names one constant k
+    times, the constant a `+` chain that reaches `java_annotations.MAX_CONSTANT_DEPTH`
+    (`A0 = A1 + A1` … `A3 = "/x"`), whose every read walks the whole chain."""
+    k = n // 4
+    return (
+        "import org.springframework.web.bind.annotation.*;\n@RestController\nclass A {\n"
+        + "".join(f"  static final String A{i} = A{i + 1} + A{i + 1};\n" for i in range(3))
+        + '  static final String A3 = "/x";\n  @GetMapping({'
+        + ", ".join(["A0"] * k)
+        + "}) void m() {}\n}\n"
+    )
+
+
 _JAVA_ROUTER_HEAD = (
     "import static org.springframework.web.reactive.function.server.RequestPredicates.*;\n"
     "import static org.springframework.web.reactive.function.server.RouterFunctions.*;\n"
@@ -803,6 +817,8 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
     # written as literals or as constants of the class
     ("java-route-product-class", _routes("src/A.java"), _java_route_product('"/b{}"')),
     ("java-route-product-constants", _routes("src/A.java"), _java_route_product("B{}")),
+    # one constant named once per four characters, its value a chain to the depth limit
+    ("java-route-constant-references", _routes("src/A.java"), _java_constant_references),
     # roots' chains of routes and nested routes, read whole under a bound above the text's size
     ("java-route-functional", _java_router_walk, _java_router),
     ("php-unread-route-cross-product", _routes("src/A.php"), _php_route_product("R::A{}")),

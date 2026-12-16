@@ -107,7 +107,8 @@ text until an operator re-reads them with
 `kotlin`, `swift`, `scala`); `code.coverage` lists each such language as "(not re-read yet)"
 with that command ([language support](../features/code-index/overview.md#language-support)).
 Java and Kotlin files indexed before a build that resolves JVM imports, reads Java
-inheritance or reads Java routes keep what an earlier build read from them until an
+inheritance or reads Java routes, or that gives up a Java route, base or client call an
+earlier build read, keep what an earlier build read from them until an
 operator re-reads them with `loom code backfill --paths-file`
 ([code index operations](../operations/code-index-operations.md#repairs)); `code.coverage`
 does not show this step; a build that reads Java HTTP client calls takes one run of

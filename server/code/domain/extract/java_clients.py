@@ -14,7 +14,8 @@ gives.
 - Micronaut: a `@Client` interface's `@Get` … `@Options`, under its `path`, after its
   `value` or `id` when that is an absolute literal and after an unknown base otherwise. A
   `value` or `id` that starts with `/` gives the interface none: Micronaut reads it as
-  relative to the application's own server, so the calls never leave it.
+  relative to the application's own server, so the calls never leave it. So does one that
+  is not read, which may be such a path.
 
 A Spring HTTP interface (`@HttpExchange`, `@GetExchange` …) is not read: a controller can
 implement one to serve its API, and nothing in the interface's file tells that from a
@@ -32,11 +33,12 @@ client.
 - **Interfaces.** Only an interface's methods without a body are read: a client makes no
   request through a `default` or `static` method. An interface that extends another gives
   none, since its supertype, often in another file, can give its methods a base or a prefix
-  that is not read; so does a Feign interface that carries `@RequestMapping`, which some
-  Feign versions read as a prefix and others refuse.
+  that is not read; so does a Feign interface that carries an annotation outside
+  `_FEIGN_PLAIN_ANNOTATIONS`: some Feign versions read a `@RequestMapping` on it, or on a
+  composed annotation such as a team's `@ApiV1`, as a prefix, and others refuse it.
 - **URLs.** The base, the interface's path and the method's path, one `/` between them.
   Only the base may be unknown, and the calls are then `^M /p`. A path that is not read
-  (`java_annotations.strings`), holds `${` (configuration) or is one of several skips its
+  (`java_annotations.Values`), holds `${` (configuration) or is one of several skips its
   method (the interface's skips every method): one call of a method sends one request, so a
   method with more than one mapping, or whose mapping names more than one verb or path,
   gives none, and Feign refuses such a method. A verb outside `contracts.METHODS` states no
@@ -57,18 +59,19 @@ from server.code.domain.extract.http_calls import JAVA_ABSOLUTE_RE, java_facets
 from server.code.domain.extract.java_annotations import (
     Annotation,
     TypeScope,
+    Values,
     annotations_of,
     body_members,
     counts,
-    element_strings,
     imports_any,
     type_scope,
 )
 from server.code.domain.extract.java_routes import (
     JAX_RS,
     MICRONAUT,
+    SPRING_PLAIN_CLASS_ANNOTATIONS,
     SPRING_WEB,
-    Mapping,
+    MethodMapping,
     mappings,
     tidy,
 )
@@ -86,6 +89,11 @@ _CLIENTS = (FEIGN, FEIGN_CORE, MP_REST_CLIENT, MICRONAUT_CLIENT)
 _TYPES = frozenset(
     {"class_declaration", "interface_declaration", "enum_declaration", "record_declaration"}
 )
+# The annotations a Feign interface may carry beside `@FeignClient`: those known to carry no
+# request mapping, Feign core's `@Headers` among them. Spring Cloud OpenFeign reads a class
+# `@RequestMapping`, directly present or meta-present on a composed annotation, as a prefix
+# in some versions and refuses it in others, and any other annotation may be such a one.
+_FEIGN_PLAIN_ANNOTATIONS = SPRING_PLAIN_CLASS_ANNOTATIONS | {"FeignClient", "Headers"}
 
 
 def _absolute(values: list[str | None]) -> str | None:
@@ -142,6 +150,7 @@ class _JavaClients:
         self.source = source
         # each framework → whether the file imports one of its packages
         self.imported = imported
+        self.values = Values(source)
 
     def run(self, root: Any) -> Iterator[Facet]:
         stack: list[tuple[Any, TypeScope | None]] = [
@@ -167,7 +176,7 @@ class _JavaClients:
 
     def _head(self, annotation: Annotation, scope: TypeScope, *keys: str) -> list[str | None]:
         """The strings of the interface's own annotation's elements named `keys`."""
-        return element_strings(annotation, keys, self.source, scope, header=True)
+        return self.values.element_strings(annotation, keys, scope, header=True)
 
     def _interface(self, decl: Any, scope: TypeScope) -> Iterator[Facet]:
         anns = annotations_of(decl, self.source)
@@ -175,8 +184,8 @@ class _JavaClients:
         clients = [_Client(FEIGN_CORE, HOLE, "")]
         feign = self._own(anns, "FeignClient", FEIGN)
         if feign is not None:
-            if any(a.name == "RequestMapping" for a in anns):
-                return  # some Feign versions read it as a prefix, others refuse it
+            if any(a.name not in _FEIGN_PLAIN_ANNOTATIONS for a in anns):
+                return  # it may carry a request mapping, which may prefix every method
             urls = self._head(feign, scope, "url")
             base = "" if urls in ([], [""]) else _absolute(urls) or HOLE
             prefix = _prefix(self._head(feign, scope, "path"), SPRING_WEB)
@@ -191,8 +200,8 @@ class _JavaClients:
         micronaut = self._own(anns, "Client", MICRONAUT_CLIENT)
         if micronaut is not None:
             bases = self._head(micronaut, scope, "value", "id")
-            if any((b or "").startswith("/") for b in bases):
-                return  # a relative base is the application's own server
+            if any(b is None or b.startswith("/") for b in bases):
+                return  # a relative base, or one not read, may be the application's own server
             prefix = _prefix(self._head(micronaut, scope, "path"), MICRONAUT)
             clients.append(_Client(MICRONAUT, _absolute(bases) or HOLE, prefix))
         for member in body_members(decl):
@@ -211,17 +220,17 @@ class _JavaClients:
 
     def _mappings(
         self, on_method: list[Annotation], framework: tuple[str, ...], scope: TypeScope
-    ) -> list[Mapping]:
+    ) -> list[MethodMapping]:
         """`java_routes.mappings` of a method's annotations that count for `framework`, and
         for OpenFeign core its `@RequestLine("M /p")`: the verb before the first space, the
         path after it (None when the line is not read)."""
         anns = self._of(on_method, framework)
         if framework != FEIGN_CORE:
-            return mappings(anns, framework, self.source, scope)
-        out: list[Mapping] = []
+            return mappings(anns, framework, self.values, scope)
+        out: list[MethodMapping] = []
         for a in anns:
             if a.name == "RequestLine":
-                lines = element_strings(a, ("value",), self.source, scope)
+                lines = self.values.element_strings(a, ("value",), scope)
                 if len(lines) == 1 and lines[0] is not None:
                     verb, _, path = lines[0].strip().partition(" ")
                     out.append(([verb], [path], a.line))

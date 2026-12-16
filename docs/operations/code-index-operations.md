@@ -1921,7 +1921,10 @@ answer shows whether it ran; when unsure, run it again, which is harmless. A bui
 resolves JVM imports owes this step: Java and Kotlin files indexed before it keep their
 earlier include edges. A build that reads Java annotation routes owes this step: until
 then a Java file indexed before the build holds no route, and `cross_repo.keys` is 0 on
-its handlers. So does a build that reads Spring functional routes. A build that reads Java
+its handlers. So does a build that reads Spring functional routes. So does a build that
+gives up a Java route, inheritance edge or client call an earlier build read, such as the
+route of a method with two mapping annotations: until the run, a file indexed before it
+keeps that row. A build that reads Java
 inheritance owes this step for Java inheritance; when the Kotlin files were already
 re-read after the newest build that resolves JVM imports, `grep -E '\.java$'` suffices. A
 Java class that lists its base under `code.symbol`'s `hierarchy.supertypes` does not show

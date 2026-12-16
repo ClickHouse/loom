@@ -930,8 +930,11 @@ async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile
         heritage = heritage_sites(pf)
         if not heritage.sites:
             return []
-        # the bases; F1 reads no candidate of its own
-        names = sorted({s[1] for s in heritage.sites})
+        # the bases that may bind in another file: F1 reads no candidate of its own, and a
+        # site under a type with a base of its own binds only in its file
+        names = sorted({s.base for s in heritage.sites if not s.holder})
+        if not names:
+            return heritage_edges(pf, heritage, {}, set())
         table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang)
         live = await _live_paths(repo, org, ns, pf)
         # a fake without the live set: fewer edges, never a wrong one

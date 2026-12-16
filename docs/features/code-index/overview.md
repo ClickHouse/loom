@@ -227,7 +227,9 @@ declares it, also when the class's own package declares a type of that name. A b
 with its outer types (`extends RecyclerView.ViewHolder`) binds only to a type of that chain,
 never to a nested `ViewHolder` of the class's own file, and a type the file itself declares
 is a base only where Java's scope reaches it (a top-level type, or a member of a type
-enclosing the class). A class nested in a type that extends or implements another binds a
+enclosing the class). In another file a base binds only at the depth its import or package
+names: under `import com.acme.model.Events.*;`, `implements Handler` binds
+`Events.Handler`, never a `Handler` nested deeper such as `Events.Order.Handler`. A class nested in a type that extends or implements another binds a
 base only to a type declared inside the nearest such type, because a member type that type
 inherits can be the one Java binds: in `class LruMap<K, V> extends AbstractMap<K, V>`, a
 nested class's `implements Entry<K, V>` is no edge, since `Entry` may be the `Map.Entry`
@@ -348,10 +350,13 @@ The index reads Java routes with these limits:
   `@SecurityRequirement`, `@SecurityRequirements`, `@Slf4j`, `@Log4j2`, `@Log`,
   `@CommonsLog`, `@RequiredArgsConstructor`, `@AllArgsConstructor`, `@NoArgsConstructor`,
   `@Getter`, `@Setter`, `@Deprecated` and `@SuppressWarnings`, each matched by its simple
-  name. It reads no path from configuration (`${…}`) or from a constant declared outside
-  the class and the classes enclosing it, and no Spring mapping whose `method` names a verb
-  other than `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`, or a value it
-  cannot read.
+  name. It reads no route from a method with two or more mapping annotations
+  (`@GetMapping("/a") @PostMapping("/b")`, `@RequestMapping` beside `@GetMapping`, two
+  JAX-RS or Micronaut verbs), because Spring serves only one of them and the text does not
+  tell which. It reads no path from configuration (`${…}`) or from a constant declared
+  outside the class and the classes enclosing it, and no Spring mapping whose `method`
+  names a verb other than `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`, or
+  a value it cannot read.
 - **Functional routes.** The index reads a functional route only in the one `return`
   statement of a `@Bean` method that returns a `RouterFunction` and whose name its class
   declares once, in a class annotated `@Configuration`, `@Component`,
@@ -413,10 +418,13 @@ repositories' routes
 calls on `RestTemplate`, `WebClient` and `RestClient` variables, and the methods of
 OpenFeign, MicroProfile REST Client and Micronaut `@Client` interfaces. A URL that is only
 a path is read as after an unknown base. An interface that extends another gives no call,
-nor does a Feign interface that carries `@RequestMapping`, because a base or a prefix may
-come from elsewhere. A Micronaut `@Client` whose value is a relative path, such as
-`@Client("/")`, gives no call, because Micronaut sends its requests to the application's
-own server. A method that maps more than one verb or path gives no call, because one call
+nor does a Feign interface that carries an annotation other than `@FeignClient`,
+`@Headers` and those of the Spring list above, because a base or a prefix may come from
+elsewhere: some Feign versions read a `@RequestMapping` on the interface, or on a composed
+annotation such as a team's `@ApiV1`, as a prefix of every method. A Micronaut `@Client`
+whose value is a relative path, such as `@Client("/")`, or a value the index cannot read,
+such as a constant of another class, gives no call, because Micronaut sends a relative
+path's requests to the application's own server. A method that maps more than one verb or path gives no call, because one call
 sends one request. A declarative client interface in a file holding syntax the
 parser does not read gives no call, because its base and prefix rules check that an
 annotation is absent, and `code.index_errors` does not list such a file; calls on
@@ -440,8 +448,9 @@ namespace (an operator command,
 `--languages csharp`, for Kotlin `--languages kotlin`, for Swift `--languages swift`, for PHP
 `--languages php` and for Scala `--languages scala`; `code.coverage` names each language not
 re-read yet. After upgrading to a build that resolves JVM imports, reads Java inheritance or
-reads Java routes, re-read the Java and Kotlin files once per namespace with
-`loom code backfill --paths-file` at the indexed commit (an operator command,
+reads Java routes, or that gives up a Java route, base or client call an earlier build read,
+re-read the Java and Kotlin files once per namespace with `loom code backfill --paths-file`
+at the indexed commit (an operator command,
 [code index operations](../../operations/code-index-operations.md#repairs)); one run after
 the newest such build covers the earlier ones. `code.coverage` and the Health
 tab do not show whether this step ran, and no other answer does; when unsure, run it again,

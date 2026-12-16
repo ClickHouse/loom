@@ -1118,8 +1118,17 @@ async def test_a_later_piece_of_a_split_java_method_reads_no_variable(
         # linked only once the declaration pattern has read past the run, and the count
         # pattern over it
         (["UserHandler<" * (2**20 // 12) + " UserHandler h) {", U_SITE], U_ID),
+        # a text block's line of escaped quotes that no quote closes: each literal the scan
+        # opens there ends at the line's end, and the site below still reads
+        (["RouterFunction<?> r(UserHandler h) {", '  String s = """', '\\"' * 2**19, U_SITE], U_ID),
     ],
-    ids=["site-line", "type-run-above", "declarations-above", "declaration-after-the-run"],
+    ids=[
+        "site-line",
+        "type-run-above",
+        "declarations-above",
+        "declaration-after-the-run",
+        "unclosed-text-block-above",
+    ],
 )
 async def test_a_megabyte_java_chunk_reads_in_linear_time(
     lines: list[str], keys: list[str]

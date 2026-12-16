@@ -172,8 +172,9 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     ),
     "java_routes.py": (
         "Spring, JAX-RS and Micronaut annotation routes and Spring functional routes as "
-        "`http_route` facets of a Java file; rows arrive by `loom code backfill "
-        "--paths-file` over the Java files"
+        "`http_route` facets of a Java file, and the method mappings java_clients.py reads; "
+        "rows arrive by `loom code backfill --paths-file` over the Java files and by `loom "
+        "code backfill --contract-facets`"
     ),
     "lang_java.py": (
         "Java parser: types, methods, constructors, imports resolved by jvm_imports, "

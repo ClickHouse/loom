@@ -24,8 +24,8 @@ from server.code.domain import contracts
 from server.code.domain.extract import java_annotations, lane_tree
 from server.code.domain.extract.java_routes import (
     _NOT_OWN,
-    _SPRING_PLAIN_CLASS_ANNOTATIONS,
     FUNCTIONAL_CONFIDENCE,
+    SPRING_PLAIN_CLASS_ANNOTATIONS,
     may_have_routes,
     route_facets,
 )
@@ -99,6 +99,28 @@ def test_micronaut_controller() -> None:
         '@Controller\nclass C {\n  @Post(uris = {"/a{/b}", "/c{+d}"}) void m() {}\n}\n'
     )
     assert _routes(src) == [("POST /a/{b}", 4, 1.0), ("POST /c{d}", 4, 1.0)]
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        # Spring serves the first merged mapping it finds, and the text does not tell which
+        SPRING
+        + '@RestController\nclass A {\n  @GetMapping("/a") @PostMapping("/b") void m() {}\n}\n',
+        SPRING
+        + '@RestController\nclass A {\n  @RequestMapping("/x") @GetMapping("/y") void m() {}\n}\n',
+        # JAX-RS refuses two verbs
+        'import javax.ws.rs.*;\n@Path("/c")\nclass C {\n  @GET @POST @Path("/a") void m() {}\n}\n',
+        'import io.micronaut.http.annotation.*;\n@Controller\nclass C {\n  @Get("/a") @Post("/b") void m() {}\n}\n',
+    ],
+    ids=["spring-verbs", "spring-request-mapping", "jax-rs", "micronaut"],
+)
+def test_a_method_with_two_mappings_serves_no_route(src: str) -> None:
+    assert _names(src) == []
+    # either mapping alone is read
+    one = src.replace(' @PostMapping("/b")', "").replace('@RequestMapping("/x") ', "")
+    one = one.replace(" @POST", "").replace(' @Post("/b")', "")
+    assert len(_names(one)) == 1
 
 
 def test_spring_verbs_union_with_the_class_and_default_to_any() -> None:
@@ -181,7 +203,7 @@ def test_the_overview_lists_the_plain_class_annotations() -> None:
     """The set is closed, so the page writes it out for a user to check their annotation."""
     page = (Path(__file__).parents[2] / "docs/features/code-index/overview.md").read_text()
     listed = page.split("outside this list", 1)[1].split("each matched by its simple", 1)[0]
-    assert set(re.findall(r"`@(\w+)`", listed)) == _SPRING_PLAIN_CLASS_ANNOTATIONS
+    assert set(re.findall(r"`@(\w+)`", listed)) == SPRING_PLAIN_CLASS_ANNOTATIONS
 
 
 def test_a_file_without_a_framework_import_serves_nothing() -> None:
@@ -252,6 +274,32 @@ def test_a_constant_chain_past_the_depth_is_unread() -> None:
     reads = java_annotations.MAX_CONSTANT_DEPTH // 2
     assert chain(reads) == ["GET /b" + "/c" * (reads - 1)]
     assert chain(reads + 1) == []
+
+
+def test_each_constant_read_takes_a_step_of_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    def mapping(k: int) -> list[str]:
+        refs = ", ".join(["BASE"] * k)
+        return _names(
+            SPRING
+            + '@RestController\nclass A {\n  static final String BASE = "/x";\n'
+            + f"  @GetMapping({{{refs}}}) void m() {{}}\n}}\n"
+        )
+
+    monkeypatch.setattr(lane_tree, "MAX_ROUTE_STEPS", 10)
+    assert mapping(5) == ["GET /x"]
+    # the reads spend the bound, so the file keeps no route past it
+    assert mapping(12) == []
+
+
+@pytest.mark.parametrize("name", ["java-route-constant-references"])
+def test_a_constant_named_many_times_is_read_once(name: str, settings_override: Any) -> None:
+    """One mapping names a `+` chain of constants that reaches `MAX_CONSTANT_DEPTH` once per
+    four characters: its value is read once and kept, and each name is a kept read charged
+    to the step bound, so the walk grows linearly and stays under a second at 4N."""
+    settings_override(code_parse_timeout_s=600)  # the deadline the walk's parse sets
+    small, big = walk_cost(name, floor=0.1)
+    assert big < 0.1 or big < RATIO * small, (small, big)
+    assert big < 1.0, (small, big)
 
 
 def test_constants_follow_java_scope() -> None:
