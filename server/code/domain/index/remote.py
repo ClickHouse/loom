@@ -25,8 +25,9 @@ _USER = re.compile(r"[^/?#]*@")
 # that ends the authority): the `:` stands inside a user info that holds a raw `/`, `?`
 # or `#`, which ends at the next `@`.
 _NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|[^/?#@:\[]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
-# not a setting: above every field's own bound (the largest is 512), so the rule never
-# reads megabytes and the refusal a caller meets is the field's own
+# Above every field's own bound (the largest is 512): the refusal a caller meets is the
+# field's own, and the rule never reads megabytes.
+# not a setting: the wire bound of a repository reference
 REFERENCE_CHARS_MAX = 1024
 # The one host a fork lookup asks (`code.repos`), as `repo_key` spells it.
 PUBLIC_HOST = "github.com"
