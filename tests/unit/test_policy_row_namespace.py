@@ -268,6 +268,13 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         out.reached.append("served")
         return answer
 
+    async def _audited(*_a: Any, transport: str, **_k: Any) -> None:
+        # The transports write the row of the namespace the handler's check noted once
+        # the handler has answered or failed (`gates.handled`), for a refused call too.
+        # Only a row a handler writes itself is something the handler reached.
+        if transport not in _TRANSPORTS:
+            await reaches("audit")()
+
     updated = MemoryUpdateByIdOutput(updated=True, new_version=8, content_sha256="abc")
     reviewed = DecisionReviewOutput(
         changed=False,
@@ -319,9 +326,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr(
         draft_targets, "CodeRepo", lambda: SimpleNamespace(draft_target_counts=reaches("read"))
     )
-    monkeypatch.setattr(
-        "server.identity.app.restricted_access.note_restricted_access", reaches("audit")
-    )
+    monkeypatch.setattr("server.identity.app.restricted_access.note_restricted_access", _audited)
     monkeypatch.setattr(audit_app.audit_repo, "list_page", reaches("read", []))
     wired = wire(monkeypatch, [op for op in ALL_OPERATIONS if op.name in _OPS], rows)
     register_exception_handler(wired.app)
@@ -444,10 +449,10 @@ def test_a_call_by_id_is_refused_by_the_rule_of_the_rows_namespace(
     """Fails when a call addressed by a row's id, a copy into the namespace, or a code
     read of a repository (`code.why`, `code.catch_up`, `code.draft_targets`), whose
     handler admitted the caller on a namespace with a rule that denies it (the row's, the
-    one the copy writes to, the repository's trunk), reads, writes, leaves an audit row or
-    serves; leaves no decision row in that namespace; or files its ledger row outside it
-    or with a text-class entry. The ops that also take a namespace and a key are answered
-    the same by key."""
+    one the copy writes to, the repository's trunk), reads, writes or serves; leaves no
+    decision row in that namespace; or files its ledger row outside it or with a
+    text-class entry. The ops that also take a namespace and a key are answered the same
+    by key."""
     op, body = _by_id(served, monkeypatch, call)
     _is_refusal(served.send(transport, op, body), op, transport)
     assert served.reached == []
