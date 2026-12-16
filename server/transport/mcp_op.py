@@ -31,6 +31,7 @@ import re
 from collections.abc import Set
 from typing import Any
 
+from server.core.invisible_chars import json_literal
 from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
@@ -459,8 +460,6 @@ def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
 
 
 def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[str, Any]:
-    import json
-
     from server.core.errors import classified
 
     # The text block is the body as JSON, so it carries the error's class too.
@@ -469,7 +468,7 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
     return _ok(
         req_id,
         {
-            "content": [{"type": "text", "text": json.dumps(body, default=str)}],
+            "content": [{"type": "text", "text": json_literal(body, default=str)}],
             "isError": error,
             "structuredContent": body,
         },

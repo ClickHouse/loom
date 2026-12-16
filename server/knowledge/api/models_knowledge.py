@@ -751,7 +751,7 @@ class KnowledgeSearchOutput(BaseModel):
     # Embedding model the query was embedded with; only chunks of this model are searched.
     embedding_model: str
     # Namespaces of the caller an all_mine search did not read because it stops
-    # at `memory_search_fanout_max_namespaces`; address one by name to search it.
+    # at `knowledge_search_max_namespaces`; address one by name to search it.
     namespaces_skipped: list[str] = Field(default_factory=list)
     # Candidates left out as not served: under the Postgres authority an older version
     # being retired, a deleted document or a write not committed; under the ClickHouse

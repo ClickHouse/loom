@@ -1108,7 +1108,7 @@ async def admin_token_mint(
     name = tokens.token_name(input.name)
     for role in input.roles:
         delegable_role(role)
-    requested: dict[str, str | None] = {ns: input.requested_role_for(ns) for ns in input.namespaces}
+    requested = input.requested_roles()
     asked = asked_saves_to(input.saves_to, everything="*" in requested)
 
     jti = new_jti()

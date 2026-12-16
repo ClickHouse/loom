@@ -162,7 +162,9 @@ def _start_refusal(e: BaseException, path: Path) -> ChdbUnavailable | None:
         return ChdbUnavailable(
             f"another process has {path} open: Loom Lite is already running there"
         )
-    if "embedded_keeper" in text or "Unknown option" in text:
+    # The driver includes the connection string, with embedded_keeper=1, in every
+    # open failure. Only an unrecognized option points to an older engine.
+    if "Unknown option" in text:
         return ChdbUnavailable(
             f"the installed chDB has no embedded Keeper: pip install 'chdb-core>={MIN_CHDB_CORE}'"
         )

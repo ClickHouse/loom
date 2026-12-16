@@ -179,6 +179,14 @@ def test_a_failed_start_of_another_kind_is_left_to_its_own_error(tmp_path: Path)
     assert chdb._start_refusal(RuntimeError("Code: 241. Memory limit exceeded"), tmp_path) is None
 
 
+def test_an_engine_error_with_keeper_in_the_url_keeps_its_own_cause(tmp_path: Path) -> None:
+    failure = ProgrammingError(
+        f"Unable to open the chdb engine at '{tmp_path}?embedded_keeper=1': "
+        "Code: 241. Memory limit exceeded"
+    )
+    assert chdb._start_refusal(failure, tmp_path) is None
+
+
 def test_a_failed_start_keeps_its_own_error_unless_the_engine_names_a_known_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

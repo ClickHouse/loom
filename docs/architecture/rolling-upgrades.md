@@ -3174,20 +3174,20 @@ full stop covers it.
      `tests/unit/test_cli_curator.py` check how N reads N-1's answer; the mixed-version
      gate does not check this rule.
 
-164. **A namespace's write stamp** (`loom.namespace_write_stamps`, a Postgres table N-1
-     never reads, rules 1 and 9): N raises it before the commit of each clear of a searched
-     target, for the publication lanes' evidence rule, and no search reads it. Under the
-     Postgres authority a search of N decides read-your-writes from its barrier's one
-     statement over the deliveries still owed and the unconfirmed markers: N sets and reads
-     no KeeperMap write key and runs no fresh-hit re-read, and keeps the empty-pool retry. A
-     build before N left neither a stamp nor a marker for a write it cleared or wrote
-     directly, and covered it with the key; N is the first release after 1.4, whose upgrade
-     is a full stop, so no such process serves beside it. A ClickHouse-only deployment
-     raises no stamp and keeps the key, its table (`loom.namespace_write_keys`), the
+164. **A search's read-your-writes under Postgres** (migration
+     `071_drop_namespace_write_stamps.sql` drops `loom.namespace_write_stamps`, a table no
+     release carried): under the Postgres authority a search of N decides read-your-writes
+     from its barrier's one statement over the deliveries still owed and the unconfirmed
+     markers. N sets and reads no KeeperMap write key, runs no fresh-hit re-read, keeps the
+     empty-pool retry, and keeps no write stamp: the publication lanes judge a send with no
+     outcome by the landings of their own process. A build before N left no marker for a
+     write it cleared or wrote directly, and covered it with the key; N is the first release
+     after 1.4, whose upgrade is a full stop, so no such process serves beside it. A
+     ClickHouse-only deployment keeps the key, its table (`loom.namespace_write_keys`), the
      fresh-hit re-read and the empty-pool retry: they are a search's only read-your-writes
      check across replicas. A rollback is the full stop's restore.
-     `tests/unit/test_write_stamps.py` checks when N raises it,
-     `tests/unit/test_search_barrier.py` that a search reads none, and
+     `tests/unit/test_direct_write_markers.py` checks when N writes a marker,
+     `tests/unit/test_search_barrier.py` what a barrier reads, and
      `tests/unit/test_search_read_your_writes.py` that a search under Postgres reads no key;
      the mixed-version gate does not check this rule.
 

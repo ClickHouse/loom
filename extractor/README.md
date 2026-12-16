@@ -1,10 +1,9 @@
 # Loom reference extractor
 
-The service the Loom server sends an original to and gets its extraction
-artifact back from. Loom parses no original in its own process; this service
-does, one extraction per child process under memory, CPU and time limits (on
-Linux a non-dumpable one, on macOS one under a Seatbelt profile), and holds no
-Loom or database credential. It runs on Linux and macOS.
+The Loom server sends each original to the extractor and receives an extraction
+artifact. The service runs one child process per extraction, with limits on
+memory, CPU and elapsed time. It holds no Loom or database credential. It runs
+on Linux, macOS and Windows x86_64.
 
 It parses Markdown, HTML, plain text, SQL, TOML, CSV, PDF, DOCX, PPTX, XLSX
 and, when pyarrow is installed, Parquet. Its capabilities declare `hidden_text`:
@@ -54,7 +53,7 @@ sudo sh -c 'export LOOM_EXTRACTOR_TOKEN="$(cat /etc/loom-extractor.token)" LOOM_
 | `LOOM_EXTRACTOR_HOST`               | `127.0.0.1` | the address to listen on                                        |
 | `LOOM_EXTRACTOR_PORT`               | `8790`      | the port to listen on                                           |
 | `LOOM_EXTRACTOR_TIMEOUT_S`          | `120`       | wall-clock and CPU seconds one extraction may take              |
-| `LOOM_EXTRACTOR_MEMORY_MB`          | `1024`      | one extraction's address space (macOS: physical footprint)      |
+| `LOOM_EXTRACTOR_MEMORY_MB`          | `1024`      | memory limit per extraction in MiB (see below)                  |
 | `LOOM_EXTRACTOR_CONCURRENCY`        | `1`         | sources read and extracted at once, the rest waiting; see below |
 | `LOOM_EXTRACTOR_MAX_BYTES`          | `67108864`  | the largest original accepted                                   |
 | `LOOM_EXTRACTOR_MAX_ARTIFACT_BYTES` | `67108864`  | the largest artifact an extraction may write                    |
@@ -88,7 +87,9 @@ Point the server at it with `LOOM_DOCUMENT_EXTRACTOR_URL` and the token
 (`/etc/loom-extractor.token`, or the value in `/etc/loom-extractor.env`) in
 `LOOM_DOCUMENT_EXTRACTOR_TOKEN`.
 
-Run one extraction at a time per service and scale with replicas. A child is
+Run one extraction at a time per service and scale with replicas.
+
+On Linux the memory limit applies to the child's address space. A child is
 readable by other processes of the same user for the moment between its start
 and the point it makes itself non-dumpable; with `LOOM_EXTRACTOR_CONCURRENCY`
 above 1, a child that a hostile source has taken over could open a concurrent
@@ -103,15 +104,22 @@ process. A concurrent sibling is still writable through `/proc/<pid>/mem` until
 it makes itself non-dumpable, which is one more reason to keep one extraction at
 a time.
 
-On macOS each child applies a Seatbelt profile to itself instead: it reaches no
+On Windows each child runs in an AppContainer with no capabilities. A job
+object limits it to one process and bounds its CPU time and committed memory.
+The service stages a read-only Python runtime in a temporary directory. When
+`LOOM_EXTRACTOR_PRIVATE_DIR` is set, startup requires a probe inside the
+container to confirm that it cannot list that directory. OCR requires Linux or
+macOS. See [document extraction](../docs/architecture/document-extraction.md#the-service-boundary).
+
+On macOS each child applies a Seatbelt profile to itself. It reaches no
 address, starts no process, writes no file, signals no other process, reads no
 other process's environment, and reads only what Python loads it from and the
 system's own files. The service holds it to `LOOM_EXTRACTOR_MEMORY_MB` by its
 physical footprint
 ([document extraction](../docs/architecture/document-extraction.md#the-service-boundary)).
 
-Run as a user with files of their own, as Loom Lite runs
-it, `LOOM_EXTRACTOR_PRIVATE_DIR` names the directory that holds their data and
+On Linux and macOS, when the service runs as a user with files of their own,
+`LOOM_EXTRACTOR_PRIVATE_DIR` names the directory that holds their data and
 keeps each extraction to reading what Python loads it from and the system's own
 files: a Landlock ruleset on Linux, under which the service refuses to start on
 a kernel without Landlock or with that directory inside one Python loads from
