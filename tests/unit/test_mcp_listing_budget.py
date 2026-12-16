@@ -723,13 +723,17 @@ def test_listing_budget_chars_over_four():
     # one), on every listing here: "what did we decide last week" selects decisions by
     # when they were said, and each names the offset a bare date lacks, which the field
     # refuses. The coding listing, at its end-state ceiling, leaves them out.
-    assert _tok({"tools": _listing("core", True)}) <= 8_262
+    # `loom_context_pack`'s paragraph on when it runs first and how to load a listed skill
+    # (143 tokens, on the two core listings): these rules were in the `initialize`
+    # instructions, which a client writes into each session's prompt, and the listing
+    # stays in the prompt cache across sessions.
+    assert _tok({"tools": _listing("core", True)}) <= 8_405
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 4_795
+    assert _tok({"tools": _listing("core", False)}) <= 4_938
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).

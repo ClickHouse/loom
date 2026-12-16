@@ -145,6 +145,16 @@ argument, the instructions name the available namespaces. Authored profiles
 remain in the instructions, except on a plugin connection in code mode. Usage
 hints are available in tool results and through `mentor.brief`.
 
+On the `core`, `atomic`, `readonly` and `all` toolsets, the `initialize` instructions
+carry the routing paragraph (a fitting listed tool first, else `loom_op` help; writes need
+the user's intent), the read-only line where no write is reachable, and the caller's
+workspace. Each other rule is in the description of the tool it is about:
+`loom_context_pack` says when it runs first and how to load a skill it lists,
+`loom_memory_set` when to save, `loom_search` what to recall. A client writes the
+instructions into the prompt of every session, while the tool listing stays in its prompt
+cache across sessions. The `loom` prompt, `loom://primer` and `loom_activate` carry the
+full rules.
+
 On the `core`, `atomic`, `readonly` and `all` toolsets, the `initialize` instructions of
 a verified caller with a default namespace end with up to five of that namespace's
 pinned and newest memories. They come from a `loom_context_pack` call made as the

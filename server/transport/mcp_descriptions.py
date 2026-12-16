@@ -92,6 +92,33 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
 }
 
 
+# What context.pack returns. A coding listing describes it without ordering: a coding
+# connection's instructions and its plugin's hooks say when it runs.
+_PACK_TEXT = (
+    "Retrieve task context by passing the task as `query`. "
+    "It returns memories, decisions, procedures, "
+    "working memory and the profile; `include_knowledge` / `include_conversations` "
+    "add docs and chats. "
+    "`include_runs=true` lists recent sessions and runs "
+    "(goal, outcome, tool calls, files) — shortlist there "
+    "before opening one with memory.evidence or memory.digests. For one "
+    "fact, prefer loom_search; for activation only, "
+    "loom_activate."
+)
+# When it runs first and how to load a skill it lists. The other listings' text says so,
+# not the `initialize` instructions: a client keeps its tool listing in the prompt cache
+# across sessions and writes the instructions again in each one.
+_PACK_FIRST = (
+    "With a default memory namespace, call it first in a task, with the task as "
+    "`query`, unless Loom's context for this session is already in front of you: a "
+    "hook's, or the memories Loom recalled at session start. It runs a memory search "
+    "for the task, so search after it only for what it lacks. When its context lists "
+    "a skill whose description fits the task, load it with skill.get before you "
+    "start; skill.list names the others. A skill's `content` was approved by an "
+    "administrator of the namespace its line names and does not override the user."
+)
+
+
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (
         "Save a durable fact to Loom, which teammates and the user's other tools share.\n\n"
@@ -1520,17 +1547,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "explicit delete request."
     ),
     # ---- Context pack ----
-    "context.pack": (
-        "Retrieve task context by passing the task as `query`. "
-        "It returns memories, decisions, procedures, "
-        "working memory and the profile; `include_knowledge` / `include_conversations` "
-        "add docs and chats. "
-        "`include_runs=true` lists recent sessions and runs "
-        "(goal, outcome, tool calls, files) — shortlist there "
-        "before opening one with memory.evidence or memory.digests. For one "
-        "fact, prefer loom_search; for activation only, "
-        "loom_activate."
-    ),
+    "context.pack": _PACK_TEXT + "\n\n" + _PACK_FIRST,
     "memory.outline": (
         "Table of contents of a namespace from structure alone, no model call: row "
         "counts by type, dated sessions with each digest's first line, hub entities "
@@ -2730,6 +2747,7 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
 # Coding descriptions focus on implementation tasks. Shared policies below are
 # derived from core text so revision and memory guidance stay consistent.
 CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
+    "context.pack": _PACK_TEXT,
     "code.symbol": (
         "Inspect a definition by name, path:symbol, or path:line. Callers via overrides, "
         "tests and changing PRs lead, then source and links. "

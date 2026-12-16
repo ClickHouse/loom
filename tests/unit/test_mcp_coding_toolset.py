@@ -223,8 +223,10 @@ def test_coding_descriptions_derive_from_the_core_texts():
     # Memory.pin and working_memory.append are not on the coding
     # listing, so they have no coding texts
     # Blast radius has a coding-tier text (the paging detail stays on qa/all), and so
-    # has decision.record (the edge and precedent detail stays on `all`)
+    # has decision.record (the edge and precedent detail stays on `all`); context.pack's
+    # leaves out when it runs first, which a coding connection's instructions say
     assert set(CODING_TOOL_DESCRIPTIONS) == {
+        "context.pack",
         "memory.set",
         "loom_activate",
         "code.impact",
@@ -238,6 +240,8 @@ def test_coding_descriptions_derive_from_the_core_texts():
     assert "Cite the response's" in TOOL_DESCRIPTIONS["memory.set"]
     assert "Cite the response's" not in CODING_TOOL_DESCRIPTIONS["memory.set"]
     assert "Other writes" in CODING_TOOL_DESCRIPTIONS["memory.set"]
+    assert TOOL_DESCRIPTIONS["context.pack"].startswith(CODING_TOOL_DESCRIPTIONS["context.pack"])
+    assert "call it first" not in CODING_TOOL_DESCRIPTIONS["context.pack"]
     # the removal pick line on memory.delete: listed paths by tool, the rest marked
     expected = {
         "core": ("memory.apply (via loom_op) with", "loom_blacklist_add;"),

@@ -266,16 +266,18 @@ def _tool_refs(toolset: str | None) -> dict[str, str | None]:
     return out
 
 
+_NO_WRITES = (
+    "This connection is read-only: memory writes are not available, so don't offer to "
+    "save or remember anything through Loom."
+)
+
+
 def _write_rules(tool: dict[str, str | None]) -> str:
     """Rules 3 and 4 (save, shape) when the connection reaches memory.set;
     otherwise one line saying writes are not available here."""
     save = tool["memory.set"]
     if save is None:
-        return (
-            "**3–4. No writes here.** This connection is read-only: memory "
-            "writes are not available, so don't offer to save or remember "
-            "anything through Loom.\n\n"
-        )
+        return f"**3–4. No writes here.** {_NO_WRITES}\n\n"
     doc = tool["knowledge.add"] or save
     scratch = tool["working_memory.set"]
     return (
@@ -423,6 +425,23 @@ def _linked_history_guidance(task_pack: str | None) -> str:
         _LINKED_LESSON_REUSE + "For prior decisions or procedures beyond linked code lessons, use "
         f"{task_pack} with the task as `query`. "
     )
+
+
+def _initialize_rules(toolset: str | None, defaults: dict[str, Any] | None) -> str:
+    """The rules `initialize` carries on a connection that is neither a coding one nor a
+    plugin's: the routing, and on a read-only one that it cannot write. Each other rule is
+    in the description of the tool it is about (`context.pack` says when it runs first and
+    how to load a skill, `memory.set` when to save, `loom_search` what to recall): a
+    client keeps its tool listing in the prompt cache across sessions and writes these
+    instructions again in each one. The usage guide is named by the full primer
+    (`_loom_rules`), which a client asks for. The caller's
+    workspace follows them (`_caller_default_context`); with no verified caller, the
+    defaults clause names the workspace to use."""
+    head = "**Loom-first mode active for this conversation.**\n\n" + _tool_routing(toolset)
+    if _tool_refs(toolset)["memory.set"] is None:
+        head += _NO_WRITES
+    clause = _defaults_clause(defaults) if defaults is None else ""
+    return keep_first_marks(name_ops_for_toolset(head.rstrip() + " " + clause, toolset).rstrip())
 
 
 def _loom_rules(
@@ -608,7 +627,7 @@ async def _initialize_instructions(
     rules = (
         _coding_instructions(toolset, defaults, schema_profile=schema_profile)
         if coding
-        else _loom_rules(toolset, defaults)
+        else _initialize_rules(toolset, defaults)
     )
     scope = current_code_scope()
     scope_line = ""

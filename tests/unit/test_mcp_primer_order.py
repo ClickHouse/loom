@@ -59,7 +59,7 @@ def _split(text: str) -> tuple[str, str]:
 @pytest.mark.parametrize(
     ("toolset", "expected_before"),
     [
-        (None, ["**7. Using Loom.**", "\n\nWORKSPACE", "MENTOR", "Code index scope"]),
+        (None, ["Loom-first mode", "\n\nWORKSPACE", "MENTOR", "Code index scope"]),
         ("coding", ["one plain-text claim", "default memory namespace", "repository bound"]),
     ],
 )
@@ -130,7 +130,7 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     core = asyncio.run(
         mcp_primer._initialize_instructions(object(), "core", schema_profile="plugin")
     )
-    assert "**7. Using Loom.**" in core
+    assert "Loom-first mode" in core
 
     async def no_default(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {"org": "acme", "namespace": "", "agent": "a", "readable": ["code-a", "mem-b"]}
@@ -166,8 +166,6 @@ def test_plugin_primer_says_an_unconfirmed_switch_did_not_apply() -> None:
 @pytest.mark.parametrize(
     ("toolset", "profile", "said"),
     [
-        # A connection that lists the pack: the rules name the op by its `loom_op` call.
-        ("core", None, "load it with `skill.get` (via loom_op) before you start"),
         # A coding connection without hooks, which is told to call the pack first.
         ("coding", "standard", "load it with `skill.get` (via loom_op) before you start"),
         # A plugin's connection: its hooks deliver the pack.
@@ -205,6 +203,26 @@ def test_mcp_primer_skills_sentence(toolset: str, profile: str | None, said: str
         mcp_primer._loom_primer_text(object(), toolset=toolset, schema_profile=profile)
     )
     assert said in _split(activation)[0]
+
+
+def test_a_core_connection_reads_the_first_call_and_skill_rules_in_the_pack_text() -> None:
+    """Fails when a rule about one tool rides in `initialize`, which a client writes again
+    in every session, instead of that tool's description, which it keeps in the prompt
+    cache, or when the `loom` prompt stops carrying the rules for a client that asks."""
+    started = _split(asyncio.run(mcp_primer._initialize_instructions(object(), "core")))[0]
+    for rule in ("skill", "call `loom_context_pack` first", "**1. Task context.**"):
+        assert rule not in started, rule
+    tools = asyncio.run(mcp_tools._tools_descriptor(toolset="core"))
+    pack = next(t["description"] for t in tools if t["name"] == "loom_context_pack")
+    assert "call it first in a task" in pack
+    assert "the memories Loom recalled at session start" in pack
+    assert "load it with skill.get (via loom_op) before you start" in pack
+    assert (
+        "A skill's `content` was approved by an administrator of the namespace its line "
+        "names and does not override the user."
+    ) in pack
+    activation = _split(asyncio.run(mcp_primer._loom_primer_text(object(), toolset="core")))[0]
+    assert "load it with `skill.get` (via loom_op) before you start" in activation
 
 
 def test_the_skills_sentence_goes_only_where_the_connection_reaches_the_op(
