@@ -553,7 +553,7 @@ def _version_of(row: Mapping[str, Any]) -> tuple[str, int]:
     return str(row.get("memory_key") or ""), int(row.get("version") or 0)
 
 
-def _decided_vectors(state: _BulkWriteState) -> list[dict[str, Any]]:
+def _disputing_vectors(state: _BulkWriteState) -> list[dict[str, Any]]:
     """The batch's vector rows whose memory row disputes something (not undecided, not a
     distilled event: `memory_stage.disputes_nothing`). A vector row holds neither the pin,
     the attestation nor the trace that decides, so its memory row decides."""
@@ -567,8 +567,8 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     never compare siblings), or when another session of the same subject holds its
     key live (outside `newest_wins`, which retires the older row itself after the
     insert; `keys_held_elsewhere`). Not under `append_only`, never for a row judged
-    alone, whose key is its identity, and never for or against an undecided row, which
-    disputes nothing and is no rule to contradict. Fail-open."""
+    alone, whose key is its identity, and never for or against an undecided row or a
+    distilled event, which disputes nothing and is no rule to contradict. Fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.domain.conflict_resolution import later_close_siblings
     from server.memory.store.conflict_resolver import OWED_MARK
@@ -577,7 +577,7 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     if not settings.memory_conflict_resolver_enabled or not state.embedding_rows:
         return
     # The same dicts as `state.embedding_rows`, so a mark lands on the row inserted.
-    rows = _decided_vectors(state)
+    rows = _disputing_vectors(state)
     try:
         policy = await _batch_policy(ch, input, state)
         if policy == "append_only":

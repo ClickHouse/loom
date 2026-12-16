@@ -242,9 +242,9 @@ async def test_same_key_mark_skips_a_row_that_disputes_nothing(monkeypatch) -> N
     assert await mark(RULE_TAGS, "observe.extract:event:a>b") is None  # a distilled event
 
 
-async def test_undecided_rows_are_owed_nothing_inside_a_bulk(monkeypatch) -> None:
-    # A later close sibling owes a judgement, unless either row of the pair is undecided;
-    # and an undecided row owes none for a key another session holds.
+async def test_rows_that_dispute_nothing_are_owed_nothing_inside_a_bulk(monkeypatch) -> None:
+    # A later close sibling owes a judgement, unless either row of the pair is undecided
+    # or a distilled event; and neither owes one for a key another session holds.
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import _BulkWriteState
@@ -280,9 +280,9 @@ async def test_undecided_rows_are_owed_nothing_inside_a_bulk(monkeypatch) -> Non
     assert marks == {"rule": OWED_MARK, "idea": None, "rule_again": OWED_MARK, "event": None}
 
 
-async def test_undecided_row_retires_no_batch_sibling(monkeypatch) -> None:
+async def test_a_row_that_disputes_nothing_retires_no_batch_sibling(monkeypatch) -> None:
     # Under newest_wins the later of two templated statements in one batch retires the
-    # earlier, unless the later one is undecided.
+    # earlier, unless the later one is undecided or a distilled event.
     from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import _BulkWriteState
 
@@ -309,6 +309,19 @@ async def test_undecided_row_retires_no_batch_sibling(monkeypatch) -> None:
     for state in (batch(IDEA_TAGS), batch(RULE_TAGS, "observe.extract:event:a>b")):
         assert await bulk_set._bulk_intra_batch_pairs(None, write, state) == []
         assert [r["status"] for r in state.memory_rows] == ["active", "active"]
+
+
+def test_a_row_that_disputes_nothing_retires_no_value_update_neighbour() -> None:
+    from server.memory.app import bulk_set
+
+    common = {"version": 1, "status": "active", "memory_type": "preference"}
+    rows = [
+        {**common, "memory_key": "rule", "tags": RULE_TAGS},
+        {**common, "memory_key": "idea", "tags": IDEA_TAGS},
+        {**common, "memory_key": "event", "tags": RULE_TAGS}
+        | {"source_trace": "observe.extract:event:a>b"},
+    ]
+    assert [r["memory_key"] for r in bulk_set._value_update_rows(rows)] == ["rule"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

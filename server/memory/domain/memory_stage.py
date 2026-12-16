@@ -202,8 +202,8 @@ def undisputed[Checked: (ConflictResult, None)](
     undecided row, or an event distilled from a run (`source_trace` from
     `observe.extract:event`: a step record, not a claim), disputes nothing: a `conflict`
     or `refines` verdict lands `clear` with no peers, and no conflict resolver judgement
-    is owed. `merge`, `duplicate` and
-    `rejected` (a pinned peer) stand. Any other row: `result` unchanged.
+    is owed. `merge`, `duplicate` and `rejected` (a pinned peer) stand. Any other row:
+    `result` unchanged.
     `person_attested`: a person's attestation binds the row's new text, as for a revision
     that keeps the attested value; a new row has none."""
     if result is None:

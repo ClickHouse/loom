@@ -218,14 +218,15 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     An event `observe_extract` distils (source trace `observe.extract:event:…`, the
     only transcript row that reaches a conflict check: an `observe.record` slice has no
     embedding) is a step record of a run, not a claim, and the events of one run read
-    alike. `memory_stage.disputes_nothing` (an undecided row or such an event) is the one
-    test: the event's own `conflict` or `refines` answers `clear` with no peers in
+    alike. It disputes nothing wherever an undecided row disputes nothing, the event read
+    by `memory_stage.is_distilled_event` (`disputes_nothing` over a row): the event's own `conflict` or `refines` answers `clear` with no peers in
     `memory_stage.undisputed`, so it marks neither itself nor a peer `conflicted` and its
     `refines` retires no row; its revision probes no restatement (`restates._disputes`,
     `set_retired_text`, `bulk_retired_texts`, `update` with `is_distilled_event`); in a
     bulk it retires no templated sibling and no value-update neighbour
-    (`_bulk_intra_batch_pairs`, `_value_update_rows`); and it owes the resolver no
-    judgement (`same_key_mark`, `_bulk_mark_same_key`). The test reads the source
+    (`_bulk_intra_batch_pairs`, `_value_update_rows`), is owed no judgement and makes no
+    later close sibling owed one (`same_key_mark`, `_bulk_mark_same_key`). The resolver
+    judges an event already flagged as before. The test reads the source
     trace, not the tags: only the distiller writes that trace, while an extracted fact
     may carry an `observation` tag; a writer that sets the trace opts only its own row
     out, as `decision:proposed` does. A decided write still disputes an event peer:
