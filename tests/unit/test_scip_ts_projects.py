@@ -843,6 +843,34 @@ def _count_shared(root: Path, config: Path) -> str:
     return projects
 
 
+def test_an_excluded_only_source_drops_a_member_a_config_cannot_keep(
+    tmp_path: Path,
+) -> None:
+    """The root's `exclude: ["src/**/*.ts"]` removes the member's only
+    source from the root's program; the unexcluded `src/tsconfig.json` is
+    no file of that program — TypeScript never indexes a config as a
+    source — so the member drops and only the root's own `main.ts` runs."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["**/*"], "exclude": ["src/**/*.ts"]}))
+    _write(tmp_path, "src/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "main.ts", "export const m = 1;\n")
+    _write(tmp_path, "src/index.ts", "export const i = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == []
+
+
+def test_a_config_only_member_survives_a_directory_name_include(
+    tmp_path: Path,
+) -> None:
+    """The other side: a member that holds no source file at all survives
+    an include that names its directory through its config — TypeScript
+    expands `packages/*` to the subtree, and the discovery rule admits a
+    reached member whatever it holds; only an excluded SOURCE drops one."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/*"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"files": []}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+
+
 def test_a_shared_solution_member_expands_once(tmp_path: Path) -> None:
     """Two members reference one solution config: the expander this replaced
     kept each config seen for the rest of the walk, so it expands once —

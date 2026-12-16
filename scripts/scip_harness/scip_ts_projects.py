@@ -368,23 +368,33 @@ def _excludes(
     excludes files, not directories: an entry that names the directory
     itself drops it whole, but an entry that names a file (`**/*.test.ts`)
     only removes that file from the root's program — the member survives
-    while any file it reaches through is still included. A member whose
-    every included file is excluded holds no file of the program and
-    drops out. An `include` entry that names the directory (`packages/*`)
-    reaches it through its own name, so survival there is any file under
-    it that is not excluded, not a per-file include match."""
+    while a surviving source file of the root's program is left under it.
+    A tsconfig is never a file of that program: once the exclude has
+    removed a file, only a surviving source keeps the member, so a member
+    whose only source was excluded drops even when its own tsconfig is
+    unexcluded and matches the include. An `include` entry that names the
+    directory (`packages/*`) reaches it through its own name, so survival
+    there is any surviving source under it, not a per-file include
+    match."""
     if any(matcher.match(rel) for matcher in excluded):
         return True
+    kept = [name for name in files if not any(m.match(name) for m in excluded)]
+    if len(kept) == len(files):
+        # Nothing of the member is excluded: it survives as an unexcluded
+        # member does, through any file it holds — a config included.
+        return False
+    # The exclude removed a file of the member: it survives only through a
+    # surviving source file of the root's program. A config is never a file
+    # of that program, however well it matches the include, so a member
+    # whose only source was excluded drops even when its tsconfig remains.
     if any(matcher.match(rel) for matcher in reached):
         # The entry names the directory itself (`include: ["packages/*"]`
-        # reaches the member `packages/app` through its own name, not a
-        # file under it): the member holds a file of the program unless
-        # every file under it is excluded.
-        return not any(not any(matcher.match(name) for matcher in excluded) for name in files)
+        # reaches `packages/app` through its own name): any surviving
+        # source under the member is a file of the program.
+        return not any(name.endswith(TS_SUFFIXES) for name in kept)
     return not any(
-        any(matcher.match(name) for matcher in reached)
-        and not any(matcher.match(name) for matcher in excluded)
-        for name in files
+        name.endswith(TS_SUFFIXES) and any(matcher.match(name) for matcher in reached)
+        for name in kept
     )
 
 
