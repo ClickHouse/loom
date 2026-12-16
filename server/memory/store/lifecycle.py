@@ -22,6 +22,8 @@ from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
 from server.memory.domain.lock import assert_unlocked
+from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, pg_publish
@@ -37,7 +39,7 @@ from server.memory.store.inserts import (
     insert_memory_versions,
 )
 from server.memory.store.reads import heads_by_ids, memory_rows_by_identity_keys
-from server.memory.store.records import tombstone_decision_records
+from server.memory.store.records import tombstone_kind_records
 from server.memory.store.redaction import delete_by_key
 from server.memory.store.rows import (
     IdentityKey,
@@ -76,6 +78,7 @@ async def write_versions_by_ids(
     exact: bool = False,
     guard_sha256: Mapping[str, str] | None = None,
     whole: bool = False,
+    carry: tuple[str, ...] = (),
 ) -> int:
     """Write a new version of each live row in `memory_ids`: `update(existing)`'s
     overrides on every persisted column carried forward, a fresh `version` unless it
@@ -92,7 +95,9 @@ async def write_versions_by_ids(
     rows (`mirror_status_to_embeddings(judged=True)`). `strict`: a failed status
     mirror raises instead of being logged. `exact`: the rows are committed only over the
     heads read here, else 503 (`insert_versions_over_heads`). `whole`: with an id that is
-    not found or that `skip` leaves, nothing is written.
+    not found or that `skip` leaves, nothing is written. `carry`: columns the vector rows
+    copy from every row written, active ones included (a kind row's `tags` and
+    `memory_type`), as well as its status.
     Returns the rows written, or confirmed."""
 
     if not memory_ids:
@@ -152,20 +157,31 @@ async def write_versions_by_ids(
             if on_unconfirmed is not None
             else [r for r in rows if heads.get(_key_in_org(r), -1) <= int(r["version"])]
         )
-    await _mirror_statuses(rows, ch=ch, judged=judged, strict=strict, sequential=strong)
+    await _mirror_statuses(
+        rows, ch=ch, judged=judged, strict=strict, sequential=strong, carry=carry
+    )
     return len(confirmed)
 
 
 async def _mirror_statuses(
-    rows: list[dict[str, Any]], *, ch: Any, judged: bool, strict: bool, sequential: bool
+    rows: list[dict[str, Any]],
+    *,
+    ch: Any,
+    judged: bool,
+    strict: bool,
+    sequential: bool,
+    carry: tuple[str, ...],
 ) -> None:
     """A status change on loom.memory mirrored onto the row memory.search reads: the pool
     filters and penalises on memory_embeddings.status, so without it search would keep
-    admitting superseded and unpenalised conflicted rows."""
-    status_changes = [r for r in rows if r.get("status") and r.get("status") != "active"]
-    if status_changes:
+    admitting superseded and unpenalised conflicted rows. With `carry`, every row is
+    mirrored with those columns too, since a search reads them from the vector row."""
+    mirrored = (
+        rows if carry else [r for r in rows if r.get("status") and r.get("status") != "active"]
+    )
+    if mirrored:
         await mirror_status_to_embeddings(
-            status_changes, ch=ch, judged=judged, strict=strict, sequential=sequential
+            mirrored, ch=ch, judged=judged, strict=strict, sequential=sequential, carry=carry
         )
 
 
@@ -1397,16 +1413,16 @@ async def tombstone_cascade_by_ids(
     tombstone version (`memory_change`), for the caller's webhook events."""
     ch = ch or _default_client()
     tombstoned: list[dict[str, Any]] = []
-    decisions: set[str] = set()
+    kinds: dict[str, set[str]] = {}  # each kind's keys
     # The tombstones' version, which the vector retire carries: drawn on first use, once
     # every row is read, so a write that landed before the read sorts below it, and above
     # a head written on a replica whose clock is ahead.
     drawn: int | None = None
-    decision_version = 0  # the highest of the decision rows' tombstones
+    kind_version = 0  # the highest of the kind rows' tombstones
     listed = {str(m) for m in memory_ids}
 
     def _tombstone(existing: MemoryRow) -> dict[str, Any]:
-        nonlocal drawn, decision_version
+        nonlocal drawn, kind_version
         if beside is not None:
             mid = str(existing.memory_id)
             if (other := beside.get(mid)) is not None:
@@ -1419,9 +1435,9 @@ async def tombstone_cascade_by_ids(
             drawn = next_version()
         v = version_over(existing, drawn)
         tombstoned.append(memory_change(existing, v))
-        if existing.memory_type == "decision":
-            decisions.add(existing.memory_key)
-            decision_version = max(decision_version, v)
+        if existing.memory_type in KIND_TYPES:
+            kinds.setdefault(existing.memory_type, set()).add(existing.memory_key)
+            kind_version = max(kind_version, v)
         overrides: dict[str, Any] = {
             "status": "tombstoned",
             "tombstoned_at": when,
@@ -1447,15 +1463,19 @@ async def tombstone_cascade_by_ids(
     )
     if not written:
         return []
-    # A decision's record goes with its writer's row, as on memory.delete; under Postgres
-    # the tombstone's publication retires it (`pg_publish.retire_decision_records`).
-    keys = sorted(decisions)
-    if keys and not pg.enabled():
+    # A kind's record goes with its writer's row, as on memory.delete; under Postgres the
+    # tombstone's publication retires it (`pg_publish.retire_kind_records`).
+    if pg.enabled():
+        return tombstoned
+    for kind, keys in sorted(kinds.items()):
         try:
-            await tombstone_decision_records(org, namespace, keys, version=decision_version, ch=ch)
+            await tombstone_kind_records(
+                org, namespace, sorted(keys), schema=KINDS[kind].schema, version=kind_version, ch=ch
+            )
         except Exception as e:  # noqa: BLE001 — the row tombstones stand
             _log.warning(
-                "decision records not retired in %s/%s for %d key(s): %s",
+                "%s records not retired in %s/%s for %d key(s): %s",
+                kind,
                 org,
                 namespace,
                 len(keys),

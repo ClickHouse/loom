@@ -4788,6 +4788,11 @@ fn knowledge_get() {
         "knowledge.get:replaces"
     );
     assert_eq!(
+        encoded["rests_on"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:rests_on"
+    );
+    assert_eq!(
         encoded["protected"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:protected"
@@ -8961,6 +8966,32 @@ fn decision_review() {
         encoded["as_admin"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "decision.review:as_admin"
+    );
+}
+#[test]
+fn decision_review_queue() {
+    let value: clickhouse_loom::DecisionReviewQueueInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DecisionReviewQueueOutput =
+        serde_json::from_str("{\"rows\":[],\"total\":1,\"participant_items\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["older_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "decision.review_queue:older_total"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.review_queue:next_cursor"
+    );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.review_queue:degraded"
     );
 }
 #[test]

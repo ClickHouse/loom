@@ -1766,7 +1766,10 @@ The `code_chunks` 3-gram index answers substring grep: it narrows granules and t
 Skip indexes prune the rest: `bloom_filter` on `tags`, `entities`, `files`, `concepts`,
 `memory_id`, `content_sha256`; `ngrambf_v1` on `memory_key` and code symbol names; `minmax`
 on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on `status` and
-`memory_type`.
+`memory_type`. A read of `loom.memory` by a large set of keys, such as the page statement
+of `decision.review_queue`, sets `ignore_data_skipping_indices = 'memory_key_ngram'`: the
+sort key already narrows it, and checking each key against each granule's ngram filter
+took seconds for 75,000 keys.
 
 ### Rank, then read rows
 

@@ -874,10 +874,18 @@ async def _mentor_line(
 ) -> str:
     """The top mentor hint for the caller's default workspace, naming ops as the
     ``toolset`` listing does, only when its profile is already cached — never a
-    ledger read on the handshake. "" otherwise, and on any failure."""
+    ledger read on the handshake. "" otherwise, on any failure, and for a token
+    narrowed to one user or session, which starts no profile read either: the
+    profile counts every user's calls under the agent."""
     try:
+        from server.identity.domain.read_scope import resolve_read_filters
         from server.insights.app import mentor as _mentor
 
+        # The handshake binds no request, so the token alone answers. A token whose
+        # scope does not resolve raises here and gets no line.
+        token_scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
+        if token_scope.narrowed:
+            return ""
         defaults = defaults or await _caller_defaults(auth, None)
         if not defaults:
             return ""

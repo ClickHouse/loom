@@ -208,7 +208,7 @@ _SESSION_STEP_NAMES = frozenset(name for name, _ in SESSION_STEPS)
 # The first schema whose builds write a session saga's audit rows before its ledger rows,
 # failing the request, or the saga, when one is not written (`begin_erasure`,
 # `audit.receipt`).
-SESSION_RECEIPTS_MIGRATION = 257  # tests/unit/test_erasure_session_scope.py ties it to the file
+SESSION_RECEIPTS_MIGRATION = 258  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:

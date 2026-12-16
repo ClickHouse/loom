@@ -74,11 +74,12 @@ from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream_worklist import dependents_total
-from server.memory.domain.decision_schema import is_decision
+from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED
+from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
@@ -928,7 +929,7 @@ async def redact_version_with_copies(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
-    records = await _purge_decision_records(org, target, [version, *copies], head_now)
+    records = await _purge_kind_records(org, target, [version, *copies], head_now)
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
         target.namespace,
@@ -989,18 +990,30 @@ async def redact_version_with_copies(
     return out, tuple(copies)
 
 
-async def _purge_decision_records(
+def _record_schemas(target: HistoryTarget) -> tuple[str, ...]:
+    """The record schemas a version of `target` may have a copy in: its kind's; a
+    decision's for a row tagged one; every kind's for a journal revision whose payload was
+    cleared, which names no type; none for any other memory."""
+    if target.memory_type is None:
+        return tuple(sorted(spec.schema for spec in KINDS.values()))
+    if (spec := KINDS.get(target.memory_type)) is not None:
+        return (spec.schema,)
+    return (SCHEMA_NAME,) if is_decision(target.memory_type, target.tags) else ()
+
+
+async def _purge_kind_records(
     org: str, target: HistoryTarget, redacted: list[int], head_now: MemoryRow | None
 ) -> int:
-    """Delete the typed records of the `redacted` versions of a decision's key, the named
-    version and its later copies (`redaction_lineage.records_of_versions`); returns how
-    many records. A version of any other memory reads no record table, and a key with no
-    record of its writer reads nothing more. A failed read or purge raises: the
-    redaction is not reported as made with a record left."""
+    """Delete the typed records of the `redacted` versions of a kind's key (a decision,
+    requirement, hypothesis or experiment), the named version and its later copies
+    (`redaction_lineage.records_of_versions`); returns how many records. A version of any
+    other memory reads no record table, and a key with no record of its writer reads
+    nothing more. A failed read or purge raises: the redaction is not reported as made
+    with a record left."""
     import server.memory.store as memory_repo
 
-    # A journal revision whose payload was cleared names no type: it is read as a decision.
-    if target.memory_type is not None and not is_decision(target.memory_type, target.tags):
+    schemas = _record_schemas(target)
+    if not schemas:
         return 0
     key = (
         org,
@@ -1010,7 +1023,7 @@ async def _purge_decision_records(
         target.session_id,
         target.memory_key,
     )
-    records = await memory_repo.decision_records(key)
+    records = await memory_repo.kind_records(key, schemas)
     if not records:
         return 0
     live = head_now.version if head_now is not None else None
@@ -1021,7 +1034,9 @@ async def _purge_decision_records(
     record_ids = records_of_versions(history, redacted, records, live=live)
     if not record_ids:
         return 0
-    await memory_repo.purge_decision_records(org, target.namespace, target.memory_key, record_ids)
+    await memory_repo.purge_kind_records(
+        org, target.namespace, target.memory_key, record_ids, schemas
+    )
     # A delete moves no write mark: a record read answered before the purge is not reused.
     await namespace_write_marks.bump(org, target.namespace, "record")
     return len(record_ids)

@@ -1,9 +1,10 @@
 """`loom docs stale` over a scripted server: the header from the check states as served
 with the local trunk's lead and the refresh hint for writers, the counts by trust class,
-each mark's block (a page built from other documents included), the confirm line that a
-shell splits back into the words it was built from and that confirms its own row from
-anywhere, who is offered it, the markers a checkout of the repository adds, the saved
-listing, and exit 2 for an unknown repository and for a server that cannot list."""
+each mark's block (a page built from other documents included, and who changed the
+decision a document rests on), the confirm line that a shell splits back into the words
+it was built from and that confirms its own row from anywhere, who is offered it, the
+markers a checkout of the repository adds, the saved listing, and exit 2 for an unknown
+repository and for a server that cannot list."""
 
 from __future__ import annotations
 
@@ -442,6 +443,44 @@ def test_confirm_line_for_a_decision_mark_runs_as_printed(
     assert body["confirm"] == [{"section": "", "seen_decision": seen}]
 
 
+def test_a_decision_mark_names_who_changed_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The PRD's sample: the mark, its note, who changed the decision and when, then the
+    confirm line; with no change time, no dangling `on`; a part whose changer the server
+    does not name prints no by line."""
+    note = (
+        'Decision superseded: this document rests on "Retry delay for failed upload parts" '
+        f"(code-shop/{DECISION}), superseded on 2026-12-14 by …"
+    )
+    changed = decision_part("code-shop", DECISION, 4)
+    changed["decision"] |= {
+        "change_kind": "superseded",
+        "changed_by": "alice (person)",
+        "changed_at": "2026-12-14T09:00:00Z",
+    }
+    rows = [doc("specs/upload.md", decision_mark(changed) | {"note": note})]
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    first = next(i for i, ln in enumerate(lines) if "specs/upload.md" in ln)
+    assert lines[first + 1 : first + 4] == [
+        f"   {note}",
+        "   superseded by alice (person) on 2026-12-14",
+        "   loom docs confirm knowledge:team/specs/upload.md --document --seen-decision "
+        f"code-shop/{DECISION}@4 --note {NOTE}",
+    ]
+    changed["decision"]["changed_at"] = None
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    assert "   superseded by alice (person)\n" in capsys.readouterr().out
+    changed["decision"]["changed_by"] = ""
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    out = capsys.readouterr().out
+    assert "superseded by" not in out and "   by " not in out
+
+
 def test_stale_cause_decision_prints_the_namespace_hint(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -714,6 +753,40 @@ class ByOwnerName(NoRepository):
             "documents": {"enabled": True, "paths": ["**/*.md"], "repo_id": ""},
         }
         return httpx.Response(200, json={"repos": [row]})
+
+
+@pytest.mark.parametrize(
+    "origin",
+    ["https://git.example/api.git", "ssh://git.example/api.git", "git@git.example:api.git"],
+)
+@pytest.mark.parametrize(
+    "option", [(), ("--json",), ("--refresh",)], ids=("text", "json", "refresh")
+)
+def test_a_checkout_of_a_repository_with_no_document_address_lists_the_namespace(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+    option: tuple[str, ...],
+) -> None:
+    """In a checkout whose origin names a repository the server lists with an empty
+    repository id, `loom docs stale` sends `knowledge.list` with no `repo` and no
+    `code.refresh`, and exits 0 with the text of the same run on a server that lists no
+    repository. Fails when the two runs differ in exit code, text or `knowledge.list`
+    bodies, when the exit code is not 0, when a body names a `repo`, or when either server
+    is sent `code.refresh`."""
+    checkout(tmp_path / "api", origin, {"docs/a.md": "# A\n"})
+    monkeypatch.chdir(tmp_path / "api")
+    runs = []
+    for server in (ByOwnerName(), NoRepository()):
+        wired(server)
+        runs.append((docs(capsys, "stale", *option), server.sent("knowledge.list")))
+        assert server.sent("code.refresh") == []
+    assert runs[0] == runs[1]
+    (code, _, _), listed = runs[0]
+    assert code == 0
+    assert listed and not any("repo" in body for body in listed)
 
 
 def test_an_origin_with_a_login_lists_what_the_same_url_without_it_lists(
