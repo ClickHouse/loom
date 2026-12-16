@@ -119,7 +119,7 @@ def test_an_entry_reads_its_git_history_only_when_it_says_so() -> None:
         assert repo_config(git_remote=remote, forge="git").pr_source == "", remote
 
 
-def test_a_git_history_entry_never_inherits_the_deployment_github_token(
+def test_only_an_entry_that_reads_github_inherits_the_deployment_github_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import json
@@ -133,10 +133,13 @@ def test_a_git_history_entry_never_inherits_the_deployment_github_token(
         {**entry, "namespace": "code-a", "forge": "git"},
         {**entry, "namespace": "code-b", "forge": "git", "github_token": "host-token"},
         {**entry, "namespace": "code-c"},
+        # On github.com `forge: git` is ignored: the entry reads GitHub's API.
+        {"org": "o", "namespace": "code-d", "repo": "acme/other", "forge": "git"},
     ]
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
-    tokens = [c.github_token for c in repos.configured_repos()]
-    assert tokens == ["", "host-token", "deploy-token"]
+    cfgs = repos.configured_repos()
+    assert [c.github_token for c in cfgs] == ["", "host-token", "deploy-token", "deploy-token"]
+    assert cfgs[3].pr_source == "github"
 
 
 def test_a_git_history_entry_names_no_forge_and_no_link() -> None:

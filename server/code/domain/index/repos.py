@@ -43,7 +43,7 @@ import os
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -685,12 +685,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 # them. An entry that names none indexes its whole tree (the denylist
                 # governs); the scalar's prefixes belong to the scalar entry alone.
                 path_prefixes=_globs(e.get("path_prefixes")) or WHOLE_TREE,
-                # The deployment's GitHub token never goes to a host the entry names as
-                # another server's (a Forgejo host, or a git server with `forge: git`)
-                github_token=str(
-                    e.get("github_token")
-                    or ("" if _entry_forge(e) in ("forgejo", "git") else base.github_token)
-                ),
+                github_token=str(e.get("github_token") or base.github_token),
                 org_readable=org_readable,
                 classification=classification,
                 public=(bool(e["public"]) if "public" in e else base.public)
@@ -726,6 +721,12 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 indexer=indexer,
             )
         )
+        # The deployment's GitHub token never goes to a host the entry names as another
+        # server's (a Forgejo host, or a git server with `forge: git`); a github.com entry
+        # reads GitHub whatever its `forge` says, and keeps it.
+        if _entry_forge(e) in ("forgejo", "git") and not e.get("github_token"):
+            if repos[-1].pr_source != "github":
+                repos[-1] = replace(repos[-1], github_token="")
     if not repos:
         repos = _scalar_entries(config, errors)
     return repos

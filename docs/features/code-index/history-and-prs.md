@@ -212,8 +212,9 @@ head, so the ledger never holds a change the index does not. The remote does not
 which server it is, and every reader of the ledger (blame, the out-of-date checks,
 co-change) takes `#N` for a pull request, so an entry without the setting has no PR
 history. Leave it unset on GitLab and Azure DevOps, whose `#N` names an issue or a work
-item; on gitlab.com and bitbucket.org, under any of their host names, it is ignored. The
-Repositories page does not set `forge`. Such an entry never inherits
+item. On github.com, gitlab.com and bitbucket.org, under any of their host names, it is
+ignored: a github.com entry reads GitHub's API and keeps `LOOM_CODE_GITHUB_TOKEN`. The
+Repositories page does not set `forge`. An entry on any other host with it never inherits
 `LOOM_CODE_GITHUB_TOKEN`: a private repository needs the entry's own `github_token`. Give such an entry's `repo` as
 `host/owner/name`: an `owner/name` reads as a GitHub repository elsewhere in Loom. A
 first-parent commit becomes a row

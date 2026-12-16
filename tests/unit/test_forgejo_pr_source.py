@@ -120,10 +120,14 @@ def test_api_url_needs_an_owner_and_a_repository() -> None:
 
 
 def test_pr_web_url_per_host() -> None:
-    assert pr_web_url("acme/widgets", 7) == "https://github.com/acme/widgets/pull/7"
-    # Without the entry's forge, the server and so its link form are unknown.
-    assert pr_web_url("forgejo.example.org/acme/widgets", 7) == ""
-    assert pr_web_url("", 7) == "" and pr_web_url("acme/widgets", 0) == ""
+    github = "https://github.com/acme/widgets/pull/7"
+    assert pr_web_url("acme/widgets", 7, pr_source="github") == github
+    # Without the entry's PR source, the server and so its link form are unknown: an
+    # `owner/name` on a server with no PR source is not a github.com repository.
+    assert pr_web_url("acme/widgets", 7) == ""
+    assert pr_web_url("forgejo.example.org/acme/widgets", 7, pr_source="github") == ""
+    assert pr_web_url("", 7, pr_source="github") == ""
+    assert pr_web_url("acme/widgets", 0, pr_source="github") == ""
 
 
 # ---- the client over recorded responses --------------------------------------------

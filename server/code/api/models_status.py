@@ -176,7 +176,8 @@ class CodeIndexStatusOutput(BaseModel):
     # when, and the fix.
     tier_health: list[CodeTierHealth] = Field(default_factory=list)
     # The PR-history poller's cursor: the newest `updated_at` (ISO-8601) of the merged PRs it
-    # fetched; '' before its first pass.
+    # fetched from GitHub or a Forgejo host; '' before its first pass, and always for an
+    # entry read from its git history (`forge: git`), whose cursor is a commit.
     pr_cursor: str = ""
     # Set when the request named a `commit`.
     commit_coverage: CodeCommitCoverage | None = None
