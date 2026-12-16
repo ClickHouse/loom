@@ -2371,7 +2371,7 @@ def test_several_echoed_names_keep_their_quotes_and_the_advice() -> None:
     names = ["r" * 70 + str(i) for i in range(3)]
     echo = mentor_rules._quoted_list(names)
     assert echo.count("'") == 6 and len(echo) <= mentor_rules.ECHO_CHARS + 12
-    text = mentor_rules.clip_keeping_note(f"3 indexed repos ({echo}) and 0 code.* calls: advice.")
+    text = mentor_rules.clip_keeping_note(f"tracker sources ({echo}) answer: advice.")
     assert text.endswith("advice.")
 
 
