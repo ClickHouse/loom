@@ -551,10 +551,12 @@ def test_a_retirement_that_reads_its_own_writers_reads_them_durably(
 ) -> None:
     from server.memory.store import records
 
-    seen: list[bool] = []
+    seen: list[tuple[bool, bool]] = []
 
-    async def live_kind_writers(org, namespace, keys, *, memory_type, durable=False):  # type: ignore[no-untyped-def]
-        seen.append(durable)
+    async def live_kind_writers(
+        org, namespace, keys, *, memory_type, durable=False, standing=False
+    ):  # type: ignore[no-untyped-def]
+        seen.append((durable, standing))
         raise RuntimeError("stop before ClickHouse")
 
     monkeypatch.setattr(pg_memory, "live_kind_writers", live_kind_writers)
@@ -565,7 +567,21 @@ def test_a_retirement_that_reads_its_own_writers_reads_them_durably(
                 "o", "n", ["k"], schema="decision", version=1, ch=object()
             )
         )  # type: ignore[arg-type]
-    assert seen == [True]
+    # A supersede closes a record whose writer's rows are all retired: only a row in a
+    # live status keeps it.
+    with pytest.raises(RuntimeError):
+        asyncio.run(
+            records.tombstone_kind_records(
+                "o",
+                "n",
+                ["k"],
+                schema="decision",
+                version=1,
+                ch=object(),  # type: ignore[arg-type]
+                status="superseded",
+            )
+        )
+    assert seen == [(True, False), (True, True)]
 
 
 def test_boot_refuses_a_role_that_may_not_write_the_message(
