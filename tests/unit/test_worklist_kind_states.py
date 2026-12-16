@@ -17,7 +17,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import worklist
 from server.memory.store import reads
 from server.observability import degradations
-from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.kinds_rows import head, row
 
 HYP = row("hypothesis")  # its id and key
@@ -77,38 +77,49 @@ async def test_an_item_the_scoped_read_did_not_return_keeps_no_kind_state(
     assert asked == [{"keys": ["exp:ledger-run", HYP["memory_key"]], "scope": USER, "held": True}]
 
 
-def _ch_row(**cols: Any) -> dict[str, Any]:
-    return {
-        **HYP,
-        "actor": "human:ana",
-        "created_at": naive_utc_now(),
-        "version": 1,
-        "sensitivity": "",
-        "head_value": "Ledger writes are slow because of the row lock",
-        **cols,
-    }
+def _id(n: int) -> str:
+    return f"00000000-0000-0000-0000-{n:012d}"
 
 
-async def test_a_proposed_hypothesis_item_carries_its_kind_state(
+def _hypothesis(
+    agent: str, n: int, user_id: str = "u1", status: str = "active", **ends: str
+) -> str:
+    """An insert of a hypothesis row at HYP's key that its writer marked refuted, its
+    `expires_at` and `valid_to` given as SQL."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, status, version, tags, memory_id, expires_at, valid_to) VALUES "
+        f"('o', 'n', '{agent}', '{user_id}', '-', '{HYP['memory_key']}', 'hypothesis', 'v', "
+        f"'{status}', 1, {REFUTED!r}, '{_id(n)}', {ends.get('expires_at', 'NULL')}, "
+        f"{ends.get('valid_to', 'NULL')})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ch = RecordingCH().on("FROM loom.memory FINAL", [_ch_row(tags=REFUTED)])
+    ch = LocalCH(
+        ddl("memory"),
+        _hypothesis("proposed", 1, status="proposed"),
+        _hypothesis("expired", 2, expires_at="now() - 86400"),
+        _hypothesis("ended", 3, valid_to="now() - 86400"),
+        _hypothesis("live", 4),
+        _hypothesis("duplicate", 5, status="duplicate"),
+        _hypothesis("superseded", 6, status="superseded"),
+        _hypothesis("other-user", 7, user_id="u2"),
+    )
     monkeypatch.setattr(reads, "_default_client", lambda: ch)
-    items = [_item("hypothesis")]
+    items = [_item("hypothesis", _id(1)), _item("hypothesis", _id(2))]
     await worklist.apply_kind_states("o", "n", items, USER)
-    state = items[0].kind_state
-    assert state is not None and state.status == "refuted"
-    (read,) = ch.statements("FROM loom.memory FINAL")
-    # Every row that holds its value, with no expiry or validity test, inside the scope.
-    assert read.params["statuses"] == ["active", "conflicted", "duplicate", "proposed"]
-    assert "expires_at" not in read.sql and "valid_to" not in read.sql
-    assert read.params["scope_uid"] == "u1" and "user_id = {scope_uid:String}" in read.sql
+    assert [i.kind_state and i.kind_state.status for i in items] == ["refuted", "refuted"]
 
-    ch.calls.clear()
-    await reads.kind_heads("o", "n", [HYP["memory_key"]], scope=USER)
-    (served,) = ch.statements("FROM loom.memory FINAL")
-    assert served.params["statuses"] == ["active", "conflicted"]
-    assert "on_expire = 'demote'" in served.sql and "valid_to > now()" in served.sql
+    # Every row in the scope that holds its value; a superseded row and u2's never.
+    key = [HYP["memory_key"]]
+    held = await reads.kind_heads("o", "n", key, scope=USER, held=True)
+    assert [h.agent for h in held] == ["duplicate", "ended", "expired", "live", "proposed"]
+    served = await reads.kind_heads("o", "n", key, scope=USER)
+    assert [h.agent for h in served] == ["live"]
 
 
 async def test_the_postgres_heads_keep_the_served_rows_at_most_a_hundred_a_key(

@@ -74,10 +74,10 @@ A `requirement`, `hypothesis` or `experiment` row is judged against no row under
 key either: no write-time verdict, no supersession by the value-update pass, the
 `newest_wins` named-fact path or a templated pair inside one batch, no conflict mark, and
 no judgement by the conflict resolver; `memory.consolidate` never takes one, and a
-`memory.bulk_set` entry of one never folds into another row, nor another entry into it. Templated experiment runs and competing
-hypotheses read alike, and an automatic verdict on them would flag or retire rows nobody
-asked to change. Two of them conflict only through a `memory.link` with the relation
-`contradicts`.
+`memory.bulk_set` entry of one never folds into another row, nor another entry into it.
+Templated experiment runs and competing hypotheses read alike, and an automatic verdict on
+them would flag or retire rows nobody asked to change. Two of them conflict only through a
+`memory.link` with the relation `contradicts`.
 
 A memory nobody decided (`stage=undecided`, see [stage and
 speaker](extraction.md#stage-and-speaker)) disputes nothing. Written, it is never a
@@ -486,9 +486,9 @@ flag the pair or leave it; the order and [standing](#standing) checks above stil
 and an update between two sessions of the anonymous user still changes nothing. Its record
 carries `applied_policy` and both rows' origins.
 
-It also re-checks pairs flagged before it judged them, so a false flag is cleared once (the
-flags of a definition, requirement, hypothesis or experiment excepted: such a row is never
-judged, only its dead flags released).
+It also re-checks pairs flagged before it judged them, so a false flag is cleared once
+(the flags of a definition, requirement, hypothesis or experiment excepted: such a row is
+never judged, only its dead flags released).
 An undecided row is judged against no peer it does not flag: with no flag it leaves the
 queue without a call, and with flags it is judged against those peers alone. An undecided
 peer joins a decided row's judgement only when the row flags it.
