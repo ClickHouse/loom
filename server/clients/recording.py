@@ -146,6 +146,21 @@ async def zoom_recording(token: str, uuid: str) -> dict[str, Any] | None:
         return None
 
 
+async def recording_state(token: str, uuid: str) -> str:
+    """`present` (a completed transcript file), `no_transcript`, or `not_found` (the store
+    answered 404). Every other answer raises (RateLimited, CredentialRefused, VendorError)."""
+    found = await zoom_recording(token, uuid)
+    if found is None:
+        return "not_found"
+    files = [f for f in found.get("recording_files") or [] if isinstance(f, dict)]
+    if any(
+        f.get("file_type") == "TRANSCRIPT" and f.get("status", "completed") == "completed"
+        for f in files
+    ):
+        return "present"
+    return "no_transcript"
+
+
 async def zoom_participants(token: str, uuid: str) -> list[dict[str, Any]]:
     """An ended instance's participants (`name`, `user_email`, `id`), page by page up to
     MAX_PARTICIPANTS; NotFound for an instance past the store's report window or a plan
@@ -213,6 +228,7 @@ __all__ = [
     "TooLarge",
     "VendorError",
     "ZoomToken",
+    "recording_state",
     "uuid_path",
     "valid_uuid",
     "zoom_download",

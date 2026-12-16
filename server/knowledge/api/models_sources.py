@@ -59,6 +59,29 @@ class RetentionByType(BaseModel):
     other_document: int = 0
 
 
+class StoreCheck(BaseModel):
+    """A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
+    evidence follow-the-store is turned on against."""
+
+    state: Literal["none", "running", "done", "failed", "stale"] = Field(
+        ...,
+        description="none: never checked; running; done; failed (error says why); stale: done "
+        "more than 7 days ago, so it no longer turns follow_store on.",
+    )
+    checked: int = Field(0, description="Transcripts the check has asked Zoom about.")
+    total: int = Field(0, description="Transcripts Loom held when the check started.")
+    missing_at_store: int = Field(
+        0,
+        description="Transcripts Zoom answered it no longer has, while it still shows the meeting.",
+    )
+    started_at: AwareDatetime | None = Field(None, description="When the check started, UTC.")
+    finished_at: AwareDatetime | None = Field(None, description="When it finished, UTC.")
+    usable_until: AwareDatetime | None = Field(
+        None, description="Until when a done check turns follow_store on, UTC."
+    )
+    error: str = Field("", description="Why a failed check stopped; '' otherwise.")
+
+
 class WouldDelete(BaseModel):
     """What a retention change deletes for good when it applies, counted as of `as_of`."""
 
@@ -99,6 +122,11 @@ class WouldDelete(BaseModel):
     )
     preview_sha256: str = Field(
         "", description="The hash a confirming call sends; only a dry run answers one."
+    )
+    store_check: StoreCheck | None = Field(
+        None,
+        description="Turning follow_store on: the Zoom check these documents come from; null "
+        "otherwise.",
     )
 
 
@@ -154,13 +182,20 @@ class SourceRetentionInput(BaseModel):
         "unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear "
         "need all).",
     )
+    follow_store: bool | None = Field(
+        None,
+        description="Recording sources: delete copies of transcripts Zoom deleted, on from the "
+        "first sync pass (a new source stores nothing to check); unset: off.",
+    )
 
 
 class KnowledgeSourceSetRetentionInput(BaseModel):
     """Set, preview or cancel one source's retention: a partial update. A change that
     deletes stored documents needs `confirm` equal to the source's name and the
     `preview_sha256` of an unexpired dry run, and waits one hour as a pending change that
-    `cancel_pending` cancels. Namespace admin; not served on MCP."""
+    `cancel_pending` cancels. Turning `follow_store` on takes two steps: `start_store_check`
+    first, then, once the check is done, a dry run and a confirm of the transcripts it found
+    Zoom deleted. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -192,13 +227,32 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
     preview_sha256: str = Field(
         "", max_length=64, description="The hash of an unexpired dry run of the same values."
     )
+    follow_store: bool | None = Field(
+        None,
+        description="Recording sources: delete copies of transcripts Zoom deleted; turning it "
+        "on needs a finished store check; unset leaves it.",
+    )
+    start_store_check: bool = Field(
+        False,
+        description="Recording sources: start a store check, or answer the one running; "
+        "writes nothing else; default false.",
+    )
 
 
 class RetentionValues(BaseModel):
     retention_days: int
     retention_scope: str
+    follow_store: bool = False
 
 
+_FOLLOW_STORE = (
+    "Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false "
+    "for every other kind, whose documents deleted at the store are always removed."
+)
+_STORE_CHECK = (
+    "Recording sources, namespace admins only: the Zoom check follow_store is turned on "
+    "against; absent for everyone else and for another kind."
+)
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -228,6 +282,14 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
     )
     restored: str = Field("", description="What a cancel kept, as a sentence.")
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    follow_store: bool = Field(
+        False, description="Whether copies of transcripts Zoom deleted are deleted, in force now."
+    )
+    store_check: StoreCheck | None = Field(
+        None,
+        description="The source's Zoom check, answered to a call that starts one or turns "
+        "follow_store on; null otherwise.",
+    )
 
 
 # ---------------------------------------------------------------------------------------
@@ -916,6 +978,8 @@ class KnowledgeSourceEntry(BaseModel):
         "has passed; previous, next and confirmed_by for namespace admins only.",
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    follow_store: bool = Field(False, description=_FOLLOW_STORE)
+    store_check: StoreCheck | None = Field(None, description=_STORE_CHECK)
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
     optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
@@ -943,7 +1007,7 @@ class KnowledgeSourceEntry(BaseModel):
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), HOLD_FIELDS)
+        return omit_none(handler(self), (*HOLD_FIELDS, "store_check"))
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -1607,6 +1671,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
         "has passed; previous, next and confirmed_by for namespace admins only.",
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    follow_store: bool = Field(False, description=_FOLLOW_STORE)
+    store_check: StoreCheck | None = Field(None, description=_STORE_CHECK)
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
     optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
@@ -1643,7 +1709,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), HOLD_FIELDS)
+        return omit_none(handler(self), (*HOLD_FIELDS, "store_check"))
 
 
 class KnowledgeSourceCheckInput(BaseModel):

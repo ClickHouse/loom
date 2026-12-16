@@ -5,6 +5,7 @@ opt-out reaction set or cleared.
   loom sources show --namespace legal --name board-calls
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
   loom sources retention --namespace legal --name board-calls --cancel-pending pc_31
+  loom sources retention --namespace legal --name board-calls --check-store
   loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\
       --dry-run
   loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32
@@ -74,6 +75,8 @@ KEPT_WHILE: Final[Mapping[str, str]] = MappingProxyType(
         "linear": "while Linear has them",
     }
 )
+# What a recording source that follows the store keeps, after "kept".
+KEPT_WHILE_FOLLOWING: Final = "while Zoom has them"
 UNREADABLE: Final = (
     "Loom couldn't read this source's retention settings: save them again with "
     "--retention-days or --no-retention."
@@ -89,16 +92,20 @@ document's last change) each document is deleted for good, and what that reaches
 documents is previewed first: at a terminal without --preview-sha256 the command previews,
 prints the counts and asks for the source's name; elsewhere --dry-run prints the counts and
 the exact command that applies them, with the full hash. A confirmed deletion waits one hour;
-stop it with --cancel-pending and the id it printed. Needs a namespace admin. Exit 0 when
-the change was applied, made pending, cancelled or previewed; 1 when the server refused it
-(the counts changed since the preview, a change already waits, a missing confirm), does not
-support it yet, or did not answer; 2 for flags that do not go together.
+stop it with --cancel-pending and the id it printed. --follow-store deletes the transcripts
+Zoom has deleted, once a Zoom check (--check-store) has finished. Needs a namespace admin.
+Exit 0 when the change was applied, made pending, cancelled or previewed, or the check
+started; 1 when the server refused it (the counts changed since the preview, a change
+already waits, a missing confirm, no finished check), does not support it yet, or did not
+answer; 2 for flags that do not go together.
 
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
   loom sources retention --namespace legal --name board-calls --retention-days 30 \\
       --confirm board-calls --preview-sha256 <hash>
   loom sources retention --namespace legal --name board-calls --cancel-pending pc_31
   loom sources retention --namespace legal --name board-calls --no-retention
+  loom sources retention --namespace legal --name board-calls --check-store
+  loom sources retention --namespace legal --name board-calls --follow-store --dry-run
 """
 _SHOW_HELP: Final = (
     "Print one source's retention, its pending deletions with the commands that stop them, "
@@ -202,6 +209,28 @@ def add_parser(sub: Any) -> None:
         default="",
         help="stop the pending deletion with this id; send it alone",
     )
+    follow = retention.add_mutually_exclusive_group()
+    follow.add_argument(
+        "--follow-store",
+        dest="follow_store",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Zoom sources: delete the transcripts Zoom has deleted, once a Zoom check has "
+        "finished",
+    )
+    follow.add_argument(
+        "--no-follow-store",
+        dest="follow_store",
+        action="store_const",
+        const=False,
+        help="Zoom sources: keep transcripts Zoom deleted",
+    )
+    retention.add_argument(
+        "--check-store",
+        action="store_true",
+        help="Zoom sources: start a Zoom check of every stored transcript; send it alone",
+    )
 
     show = cmds.add_parser("show", help="print one source's retention", description=_SHOW_HELP)
     _common(show)
@@ -297,11 +326,56 @@ def retention_clause(days: object, scope: object, kind: str) -> str:
     return f"{span} after each document's last change"
 
 
-def no_retention_label(kind: str) -> str:
+def no_retention_label(kind: str, *, following: bool = False) -> str:
     """`No retention: kept while Drive has them`: what keeps the documents of a source with
-    no retention of its own."""
-    kept = KEPT_WHILE.get(kind)
+    no retention of its own; a recording source that follows the store keeps them while
+    Zoom has them."""
+    kept = KEPT_WHILE_FOLLOWING if following and kind == "recording" else KEPT_WHILE.get(kind)
     return f"No retention: kept {kept}" if kept else "No retention"
+
+
+def _day(value: object) -> str:
+    """A time of an answer as `2026-12-20`."""
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return _line(value)
+    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
+    return at.strftime("%Y-%m-%d")
+
+
+def _count(value: object) -> str:
+    return f"{value:,}" if isinstance(value, int) else "0"
+
+
+def store_check_line(
+    check: Mapping[str, Any],
+    namespace: str,
+    name: str,
+    args: argparse.Namespace,
+    *,
+    following: bool = False,
+) -> str:
+    """A Zoom check's state in one line, with the command to run next; '' when no check
+    ran, and for a done check of a source that follows the store already."""
+    state = str(check.get("state") or "")
+    checked, total = _count(check.get("checked")), _count(check.get("total"))
+    again = command(namespace, name, args, "--check-store")
+    if state == "running":
+        return f"Checking Zoom: {checked} of {total} transcripts."
+    if state == "done" and not following:
+        missing = _count(check.get("missing_at_store"))
+        apply = command(namespace, name, args, "--follow-store", "--dry-run")
+        return (
+            f"Zoom check finished: Zoom no longer has {missing} of {total} transcripts. Turn on "
+            f"deletion from this check until {_day(check.get('usable_until'))}: {apply}"
+        )
+    if state == "failed":
+        reason = _line(check.get("error") or "no reason given").rstrip(".")
+        return f"Zoom check stopped: {reason}. Check again: {again}"
+    if state == "stale":
+        return f"The Zoom check is older than 7 days. Check again: {again}"
+    return ""
 
 
 def command(namespace: str, name: str, args: argparse.Namespace, *flags: str) -> str:
@@ -372,6 +446,12 @@ def refusal_lines(e: LoomError, namespace: str, name: str, args: argparse.Namesp
         if isinstance(would, Mapping):
             lines += would_delete_lines(would)
         lines.append("Preview with --dry-run, then run the command it prints.")
+    elif reason == "store_check_required":
+        start = command(namespace, name, args, "--check-store")
+        lines = [f"Loom needs a finished Zoom check first. Start one with: {start}"]
+        check = detail.get("store_check")
+        if isinstance(check, Mapping) and check.get("state") == "running":
+            lines.append(store_check_line(check, namespace, name, args))
     return lines
 
 
@@ -383,6 +463,11 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
     if args.cancel_pending:
         body["cancel_pending"] = args.cancel_pending
         return body
+    if args.check_store:
+        body["start_store_check"] = True
+        return body
+    if args.follow_store is not None:
+        body["follow_store"] = args.follow_store
     if args.no_retention:
         body["retention_days"] = 0
     elif args.retention_days is not None:
@@ -401,6 +486,8 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
 def _value_flags(args: argparse.Namespace) -> list[str]:
     """The flags of the values asked, as an apply command repeats them."""
     flags: list[str] = []
+    if args.follow_store is not None:
+        flags.append("--follow-store" if args.follow_store else "--no-follow-store")
     if args.no_retention:
         flags.append("--no-retention")
     elif args.retention_days is not None:
@@ -415,10 +502,46 @@ def _say(out: TextIO, lines: Sequence[str]) -> None:
         print("\n".join(lines), file=out)
 
 
+def follow_preview_lines(
+    answer: Mapping[str, Any], namespace: str, args: argparse.Namespace
+) -> list[str]:
+    """A dry run of turning follow-the-store on, in words: the check it needs first, or
+    what the check found and the command that applies it."""
+    name = str(answer.get("name") or args.name)
+    check = answer.get("store_check") or {}
+    would = answer.get("would_delete")
+    if not isinstance(would, Mapping):
+        lines = [f"Loom needs a finished Zoom check first for {_line(name)}."]
+        if check.get("state") == "running":
+            lines.append(store_check_line(check, namespace, name, args))
+        else:
+            lines.append(f"Start one with: {command(namespace, name, args, '--check-store')}")
+        return lines
+    missing, total = _count(check.get("missing_at_store")), _count(check.get("total"))
+    lines = [
+        f"Delete the transcripts Zoom has deleted, for {_line(name)}: Zoom no longer has "
+        f"{missing} of {total} transcripts."
+    ]
+    found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
+    flags = ["--follow-store"]
+    if found:
+        lines += would_delete_lines(would)
+        digest = str(would.get("preview_sha256") or "")
+        flags += ["--confirm", name, "--preview-sha256", digest]
+        expires = f" This preview expires at {_when(would.get('expires_at'))}."
+    else:
+        expires = ""
+    lines.append(f"Nothing was changed (--dry-run).{expires} Apply it with:")
+    lines.append(f"  {command(namespace, name, args, *flags)}")
+    return lines
+
+
 def preview_lines(
     answer: Mapping[str, Any], namespace: str, args: argparse.Namespace, kind: str
 ) -> list[str]:
     """A dry run in words, and the command that applies it."""
+    if args.follow_store:
+        return follow_preview_lines(answer, namespace, args)
     name = str(answer.get("name") or args.name)
     days = 0 if args.no_retention else args.retention_days
     asked = retention_clause(
@@ -455,8 +578,19 @@ def answer_lines(
     name = str(answer.get("name") or args.name)
     lines: list[str] = []
     change = answer.get("pending_change") if args.cancel_pending == "" else None
-    if args.cancel_pending:
+    if args.check_store:
+        check = answer.get("store_check") or {}
+        line = store_check_line(check, namespace, name, args)
+        lines.append(line or "The server did not start a Zoom check.")
+    elif args.cancel_pending:
         lines.append(_line(answer.get("restored") or "Nothing was changed."))
+    elif args.follow_store is not None and not (isinstance(change, Mapping) and change):
+        on = bool(answer.get("follow_store"))
+        state = (
+            "deletes the transcripts Zoom has deleted" if on else "keeps transcripts Zoom deleted"
+        )
+        done = "" if answer.get("changed") else " already; nothing was changed"
+        lines.append(f"{_line(name)} {state}{done}.")
     elif isinstance(change, Mapping) and answer.get("changed"):
         lines.append(
             f"Retention change {_line(change.get('id'))}: {typed_counts(change.get('by_type'))} "
@@ -481,7 +615,9 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         body = _body(args)
         kind = ""
         at_terminal = (
-            not (args.dry_run or args.preview_sha256 or args.cancel_pending) and sys.stdin.isatty()
+            not (args.dry_run or args.preview_sha256 or args.cancel_pending or args.check_store)
+            and args.follow_store is not False
+            and sys.stdin.isatty()
         )
         try:
             if at_terminal:
@@ -559,7 +695,8 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
     # '' scope for a source that takes none; beside a pending deletion the label would say
     # two things at once, as the dashboard's `retentionSummary` holds too.
     elif days == 0 and answer.get("retention_scope") and not answer.get("pending_changes"):
-        lines.append(f"{no_retention_label(kind)}.")
+        following = answer.get("follow_store") is True
+        lines.append(f"{no_retention_label(kind, following=following)}.")
     for change in answer.get("pending_changes") or []:
         if not isinstance(change, Mapping):
             continue
@@ -573,6 +710,13 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
             lines += [f"  {line}" for line in _stop_line(namespace, name, args, change)]
     if kind == "recording" and "recording_links" in answer:
         lines.append(f"Recording links: {'on' if answer.get('recording_links') else 'off'}.")
+    if kind == "recording" and "follow_store" in answer:
+        following = answer.get("follow_store") is True
+        lines.append(f"Delete transcripts Zoom has deleted: {'on' if following else 'off'}.")
+        check = answer.get("store_check")
+        if isinstance(check, Mapping):
+            if line := store_check_line(check, namespace, name, args, following=following):
+                lines.append(line)
     if holds := [str(h) for h in answer.get("hold_ids") or []]:
         lines.append(f"On legal holds: {', '.join(_line(h) for h in holds)}.")
     deferred = answer.get("deferred_deletions")
@@ -811,15 +955,20 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
             print(_CONFIRM_WITH_OFF, file=sys.stderr)
             return EXIT_USAGE
         return asyncio.run(_links(args, base_url))
-    if args.cancel_pending and (
+    values = (
         args.retention_days is not None
         or args.no_retention
         or args.retention_scope
+        or args.follow_store is not None
         or args.dry_run
         or args.confirm
         or args.preview_sha256
-    ):
+    )
+    if args.cancel_pending and (values or args.check_store):
         print("loom sources retention: --cancel-pending goes alone", file=sys.stderr)
+        return EXIT_USAGE
+    if args.check_store and values:
+        print("loom sources retention: --check-store goes alone", file=sys.stderr)
         return EXIT_USAGE
     if args.retention_days is not None and not 1 <= args.retention_days <= 36500:
         print(

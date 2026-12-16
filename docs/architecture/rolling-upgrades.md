@@ -7707,6 +7707,24 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      stored, so a rollback needs no step. `tests/unit/test_ch_params.py` and
      `tests/unit/test_context_restricted_resolution.py` check N's side, and the
      mixed-version gate does not check this rule.
+397. **A recording source follows Zoom's deletions** (no migration: rule 334's
+     `follow_store` column and a `loom.code_index_state` row per checked source under
+     `knowledge_source_store_check:`): N takes `follow_store` and `start_store_check` on
+     `knowledge.source.set_retention` and `retention.follow_store` on
+     `knowledge.source.add`, serves `follow_store` and an admin's `store_check` on list
+     and inspect, runs the `knowledge_store_check` worker, and its governance pass removes
+     the `store_deleted` candidates. Every write waits on rule 334's gate. A replica that
+     predates this rule names the two `set_retention` fields in `ignored_args` and changes
+     nothing; it drops `retention.follow_store` of an add without naming it, so the
+     dashboard and `loom knowledge source add --follow-store` read the source back and
+     say that the server can't apply it yet. Such a replica reads and writes the
+     `follow_store` column as it is, so it never turns the switch off; while it holds the
+     workers lease no check advances, and while it leads, governance leaves the
+     candidates and the `("recording", "store_deleted")` deferrals waiting. **Rollback**:
+     the state rows and the open candidates stay and are ignored; no transcript Zoom
+     deleted is removed until N runs again. `tests/unit/test_store_check.py` and
+     `tests/unit/test_source_set_retention.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 397. **A sender's credential and body go only to the address it was given** (no
      migration, no stored form, no wire field): N's shared provider and source clients

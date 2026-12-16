@@ -7366,12 +7366,12 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
     """A source's pending retention change is shown to every reader of its namespace,
-    and its values, who confirmed it and the deletions holds defer to its admins alone.
-    A viewer, writer and admin of another namespace of the org and an admin of another
-    org get the gate's refusal for `list`, `inspect` and `set_retention` (a dry run and
-    a cancel) on it, none of the answers names the source, its id or the confirmer, an
-    admin naming the change from its own namespace is answered as for a missing source,
-    and the change stays pending."""
+    and its values, who confirmed it, the deletions holds defer and its Zoom check to its
+    admins alone. A viewer, writer and admin of another namespace of the org and an admin
+    of another org get the gate's refusal for `list`, `inspect` and `set_retention` (a dry
+    run, a cancel and a store check) on it, none of the answers names the source, its id
+    or the confirmer, an admin naming the change from its own namespace is answered as
+    for a missing source, and the change stays pending."""
     org, nonce = unique_org("leak-retention"), _canary()
     home, other = f"calls-{nonce[-6:]}", f"other-{nonce[-6:]}"
     name, source_id, confirmer = f"s{nonce[-12:]}", str(uuid.uuid4()), f"{nonce}@acme.com"
@@ -7418,6 +7418,13 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
     ch_client.insert(
         "loom.knowledge_source_changes", [list(change.values())], column_names=list(change)
     )
+    done = {"v": 1, "state": "done", "check_id": "sc_1", "checked": 3, "total": 3}
+    done |= {"missing_at_store": 2, "finished_at": datetime.now(UTC).isoformat()}
+    ch_client.insert(
+        "loom.code_index_state",
+        [[org, home, f"knowledge_source_store_check:{name}", source_id, json.dumps(done)]],
+        column_names=["org", "namespace", "state_key", "state_value", "detail"],
+    )
     human = {"is_service_account": False}
     admin = mint_test_token(org=org, namespaces=[home], roles=["admin"], subject="ana", **human)
     reader = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject="rita", **human)
@@ -7429,12 +7436,17 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
         (pending,) = entry["pending_changes"]
         assert (pending["id"], pending["confirmed_by"]) == ("pc_1", confirmer), entry
         assert pending["next"] == {"retention_days": 30, "retention_scope": "all"}
+        assert (entry["store_check"]["state"], entry["store_check"]["missing_at_store"]) == (
+            "done",
+            2,
+        ), entry
     # A viewer is shown the change, its count and time, and nothing an admin decides on.
     for entry in _source_answers(control_plane_url, reader, at, name):
         (pending,) = entry["pending_changes"]
         assert (pending["id"], pending["documents"]) == ("pc_1", 2), entry
         assert (pending["previous"], pending["next"], pending["confirmed_by"]) == (None,) * 3
         assert entry.get("deferred_deletions") is None
+        assert entry.get("store_check") is None and entry["follow_store"] is False
         assert confirmer not in json.dumps(entry)
 
     secrets = (nonce, name, source_id)
@@ -7453,6 +7465,7 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
             ("knowledge.source.inspect", named),
             ("knowledge.source.set_retention", {**named, "retention_days": 7, "dry_run": True}),
             ("knowledge.source.set_retention", {**named, "cancel_pending": "pc_1"}),
+            ("knowledge.source.set_retention", {**named, "start_store_check": True}),
         ):
             r = _post(control_plane_url, token, op, body)
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"

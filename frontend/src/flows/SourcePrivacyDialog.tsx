@@ -1,11 +1,12 @@
 /**
  * Privacy and retention… of one source whose copies live in its namespace, for a namespace
  * admin: its retention, previewed and confirmed with the source's name when it deletes
- * stored documents, its exclusion rules (`SourceRulesSection`), a Slack source's opt-out
- * reaction and a Zoom source's recording links, each confirmed with the name when it
- * removes or exposes content. A change that rewrote a Slack source's notice shows the new
- * text to post. It reads the source as it opens, so it never edits a list row's older
- * values. Loaded on first use, behind `lazy()`.
+ * stored documents, a Zoom source's deletion of what Zoom deleted (`StoreSection`), its
+ * exclusion rules (`SourceRulesSection`), a Slack source's opt-out reaction and a Zoom
+ * source's recording links, each confirmed with the name when it removes or exposes
+ * content. A change that rewrote a Slack source's notice shows the new text to post. It
+ * reads the source as it opens, so it never edits a list row's older values. Loaded on
+ * first use, behind `lazy()`.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -53,6 +54,7 @@ import {
   retentionOffToast,
   retentionSavedToast,
   STOP_DELETION,
+  STORE_WORDS,
   waitingLine,
   type KnowledgeSource,
   type KnowledgeSourceDetail,
@@ -64,6 +66,7 @@ import { notApplied } from "../lib/notApplied";
 import { RetentionFields } from "./RetentionFields";
 import { NoticeChanged } from "./SlackNotice";
 import { SourceRulesSection } from "./SourceRulesSection";
+import { StoreSection } from "./StoreSection";
 import { CancelButton, ErrorNote } from "./TaskDialogFrame";
 
 /** The `retry_after_s` of the server's controls fleet gate (`require_controls_fleet`). */
@@ -83,6 +86,7 @@ export function retentionErrorLine(e: unknown): string {
     if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;
     if (e.code === "CONFIRM_REQUIRED") return PRIVACY_WORDS.typeName;
     if (e.code === "HOLDS_UNREADABLE") return PRIVACY_WORDS.holds;
+    if (e.code === "PRECONDITION_FAILED" && reason === "store_check_required") return STORE_WORDS.required;
     if (e.code === "BAD_CONFIG" && e.serverMessage) return e.serverMessage;
   }
   return humanizeError(e);
@@ -429,6 +433,17 @@ export function SourcePrivacyDialog({
             )}
             {error && <ErrorNote>{error}</ErrorNote>}
           </section>
+          <StoreSection
+            org={org}
+            namespace={namespace}
+            detail={detail}
+            errorLine={retentionErrorLine}
+            onChanged={() => {
+              onChanged();
+              setNonce((n) => n + 1);
+            }}
+            onPending={(change) => go({ kind: "waiting", change })}
+          />
           {detail.rules && (
             <SourceRulesSection
               org={org}

@@ -904,3 +904,155 @@ def test_unreadable_rules_block_the_source_and_delete_nothing(w: GovWorld) -> No
     w.rules[-1]["kind"] = "future_kind"
     _pass(w)
     assert w.removals == [] and "exclusion_rules_unreadable" in w.detail(src)["blocked"]
+
+
+# ---- store deletions (follow-the-store) ----
+
+
+def _store_check_applied(w: GovWorld, src: KnowledgeSource, **kw: Any) -> None:
+    """A `store_check` change that applied, its id in `unsettled`, and the controls it set."""
+    w.change(
+        src,
+        "pc_7",
+        state="applied",
+        cause="store_check",
+        next_={"follow_store": True, "check_id": "sc_1"},
+        **kw,
+    )
+    w.retention(src, 0, follow_store=True)
+    w.row(src, pass_at=_ago(minutes=1), unsettled=["pc_7"])
+
+
+def test_an_applied_store_check_change_removes_its_checks_candidates(w: GovWorld) -> None:
+    src = w.source("board-calls")
+    _store_check_applied(w, src)
+    for uri in ("zoom://a", "zoom://b"):
+        w.doc(src, uri, 90)
+        w.store_candidate(src, uri, "sc_1")
+    tally, _ = _pass(w)
+    assert w.removed() == ["zoom://a", "zoom://b"] and tally.removed == 2
+    assert {c["cause"] for c in w.removals} == {"store_deleted"}
+    assert {c["change_id"] for c in w.removals} == {"sc_1"}
+    assert ("removals where", "sc_1|board-calls") in w.sent
+    assert w.store_states("sc_1") == {"zoom://a": "removed", "zoom://b": "removed"}
+    assert w.cancelled == ["sc_1"] and "pc_7" not in w.cancelled
+    assert w.detail(src)["unsettled"] == []
+    assert {r["cause"] for r in w.recorded} == {"store_deleted"}
+
+
+def test_a_following_source_removes_its_own_follow_candidates_only(w: GovWorld) -> None:
+    a = w.source("a", n=1)
+    b = w.source("b", n=2)
+    for src in (a, b):
+        w.retention(src, 0, follow_store=True)
+        w.doc(src, f"zoom://{src.name}/1", 90)
+        w.store_candidate(src, f"zoom://{src.name}/1", f"follow_store:{src.source_id}")
+    _pass(w)
+    assert sorted(w.removed()) == ["zoom://a/1", "zoom://b/1"]
+    reads = {what for s, what in w.sent if s == "removals where"}
+    assert reads == {f"follow_store:{sid(1)}|a", f"follow_store:{sid(2)}|b"}
+
+
+def test_a_source_that_stopped_following_leaves_the_others_candidates(w: GovWorld) -> None:
+    a = w.source("a", n=1)
+    b = w.source("b", n=2)
+    w.retention(a, 0)
+    w.retention(b, 0, follow_store=True)
+    for src in (a, b):
+        w.doc(src, f"zoom://{src.name}/1", 90)
+        w.store_candidate(src, f"zoom://{src.name}/1", f"follow_store:{src.source_id}")
+    _pass(w)
+    assert w.removed() == ["zoom://b/1"]
+    assert w.store_states(f"follow_store:{sid(1)}") == {"zoom://a/1": "candidate"}
+    assert all(not what.endswith("|a") for s, what in w.sent if s == "removals where")
+
+
+def test_a_held_store_deletion_is_deferred(w: GovWorld) -> None:
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    w.doc(src, "zoom://a", 90)
+    w.store_candidate(src, "zoom://a", f"follow_store:{src.source_id}")
+    w.held[NS] = HeldSet({"board-calls": ("h_1",)}, {})
+    tally, _ = _pass(w)
+    assert w.removed() == [] and tally.deferred == 1
+    assert w.store_states(f"follow_store:{src.source_id}") == {"zoom://a": "deferred"}
+
+
+def test_a_copy_written_again_or_no_longer_the_sources_is_cancelled(w: GovWorld) -> None:
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    follow = f"follow_store:{src.source_id}"
+    w.doc(src, "zoom://again", 90)
+    w.store_candidate(src, "zoom://again", follow, doc_id="d-older")
+    w.doc(src, "zoom://moved", 90).tags = ("source:elsewhere",)
+    w.store_candidate(src, "zoom://moved", follow)
+    w.doc(src, "zoom://gone", 90).deleted = True
+    w.store_candidate(src, "zoom://gone", follow)
+    _pass(w)
+    assert w.store_states(follow) == {
+        "zoom://again": "cancelled",
+        "zoom://moved": "cancelled",
+        "zoom://gone": "removed",  # the record closes; the head was deleted already
+    }
+    assert not w.docs["zoom://again"].deleted and not w.docs["zoom://moved"].deleted
+
+
+def test_turning_following_off_between_batches_stops_the_leg(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gov, "REMOVAL_BATCH", 2)
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    follow = f"follow_store:{src.source_id}"
+    for i in range(4):
+        w.doc(src, f"zoom://{i}", 90)
+        w.store_candidate(src, f"zoom://{i}", follow)
+
+    def off_at_the_next_batch() -> None:
+        w.before["controls version"] = lambda: w.retention(src, 0)
+
+    w.before["controls version"] = off_at_the_next_batch
+    tally, _ = _pass(w)
+    assert len(w.removed()) == 2 and tally.behind
+    assert w.detail(src)["more"] is True
+    assert sorted(w.store_states(follow).values()) == [
+        "candidate",
+        "candidate",
+        "removed",
+        "removed",
+    ]
+
+
+def test_a_cancelled_store_check_change_settles_by_its_own_id(w: GovWorld) -> None:
+    src = w.source("board-calls")
+    w.change(
+        src,
+        "pc_7",
+        state="cancelled",
+        cause="store_check",
+        next_={"follow_store": True, "check_id": "sc_1"},
+    )
+    w.row(src, pass_at=_ago(minutes=1), unsettled=["pc_7"])
+    w.doc(src, "zoom://a", 90)
+    w.store_candidate(src, "zoom://a", "sc_1")
+    _pass(w)
+    assert w.cancelled == ["pc_7"] and w.removed() == []
+    assert w.store_states("sc_1") == {"zoom://a": "candidate"}
+    assert w.detail(src)["unsettled"] == []
+
+
+def test_an_applied_store_check_change_waits_for_its_leg_until_it_is_old(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gov, "REMOVALS_PER_SOURCE", 1)
+    src = w.source("board-calls")
+    _store_check_applied(w, src, changed_ago=timedelta(days=1))
+    for uri in ("zoom://a", "zoom://b"):
+        w.doc(src, uri, 90)
+        w.store_candidate(src, uri, "sc_1")
+    tally, _ = _pass(w)
+    assert tally.behind and w.cancelled == [] and w.detail(src)["unsettled"] == ["pc_7"]
+    w.changes.clear()
+    _store_check_applied(w, src, changed_ago=timedelta(days=8, hours=12))
+    _pass(w)
+    assert w.cancelled == ["sc_1"] and w.detail(src)["unsettled"] == []

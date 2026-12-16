@@ -1379,3 +1379,70 @@ def test_a_stored_address_gives_back_its_instance_uuid(uuid: str) -> None:
     address = f"https://api.zoom.us/v2/meetings/{recording.uuid_path(uuid)}/recordings"
     assert source_sync_recording._uuid_of(address) == uuid
     assert source_sync_recording._uuid_of("https://api.zoom.us/v2/meetings/x/other") is None
+
+
+# the store check's question
+
+
+def test_a_recordings_state_is_its_transcript_file_or_the_stores_404(stores: _Stores) -> None:
+    stores.recordings = {
+        "rec1": _zoom_recording(),
+        "rec2": {"recording_files": [{"id": "m1", "file_type": "MP4"}]},
+        "rec3": _zoom_recording(status="processing"),
+    }
+    stores.recording_status = {"rec5": 403, "rec6": 429, "rec7": 502}
+
+    def state(uuid: str) -> str:
+        return asyncio.run(recording.recording_state("tok", uuid))
+
+    assert state("rec1") == "present"
+    assert state("rec2") == "no_transcript"
+    assert state("rec3") == "no_transcript"
+    assert state("rec4") == "not_found"
+    with pytest.raises(recording.CredentialRefused):
+        state("rec5")
+    with pytest.raises(recording.RateLimited):
+        state("rec6")
+    with pytest.raises(recording.VendorError):
+        state("rec7")
+
+
+def test_a_check_slice_asks_once_per_transcript_and_downloads_nothing(
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import document_removals
+    from server.knowledge.app import store_check as app
+    from server.knowledge.domain import store_check as check
+    from server.knowledge.store import store_check as check_store
+    from server.knowledge.store.store_check import Transcript
+
+    src = _source("zoom", [MEETING], ZOOM_KEY)
+    stores.instances = [{"uuid": f"rec{i}", "start_time": _ago(400)} for i in (1, 2, 3)]
+    stores.recordings = {"rec1": _zoom_recording(), "rec3": _zoom_recording()}
+    copies = [
+        Transcript(f"https://api.zoom.us/v2/meetings/rec{i}/recordings", "", f"rec{i}", "", None)
+        for i in (1, 2, 3)
+    ]
+    recorded: list[list[str]] = []
+
+    async def stored(*_: Any, after: str, **__: Any) -> list[Transcript]:
+        return [t for t in copies if t.uri > after]
+
+    async def record(org: str, ns: str, uris: Any, **kw: Any) -> int:
+        recorded.append(list(uris))
+        return len(uris)
+
+    async def nap(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(check_store, "stored_transcripts", stored)
+    monkeypatch.setattr(document_removals, "record_candidates", record)
+    monkeypatch.setattr(app, "_sleep", nap)
+    running = check.CheckState(state="running", check_id="sc_1", total=3)
+    lane = app.Lane(app.pace_key(src))
+    state, tally = asyncio.run(app.check_slice(src, running, lane, app._clock() + 60))
+    asked = [r for r in stores.requests if r.url.path.endswith("/recordings")]
+    assert len(asked) == 3
+    assert not any(r.url.host == "files.zoom.us" for r in stores.requests)
+    assert recorded == [["https://api.zoom.us/v2/meetings/rec2/recordings"]]
+    assert (state.state, state.checked, state.missing_at_store, tally.missing) == ("done", 3, 1, 1)

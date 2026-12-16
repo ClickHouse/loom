@@ -796,6 +796,17 @@ _WORKERS: tuple[_Worker, ...] = (
         "knowledge_source_sync_enabled",
         600,
     ),
+    # Asks Zoom about the stored transcripts of a recording source whose store check runs
+    # or which follows the store; spends the store's quota for an org. A pass that left
+    # checking to do is followed by the next one after the behind interval.
+    _Worker(
+        "knowledge_store_check",
+        "server.knowledge.workers.store_check",
+        "knowledge_source_sync_enabled",
+        300,
+        max_pass_attr="MAX_PASS_SECONDS",
+        behind_interval="knowledge_store_check_behind_interval_seconds",
+    ),
     _Worker(
         "knowledge_source_requests",
         "server.knowledge.workers.source_requests",
@@ -1418,6 +1429,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
+    # spends an org's store quota: the pick read takes `refused`, each source's slice is
+    # checked with org_registry.takes_work
+    "knowledge_store_check": _picks(
+        "server.knowledge.app.store_check.due_sources",
+        "server.knowledge.app.store_check.run_lane",
+    ),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),

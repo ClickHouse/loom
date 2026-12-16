@@ -144,6 +144,20 @@ export interface RetentionByType {
   other_document?: number;
 }
 
+/** A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
+ *  evidence deleting what Zoom deleted is turned on against. `stale`: done more than 7 days
+ *  ago. A later server may send another state. */
+export interface StoreCheck {
+  state: "none" | "running" | "done" | "failed" | "stale" | (string & {});
+  checked: number;
+  total: number;
+  missing_at_store: number;
+  started_at?: string | null;
+  finished_at?: string | null;
+  usable_until?: string | null;
+  error: string;
+}
+
 /** What a retention change deletes for good when it applies, counted as of `as_of`. */
 export interface WouldDelete {
   documents: number;
@@ -159,6 +173,8 @@ export interface WouldDelete {
   as_of: string;
   expires_at: string;
   preview_sha256: string;
+  /** Turning deletion of what Zoom deleted on: the check these documents come from. */
+  store_check?: StoreCheck | null;
 }
 
 /** A confirmed change that deletes a source's documents when its hour has passed.
@@ -263,6 +279,11 @@ export interface KnowledgeSource {
   /** A recording source: whether citations of its transcripts carry the Zoom share link;
    *  false for any other source, absent from an older server. */
   recording_links?: boolean;
+  /** A recording source: whether Loom deletes its copies of transcripts Zoom deleted;
+   *  false for any other source, absent from an older server. */
+  follow_store?: boolean;
+  /** A recording source's Zoom check, answered to a namespace admin alone. */
+  store_check?: StoreCheck | null;
   /** A recording source: whether its credential reads meeting participants, and when
    *  "unavailable", the scope it lacks; "" for any other source. */
   participants?: "" | "available" | "unavailable";
@@ -1023,10 +1044,99 @@ export const KEPT_WHILE: Record<string, string> = {
   linear: "while Linear has them",
 };
 
+/** What a recording source that deletes what Zoom deleted keeps, after "kept"; the SDK
+ *  prints the same (`cli_sources.KEPT_WHILE_FOLLOWING`). */
+export const KEPT_WHILE_FOLLOWING = "while Zoom has them";
+
 /** A source's row and details with no retention: "No retention: kept while Drive has them". */
-export function noRetentionLabel(kind: string): string {
-  const kept = KEPT_WHILE[kind];
+export function noRetentionLabel(kind: string, following = false): string {
+  const kept = following && kind === "recording" ? KEPT_WHILE_FOLLOWING : KEPT_WHILE[kind];
   return kept ? `No retention: kept ${kept}` : "No retention";
+}
+
+/** Deleting what the store deleted, by kind: a recording source's switch and its helper,
+ *  and the read-only line of a kind that always does. */
+export const STORE_WORDS = {
+  label: "Delete transcripts Zoom has deleted",
+  help: "Zoom deletes cloud recordings after your account's retention period. When this is on, Loom deletes its copies of those too, with the decisions mined only from them.",
+  checkNow: "Check Zoom now",
+  checkAgain: "Check again",
+  review: "Review and turn on…",
+  turnOn: "Turn on",
+  required: "Loom needs a finished Zoom check first.",
+  stale: "The Zoom check is older than 7 days.",
+  notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
+  unsupported: "Not changed: the server that answered does not check Zoom yet. Try again after the upgrade.",
+} as const;
+
+/** The read-only line of a kind whose documents deleted at the store always go; "" for a
+ *  recording source, which has a switch, and for a kind that names none. */
+export function storeAlwaysLine(kind: string): string {
+  if (kind === "slack") return "Messages deleted in Slack are removed from Loom. Always on.";
+  if (kind === "gdrive" || kind === "notion" || kind === "linear")
+    return "Documents deleted at the store are removed from Loom. Always on.";
+  return "";
+}
+
+/** "Dec 20, 2026", the date in UTC. */
+export function utcDay(iso: string | null | undefined): string {
+  const at = iso ? new Date(iso) : null;
+  if (!at || Number.isNaN(at.getTime())) return "";
+  return at.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+}
+
+function count(n: number | undefined): string {
+  return (n ?? 0).toLocaleString("en-US");
+}
+
+/** A Zoom check's counts in words: "Zoom no longer has 412 of 1,030 transcripts." */
+export function storeMissingLine(check: StoreCheck): string {
+  return `Zoom no longer has ${count(check.missing_at_store)} of ${count(check.total)} transcripts.`;
+}
+
+/** Until when a done check turns deletion on, as a sentence; "" without the date. */
+export function storeUsableLine(check: StoreCheck): string {
+  const day = utcDay(check.usable_until);
+  return day ? `You can turn on deletion from this check until ${day}.` : "";
+}
+
+/** The Privacy and retention… step before a check is done: what the check does, with why
+ *  the last one is not usable. `held`: the transcripts Loom holds now. */
+export function storeCheckIntro(check: StoreCheck | null | undefined, held: number): string[] {
+  const lines: string[] = [];
+  if (check?.state === "failed") lines.push(`Zoom check stopped: ${check.error.replace(/\.$/, "")}.`);
+  if (check?.state === "stale") lines.push(STORE_WORDS.stale);
+  const each = held > 0 ? `each of the ${count(held)} transcripts it holds` : "each transcript it holds";
+  lines.push(
+    `Loom first asks Zoom about ${each}. This changes nothing and takes up to 6 hours. You can close this dialog: the source row shows when the check is done.`,
+  );
+  return lines;
+}
+
+/** A source row's line of its Zoom check, for an admin, with the action it offers; null
+ *  when no check ran, or for a done check of a source that deletes what Zoom deleted
+ *  already. */
+export function storeCheckRowLine(
+  check: StoreCheck | null | undefined,
+  following: boolean,
+): { text: string; action: "review" | "again" | null } | null {
+  if (!check) return null;
+  switch (check.state) {
+    case "running":
+      return { text: `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`, action: null };
+    case "done":
+      if (following) return null;
+      return {
+        text: ["Zoom check finished:", storeMissingLine(check), storeUsableLine(check)].filter(Boolean).join(" "),
+        action: "review",
+      };
+    case "failed":
+      return { text: `Zoom check stopped: ${check.error.replace(/\.$/, "")}.`, action: "again" };
+    case "stale":
+      return { text: STORE_WORDS.stale, action: "again" };
+    default:
+      return null;
+  }
 }
 
 /** What turning retention off keeps, as one sentence: "Documents are kept while Drive has them." */
@@ -1103,7 +1213,14 @@ function countedTypes(byType: RetentionByType, documents: number): string {
 
 /** What a retention preview deletes and keeps, a sentence for each count above 0. Never a
  *  clock time: the hour starts at the confirm, which comes later. */
-export function previewSentences(w: WouldDelete, kind: string, scope: RetentionScope, days: number): string[] {
+export function previewSentences(
+  w: WouldDelete,
+  kind: string,
+  scope: RetentionScope,
+  days: number,
+  /** The documents are what a Zoom check found Zoom deleted, not past retention. */
+  deletedAtZoom = false,
+): string[] {
   const atLeast = w.decisions_exact ? "" : "at least ";
   const transcriptsOnly = Object.entries(w.by_type).every(([t, n]) => !n || t === "meeting_transcript");
   const lines: string[] = [];
@@ -1115,8 +1232,11 @@ export function previewSentences(w: WouldDelete, kind: string, scope: RetentionS
       : one
         ? "It"
         : "They";
+    const why = deletedAtZoom
+      ? `${one ? "was" : "were"} deleted at Zoom`
+      : `${one ? "is" : "are"} older than ${plural(days, "day")}`;
     lines.push(
-      `${what} ${one ? "is" : "are"} older than ${plural(days, "day")}. ${decisions} will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.`,
+      `${what} ${why}. ${decisions} will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.`,
     );
   }
   if (w.decisions_kept > 0) {
@@ -1310,12 +1430,13 @@ export function retentionSummary(
     | "retention_scope"
     | "retention_unreadable"
     | "pending_changes"
+    | "follow_store"
   >,
 ): string {
   if (s.retention_days === undefined || s.retention_unreadable || !takesControls(s)) return "";
   const clause = retentionClause(s.retention_days, s.retention_scope ?? "", s.kind);
   if (clause) return `Retention: ${clause}`;
-  return s.pending_changes?.length ? "" : noRetentionLabel(s.kind);
+  return s.pending_changes?.length ? "" : noRetentionLabel(s.kind, s.follow_store === true);
 }
 
 /** The server's bound on a source's retention (`source_controls.MAX_RETENTION_DAYS`). */
@@ -1677,6 +1798,9 @@ export interface SourceForm {
   retentionOn: boolean;
   retentionDays: string;
   retentionScope: "discussions" | "all";
+  /** Shared recording source: delete the transcripts Zoom deletes, from the first sync
+   *  pass. Off for a new source. */
+  followStore: boolean;
 }
 
 /** `include` with `kind` ticked or unticked, always in INCLUDE_OPTIONS order, so a box
@@ -1710,6 +1834,7 @@ export function emptySourceForm(): SourceForm {
     retentionOn: false,
     retentionDays: "30",
     retentionScope: "discussions",
+    followStore: false,
   };
 }
 
@@ -1954,13 +2079,22 @@ function formRetention(f: SourceForm): boolean {
   return f.retentionOn && f.credentialMode === "shared" && RETENTION_KINDS.includes(f.kind);
 }
 
+/** Whether the add form turns on deleting what Zoom deleted: a shared recording source. */
+export function formFollowStore(f: SourceForm): boolean {
+  return f.followStore && f.credentialMode === "shared" && f.kind === "recording";
+}
+
 /** The retention an add sends, or null for none: notion and linear name `all`, which the
- *  server needs there; gdrive names the scope picked; a recording source takes no scope. */
-function addRetention(f: SourceForm): { retention_days: number; retention_scope?: "discussions" | "all" } | null {
-  if (!formRetention(f)) return null;
+ *  server needs there; gdrive names the scope picked; a recording source takes no scope,
+ *  and names `follow_store` when it deletes what Zoom deleted. */
+function addRetention(
+  f: SourceForm,
+): { retention_days?: number; retention_scope?: "discussions" | "all"; follow_store?: true } | null {
+  const follow = formFollowStore(f) ? { follow_store: true as const } : {};
+  if (!formRetention(f)) return formFollowStore(f) ? follow : null;
   const retention_days = Number(f.retentionDays.trim());
   if (allDocumentsOnly(f.kind)) return { retention_days, retention_scope: "all" };
-  return f.kind === "gdrive" ? { retention_days, retention_scope: f.retentionScope } : { retention_days };
+  return f.kind === "gdrive" ? { retention_days, retention_scope: f.retentionScope } : { retention_days, ...follow };
 }
 
 /** The chosen kind's config, in the keys the server reads for it. */
