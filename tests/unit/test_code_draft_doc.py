@@ -666,6 +666,23 @@ async def test_a_tree_drafts_its_modules_then_the_index_page(world: World) -> No
     assert "- svc/m0: not drafted yet" in index["content"]
 
 
+async def test_a_call_past_the_cutoff_still_moves_the_tree_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call that reaches its first module past START_CUTOFF_S drafts that module, or the
+    index page once no module is left, so every resume makes progress."""
+    world.index.facts = {"svc": (PUBLIC,), "svc/m0": (PUBLIC,), "svc/m1": (PUBLIC,)}
+    world.index.groups = ["svc/m0", "svc/m1"]
+    monkeypatch.setattr(handler._Call, "elapsed", lambda _: handler.START_CUTOFF_S + 1.0)
+    cursor, calls = None, []
+    for _ in range(3):
+        answer = await _call(path="svc", tree=True, cursor=cursor)
+        calls.append([r.source_uri for r in answer.documents])
+        cursor = answer.next_cursor
+    assert calls == [["code-doc:svc/m0"], ["code-doc:svc/m1"], ["code-doc-index:svc"]]
+    assert cursor is None
+
+
 async def test_a_tree_stops_at_the_drafts_cap(world: World) -> None:
     world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(4)}}
     world.index.groups = [f"svc/m{i}" for i in range(4)]

@@ -175,7 +175,7 @@ def test_the_index_page_left_and_a_done_tree(
 
 def test_namespace_flag_outside_the_trunk(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     uri = "code-doc:github.com/acme/shop/src"
-    row = _row(uri, "draft", draft_id=DRAFT_ID, facts=3, purpose_from="none")
+    row = _row(uri, "draft", path="src", draft_id=DRAFT_ID, facts=3, purpose_from="none")
     tree = _answer([row], namespace="team-arch", next_cursor=RESUME, remaining=4)
     one = _answer([row], namespace="team-arch")
     server = wired(ScriptedServer(code_draft_doc=[one, tree]))
@@ -197,7 +197,7 @@ def test_namespace_flag_outside_the_trunk(wired: Wire, capsys: pytest.CaptureFix
 def test_a_resume_with_no_rows_repeats_the_namespace(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A tree call can answer no rows (the cutoff passed before its first module); its
+    """A tree call can answer no rows (it passed over every module it considered); its
     cursor is bound to the namespace written to, so the command names it again."""
     answer = _answer([], namespace="team-arch", next_cursor=RESUME)
     wired(ScriptedServer(code_draft_doc=[answer]))
@@ -210,13 +210,22 @@ def test_a_resume_with_no_rows_repeats_the_namespace(
     )
 
 
-def test_a_trunk_named_by_namespace_names_its_maintainer(
+def test_the_publisher_follows_the_address_and_path(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    row = _row("code-doc:src", "draft", draft_id=DRAFT_ID, facts=3, purpose_from="none")
-    wired(ScriptedServer(code_draft_doc=[_answer([row])]))
-    _, out, _ = docs(capsys, "from-code", "src", "--repo", "acme/shop", "--namespace", "code-shop")
+    """A trunk's address is the row's path, even a path that reads as host/owner/name;
+    anywhere else the repository comes before it, `repo:<id>` without a remote."""
+    trunk = _row("code-doc:src/acme/shop", "draft", draft_id=DRAFT_ID, purpose_from="none")
+    by_id = _row("code-doc:repo:a1b2c3d4e5/src", "draft", path="src", draft_id=DRAFT_ID)
+    wired(
+        ScriptedServer(code_draft_doc=[_answer([trunk]), _answer([by_id], namespace="team-arch")])
+    )
+    _, out, _ = docs(
+        capsys, "from-code", "src/acme/shop", "--repo", "acme/shop", "--namespace", "code-shop"
+    )
     assert "a maintainer of acme/shop" in out.splitlines()[1]
+    _, out, _ = docs(capsys, "from-code", "src", "--repo", "acme/shop", "--namespace", "team-arch")
+    assert "a writer of team-arch" in out.splitlines()[1]
 
 
 def test_older_server(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:

@@ -123,7 +123,7 @@ async def run_from_code(args: argparse.Namespace, agent: Agent) -> int:
             rows[0],
             str(answer.get("namespace") or ""),
             repo_label=str(answer.get("repo") or ""),
-            in_trunk=not args.namespace or _in_trunk(rows[0], answer),
+            in_trunk=_in_trunk(rows[0]),
         )
     for code in answer.get("degraded") or []:
         key = f"cli.from_code.degraded.{code}"
@@ -137,13 +137,13 @@ async def run_from_code(args: argparse.Namespace, agent: Agent) -> int:
     return EXIT_OK
 
 
-def _in_trunk(row: Mapping[str, Any], answer: Mapping[str, Any]) -> bool:
-    """Whether a row's address has the trunk's form: outside the trunk it starts with the
-    repository, `repo:<id>/` or `<host>/<owner>/<name>/`."""
+def _in_trunk(row: Mapping[str, Any]) -> bool:
+    """Whether a row was written to the repository's trunk: there its address is its path
+    (`/` the root); anywhere else the repository, `repo:<id>/` or `<host>/<owner>/<name>/`,
+    comes before the path."""
     uri = str(row.get("source_uri") or "")
     rest = next((uri[len(p) :] for p in ADDRESS_PREFIXES if uri.startswith(p)), uri)
-    owner_name = str(answer.get("repo") or "")
-    return not (rest.startswith("repo:") or "/".join(rest.split("/")[1:3]) == owner_name)
+    return rest == (str(row.get("path") or "") or "/")
 
 
 def _publisher(repo_label: str, namespace: str, *, in_trunk: bool) -> str:

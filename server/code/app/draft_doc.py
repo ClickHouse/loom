@@ -716,10 +716,11 @@ def _answer(
 
 async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraftDocOutput:
     """One document per module under the scope, in path order after the cursor, at most
-    `max_documents` and none started past START_CUTOFF_S; then the index page once every
-    module was considered. A drafts cap stops it after the last completed module. A
-    document a person protected against agents' writes is passed over: every rerun would
-    be refused the same way, and a 423 would lose the rows and the cursor of the call."""
+    `max_documents` and none started past START_CUTOFF_S but the call's first, so each
+    resume moves the cursor on; then the index page once every module was considered. A
+    drafts cap stops it after the last completed module. A document a person protected
+    against agents' writes is passed over: every rerun would be refused the same way, and
+    a 423 would lose the rows and the cursor of the call."""
     scope_key = sf.scope.key
     cursor_scope = ("code.draft_doc", call.org, call.rr.repository.repo_id, call.target, scope_key)
     after = cursors.decode_bound_key(call.input.cursor, cursor_scope) if call.input.cursor else ""
@@ -736,7 +737,7 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
     stopped: Stopped = ""
     last, done = after, 0
     for g in groups:
-        if len(rows) >= call.input.max_documents or call.elapsed() > START_CUTOFF_S:
+        if len(rows) >= call.input.max_documents or (done and call.elapsed() > START_CUTOFF_S):
             break
         group_path = str(g["group_path"])
         sg = await draft_doc_facts.resolve_scope(call.repo, call.org, call.trunk, group_path)
@@ -759,7 +760,7 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         not stopped
         and remaining == 0
         and len(rows) < call.input.max_documents
-        and call.elapsed() <= START_CUTOFF_S
+        and (not done or call.elapsed() <= START_CUTOFF_S)
     ):
         try:
             rows.append(await _index(call, sf, head=str(as_of.get("commit") or "")))
