@@ -595,6 +595,8 @@ is an open grant (`server/core/pg_mirrors.py`).
   statement naming a mirror raises unless it is a query, an `INSERT` into another table,
   or one that touches no rows (`DESCRIBE`, `SHOW`, `EXISTS`, `EXPLAIN`, `CHECK`,
   `SYSTEM`): a statement the guard does not recognise is refused, never run as a read.
+  A `WITH` clause can lead an `INSERT`, so a statement led by `WITH` that holds the word
+  `INSERT` anywhere is refused too.
 - Every ClickHouse statement that reads a mirror runs with
   `select_sequential_consistency = 1` behind a barrier whose scope its call site
   declares: `orgs(...)` waits up to `LOOM_PG_MIRROR_WAIT_S` while one of those orgs owes

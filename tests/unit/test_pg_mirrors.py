@@ -289,6 +289,8 @@ async def test_a_statement_that_names_no_mirror_is_not_guarded(
         "INSERT /* c */ INTO loom.test_grants VALUES ('a')",
         "ALTER TABLE loom.test_grants DELETE WHERE org = 'a'",
         "WITH 1 AS x INSERT INTO loom.test_grants SELECT x",
+        "WITH 'insert' AS k SELECT org FROM loom.test_grants WHERE kind = k",
+        "# tag\nINSERT INTO loom.test_grants VALUES ('a')",
         "INSERT INTO TABLE FUNCTION remote('h', loom.test_grants) SELECT * FROM loom.memory",
         "DELETE FROM loom.test_grants ON CLUSTER c WHERE org = 'a'",
         "UPDATE loom.test_grants ON CLUSTER default SET active = 0 WHERE org = 'a'",
@@ -315,10 +317,11 @@ async def test_a_statement_that_names_no_mirror_is_not_guarded(
 async def test_any_other_statement_naming_a_mirror_raises_outside_publishing(
     table: _Deliveries, sql: str
 ) -> None:
-    """Any statement naming a mirror is a write unless it is a query, an INSERT into
+    """Any statement naming a mirror is refused unless it is a query, an INSERT into
     another table or a statement that touches no rows, so a shape the guard does not
-    recognise is refused rather than let through."""
-    with pytest.raises(pg_mirrors.MirrorWriteRefused):
+    recognise is refused rather than let through. A WITH clause can lead an INSERT, so a
+    statement led by WITH that holds the word INSERT is refused too."""
+    with pytest.raises(pg_mirrors.MirrorWriteRefused, match=f"^{TABLE} is a security mirror"):
         await pg_mirrors.guard(sql, None, None)
     with pg_mirrors.publishing():
         assert await pg_mirrors.guard(sql, None, None) is None
@@ -360,7 +363,13 @@ async def test_statements_touching_no_rows_and_writes_to_other_tables_pass_uncha
     "sql",
     [
         "WITH g AS (SELECT org FROM loom.test_grants) SELECT * FROM g",
+        "SELECT org FROM loom.test_grants WHERE kind = 'insert'",
+        "SELECT org FROM loom.test_grants -- the rows an insert wrote\nWHERE 1",
+        "SELECT count() FROM system.query_log WHERE query_kind = 'Insert'"
+        " AND has(tables, 'loom.test_grants')",
+        "# tag\nSELECT org FROM loom.test_grants",
         "INSERT INTO loom.memory SELECT * FROM loom.test_grants WHERE org = 'a'",
+        "#! tag\nINSERT INTO loom.memory SELECT * FROM loom.test_grants",
         "INSERT INTO TABLE loom.memory WITH g AS (SELECT 1) SELECT * FROM loom.test_grants",
     ],
 )

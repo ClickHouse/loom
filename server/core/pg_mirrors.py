@@ -3,8 +3,9 @@ Postgres table and that Loom's statements admit or filter rows through, so a sta
 row is an open grant. This module holds the registry (`register`), the deliveries a head's
 transaction owes (`owe`), each table's one sender (`send_pass`, run by
 `server.memory.app.pg_lanes`), and `guard`, which the ClickHouse client runs before every
-statement in Postgres mode: a write to a mirror outside `publishing()` raises, and a read
-waits behind the barrier of the scope its call site declares (`reading`).
+statement in Postgres mode: a read of a mirror waits behind the barrier of the scope its
+call site declares (`reading`), a statement that touches no rows passes, and outside
+`publishing()` any other statement naming a mirror raises.
 The design: docs/architecture/storage-layout.md, "Mirrors" under "Deliveries"."""
 
 from __future__ import annotations
@@ -62,8 +63,15 @@ class MirrorBehindError(LoomServerError):
 
 
 class MirrorWriteRefused(RuntimeError):
-    """A write to a security mirror outside its sender (`publishing()`): only the sender,
-    org deletion and the restore rebuild write a mirror under the Postgres authority."""
+    """A statement naming a security mirror outside its writers (`publishing()`: the
+    sender, org deletion and the restore rebuild) that does more than query or describe
+    it: a write, or one such as `CREATE TABLE ... AS SELECT` that copies its rows."""
+
+    def __init__(self, table: str) -> None:
+        super().__init__(
+            f"{table} is a security mirror: outside its writers a statement may only "
+            "query it or describe it"
+        )
 
 
 # The Postgres read of a mirror's current head rows: (connection, keys) to the ClickHouse
@@ -130,10 +138,12 @@ def named(sql: str) -> list[str]:
     ]
 
 
-# A statement's leading whitespace and comments. ClickHouse nests `/* */`, so a comment
-# holding `/*` is not skipped: the statement then starts with none of the keywords below.
-_LEAD = r"^\s*(?:--[^\n]*\n\s*|/\*(?:[^*/]|\*(?!/)|/(?!\*))*\*/\s*)*"
-_QUERY = re.compile(_LEAD + r"(?:\(\s*)*(?:SELECT|WITH)\b", re.IGNORECASE)
+# A statement's leading whitespace and comments. ClickHouse takes `#` as a comment only
+# before a space or `!`. It nests `/* */`, so a comment holding `/*` is not skipped: the
+# statement then starts with none of the keywords below.
+_LEAD = r"^\s*(?:(?:--|#[ !])[^\n]*\n\s*|/\*(?:[^*/]|\*(?!/)|/(?!\*))*\*/\s*)*"
+_SELECT = re.compile(_LEAD + r"(?:\(\s*)*SELECT\b", re.IGNORECASE)
+_WITH = re.compile(_LEAD + r"(?:\(\s*)*WITH\b", re.IGNORECASE)
 _INSERT = re.compile(r"\bINSERT\b", re.IGNORECASE)
 # The table an INSERT writes; no match for INSERT INTO FUNCTION, whose table function can
 # write a mirror.
@@ -151,12 +161,15 @@ _NO_ROWS = re.compile(
 
 def _reads(sql: str) -> bool:
     """Whether `sql` reads the mirrors it names and changes none: a query, or an INSERT
-    into a table that is not a mirror. A WITH clause may lead an INSERT, so a statement
-    holding the word INSERT reads only as `INSERT INTO <a table that is not a mirror>`."""
-    if _INSERT.search(sql) is None:
-        return _QUERY.match(sql) is not None
+    into a table that is not a mirror. ClickHouse parses no INSERT after a SELECT, but a
+    WITH clause can lead one, so a statement led by WITH that holds the word INSERT is not
+    taken for a query."""
+    if _SELECT.match(sql):
+        return True
     m = _INSERT_INTO.match(sql)
-    return m is not None and not named(m[1])
+    if m is not None:
+        return not named(m[1])
+    return _WITH.match(sql) is not None and _INSERT.search(sql) is None
 
 
 # -- scopes -----------------------------------------------------------------------------
@@ -237,13 +250,13 @@ def publishing() -> Iterator[None]:
 async def guard(sql: str, table: str | None, extra: dict[str, Any] | None) -> dict[str, Any] | None:
     """The ClickHouse client's statement guard in Postgres mode. A statement naming a
     mirror that reads it (`_reads`) runs behind its scope's barrier with sequential
-    consistency; one that touches no rows (`_NO_ROWS`) passes unchanged; any other is a
-    write, refused outside `publishing()`."""
+    consistency; one that touches no rows (`_NO_ROWS`) passes unchanged; any other is
+    refused outside `publishing()`."""
     if not _mirrors:
         return extra
     if table is not None:  # `CHClient.insert`
         if named(table) and not _publishing.get():
-            raise MirrorWriteRefused(f"{table} is written by its mirror sender alone")
+            raise MirrorWriteRefused(table)
         return extra
     found = named(sql)
     if not found:
@@ -252,7 +265,7 @@ async def guard(sql: str, table: str | None, extra: dict[str, Any] | None) -> di
         await _barrier(found)
         return {**(extra or {}), "select_sequential_consistency": 1}
     if _NO_ROWS.match(sql) is None and not _publishing.get():
-        raise MirrorWriteRefused(f"{found[0]} is written by its mirror sender alone")
+        raise MirrorWriteRefused(found[0])
     return extra
 
 
