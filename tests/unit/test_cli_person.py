@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from loom import cli_person
-from loom.errors import LoomError
+from loom.errors import LoomError, from_response
 
 from server.core.paths import REPO_ROOT
 from server.observability import consumer
@@ -134,6 +134,25 @@ def test_a_refusal_prints_its_message_and_reason(capsys) -> None:
     err.detail = {"message": "no read on code-x", "reason": "FORBIDDEN"}
     assert cli_person.refused("why", err) == 2
     assert capsys.readouterr().err == "loom why: no read on code-x (FORBIDDEN)\n"
+
+
+def test_a_validation_refusal_names_its_fields_and_counts_the_rest(capsys) -> None:
+    """Fails when a person command prints a validation refusal on one line that names no
+    field, or leaves out how many errors the server did not list."""
+    refused = {"code": "VALIDATION_FAILED", "message": "Input validation failed"}
+    errors = [{"loc": ["tags", i], "msg": "Input should be a valid string"} for i in range(20)]
+    err = from_response({"detail": {**refused, "errors": errors, "errors_more": 5}}, 422)
+    assert cli_person.refused("why", err) == 2
+    assert capsys.readouterr().err.splitlines() == [
+        "loom why: Input validation failed (VALIDATION_FAILED)",
+        *(f"  tags.{i}: Input should be a valid string" for i in range(20)),
+        "  and 5 more not listed",
+    ]
+    # A refusal that lists no error is its one line; the text a caller prints itself too.
+    plain = from_response({"detail": refused}, 422)
+    assert cli_person.refused("why", plain) == 2
+    assert capsys.readouterr().err == "loom why: Input validation failed (VALIDATION_FAILED)\n"
+    assert cli_person.refusal("why", err) == "loom why: Input validation failed (VALIDATION_FAILED)"
 
 
 class _Stream:

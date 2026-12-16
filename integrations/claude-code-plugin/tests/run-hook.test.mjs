@@ -9,6 +9,7 @@ import {
   markedBegin,
   readRecalledStash,
   readRunState,
+  relayContext,
   retainFor,
   runIdFor,
   servedMemoryKeys,
@@ -245,4 +246,43 @@ test("the run's state keeps the commit its begin started from, when it is a full
     writeRunBegun("s2", "cc-s2", { tmp, startHead: bad });
     assert.equal("start_head" in readRunState("s2", tmp), false, String(bad));
   }
+});
+
+test("relayContext puts a workstream brief after the person's line, or after the agent's line when there is none", () => {
+  const sw = { kind: "work" };
+  const brief = "Loom workstream brief work/ledger-move (revision 3, saved 2 hours ago).";
+  const only = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
+  assert.equal(
+    relayContext({ sw, person: "Loom: this session continues ledger-move.", agent: "", briefs: [brief] }, "codex"),
+    `${only}Loom: this session continues ledger-move.\n${brief}`,
+  );
+  // A prompt with text after the switch and a due save line for the agent.
+  assert.equal(
+    relayContext({ sw: { ...sw, rest: "fix it" }, person: "P.", agent: "A.", briefs: [brief] }, "codex"),
+    `A.\nStart your reply with this line, word for word, then answer the rest of the prompt: P.\n${brief}`,
+  );
+  assert.equal(relayContext({ sw: {}, person: "", agent: "A.", briefs: [brief] }, "codex"), `A.\n${brief}`);
+  assert.equal(relayContext({ sw: {}, person: "", agent: "", briefs: [brief] }, "codex"), brief);
+  assert.equal(relayContext({ sw: {}, person: "", agent: "" }, "codex"), "");
+});
+
+test("relayContext asks for every line of a person's line of several, under each lead", () => {
+  const list = "Loom: open workstreams, most recently saved first.\nledger-move · 2 hours ago\nparser · 5 hours ago";
+  const these = (lead) => `${lead.replace("this line", "these lines")}${list}`;
+  assert.equal(
+    relayContext({ sw: { kind: "work" }, person: list, agent: "" }, "codex"),
+    these("The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: "),
+  );
+  assert.equal(
+    relayContext({ sw: { kind: "work", rest: "fix it" }, person: list, agent: "" }, "codex"),
+    these("Start your reply with this line, word for word, then answer the rest of the prompt: "),
+  );
+  assert.equal(
+    relayContext({ sw: { kind: "work", rest: "fix it" }, person: list, agent: "" }, "cline"),
+    these("Tell the user this line, word for word: "),
+  );
+  assert.equal(
+    relayContext({ sw: { kind: "work", rest: "fix it" }, block: true, person: list, agent: "" }, "codex"),
+    these("Do not carry out the user's prompt. Reply with this line, word for word, and nothing else: "),
+  );
 });

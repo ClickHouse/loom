@@ -89,6 +89,7 @@ Render the Loom decisions block of a pull request's description: the current dec
 | `runs_from` | `list[Literal['linked', 'run', 'block', 'branch']]` | How each of `runs` was found, index for index: linked, run, block or branch. |
 | `edited` | `bool` | Text inside the sent block no longer matches its marker's hash. |
 | `forge` | `Literal['github', 'forgejo', '']` | Where the repository's PRs live: github, forgejo, or "" when not known. |
+| `inactive_because` | `list[Literal['offers_off']]` | Why there is no block: offers_off when the repository's maintainers turned offers off. |
 | `degraded` | `list[str]` | Parts the call could not read or do, which a client never offers or applies. |
 | `ignored_args` | `list[str]` | Request fields not applied: `run_id` when it names a run the server keeps for itself. |
 

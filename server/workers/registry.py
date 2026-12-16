@@ -1487,7 +1487,7 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "help claim deliveries, under a SKIP LOCKED claim and its lease"
     ),
     "server.memory.store.pg_memory.complete": (
-        "no leader write: the completion of a lane's or an admission's claim, or a commit's own"
+        "no leader write: the completion of a lane's, an admission's or a reconcile's claim"
     ),
     "server.knowledge.store.pg_documents.claim_due": (
         "(a) `loom reconcile` claims deliveries too; (b) a SKIP LOCKED claim and its lease"

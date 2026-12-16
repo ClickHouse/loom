@@ -281,11 +281,15 @@ class DecisionStage(BaseModel):
 
     # Decision rows at this stage.
     total: int
-    # Pinned, or attested in their current content: someone stood behind the row as
-    # written. For a proposed row that is the proposal, not a choice.
+    # A person's confirmation at the current content (a correction they confirmed
+    # included). For a proposed row that is the proposal, not a choice.
     confirmed: int
-    # The rest.
+    # Pinned, with no person's confirmation.
+    pinned: int = 0
+    # The rest: confirmed + pinned + unconfirmed = total.
     unconfirmed: int
+    # Of the unconfirmed, those a service account checked.
+    process_checked: int = 0
     # Tagged `source-changed`: the document no longer says what the row says.
     source_changed: int
     # With a recorded outcome (decision.outcome).

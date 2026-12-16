@@ -15,7 +15,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import upstream
 from server.memory.domain import code_change
 from server.memory.domain.upstream import Edge, Version
-from server.memory.store import operator_edges, upstream_reads
+from server.memory.store import MemoryRow, operator_edges, upstream_reads
 
 pytestmark = pytest.mark.upstream_edges
 
@@ -132,6 +132,37 @@ async def test_a_row_with_no_watched_edge_costs_one_read(store: Store) -> None:
     assert store.ladder_reads == 0
 
 
+async def test_a_row_read_alone_serves_its_changes_with_the_state_its_guidance_reads(
+    store: Store,
+) -> None:
+    """Fails when memory.get's upstream read answers its changes without the row's state,
+    which the same answer's `use_guidance` is decided with."""
+    row = MemoryRow(
+        memory_id="dep",
+        org="o",
+        namespace=NS,
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="decisions/db",
+        memory_type="decision",
+        value="pick a store => ClickHouse",
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=T0,
+        expires_at=None,
+    )
+    read = await upstream.upstream_changes("o", row, scope=WHOLE_NAMESPACE, op="memory.get")
+    assert (len(read.changes), read.more, read.state) == (1, 0, "changed")
+    store.edges = []
+    assert await upstream.upstream_changes("o", row, scope=WHOLE_NAMESPACE, op="memory.get") == (
+        [],
+        0,
+        "not_applicable",
+    )
+
+
 async def test_a_whitespace_edit_reads_the_texts_and_settles(store: Store) -> None:
     old, new = store.versions[1], store.versions[2]
     store.texts = {
@@ -162,11 +193,51 @@ async def test_the_slice_scales_with_the_latency_multiplier(
     assert found[DEP].state == "changed" and degraded == []
 
 
-async def test_a_lagging_history_answers_unknown(store: Store, degraded: list) -> None:
-    # the Postgres head is a version the ClickHouse history does not hold yet
-    store.heads = {("a", "-", "-", "assumption/pg"): ("up", 1)}
+def _publication(monkeypatch: pytest.MonkeyPatch, published: Any) -> list[tuple]:
+    """The waits for a namespace's writes to reach ClickHouse; each runs `published`."""
+    from server.memory.app.search import pg_validation
+
+    waits: list[tuple] = []
+
+    async def admit(org: str, namespaces: list[str], owed: int) -> bool:
+        waits.append((org, namespaces, owed))
+        published()
+        return True
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    return waits
+
+
+async def test_a_lagging_history_is_read_again_once_published(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Postgres head is a revision the ClickHouse history does not hold yet: the notes
+    # wait for the namespace's writes, then name it.
+    from server.memory.store import pg_memory
+
+    revised = ver("assumption/pg", "up", 6, "u3")
+    store.heads = {("a", "-", "-", "assumption/pg"): ("up", revised.version)}
+    waits = _publication(monkeypatch, lambda: store.versions.append(revised))
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
-    assert found[DEP].state == "unknown"
+    assert found[DEP].state == "changed"
+    assert [c.row.content_sha256 for n in found[DEP].notes for c in n.changes] == ["u3"]
+    assert waits == [("o", [NS], pg_memory.MEMORY_ROW)]
+    assert store.ladder_reads == 2 and degraded == []
+
+
+async def test_a_history_lagging_past_the_wait_answers_unknown(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app.pg_admission import ProjectionBehindError
+
+    store.heads = {("a", "-", "-", "assumption/pg"): ("up", 1)}
+
+    def behind() -> None:
+        raise ProjectionBehindError("earlier writes have not reached search yet")
+
+    waits = _publication(monkeypatch, behind)
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert found[DEP].state == "unknown" and len(waits) == 1
     assert [(effect, reason) for _, effect, reason in degraded] == [
         ("upstream_unavailable", "projection_lag")
     ]

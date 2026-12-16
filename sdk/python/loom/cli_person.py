@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
 from loom.cli_declaration import workload_agent
-from loom.cli_docs import EXIT_FAILED, _escaped, docs_session, on_terminal
+from loom.cli_docs import EXIT_FAILED, _escaped, docs_session, on_terminal, refused_lines
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -146,8 +146,11 @@ def refusal(cmd: str, err: LoomError) -> str:
 
 
 def refused(cmd: str, err: LoomError) -> int:
-    """Print the `refusal`; exit 2."""
+    """Print the `refusal`, then each error it lists and how many more the server
+    counted (`refused_lines`); exit 2."""
     print(refusal(cmd, err), file=sys.stderr)
+    for named in refused_lines(err.detail):
+        print(named, file=sys.stderr)
     return EXIT_FAILED
 
 

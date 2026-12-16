@@ -638,6 +638,64 @@ loom review list --namespace eng --key decision:redis --all-dates
 loom review list --namespace eng --marked-wrong
 ```
 
+### Unconfirmed decisions are leads
+
+A meeting or Slack decision that no person confirmed at its current content is a lead to
+check, not a decision to follow. Every text an agent reads prints it with a label before
+its text: each `context.pack` section that lists memories (decisions, memories, the
+startup recall, the memory stack and other namespaces' pins) and its evidence,
+`loom_search`'s hit lines, `loom search` on the command line, `memory.for_file`'s lines
+(what the coding plugins' pre-edit recall prints) and the passages `memory.ask` reads.
+
+```text
+- [eng/store by=worker:knowledge-source-sync date=2026-11-03 speaker=Ana%20Ruiz at=14:20Z offset=2/0:05 link=https://zoom.us/rec/share/x] (unconfirmed meeting) pick a store → decided: ClickHouse
+```
+
+- **The label.** `(unconfirmed meeting)` or `(unconfirmed chat)`, after `undecided` on a
+  proposal (`(undecided, unconfirmed meeting)`) and before a scope
+  (`(unconfirmed chat, this session only)`). An out-of-date, contradicted or
+  upstream-changed label takes its place, as it does an undecided one. A confirmed or
+  corrected decision, and a recorded or document decision, prints none.
+- **Source gone.** A decision a person kept after its document was removed carries the
+  bracket label `source_gone=true`: its quote can no longer be checked.
+- **The legend.** A block that prints one of these labels opens with one sentence on each,
+  before the parts on `speaker=`, `at=` and `offset=`, which stay last: "unconfirmed
+  meeting or chat: mined from a meeting or chat and confirmed by no person, so treat it as
+  a lead and cite the speaker and time" and "source_gone=true: the document it was mined
+  from was removed, so its quote can no longer be checked". A reply prints each part once,
+  and the prompt-recall hook keeps a part only while a line it kept carries the label.
+
+`use_guidance` says the same in fields. `memory.get` and `memory.get_by_id` serve it on a
+decision (when `fields` is unset or names it), and each `decision.review_queue` row
+carries it, as search hits, `memory.stack` entries and `memory.for_file` rows do. Every
+read decides it with the decision's trust fields. Its `reasons` gain three values, listed
+after the rule's own reason:
+
+| Reason                   | When                                                                                     | `next_step`                                                                                                               |
+| ------------------------ | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `discussion_unconfirmed` | a meeting or Slack decision no person confirmed                                          | as the other rules decide; `validate_lead` under `no_attestation`                                                         |
+| `check_flags_open`       | a check flag that no confirm or edit reviewed                                            | as the other rules decide                                                                                                 |
+| `source_removed`         | its document was removed while a person kept it, so there is no source to check it again | as the other rules decide: `follow_if_applicable` under `human_review_current`, `validate_lead` without a person's review |
+
+A decision with `source_removed` never reads `source_recheck_needed`; a changed code link
+or a closed PR still asks for a recheck. A single-row read decides the guidance in the
+same round as the decision's trust fields, each of its three reads (the code links, the
+cited source, the closing event) cut at 50 ms, and with the upstream state its own
+`upstream_changes` read: a decision whose `depends_on` upstream changed reads
+`upstream_recheck_needed`, as its search hit does. The queue reads the three once per
+page, within what is left of the request's budget and at most 0.2 s, and reads no upstream
+change: `memory.get` on the decision lists them. Neither reads a dispute. A code or source
+read past its bound, or a source read that fails, leaves its part `unknown` and names
+`guidance_unread` in `degraded`. A code read that fails reads `unknown` and names
+`use_guidance: code_state_unknown`, and an event read past its bound or failing reads no
+event and names `use_guidance: event_state_unknown`.
+
+The descriptions of `loom_search`, `context.pack` and `decision.precedents` tell an agent
+to present these decisions as leads, cite the speaker and time, and suggest the person
+confirm each one in Loom, from the decision itself (its Unconfirmed label) or with
+`loom review show <memory_id>`. An agent that calls `decision.review` through `loom_op`
+reads that only a person reviews a decision, and the same two places.
+
 ### Decisions that rest on assumptions
 
 A decision made under an assumption names it in `depends_on`; what led to the decision goes
@@ -1018,6 +1076,23 @@ stored one, it is offered as the update that empties the block. The offer names 
 block as `loom pr decisions` does: with `--apply` on a private repository, and on a public repository, or one whose
 visibility gh does not report, as the dry run whose preview the user approves before the agent runs the apply command
 it prints ([the offer](integrations/claude-code.md#decisions-blocks-in-pull-requests)).
+
+A repository's maintainers, the admins of its trunk code namespace, turn these offers off and on with
+`code.repo.set_pr_decisions` (`offers`), or with **Decisions blocks in PR descriptions** in the repository card's
+**Settings** ([the dashboard](dashboard.md)). Offers are on until a maintainer turns them off. With offers off,
+`decision.pr_block` reads no decision for the repository and answers `inactive_because: ["offers_off"]` with no block:
+the plugins offer none, and `loom pr decisions` prints `PR decisions blocks are off for <owner/name> (set by its
+maintainers).`, exits 0 and writes nothing, with `--apply` too. A caller who cannot read the trunk is answered as for a
+repository Loom does not index, without the switch, so the answer does not say what the maintainers chose. A switch
+that could not be read puts `switch_unread` in `degraded`, and the command and the plugins' helper then refuse to apply.
+The switch is a row of the trunk's index state that names no person; the op's audit row records who set it. The same
+value sent again writes nothing, a call that names no switch is refused with `NOTHING_TO_SET`, and a branch index is
+refused with the name of its trunk. On `code.repos`, each row of a trunk the caller maintains carries `pr_decisions`:
+`offers`, the sentence that says what the switch changes for that repository (`effects.offers`), and `undecided`, the
+number of the trunk's undecided decisions read back from merged PRs (null when the count could not be read). The count
+holds the rows read-back writes, under the agent `loom-decisions` with user and session `-`. The Memories page lists
+them with `undecided_only` and the tag `source-kind:pr_description`, beside any decision another writer tagged that way
+by hand, which the count leaves out.
 
 Read-back records the decisions a merged pull request's description states.
 `loom decisions extract-pr` reads one PR, whether or not anything else reads PRs, with

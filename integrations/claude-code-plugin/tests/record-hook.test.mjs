@@ -715,6 +715,36 @@ test("mergedAnswer: the gates that hold a stop as one block, each reason on its 
   assert.equal(mergedAnswer("Stop", [null, undefined, null]), null);
 });
 
+test("a brief follows the switch line and the whole stays within PRIMER_TEXT_MAX when a script answers 20,000 characters", async () => {
+  const { PRIMER_TEXT_MAX } = await import("../lib/session-start.mjs");
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const block = (id, text) => `<loom-recalled-data id="${id}">\n${text}\n</loom-recalled-data id="${id}">`;
+  const brief = `Loom workstream brief work/x (revision 2, saved 1 minute ago).\n${block("b", "Goal: ship x")}`;
+  const switched = { person: "Loom: this session continues x.", agent: "", briefs: [brief] };
+  const big = answer(block("r", "r".repeat(20_000)));
+  const small = answer("Loom recall for this prompt: one line.");
+  const context = (answers) =>
+    mergedAnswer("UserPromptSubmit", answers, switched, { maxChars: PRIMER_TEXT_MAX }).hookSpecificOutput
+      .additionalContext;
+  // Whole contexts go from the last, never cut inside one.
+  assert.equal(context([small, big]), [switched.person, brief, small.hookSpecificOutput.additionalContext].join("\n"));
+  assert.equal(context([big, small]), [switched.person, brief].join("\n"));
+  assert.equal(
+    mergedAnswer("UserPromptSubmit", [big], switched, { maxChars: PRIMER_TEXT_MAX }).systemMessage,
+    switched.person,
+  );
+});
+
+test("without a brief no script context is dropped", () => {
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const big = "r".repeat(20_000);
+  assert.equal(
+    mergedAnswer("UserPromptSubmit", [answer(big)], { person: "Loom: x.", agent: "" }).hookSpecificOutput
+      .additionalContext,
+    `Loom: x.\n${big}`,
+  );
+});
+
 /** The install option that turns the prompt's code pointers on. */
 const POINTERS = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
 
@@ -3058,6 +3088,79 @@ test("the closing exit does not cut a switch action", async () => {
       JSON.parse(r.stdout).systemMessage,
       'Loom: nothing to save. Loom took this session\'s turns 5 minutes ago; they can take a minute to be findable. To keep one sentence as written, type loom: save "<sentence>".',
     );
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+// --- loom: work ------------------------------------------------------------
+
+/** A brief_get answer for a workstream closed three days ago. */
+const closedWorkstream = (name) => ({
+  found: true,
+  brief_key: `work/${name}`,
+  revision: 2,
+  project: "work",
+  branch: "main",
+  actor: "human:tester",
+  updated_at: new Date(Date.now() - 4 * 86_400_000).toISOString().slice(0, 19),
+  closed_at: new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 19),
+  closed_by: "human:tester",
+  branches: ["main"],
+  repos: [],
+  sections: { goal: "Move the ledger to the new store.", status: "", next_steps: [], open_questions: [] },
+});
+
+test("a due brief opens the context of the next prompt that reaches the model, once", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const text = "Loom workstream brief work/ledger-move (revision 2, saved 1 minute ago).";
+    notices(box, [{ e: "brief", id: "brief:1", key: "work/ledger-move", text, at: Date.now() }]);
+    const answer = JSON.parse((await prompt(box, loom.url, "fix the bug")).stdout);
+    assert.ok(answer.hookSpecificOutput.additionalContext.startsWith(text));
+    assert.equal(answer.systemMessage, undefined, "the person reads no brief");
+    assert.equal((await prompt(box, loom.url, "and the next")).stdout.includes(text), false);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a work switch with lines after it at the action's 12 s bound answers within 28 s with the switch line", async () => {
+  const box = sandbox();
+  indexed(box);
+  // The workstream's lookup and its reopen answer late; every waited lookup is held.
+  const late = { "session.brief_get": closedWorkstream("ledger-move"), "session.brief_close": { state: "open" } };
+  const loom = await heldLoom({
+    refuse: (op) => (late[op] ? { status: 200, body: late[op], delayMs: 5000 } : null),
+  });
+  try {
+    const t0 = Date.now();
+    const r = await prompt(box, loom.url, "loom: work ledger-move\nwhere are merges scheduled?", {
+      ...POINTERS,
+      LOOM_HOOK_TIMEOUT_MS: "8000",
+    });
+    const took = Date.now() - t0;
+    assert.ok(took < 30_000, `answered after ${took} ms`);
+    const answer = JSON.parse(r.stdout);
+    const line =
+      "Loom: reopened ledger-move (closed 3 days ago; branches: main). The agent gets its brief with your next prompt; its next steps may be out of date.";
+    assert.equal(answer.systemMessage, line);
+    assert.ok(
+      answer.hookSpecificOutput.additionalContext.startsWith(`${line}\nLoom workstream brief work/ledger-move `),
+    );
+    assert.deepEqual(
+      loom.bodies.filter((b) => b.op === "session.brief_close").map((b) => JSON.parse(b.raw).state),
+      ["open"],
+    );
+    const rec = readDurable(durablePath("sessions", SESSION, { env: { HOME: box.home } }));
+    assert.equal(rec.value.work.name, "ledger-move");
+    loom.release();
     await quiet(box);
   } finally {
     await loom.close();
