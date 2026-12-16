@@ -228,6 +228,7 @@
       "org": "acme",
       "namespace": "dev",
       "agent": "claude-code",
+      "brief_key": "auto/api/fix-parser",
       "session_id": "0b9d3c1e-wire",
       "run_id": "cc-0b9d3c1e-wire",
       "project": "api",

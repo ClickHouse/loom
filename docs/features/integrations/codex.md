@@ -175,7 +175,7 @@ run shares none.
 | no `capture_review` option                                       | [capture review](claude-code.md#capture-review) is turned on by `LOOM_CAPTURE_REVIEW=on`, by `capture_review` in `~/.loom/config.json`, or by saying "hold Loom memories" in a session; its notice is the section's `Tell the user once: …` line, then the agent's waiting line and, at most once a session, the line a reply ends with                                                                                                                                                                                                                                                                                    |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
-SessionStart fires on `startup`, `resume`, `clear` and `compact`; the primer is printed
+SessionStart fires on `startup`, `resume`, `clear`, `compact` and `fork`; the primer is printed
 to stdout, which Codex adds as developer context. Every command in `hooks/hooks.json`
 names the client as the script's third argument (`… PostToolUse codex`).
 

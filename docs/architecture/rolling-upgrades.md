@@ -6557,7 +6557,36 @@ full stop covers it.
      restores it. N stores nothing N-1 does not read, and a rollback leaves nothing
      behind but such a retirement. The mixed-version gate does not check this rule.
 
-338. **A collection of an op input stops at its first invalid item on N only** (no
+338. **Brief saves commit under a claim per brief** (`session.brief_save`; no migration):
+     N reads the brief's head again under a claim on the brief, checks `if_revision`
+     against it, and rebases its revision onto a head another save wrote since its first
+     read, so two concurrent saves keep both sessions' decisions, dead ends and done
+     items. N answers 503 `OVERLOADED` (`retry_after_s` 2) when another save held the
+     claim past its 10 s wait, and 503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true`
+     when its insert was sent and not confirmed. N answers 409 `BRIEF_REVISION_MISMATCH`
+     when the brief was deleted, or deleted and created again, during the save's model
+     calls, where an N-1 save writes over the deletion. An N-1 save takes no claim and can
+     still overwrite a concurrent save's history until every replica is N. Rollback:
+     nothing stored; the claim's key expires by its TTL. The mixed-version gate does not
+     check this rule.
+
+339. **The mirror latch in Postgres** (`loom.knowledge_mirror_latch`, Postgres migration
+     `056_knowledge_mirror_latch.sql`): under the Postgres authority, N reads and sets the
+     knowledge mirror latch in Postgres alone and sends no ClickHouse statement for it on a
+     request or a heartbeat. Before a process of N serves under the Postgres authority, its
+     boot copies the KeeperMap latch once into the Postgres row, by the ordered Keeper
+     proof, and marks the row (`server/knowledge/app/latch_boot.py`), so a latch that 1.4 or
+     the ClickHouse authority set still refuses under N. N-1 reads and sets the KeeperMap
+     row alone, so the two builds would not see each other's latch: N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it, and the
+     copy ends before the first process of N serves. N never writes or deletes the
+     KeeperMap row. Under the ClickHouse authority N proves the KeeperMap latch as N-1 does.
+     A rollback is the full stop's restore, and the KeeperMap row is as N found it.
+     `tests/unit/test_latch_boot.py` and `tests/unit/test_mirror_latch_pg.py` check the
+     copy and the proofs, and `tests/integration/test_mirror_latch_pg.py` checks them on a
+     live ClickHouse and Postgres; the mixed-version gate does not check this rule.
+
+340. **A collection of an op input stops at its first invalid item on N only** (no
      migration, no stored form): N stops a list or object of an op input at the first
      item it refuses where the collection states no maximum length, where it is an
      object whose values are checked, and where it is the widest of several lists whose
