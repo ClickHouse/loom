@@ -80,6 +80,13 @@ const RETENTION_LABELS: Record<string, string> = {
   preview: "Retention previewed",
   unchanged: "Retention saved unchanged",
 };
+const RULES_LABELS: Record<string, string> = {
+  add: "Exclusion rule added",
+  remove: "Exclusion rule removed",
+  change: "Exclusion rules changed",
+  cancel: "Exclusion rule removed, its deletion stopped",
+  preview: "Exclusion rules previewed",
+};
 const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
@@ -101,6 +108,11 @@ export function eventLabel(eventType: string): string {
 /** A retention row's label by its action. */
 export function retentionLabel(subject: Record<string, unknown>): string {
   return RETENTION_LABELS[text(subject["action"])] ?? RETENTION_LABELS.set;
+}
+
+/** An exclusion rules row's label by its action. */
+export function rulesLabel(subject: Record<string, unknown>): string {
+  return RULES_LABELS[text(subject["action"])] ?? RULES_LABELS.change;
 }
 
 /** Whether an exclusion row only lets documents back in. Read from the counts, which

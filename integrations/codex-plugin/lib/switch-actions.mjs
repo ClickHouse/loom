@@ -160,11 +160,11 @@ export async function saveWindow(payload, { view, env, now, deadline, deps }) {
 /** The key of a verbatim save: `said_<slug>_<8 hex>`, or `said_<8 hex>` for
  *  a text with no ASCII letter or digit. The slug is the text's [a-z0-9]+
  *  words, lowercased, joined by "_" and cut to SLUG_CHARS with no trailing
- *  "_"; the hex is the start of sha1(`org|namespace|text`), so the same text
- *  sent again in one namespace restates the same row. */
-export function verbatimKey(org, namespace, text) {
+ *  "_". Hash only the sentence. The server scopes the key by the identity
+ *  on memory.set, including the org and namespace the token can supply. */
+export function verbatimKey(text) {
   const slug = (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).join("_").slice(0, SLUG_CHARS).replace(/_$/, "");
-  const hex = crypto.createHash("sha1").update(`${org}|${namespace}|${text}`).digest("hex").slice(0, 8);
+  const hex = crypto.createHash("sha256").update(text).digest("hex").slice(0, 8);
   return slug ? `said_${slug}_${hex}` : `said_${hex}`;
 }
 
@@ -201,7 +201,7 @@ export async function saveVerbatim(payload, sw, { view, env, deadline, deps }) {
   const { text } = sw;
   if (redactSecrets(text, token) !== text) return answer(SECRET_LINE);
   const scope = resolveScope(payload.cwd);
-  const key = verbatimKey(scope.org, scope.namespace, text);
+  const key = verbatimKey(text);
   const sid = String(payload.session_id ?? "").trim();
   const body = {
     org: scope.org,

@@ -49,6 +49,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "knowledge_source_listings": ("builder", "test_knowledge_mirrors.py"),
     "knowledge_source_controls": ("builder", "test_source_controls.py"),
     "knowledge_source_changes": ("builder", "test_source_controls.py"),
+    "knowledge_source_rules": ("builder", "test_source_rules.py"),
     "knowledge_source_kept_items": ("builder", "test_source_controls.py"),
     "knowledge_group_members": ("builder", "test_crawl_storage_contracts.py"),
     "machine_identities": ("builder", "test_machines.py"),

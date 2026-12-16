@@ -89,6 +89,15 @@ class BadConfigError(ValidationError):
     status_code = 422
 
 
+class RuleUncheckableError(ValidationError):
+    """422 — a `participant` exclusion rule on a source whose credential cannot read
+    participants: the message names the missing read scope (`missing_scope`). Add the
+    scope at the store, rotate the credential, then add the rule again."""
+
+    code = "RULE_UNCHECKABLE"
+    status_code = 422
+
+
 class KnownAsOfInFutureError(ValidationError):
     """422 — a read of the past names a record time later than now by more than the
     clock tolerance; the message names the field. Send an instant at or before now."""

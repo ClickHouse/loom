@@ -5866,6 +5866,21 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:time_precision_counts"
     );
     assert_eq!(
+        encoded["rule_counts"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.source.inspect:rule_counts"
+    );
+    assert_eq!(
+        encoded["excluded_items"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.source.inspect:excluded_items"
+    );
+    assert_eq!(
+        encoded["rules"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:rules"
+    );
+    assert_eq!(
         encoded["cascade"],
         serde_json::from_str::<serde_json::Value>("{\"retired\":0,\"deleted\":0,\"kept\":0}")
             .unwrap(),
@@ -6279,6 +6294,53 @@ fn knowledge_source_set_retention() {
         encoded["retention_unreadable"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.set_retention:retention_unreadable"
+    );
+}
+#[test]
+fn knowledge_source_set_rules() {
+    let value: clickhouse_loom::KnowledgeSourceSetRulesInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceSetRulesOutput =
+        serde_json::from_str("{\"name\":\"sample\",\"changed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["rules"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.set_rules:rules"
+    );
+    assert_eq!(
+        encoded["previews"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.set_rules:previews"
+    );
+    assert_eq!(
+        encoded["would_delete"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.set_rules:would_delete"
+    );
+    assert_eq!(
+        encoded["returns_now"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.set_rules:returns_now"
+    );
+    assert_eq!(
+        encoded["returns_now_exact"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "knowledge.source.set_rules:returns_now_exact"
+    );
+    assert_eq!(
+        encoded["pending_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.set_rules:pending_changes"
+    );
+    assert_eq!(
+        encoded["removed"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.set_rules:removed"
     );
 }
 #[test]

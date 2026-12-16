@@ -2570,6 +2570,12 @@ type KnowledgeSourceSetRetentionInput = wire.KnowledgeSourceSetRetentionInput
 // KnowledgeSourceSetRetentionOutput is the response from knowledge.source.set_retention.
 type KnowledgeSourceSetRetentionOutput = wire.KnowledgeSourceSetRetentionOutput
 
+// KnowledgeSourceSetRulesInput is the request to knowledge.source.set_rules.
+type KnowledgeSourceSetRulesInput = wire.KnowledgeSourceSetRulesInput
+
+// KnowledgeSourceSetRulesOutput is the response from knowledge.source.set_rules.
+type KnowledgeSourceSetRulesOutput = wire.KnowledgeSourceSetRulesOutput
+
 // KnowledgeSourceSync is a model used by Loom operations.
 type KnowledgeSourceSync = wire.KnowledgeSourceSync
 
@@ -4543,6 +4549,21 @@ type RetentionValues = wire.RetentionValues
 
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry
+
+// RuleInput is a model used by Loom operations.
+type RuleInput = wire.RuleInput
+
+// RuleOut is a model used by Loom operations.
+type RuleOut = wire.RuleOut
+
+// RulePreview is a model used by Loom operations.
+type RulePreview = wire.RulePreview
+
+// RuleSample is a model used by Loom operations.
+type RuleSample = wire.RuleSample
+
+// RuleUnchecked is a model used by Loom operations.
+type RuleUnchecked = wire.RuleUnchecked
 
 // RunActiveInput is the request to run.active.
 type RunActiveInput = wire.RunActiveInput
@@ -9205,6 +9226,20 @@ func (s KnowledgeService) SourceSetRetention(ctx context.Context, name string, o
 	return callOperation[KnowledgeSourceSetRetentionOutput](s.client, ctx, "knowledge.source.set_retention", in)
 }
 
+// SourceSetRules calls knowledge.source.set_rules.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceSetRules(ctx context.Context, name string, opts ...Option[KnowledgeSourceSetRulesInput]) (*KnowledgeSourceSetRulesOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceSetRulesOutput](s.client, ctx, "knowledge.source.set_rules", in)
+}
+
 // SourceSyncNow calls knowledge.source.sync_now.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) SourceSyncNow(ctx context.Context, name string, opts ...Option[KnowledgeSourceSyncNowInput]) (*KnowledgeSourceSyncNowOutput, error) {
@@ -13488,6 +13523,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.remove":                {idempotent: false, readOnly: false},
 	"knowledge.source.rotate":                {idempotent: false, readOnly: false},
 	"knowledge.source.set_retention":         {idempotent: false, readOnly: false},
+	"knowledge.source.set_rules":             {idempotent: false, readOnly: false},
 	"knowledge.source.sync_now":              {idempotent: true, readOnly: false},
 	"knowledge.source.update":                {idempotent: false, readOnly: false},
 	"knowledge.source.worker.claim":          {idempotent: false, readOnly: false},
