@@ -243,6 +243,7 @@ async def _build_step(
         # A resume at `finish` is covered too: its detail names the head the heal reconciled.
         # The rewind is persisted from the phase observed before the heal writes from it.
         await seed_state.advance(org, ns, HEAL, expect=(phase,), head=head, base=base_ns)
+        await _clear_watermark(repo, org, ns)
         phase, detail = HEAL, {"base": base_ns, "head": head}
     if phase == COPY:
         copied = await _copy_phase(repo, cfg, base_ns, epoch=observed_epoch)
@@ -358,6 +359,7 @@ async def _give_up(
         # would not index again.
         if discard:
             await repo.set_state(cfg.org, cfg.namespace, SLICE_KEY, "")
+            await _clear_watermark(repo, cfg.org, cfg.namespace)
             await repo.seed_discard(cfg.org, cfg.namespace)
     await _drop_carried(repo, cfg)
     # The document ends with the seed, the copy's mark and the carried marker gone: the
@@ -365,6 +367,14 @@ async def _give_up(
     # one.
     id_seed.remember(cfg.org, cfg.namespace, "")
     await seed_state.settle(cfg.org, cfg.namespace, full=why)
+
+
+async def _clear_watermark(repo: Any, org: str, ns: str) -> None:
+    """Clear the branch's `git_head` when the build returns to unpublished work or
+    discards its copied rows: the watermark a seeded finish wrote before the document
+    said `done` must not keep the branch readable while rows are healed or discarded."""
+    if await repo.get_state(org, ns, "git_head"):
+        await repo.set_state(org, ns, "git_head", "")
 
 
 async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str | None:

@@ -292,6 +292,56 @@ async def test_a_finish_stopped_before_its_stamps_replays_without_writing_a_head
     id_seed.reset()
 
 
+@pytest.mark.seeding_read
+async def test_a_seeded_rewind_clears_the_watermark_and_readers_wait(
+    monkeypatch: pytest.MonkeyPatch, seed_control: Any
+) -> None:
+    """A seeded finish wrote `git_head` before the document was done; a branch that moved
+    rewinds to heal and clears the watermark, so readers do not see re-healed rows."""
+    import importlib
+
+    from server.code.app import common
+
+    repos = importlib.import_module("server.code.domain.index.repos")
+    store = importlib.import_module("server.code.store.index")
+    head = "c" * 40
+    _hold(seed.FINISH, base="code-main", head="a" * 40)
+    repo = _Repo({"code-feat": {"git_head": {"value": "b" * 40}}})
+
+    async def keep_in_heal(*_a: Any, **_kw: Any) -> int:
+        return 1
+
+    class _Gate:
+        async def state_versions(
+            self, pairs: list[tuple[str, str]], keys: list[str]
+        ) -> dict[Any, dict[str, tuple[str, int]]]:
+            return {
+                (o, n): {
+                    k: (str((repo.state.get(n, {}).get(k) or {}).get("value") or ""), 0)
+                    for k in keys
+                }
+                for o, n in pairs
+            }
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "_heal_phase", keep_in_heal)
+    monkeypatch.setattr(store, "CodeRepo", lambda *a, **kw: _Gate())
+    out = await seed.build_step(_cfg(), repo, head, result=None)
+    assert out is not None and _doc()["phase"] == seed.HEAL
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == ""
+    assert await common.seeding(_ORG, "code-feat") is True
+
+
+async def test_a_finish_that_gives_up_clears_its_watermark(seed_control: Any) -> None:
+    """A barred base at `finish` gives the branch up: the seeded finish's watermark goes
+    with the discarded copy so readers do not keep seeing the branch."""
+    _hold(seed.FINISH, base="code-main", head="a" * 40)
+    repo = _Repo({"code-feat": {"git_head": {"value": "a" * 40}}})
+    await seed._give_up(repo, _cfg(), "the base is being erased", expect=(seed.FINISH,))
+    assert repo.discarded == ["code-feat"]
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == ""
+
+
 async def test_a_file_the_heal_cannot_index_does_not_abandon_the_seed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
