@@ -27,6 +27,7 @@ from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind, parse_ref
 from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
+from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
 from server.memory.domain import code_change, review_policy, trust
@@ -359,12 +360,12 @@ TEMPLATES: dict[str, str] = {
     ),
     "decision_merge.property": (
         "Not merged; decisions: {item} was not added: decisions: in this document's frontmatter "
-        "is a single value, not a list. Make it a list to name decisions."
+        "is not a list. Make it a list to name decisions."
     ),
     "decision_merge.multiline": (
-        "Not merged; decisions: {item} was not added: the decisions: list in this document's "
-        "frontmatter holds an entry over more than one line. Write each entry on a line of its "
-        "own to name decisions."
+        "Not merged; decisions: {item} was not added: decisions: in this document's frontmatter "
+        "is a bracketed list over more than one line, or holds an entry over more than one "
+        "line. Write each entry on a line of its own after a dash to name decisions."
     ),
     "decision_merge.unreadable": (
         "Not merged; decisions: {item} was not added: the frontmatter could not be read ({fault})."
@@ -1716,7 +1717,7 @@ def merge_warning_text(item: str, code: str, detail: str) -> str:
     left the frontmatter unread."""
     if code == "not_a_key":
         return TEMPLATES["decision_merge.not_a_key"].format(item=item)
-    if detail in ("property", "multiline"):
+    if detail in (PROPERTY, MULTILINE):
         return TEMPLATES[f"decision_merge.{detail}"].format(item=item)
     return TEMPLATES["decision_merge.unreadable"].format(item=item, fault=detail)
 

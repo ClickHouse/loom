@@ -1822,20 +1822,28 @@ async def test_an_unread_frontmatter_plans_no_decisions(
     world: _World, monkeypatch: pytest.MonkeyPatch, block: str, detail: str
 ) -> None:
     """Fails when a revision whose frontmatter YAML is refused, or over the size bound,
-    plans the rests_on edges of the record before it (ending them) or drops its pairs,
-    or when the next revision, read and naming no decisions, does not plan the edges
-    that revision kept."""
+    plans the rests_on edges of the record before it (ending them) or drops its pairs or
+    its `decisions` warnings (the Rests on list would word each entry as unknown), or
+    when the next revision, read and naming no decisions, does not plan the edges that
+    revision kept."""
     monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
     first = _doc(f"---\n{_DECISIONS_YAML}---\n# Guide\n", namespace="docs")
     linked = (await _plan(first)).parse
     assert linked is not None and linked["parse_version"] == PARSE_VERSION
     assert linked["fm_links"] == [("decisions", "docs/decision:" + "a" * 16)]
+    other = asdict(LinkWarning("own_namespace_only", "decisions", "x/decision:" + "b" * 16))
+    old = asdict(LinkWarning("replaces_unknown", "replaces", "knowledge:x/old.md", UNVERIFIED))
+    linked = {**linked, "link_warnings": json.dumps([old, other])}
     world.records[first.source_uri] = linked
     faulty = _doc(f"---\n{block}---\n# Guide\n", namespace="docs", version=2)
     assert read_frontmatter(faulty.content).fault
     kept = await _plan(faulty, prior=first, at=T0 + timedelta(minutes=1))
     assert kept.fm_decisions is None and kept.parse is not None
     assert kept.parse["fm_links"] == linked["fm_links"]
+    assert json.loads(kept.parse["link_warnings"]) == [other]
+    new = LinkWarning("replaces_unknown", "replaces", "knowledge:x/new.md", UNVERIFIED)
+    warned = kept.with_link_warnings([new]).parse
+    assert warned is not None and json.loads(warned["link_warnings"]) == [asdict(new), other]
     stored = anchoring.decode_warnings(kept.parse["anchor_warnings"])
     assert [w.detail for w in stored if w.channel == "frontmatter"] == [detail]
     world.records[first.source_uri] = {**kept.parse, "fm_links": []}

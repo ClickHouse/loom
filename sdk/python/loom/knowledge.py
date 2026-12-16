@@ -9,7 +9,6 @@ import asyncio
 import builtins
 import hashlib
 import time
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -194,10 +193,11 @@ def _draft_fields(change_note: str | None, expected_draft_sha256: str | None) ->
     return {name: value for name, value in given.items() if value is not None}
 
 
-def _decisions(decisions: Sequence[str] | None) -> dict[str, list[str]]:
-    """The `decisions` of a text write, sent only when given, so a write without them
-    carries no field a server a release behind would name in `ignored_args`."""
-    return {"decisions": list(decisions)} if decisions is not None else {}
+def _decisions(decisions: list[str] | None) -> dict[str, list[str]]:
+    """The `decisions` of a text write, sent only when it names a key, so a write without
+    them carries no field a server a release behind would name in `ignored_args`: `[]`
+    adds nothing."""
+    return {"decisions": list(decisions)} if decisions else {}
 
 
 def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
@@ -244,7 +244,7 @@ class KnowledgeClient:
         replaces: list[str] | None = None,
         change_note: str | None = None,
         expected_draft_sha256: str | None = None,
-        decisions: Sequence[str] | None = None,
+        decisions: list[str] | None = None,
     ) -> dict[str, Any]:
         """Add a document. `description` is stored with the title in each chunk's
         context; `source_link` is an https link to where it came from;
@@ -337,7 +337,7 @@ class KnowledgeClient:
         replaces: list[str] | None = None,
         change_note: str | None = None,
         expected_draft_sha256: str | None = None,
-        decisions: Sequence[str] | None = None,
+        decisions: list[str] | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,

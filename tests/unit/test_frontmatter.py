@@ -15,8 +15,10 @@ from server.core.yaml_shape import (
 )
 from server.knowledge.app import link_targets
 from server.knowledge.domain.frontmatter import (
+    MULTILINE,
     NO_FRONTMATTER,
     PROPERTIES_MAX,
+    PROPERTY,
     PROPERTY_VALUE_CHARS_MAX,
     TOO_LARGE,
     Refused,
@@ -229,6 +231,14 @@ _MERGE_CASES = [
         f"---\ndecisions:  # none yet\n  - {_D2}\ntitle: x\n---\n",
     ),
     ("---\ndecisions: ~\ntitle: x\n---\n", f"---\ndecisions:\n  - {_D2}\ntitle: x\n---\n"),
+    (
+        f"---\ndecisions:\n  {_D1}\ntitle: x\n---\n",
+        f"---\ndecisions:\n  - {_D1}\n  - {_D2}\ntitle: x\n---\n",
+    ),
+    (
+        f"---\r\ndecisions:\r\n  [{_D1}]  # c\r\ntitle: x\r\n---\r\n",
+        f"---\r\ndecisions:  # c\r\n  - {_D1}\r\n  - {_D2}\r\ntitle: x\r\n---\r\n",
+    ),
 ]
 
 
@@ -245,15 +255,18 @@ def test_merge_decisions_cases(text: str, merged: str) -> None:
 @pytest.mark.parametrize(
     ("text", "detail"),
     [
-        ("---\ndecisions: We chose Postgres\n---\n", "property"),
+        ("---\ndecisions: We chose Postgres\n---\n", PROPERTY),
+        ("---\ndecisions: {a: b}\n---\n", PROPERTY),
+        (f"---\ndecisions: [\n  y/{_D1},  # retry\n  y/{_D2}\n]\n---\n", MULTILINE),
         ("---\ntitle: [\n---\n", "the YAML parser raised ParserError"),
         ("---\n" + "a: " + "x" * (FRONTMATTER_BYTES_MAX + 1) + "\n---\n", TOO_LARGE),
     ],
-    ids=["property", "unreadable", "oversize"],
+    ids=["property", "mapping", "multiline-flow", "unreadable", "oversize"],
 )
 def test_a_frontmatter_that_cannot_take_the_list_refuses_every_item(text: str, detail: str) -> None:
-    """Fails when an item is written into a frontmatter that holds `decisions:` as a
-    single value or cannot be read, or when the refusal does not say why."""
+    """Fails when an item is written into a frontmatter that holds `decisions:` as no
+    list, holds a bracketed list over several lines (its rewrite would drop the comments
+    inside it), or cannot be read, or when the refusal does not say why."""
     out = merge_decisions(text, [_D1, f"x/{_D2}"], home_ns="ns")
     assert out.text == text and out.added == ()
     assert out.refused == (
@@ -312,6 +325,15 @@ def test_merge_dedupes_bare_and_qualified() -> None:
         assert (out.text, out.added, out.refused) == (text, (), ())
     out = merge_decisions("body\n", [_D1, f"ns/{_D1}"], home_ns="ns")
     assert out.added == (_D1,)
+
+
+def test_merge_takes_a_key_sent_with_a_trailing_newline() -> None:
+    """Fails when a key read line by line, its line break still on, is refused not_a_key:
+    only a line break inside an item refuses it."""
+    sent = (f"{_D1}\n", f"{_D2}  # why\r\n")
+    out = merge_decisions("body\n", sent, home_ns="ns")
+    assert (out.added, out.refused) == (sent, ())
+    assert out.text == f"---\ndecisions:\n  - {_D1}\n  - {_D2}  # why\n---\nbody\n"
 
 
 def test_merge_keeps_an_items_comment() -> None:

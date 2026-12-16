@@ -30,6 +30,7 @@ from server.knowledge.domain.decision_links import (
     DECISIONS_MAX,
     FM_KEY,
     DecisionRef,
+    join_address,
     parse_ref,
     split_address,
 )
@@ -542,7 +543,7 @@ def plan_rests_on(
     writes: list[EdgeWrite] = []
     kept: set[str] = set()
     for e in current:
-        address = f"{e.target_namespace}/{e.target_uri}"
+        address = join_address(e.target_namespace, e.target_uri)
         if not e.target_key or address not in declared or address in kept:
             writes.append(EdgeWrite(e, {}, end=True))
         else:

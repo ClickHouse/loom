@@ -175,20 +175,19 @@ class RevisionPlan:
 
     def with_link_warnings(self, warnings: Sequence[LinkWarning]) -> RevisionPlan:
         """The plan with its parse record holding the frontmatter replaces and decisions
-        not linked. A kept record is written again when its replaces warnings changed:
-        the writer's grants decide them. Its `decisions` warnings stay as stored: no
-        parse resolved its entries again."""
-        text = json.dumps([asdict(w) for w in warnings])
-        if self.parse is not None:
-            return replace(self, parse=cast(ParseRow, {**self.parse, "link_warnings": text}))
-        if self.kept is None:
+        not linked. When no parse resolved its `decisions:` entries (`fm_decisions` None:
+        a kept record, or a frontmatter not read, whose record carries the previous one's
+        through `record_of`), the `decisions` warnings the record holds stay. A kept
+        record is written again only when its warnings changed: the writer's grants
+        decide its replaces."""
+        base = self.parse if self.parse is not None else self.kept
+        if base is None:
             return self
-        stored = json.loads(self.kept["link_warnings"] or "[]")
-        later = [w for w in stored if w.get("key") == DECISIONS_KEY]
-        text = json.dumps([*(asdict(w) for w in warnings), *later])
-        if self.kept["link_warnings"] == text:
+        held = _decision_warnings(base) if self.fm_decisions is None else []
+        text = json.dumps([*(asdict(w) for w in warnings), *held])
+        if self.parse is None and base["link_warnings"] == text:
             return self
-        return replace(self, parse=cast(ParseRow, {**self.kept, "link_warnings": text}))
+        return replace(self, parse=cast(ParseRow, {**base, "link_warnings": text}))
 
 
 @dataclass(frozen=True)
@@ -401,6 +400,15 @@ def _decision_pairs(rec: ParseRow | None) -> list[str]:
     return [a for k, a in rec["fm_links"] if k == DECISIONS_KEY]
 
 
+def _decision_warnings(rec: ParseRow | None) -> list[dict[str, str]]:
+    """The `decisions` link warnings a live record holds, as stored: a later build's codes
+    included."""
+    if rec is None or rec["tombstoned_at"] is not None:
+        return []
+    stored: list[dict[str, str]] = json.loads(rec["link_warnings"] or "[]")
+    return [w for w in stored if w.get("key") == DECISIONS_KEY]
+
+
 def previous_decisions(rec: ParseRow | None) -> bool:
     """Whether the previous record `rec` named decisions, in any form: pairs, a property
     or skipped entry, or a `decisions` warning (`names_decisions`). A record whose
@@ -433,7 +441,7 @@ def verified(rec: ParseRow | None) -> frozenset[str]:
 def _decision_addresses(fm: Frontmatter, rec: ParseRow | None, namespace: str) -> list[str]:
     """The `decisions` pairs a record holds while the gate is open: the addresses the
     text names, or, when its frontmatter was not read, the previous record's (its edges
-    stay as they are)."""
+    stay as they are, as do its warnings)."""
     if fm.fault:
         return _decision_pairs(rec)
     return [ref.address for _, ref in declared_refs(fm.decisions, namespace).refs]
@@ -923,7 +931,6 @@ async def _plan_parsed(
     identity = DocIdentity(row.agent, row.user_id, row.session_id)
     cleared, still = mark_refs.settled(stored.marks, marked.changes, parsed.sections)
     fm = parsed.frontmatter
-    pairs = _decision_addresses(fm, rec, row.namespace) if links_open else []
     return RevisionPlan(
         row.namespace,
         row.source_uri,
@@ -939,7 +946,6 @@ async def _plan_parsed(
             auto_anchors=_auto_found(inp, anchored.heads),
             text=text,
             links_open=links_open,
-            decision_pairs=pairs,
         ),
         outcome=AnchorOutcome(anchored.answered, list(fm.skipped), cleared, still),
         anchor_commit=inp.anchor_commit,
@@ -1782,15 +1788,17 @@ def record_of(
     auto_anchors: bool,
     text: TextFacts,
     links_open: bool = False,
-    decision_pairs: Sequence[str] = (),
 ) -> ParseRow:
     """The parse record of `row`, with its links and sizes from `text`; `auto_anchors`:
-    whether its automatic anchors are found (`_auto_found`); `decision_pairs`: the
-    addresses its `decisions` pairs hold, written only with the decision links gate open
-    (`links_open`), whose state sets the parse version (`parse_version_for`). A re-parse
-    of the live record's title and text (its `content_sha256`) keeps the revision it was
-    first parsed at; after a delete the text is parsed anew."""
+    whether its automatic anchors are found (`_auto_found`). Its `decisions` pairs
+    (`_decision_addresses`) are written only with the decision links gate open
+    (`links_open`), whose state sets the parse version (`parse_version_for`); a
+    frontmatter not read keeps the previous record's `decisions` warnings too, which no
+    parse resolved again. A re-parse of the live record's title and text (its
+    `content_sha256`) keeps the revision it was first parsed at; after a delete the text
+    is parsed anew."""
     fm = parsed.frontmatter
+    pairs = _decision_addresses(fm, rec, row.namespace) if links_open else []
     same_text = document_parses.is_current(
         rec, content_sha256=row.content_sha256, version=row.version
     )
@@ -1815,7 +1823,7 @@ def record_of(
         sections=sections_to_record(parsed.sections),
         properties=dict(fm.properties),
         properties_skipped=list(fm.skipped),
-        fm_links=[*fm.links, *((DECISIONS_KEY, a) for a in decision_pairs if links_open)],
+        fm_links=[*fm.links, *((DECISIONS_KEY, a) for a in pairs)],
         md_links=[link.as_column() for link in text.links.found],
         md_links_cut=int(text.links.cut),
         fm_auto_anchors=_tristate(fm.auto_anchors),
@@ -1823,7 +1831,7 @@ def record_of(
         content_bytes=text.content_bytes,
         section_bytes=list(text.section_bytes),
         anchor_warnings=json.dumps([w.as_json() for w in warnings]),
-        link_warnings="[]",
+        link_warnings=json.dumps(_decision_warnings(rec) if fm.fault else []),
         explicit_anchors=len(parsed.explicit),
         parsed_at=at,
         tombstoned_at=None,

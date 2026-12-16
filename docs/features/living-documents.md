@@ -629,9 +629,9 @@ copy of a synced source link only decisions in their own namespace, since their 
 changed outside Loom. Decisions link only from text written with `knowledge.add` or
 `knowledge.upsert` (the Library's Paste text, or Replace… with text), or from the
 `decisions` argument with `content`: an uploaded file's frontmatter is stored as text
-and links nothing. Links start once every server runs a build that writes them; until
-then each key is stored `not_linked_yet`, and the reconcile pass after the upgrade links
-the documents written meanwhile.
+and links nothing. Links start once every server can read them (every replica holds the
+links migration); until then each key is stored `not_linked_yet`, and the reconcile pass
+after the upgrade links the documents written meanwhile.
 
 The answer's `decision_warnings` holds one entry per key that was stored and not linked,
 or that stays linked to a decision that changed, each with `key` (as written), `code`
@@ -649,7 +649,7 @@ row in `decision_warnings`, and `knowledge.get` shows them in
 | `still_names_changed`        | a revision still names a decision that was superseded, withdrawn or expired while linked: the link and the mark stay until the list names its successor, drops it, or the document is confirmed |
 | `decision_key_in_supersedes` | `replaces:` or `supersedes:` names a decision key, which names documents there                                                                                                                  |
 | `limit_exceeded`             | more than 20 keys                                                                                                                                                                               |
-| `not_merged`                 | a `decisions` argument key was not added: `decisions:` is a single value, an entry spans lines, or the frontmatter could not be read                                                            |
+| `not_merged`                 | a `decisions` argument key was not added: `decisions:` is neither a list nor one key, it or an entry spans lines, or the frontmatter could not be read                                          |
 
 When the reconcile pass parses a document's text again, as it does for the documents
 written before the upgrade finished, it links a key of another namespace only when the
@@ -766,10 +766,10 @@ rests on. A `mark_id` entry closes every part of the mark whose decision you can
 
 A part also closes `decision_dropped` when the document no longer names its decision
 (a revision that removes the whole `decisions` frontmatter key ends the document's
-`rests_on` links; one whose frontmatter Loom cannot read keeps the links and the
-marks), `decision_returned` when the decision is back as the document last
-saw it, and `decision_gone` when the decision holds no row: erased or removed for
-privacy. The stale history words the last two in the part's `note`:
+`rests_on` links; one whose frontmatter Loom cannot read keeps the links, the marks
+and the warnings of its keys), `decision_returned` when the decision is back as the
+document last saw it, and `decision_gone` when the decision holds no row: erased or
+removed for privacy. The stale history words the last two in the part's `note`:
 `Decision removed: it was erased or removed for privacy; the part closed.` and
 `Decision back: "<scenario>" is again as this document last saw it; the part closed.`
 

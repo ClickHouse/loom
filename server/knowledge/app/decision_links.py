@@ -27,7 +27,7 @@ from server.knowledge.api.models_anchors import DecisionWarningCode, DecisionWar
 from server.knowledge.app import decision_mark_reads
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain import marks
-from server.knowledge.domain.decision_links import FM_KEY, DecisionRef, parse_ref
+from server.knowledge.domain.decision_links import FM_KEY, DecisionRef, join_address, parse_ref
 from server.knowledge.domain.document_links import (
     READ_SLACK_S,
     UNVERIFIED,
@@ -133,7 +133,7 @@ async def resolve_for_write(
     ns = doc.namespace
     declared = rules.declared_refs(entries, ns)
     named = {r.address for _, r in declared.refs}
-    live = {f"{e.target_namespace}/{e.target_uri}" for e in current if e.target_key}
+    live = {join_address(e.target_namespace, e.target_uri) for e in current if e.target_key}
     indexed: list[tuple[int, LinkWarning]] = list(declared.warnings)
     linkable: list[Linkable] = []
     hints: dict[str, tuple[str, ...]] = {}

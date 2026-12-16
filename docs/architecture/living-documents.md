@@ -2265,8 +2265,8 @@ parse names no decision after a record that named them (`anchoring.previous_deci
 ends them and closes the decision parts `decision_dropped` (`LinkItem.plans_decisions`,
 `LinkWave.close_decisions`). A revision whose frontmatter cannot be read removes
 nothing: the edges and the mark stay, its record carries the previous record's
-`decisions` pairs and counts as naming decisions, so the next revision that is read and
-names none ends them. A delete ends them, a new document written over a deleted one ends
+`decisions` pairs and warnings (`anchoring.record_of`) and counts as naming decisions,
+so the next revision that is read and names none ends them. A delete ends them, a new document written over a deleted one ends
 any the delete left live when its effects did not land, and closes their parts the same
 way (`link_effects._decision_closes`), and a restore that revives the parse record
 revives the edges the delete ended (`anchoring.revive`), since every build reads that

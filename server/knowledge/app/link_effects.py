@@ -123,7 +123,7 @@ class LinkItem:
         return self._over_deleted and self.inert_edges == "revive"
 
     @property
-    def _new_over_deleted(self) -> bool:
+    def new_over_deleted(self) -> bool:
         """A write over a deleted document that neither restores it nor lands a move on
         it: a new document, which names only the sources it sends and the decisions its
         text names."""
@@ -136,7 +136,7 @@ class LinkItem:
         whose delete may have left them live (that delete's effects did not land)."""
         if self.row is None:
             return False
-        if self._new_over_deleted:
+        if self.new_over_deleted:
             return True
         return self.fm_decisions is not None and (
             bool(self.fm_decisions) or self.previous_decisions
@@ -147,7 +147,7 @@ class LinkItem:
         deleted document that sent none names none, so the edges the delete left end."""
         if self.links is not None and self.links.derived_from is not None:
             return [s.sent() for s in self.links.derived_from]
-        return [] if self._new_over_deleted else None
+        return [] if self.new_over_deleted else None
 
     @property
     def identity_moved(self) -> bool:
@@ -505,7 +505,7 @@ def _item_diff(
     delete ends its rests_on edges, as a new document over a deleted one ends those the
     delete left; its `decisions:` entries plan the rest (`decided`)."""
     diff = _derived_diff(wave, item, heads) + _replaces_diff(wave, item, frontmatter)
-    if item.row is None or item._new_over_deleted:
+    if item.row is None or item.new_over_deleted:
         diff += rules.end_all(wave.live(item.key, "rests_on"))
     if decided is not None:
         diff += decided.diff
@@ -547,7 +547,7 @@ async def _decided(wave: LinkWave, item: LinkItem, links_open: bool) -> Decision
     """What one held write's `decisions:` entries plan: a new document over a deleted one
     over no edge and no mark (those its delete left end and close apart)."""
     assert item.row is not None  # a delete plans no decisions
-    fresh = item._new_over_deleted
+    fresh = item.new_over_deleted
     return await decision_links.resolve_for_write(
         wave.org,
         item.row,
@@ -572,7 +572,7 @@ def _decision_closes(
 ) -> Mapping[CloseHow, Collection[str]]:
     """The decision parts one held write closes: every one a new document over a deleted
     one finds, else those its entries no longer name and those named with no edge."""
-    if item._new_over_deleted and (d := wave.decision_marks.get(item.key)) is not None:
+    if item.new_over_deleted and (d := wave.decision_marks.get(item.key)) is not None:
         return {"decision_dropped": {p["key"] for p in marks.open_parts(d)}}
     if decided is None:
         return {}

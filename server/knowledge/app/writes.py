@@ -1284,8 +1284,8 @@ async def _unstored[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
     body: KnowledgeAddInput,
     r: write_outcome.Settled | _Rebuilt,
     *,
-    refused: Sequence[Refused] = (),
-    actor: str = "",
+    refused: Sequence[Refused],
+    actor: str,
     **own: Any,
 ) -> A:
     """The `answer` of an add or an upsert that stored nothing: the live document's id and
@@ -1331,7 +1331,7 @@ async def _drafted[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
     body: KnowledgeAddInput,
     d: drafts.DraftStored,
     *,
-    refused: Sequence[Refused] = (),
+    refused: Sequence[Refused],
     **own: Any,
 ) -> A:
     """The `answer` of an add or an upsert held as a draft, or refused as a conflict with

@@ -1009,7 +1009,7 @@ def _reparsed(fm_links: Any) -> Any:
     """A re-parse of a record an older parse version wrote: no link in it."""
     from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan
 
-    parse = {"namespace": NS, "source_uri": PAGE[1], "link_warnings": "[]"}
+    parse = {"namespace": NS, "source_uri": PAGE[1], "link_warnings": "[]", "tombstoned_at": None}
     return RevisionPlan(
         NS,
         PAGE[1],

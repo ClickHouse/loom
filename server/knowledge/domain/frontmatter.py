@@ -224,7 +224,8 @@ def read_frontmatter(text: str) -> Frontmatter:
 
 MergeRefusal = Literal["not_a_key", "not_merged"]
 # What makes a frontmatter refuse a merge (`Refused.detail` of not_merged): `decisions:`
-# is a single value, or an entry of it runs over more than one line; else the fault.
+# is not a list, or its bracketed list or an entry of it runs over more than one line;
+# else the fault.
 PROPERTY = "property"
 MULTILINE = "multiline"
 # What YAML reads as a line break, and so would end an item's line early.
@@ -253,6 +254,7 @@ def _item_line(item: str) -> str | None:
     spaces after it; None for an item that would not read back as exactly that entry (a
     line break, a comment character YAML refuses, or a namespace no document can have,
     which could open a YAML indicator)."""
+    item = item.strip()
     if any(c in _LINE_BREAKS for c in item):
         return None
     ref = parse_ref(item, "")
@@ -336,13 +338,14 @@ def _merged_text(text: str, lines: Sequence[str]) -> str:
         nl = _newline_before(text, at)
         return text[:at] + _block_lines(lines, " " * node.start_mark.column, nl) + text[at:]
     if isinstance(node, yaml.SequenceNode):  # a flow list, rewritten as a block list
-        items = [
+        # on one line, so no comment sits inside it to be lost
+        if node.start_mark.line != node.end_mark.line:
+            raise _Unmergeable(MULTILINE)
+        entries = [
             text[yaml_start + n.start_mark.index : yaml_start + n.end_mark.index]
             for n in node.value
         ]
-        if any(any(c in _LINE_BREAKS for c in item) for item in items):
-            raise _Unmergeable(MULTILINE)
-        entries = [*items, *lines]
+        entries += lines
     elif value is None:  # `decisions:` naming none, or an explicit null
         entries = list(lines)
     elif _key_shaped(value) and node.start_mark.line == node.end_mark.line:
@@ -355,7 +358,7 @@ def _merged_text(text: str, lines: Sequence[str]) -> str:
     else:
         raise _Unmergeable(PROPERTY)
     # the value cut from the key's line, whose comment stays; the entries after that line
-    head = text[:start].rstrip(" \t")
+    head = text[:start].rstrip(" \t\r\n")
     rest = text[end:]
     line_end = rest.find("\n") + 1
     nl = _newline_before(rest, line_end)
@@ -368,7 +371,8 @@ def merge_decisions(text: str, items: Sequence[str], *, home_ns: str) -> Merged:
     of `text` kept, YAML comments included. An item with a trailing comment
     (`decision:<hex>  # retry policy`) is written with its comment on its line. An item
     that is no decision key is refused `not_a_key`; every item is refused `not_merged`
-    when the frontmatter cannot be read or holds `decisions:` as a single value."""
+    when the frontmatter cannot be read or its `decisions:` cannot take them (`PROPERTY`,
+    `MULTILINE`)."""
     fm = read_frontmatter(text)
     known = {r.address for e in fm.decisions if (r := parse_ref(e, home_ns)) is not None}
     refused: list[Refused] = []

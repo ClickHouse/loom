@@ -1586,8 +1586,9 @@ class _KnowledgeListEntry(ProjectedRow):
     # How many anchor warnings the document's latest parse record holds, 0 without one;
     # the record can be of an older text (knowledge.outline's `anchors_current`).
     anchor_warnings: int = 0
-    # How many decisions: entries the document's latest parse record could not link, 0
-    # without one.
+    # How many decisions warnings the document's latest parse record holds (entries not
+    # linked, linked entries whose decision changed, decision keys under replaces or
+    # supersedes), 0 without one.
     decision_warnings: int = 0
     # The document's frontmatter properties, as `knowledge.get` serves them, `{}` when it
     # has none; None while its text is not parsed yet (written by an older server), for a
