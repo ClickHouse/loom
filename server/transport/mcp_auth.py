@@ -455,13 +455,15 @@ def _reject_unauthenticated(
 
 
 def _record_refusal(error: BaseException | None, payload: Any) -> None:
-    """One `loom.auth.refusals` tick per tools/call the refused POST carried (`op`: each
-    would have written a counted ledger row), or one `other` tick for a POST with none
-    (initialize, tools/list, ping, a notification, a session's DELETE)."""
+    """One `loom.auth.refusals` tick per tools/call with an `id` the refused POST carried
+    (`op`: each would have written a counted ledger row), or one `other` tick for a POST
+    with none (initialize, tools/list, ping, a message with no `id`, a session's DELETE)."""
     from server.observability.metrics import record_auth_refusal
 
     messages = payload if isinstance(payload, list) else [payload]
-    calls = sum(1 for m in messages if isinstance(m, dict) and m.get("method") == "tools/call")
+    calls = sum(
+        1 for m in messages if isinstance(m, dict) and "id" in m and m.get("method") == "tools/call"
+    )
     if calls:
         record_auth_refusal(error, transport="mcp", surface="op", n=calls)
     else:
