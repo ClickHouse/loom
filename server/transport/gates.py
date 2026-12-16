@@ -43,6 +43,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   of a caller that reads the namespace ends with the op's `refused_instead`).
 - `admitted`: after the namespace rate tier, the restricted-access audit row and the
   first-write registration, so a call the limiter refuses leaves neither.
+- `handled`: the dispatch, then the restricted-access audit row of the namespace the
+  handler's own check admitted the caller on, where `admitted` wrote none for it: a call
+  addressed by a row's id, and an op whose namespace only its handler checks.
 - `policy`: the history policy gate on the authorized identity (raises
   PolicyForbiddenError).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
@@ -551,6 +554,41 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
             auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
         )
         await maybe_autoregister(op, org=target.org, namespace=target.namespace, auth=auth)
+
+
+async def handled(
+    op: Operation, auth: AuthInfo | None, target: Target | None, input_obj: Any, *, transport: str
+) -> Any:
+    """The handler's answer. Once the handler has answered or failed, the call leaves
+    what its handler's own admission leaves (`_row_admitted`)."""
+    try:
+        result = await op.handler(input_obj)
+    except Exception:  # raised again: the row is written for a call that failed too
+        await _row_admitted(op, auth, target, transport=transport)
+        raise
+    await _row_admitted(op, auth, target, transport=transport)
+    return result
+
+
+async def _row_admitted(
+    op: Operation, auth: AuthInfo | None, target: Target | None, *, transport: str
+) -> None:
+    """One `namespace.restricted_access` audit row for the namespace a handler's check
+    admitted the caller on as the one that holds the row the call acts on
+    (`request_work.row_namespace`), when it is restricted and `admitted` wrote no row for
+    it. A call answered as for an id no namespace holds kept no namespace and leaves
+    none. Nothing with auth off. A wait the op's budget does not price."""
+    held = request_work.row_namespace()
+    if auth is None or held is None:
+        return
+    if target is not None and held == (target.org, target.namespace):
+        return  # the pair the gate checked: `admitted` wrote its row
+    from server.identity.app.restricted_access import note_restricted_access
+
+    with request_work.gate_wait():
+        await note_restricted_access(
+            auth, op=op.name, org=held[0], namespace=held[1], transport=transport
+        )
 
 
 async def policy(

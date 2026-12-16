@@ -721,8 +721,9 @@ async def _grant_capture_level(op: Operation, call: _HttpCall) -> None:
 
 
 async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[Any, int, int]:
-    """The handler call. A failure leaves its ledger row (which ticks the request
-    metrics), and answers with its status: the handler's own
+    """The handler call, then the audit row of the restricted namespace the handler's own
+    check admitted the caller on (`gates.handled`). A failure leaves its ledger row (which
+    ticks the request metrics), and answers with its status: the handler's own
     HTTPException as raised, a LoomServerError as its code, anything else a
     500 INTERNAL_ERROR. Returns the result, the request's milliseconds from the
     outermost ASGI layer (what its budget and ledger row count) and the handler's."""
@@ -732,7 +733,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
     ratelimit.keep_charge()  # the handler runs: the early charge is spent
     try:
         with llm_free.serving(op):
-            result = await op.handler(payload)
+            result = await gates.handled(op, call.auth, call.target, payload, transport="http")
     except HTTPException as he:
         elapsed_ms = request_work.ms_since(began)
         _emit_event(

@@ -660,8 +660,17 @@ classification cannot be read, access is denied.
   for each restricted namespace whose direct grant it writes for the new token,
   with the minter as actor and the token's subject as `granted_to`.
   An inbox watch writes one for the inbox's owner namespace, and the MCP primer
-  (audit `op` `mcp.primer`) for the default namespace whose profile it renders. A read an
-  op handler admits by id, on the row's own namespace, writes none.
+  (audit `op` `mcp.primer`) for the default namespace whose profile it renders. A call
+  addressed by a row's id writes one for the namespace that holds the row, once its
+  handler has admitted the caller there and before the answer: `memory.get_by_id`,
+  `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id,
+  `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, and
+  `erasure.status` of the erasure of a namespace or of a session. `memory.copy_to` and
+  `memory.cross_promote` write one for the namespace they write to. An op whose
+  namespace only its handler checks writes one for the namespace the handler admitted
+  the caller on: `memory.verify` by key, `audit.list`, and `code.why`, `code.catch_up`
+  and `code.draft_targets` for the code namespace they read. Such a call writes one row
+  for a namespace, and one answered as for an id no namespace holds writes none.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller
   who passes the four checks at `admin`.
