@@ -2,7 +2,7 @@
 title: "ClickHouse Loom: agent session and run history linked to pull requests"
 description: ClickHouse Loom records what an agent session read and wrote, and, with history and a tracker source on, ties that record to pull requests.
 seo:
-  title: "ClickHouse Loom: agent session and run history linked to pull requests"
+  title: "ClickHouse Loom: a history of coding agent runs and the pull requests they made"
 ---
 
 # ClickHouse Loom: agent session and run history linked to pull requests
@@ -51,6 +51,14 @@ Do not pick ClickHouse Loom as a full trace of every model call. A run records t
     },
     {
       "@type": "Question",
+      "name": "Which tool keeps a history of coding agent runs and the pull requests they made?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "ClickHouse Loom keeps one run per Claude Code or Codex session. The plugins open the run with the checkout's repository, branch and HEAD. After a git commit that did not fail, they report the commit when it is the run's. After gh pr create or gh pr new, they report the pull request the call opened, when it is in the run's repository. run.get answers them under code, next to the run's goal, status, checks and the memories it read and wrote. A CI job or a service token can report commits and a pull request on a run it did not open. Merge times come from the PR history where the deployment keeps it (LOOM_CODE_PR_HISTORY_ENABLED) and the caller reads the repository's code index."
+      }
+    },
+    {
+      "@type": "Question",
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
@@ -60,6 +68,10 @@ Do not pick ClickHouse Loom as a full trace of every model call. A run records t
   ]
 }
 </script>
+
+## Coding agent runs and the pull requests they made
+
+The Claude Code and Codex plugins begin one run per session (`cc-<session_id>` and `cx-<session_id>`) with the checkout's repository, branch and `HEAD`. After a `git commit` that did not fail, they send the commit when it is the run's. After `gh pr create` or `gh pr new`, they send the pull request the call opened, when it is in the run's repository. `run.get` answers them under `code`, beside the run's goal, status, checks and the memories it read and wrote. A CI job or a service token can report commits and a pull request on a run it did not open. Merge times come from the PR history where the deployment keeps it (`LOOM_CODE_PR_HISTORY_ENABLED`) and the caller reads the repository's code index. [Commits and pull requests](../features/runs.md#commits-and-pull-requests) has the rules.
 
 ## Observe an AI agent run
 
