@@ -720,32 +720,8 @@ full stop covers it.
     N write that inserts chunks, which retires the earlier ones. No gate holds the
     rollout, and the mixed-version gate does not check this rule.
 40. **Knowledge ingestion jobs** (`loom.knowledge_jobs`, Postgres migration
-    `005_knowledge_jobs.sql`): under the Postgres authority N keeps each job in Postgres
-    and projects each committed version into `loom.knowledge_ingestions`, best effort,
-    so N-1 may read a job a version behind until N's next save, or until N's worker next
-    takes it, and may run again a job N ended whose last projection did not land (a
-    published one N-1 finds published); N-1's originals sweep and user erasure read open
-    jobs from ClickHouse alone, so while N-1 runs them they may delete the original of
-    an N job whose projection has not landed and whose upload has expired, and that job
-    then fails `original_gone`; N-1 keeps its jobs in ClickHouse alone. N's status and
-    cancel read the newer version of the two stores, and its worker's queue interleaves
-    its own due jobs with ClickHouse's, the two leading in turn from one pass to the
-    next. A job N-1 queued runs in ClickHouse alone, as N-1 runs it; a run of one
-    Postgres holds first takes the version N-1 saved when it is the newer, and waits
-    while an earlier open job of its source is held in Postgres or only in ClickHouse,
-    so a source's jobs still run one at a time, oldest first. N thus runs, reports and
-    cancels the jobs N-1 queued or ran. A cancel N accepts is also written to
-    `loom.knowledge_ingest_cancels`, which N-1 reads, and N reads the cancels N-1 writes
-    there. The deployment-wide job lease alone keeps a run of each build from
-    overlapping the other's: N-1 does not raise a job's `lease_token`, so the token does
-    not fence an N run whose lease lapsed against an N-1 taker. N-1's erasure has no
-    step for `loom.knowledge_jobs` and leaves the scope's jobs there, and N's worker
-    projects an open one back into `loom.knowledge_ingestions` and runs it; once N-1
-    stops serving, run such an erasure again with N, as for rule 38 ([upgrade
-    procedure](../operations/upgrades.md#upgrade-procedure), step 12). N breaks a tie
-    between two jobs of a source created in one millisecond by the id's text, N-1 by its
-    UUID, so the two builds may each run one of such a pair at once. No gate holds the
-    rollout, and the mixed-version gate does not check this rule.
+    `005_knowledge_jobs.sql`): every job is Postgres's under the Postgres authority, and
+    rule 376 says what N serves and what N-1 would.
 41. **The erasure receipt** (`loom.erasure_requests.census`, migration
     `091_erasure_census.sql`): N writes every count of a complete census with the verify
     columns of a saga's terminal and failed rows, and the recovery worker's abandonment
@@ -5531,15 +5507,15 @@ full stop covers it.
 281. **A knowledge job is held by its row's lease** (Postgres migration
      `049_knowledge_job_leases.sql`, `loom.knowledge_jobs.lease_until`): under the Postgres
      authority N's run claims a job Postgres holds by its `lease_until` and `lease_token`
-     alone and takes no KeeperMap lease on the job's id; a job only ClickHouse holds runs
-     under a `loom.leases` row on its id. N-1 takes the KeeperMap lease and raises the
-     token without reading `lease_until`, so an N-1 run and an N run could hold one job at
-     once. N is the first release after 1.4, whose upgrade is a full stop, so no N-1 run
-     is beside it, and the migration leases each processing job for the job lease's TTL
-     from N's first boot, as a stopped N-1 run's KeeperMap key held it. Under the
-     ClickHouse authority nothing changes. A rollback is the full stop's restore: N-1
-     ignores the column. `tests/integration/test_knowledge_job_leases_pg.py` checks N's
-     leases; the mixed-version gate does not check this rule.
+     alone and takes no KeeperMap lease on the job's id, and runs no job Postgres does not
+     hold (rule 376). N-1 takes the KeeperMap lease and raises the token without reading
+     `lease_until`, so an N-1 run and an N run could hold one job at once. N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 run is beside it, and the
+     migration leases each processing job for the job lease's TTL from N's first boot, as a
+     stopped N-1 run's KeeperMap key held it. Under the ClickHouse authority nothing
+     changes. A rollback is the full stop's restore: N-1 ignores the column.
+     `tests/integration/test_knowledge_job_leases_pg.py` checks N's leases; the
+     mixed-version gate does not check this rule.
 
 282. **A checkout's texts and the curator's document-check counts**: nothing is gated and
      nothing stored changes shape. N-1 does not know `knowledge.inspect`'s `check_texts`:
@@ -7269,6 +7245,91 @@ full stop covers it.
      names no `memory.verify` in `instruction`. A process answers by its own build, so
      this holds for every such pack once every process runs N. The mixed-version gate
      does not check this rule.
+
+375. **A content send takes no refusal fence** (Postgres authority; migration
+     `068_content_deliveries.sql` in `schemas/pg_migrations/`, no setting and no gate): an
+     evidence, chunk or user-correction send commits a `loom.content_deliveries` row before
+     its checked transaction instead of taking `memory_refusal/` stripes, and deletes it
+     once its send answered. The `memory.refusals` step's drain therefore no longer waits
+     for these sends and the step reads neither `loom.memory_evidence` nor
+     `loom.memory_chunks`: `pg_memory.delete` waits until the rows of its scope are gone,
+     and `memory.refusals.delivered` (rule 153) captures both tables after it. A 1.4 process
+     fences these sends and reads both tables in its first capture, before any wait, so its
+     saga would miss what N's unfenced send lands after its refusal step. N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it,
+     and a saga a 1.4 process started and N resumes runs the wait and the capture in N's
+     `pg_memory.delete` and `memory.refusals.delivered`. The decision purge (rule 311) reads
+     its namespace's rows after its Postgres deletes and waits for them before its
+     ClickHouse deletes, and leaves the group unconfirmed while one is left. Under the
+     ClickHouse authority every sender keeps its fence and the first capture reads both
+     tables. A rollback is the full stop's restore, which leaves the table empty: N-1 reads
+     nothing of it and fences these sends again. `tests/unit/test_content_deliveries.py`
+     checks the send, its row and its fence under ClickHouse alone,
+     `tests/unit/test_memory_refusals.py` the capture split,
+     `tests/unit/test_decision_purge.py` the purge's wait, and
+     `tests/integration/test_content_deliveries.py` the statements on a real Postgres; the
+     mixed-version gate does not check this rule.
+
+376. **Ingestion jobs are served from Postgres alone under the Postgres authority**
+     (Postgres migration `069_knowledge_jobs_cancelled_open.sql`, an index): N's
+     `knowledge.ingest_status`, `knowledge.ingest_cancel`, ingest queue and runs read and
+     write `loom.knowledge_jobs` alone. Status and cancel read `loom.knowledge_ingestions`
+     only for an id Postgres does not hold, and answer from it only for a job that ended
+     before the deployment moved to the Postgres authority; an open row there reads as not
+     found. A cancel sets the job's `cancel_requested_at` and writes no
+     `loom.knowledge_ingest_cancels` row; `knowledge.inspect` binds the open jobs with a
+     cancel from Postgres, read on the new partial index, and the originals sweep and a user
+     erasure read the open jobs' originals from Postgres alone. N runs no job ClickHouse
+     alone holds open: every N-1 under the Postgres authority submits each job to Postgres,
+     and the authority move switches only once no ClickHouse job is unfinished
+     (`authority_mover.check_ingestions_drained`: `--precopy` warns, and `--apply`, not in
+     this build, refuses), so such a row is one an erasure deleted from Postgres, and the
+     erasure's `documents.tombstone` step deletes it. An ended job whose last projection did
+     not land shows in `knowledge.inspect`'s ingestion sections at its last projected state
+     until it expires, where N-1's worker projected it again. N-1 also reads ClickHouse's
+     jobs and cancels, so beside N it would run, report and cancel jobs N leaves alone, and
+     N would not see the cancels N-1 writes there: N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse authority
+     N runs N-1's statements. A rollback is the full stop's restore; a cancel made on N is
+     in Postgres, which N-1 reads too, and N-1 does not read the index.
+     `tests/unit/test_knowledge_ingest.py`, `tests/unit/test_knowledge_jobs_pg_alone.py`,
+     `tests/unit/test_authority_mover.py` and
+     `tests/integration/test_knowledge_job_leases_pg.py` check the paths; the mixed-version
+     gate does not check this rule.
+
+377. **Read-back is turned on, and read, on N only** (`code.repo.set_pr_decisions`'
+     `read_back`, the `code_pr_decisions` worker, no migration): N-1 serves
+     `code.repo.set_pr_decisions` without `read_back`, and names it in `ignored_args`
+     when the call also sends `offers`, or refuses a call that sends it alone with
+     `NOTHING_TO_SET`; the dashboard and the SDKs report either as not saved. N-1's
+     `code.repos` sends no read-back fields, which the card reads as no read-back switch.
+     Once N turns read-back on, both builds' PR history passes queue the trunk's merged
+     PRs (rule 366), and only N's worker reads them, under each trunk's lease; N-1 has no
+     such worker, so a PR is read once whichever build queued it. N-1 ignores the
+     settings `code_pr_decisions_max_per_day` and `code_pr_decisions_interval_seconds`.
+     A listing served from a published status snapshot shows the switches as stored when
+     the snapshot was taken, for up to `code_status_ttl_s`, on either build: N-1's snapshot
+     keeps the switch row whole. N takes a lease on the trunk's switch row for each save;
+     N-1 saves without it, so during the upgrade an N-1 save of offers that overlaps an N
+     save of read-back can keep only the later one. A rollback stops the reads: N-1's PR
+     history pass keeps queuing the trunk's merged PRs, with their text, while the stored
+     switch stays on; N's worker reads them, or skips them after 7 days, once N is back.
+     N-1's `decision.pr_block` reads the stored switch without acting on read-back.
+     `tests/unit/test_repo_admin_pr_decisions.py`,
+     `tests/unit/test_sdk_not_applied.py` and the card's tests check N's side. The
+     mixed-version gate does not check this rule.
+
+378. **History rules for a call addressed by a row's id** (no migration): N asks the
+     rules of the namespace that holds the row, or that a copy writes to, in the op's
+     handler. For `code.why`, `code.catch_up` and `code.draft_targets` N asks, in the
+     handler, the rules of the code namespace the call reads, which for a call that
+     names a repository and no branch namespace of it is its trunk; for `audit.list` N
+     asks those of the namespace the call names. N-1 asks only for the namespace the
+     request names: for a code read that names a repository and no namespace, the
+     deployment's code namespace or none. The rules hold for these calls, and
+     `policy.decisions` lists them, once every replica runs N. Nothing is stored in a
+     new shape, and a rollback needs no step. `tests/unit/test_policy_row_namespace.py`
+     checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

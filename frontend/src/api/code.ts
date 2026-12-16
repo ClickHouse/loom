@@ -89,19 +89,30 @@ export interface CodeRepoSummary {
   pr_decisions?: CodeRepoPrDecisions | null;
 }
 
-/** Each PR decision switch's effect sentence, worded by the server for the repository's forge. */
+/** Each PR decision switch's effect sentence, worded by the server for the repository's forge;
+ *  `read_back` is absent from a server without the read-back switch. */
 export interface CodeRepoPrDecisionsEffects {
   offers: string;
+  read_back?: string;
 }
+
+/** Why read-back cannot take effect for a repository. */
+export type ReadBackCause = "forge_unsupported" | "pr_history_off" | "awaiting_first_index" | "no_model";
 
 /** The switches `code.repo.set_pr_decisions` stores on the trunk code namespace `namespace`,
  *  `undecided`, the live undecided decisions read back from merged PRs (null when the server
  *  could not count them), and `set_at`, when the switches were last set (ISO-8601 UTC to the
- *  millisecond; "" before the first set). */
+ *  millisecond; "" before the first set). The read-back fields are absent from a server
+ *  without the switch: `read_back_since` is when it was last turned on ("" while off), and
+ *  `inactive_lines` say, on or off, why it cannot take effect, one per `inactive_because`. */
 export interface CodeRepoPrDecisions {
   namespace: string;
   offers: boolean;
+  read_back?: boolean;
+  read_back_since?: string;
   effects: CodeRepoPrDecisionsEffects;
+  inactive_because?: ReadBackCause[];
+  inactive_lines?: string[];
   undecided: number | null;
   set_at: string;
 }
@@ -351,17 +362,27 @@ export interface CodeRepoSetPrDecisionsResult {
   namespace: string;
   offers: boolean;
   previous_offers: boolean;
+  /** Absent from a server without the read-back switch, which names `read_back` in
+   *  `ignored_args` when the call sent it. */
+  read_back?: boolean;
+  previous_read_back?: boolean;
+  read_back_since?: string;
   effects: CodeRepoPrDecisionsEffects;
+  /** Why read-back cannot take effect while it is on, one line per cause. */
+  inactive_because?: ReadBackCause[];
+  inactive_lines?: string[];
   /** When the switches were last set: this call's time when it changed them, else the stored one. */
   set_at: string;
+  ignored_args?: string[];
 }
 
-/** A maintainer turns the repository's decision offers on or off on its trunk code
- *  namespace; an omitted switch keeps its stored value. */
+/** A maintainer turns the repository's decision offers or read-back on or off on its trunk
+ *  code namespace; an omitted switch keeps its stored value. A field the server ignored is
+ *  in the answer's `ignored_args`, never thrown. */
 export async function setCodePrDecisions(
   org: string,
   namespace: string,
-  switches: { offers?: boolean },
+  switches: { offers?: boolean; read_back?: boolean },
 ): Promise<CodeRepoSetPrDecisionsResult> {
   return post<CodeRepoSetPrDecisionsResult>("/v1/code.repo.set_pr_decisions", { org, namespace, ...switches });
 }
