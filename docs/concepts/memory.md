@@ -247,10 +247,12 @@ stored and found (`server/memory/domain/memory_types.py`):
   Session start, with a query or without, both sections of `memory.stack` (pinned rows
   included), profiles, the lessons a code read shows and the rows a review brief lists
   leave it out; `memory.for_file` prints a refuted or set-aside decision or constraint on
-  one capped line, never whole, and never marks it `binding`. The refuted label's legend
-  part points at `memory.chain`, an op a later release adds: until then the server answers
-  it as an unknown operation, and `memory.get` on the row's key and on the experiment its
-  label names is the read.
+  one capped line, never whole, and never marks it `binding`. A drafted document
+  (`code.draft_doc`) does not filter it: it lists a set-aside decided decision as one
+  that governs its files and counts a set-aside proposed one as undecided. The refuted
+  label's legend part points at `memory.chain`, an op a later release adds: until then
+  the server answers it as an unknown operation, and `memory.get` on the row's key and on
+  the experiment its label names is the read.
 - **A `procedural` write** whose value is not a procedure body (a non-empty `situation`
   and at least two `steps`) is stored as `semantic`, tagged `retyped_from:procedural`,
   and the response says so in `retyped_from`.

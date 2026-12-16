@@ -6901,15 +6901,17 @@ full stop covers it.
      session start (with a query or without), both sections of `memory.stack`, profiles,
      code-read lessons and review brief listings; `memory.for_file` prints such a decision
      or constraint on one capped line and never marks it `binding`. N-1 does none of this,
-     so an N-1 replica serves such a row as a current one until every replica is N. A
-     structured profile whose user holds set-aside decision rows counts other sources on N
-     than on N-1, so it may be rebuilt once more, one model call, each time the profile
-     worker's lease moves between N-1 and N; this ends when every replica is N. The
-     refuted legend part points at `memory.chain`, which a later release adds: until then
-     both builds answer it as an unknown operation, and `memory.get` on the row's key and
-     on the experiment its label names is the read. Clients read the two reasons through
-     the open `UseGuidanceReasonsItem` enum. Rollback: nothing stored. The mixed-version
-     gate does not check this rule.
+     so an N-1 replica serves such a row as a current one until every replica is N.
+     Neither build filters the decisions a drafted document lists (`code.draft_doc`): it
+     lists a set-aside decided decision as one that governs its files and counts a
+     set-aside proposed one as undecided. A structured profile whose user holds set-aside
+     decision rows counts other sources on N than on N-1, so it may be rebuilt once more,
+     one model call, each time the profile worker's lease moves between N-1 and N; this
+     ends when every replica is N. The refuted legend part points at `memory.chain`,
+     which a later release adds: until then both builds answer it as an unknown
+     operation, and `memory.get` on the row's key and on the experiment its label names
+     is the read. Clients read the two reasons through the open `UseGuidanceReasonsItem`
+     enum. Rollback: nothing stored. The mixed-version gate does not check this rule.
 
 ## What checks them
 
