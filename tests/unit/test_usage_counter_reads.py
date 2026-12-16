@@ -123,9 +123,9 @@ async def _same_rows(_org: str, rows: list[dict[str, Any]]) -> tuple[list[dict[s
 
 async def _no_guidance(
     _org: str, rows: list[dict[str, Any]]
-) -> tuple[list[None], list[None], list[None]]:
-    """`recall_guidance_with_events` with no guidance, no event and no upstream read."""
-    return [None] * len(rows), [None] * len(rows), [None] * len(rows)
+) -> tuple[list[None], list[None], list[None], list[None]]:
+    """`recall_guidance_with_events` with no guidance, event, upstream or trust read."""
+    return [None] * len(rows), [None] * len(rows), [None] * len(rows), [None] * len(rows)
 
 
 async def test_the_counters_are_the_row_raised_to_its_own_usage_totals(kept: KeptCH) -> None:

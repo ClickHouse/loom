@@ -5,8 +5,10 @@ An edge names a target address; a `derived_from` edge also the revision the decl
 document used. The rules here decide what an edge is now (`observe`), what a write that
 sends `derived_from` does to the stored edges and the source mark (`plan_derived`), what
 the field and frontmatter `replaces` of a document do to its replaces edges
-(`plan_replaces`), what a written address names (`parse_address`), and what a reader is
-told. Current edges are always keyed by `edge_id`: every erased edge has `target_key` 0.
+(`plan_replaces`), what its `decisions:` entries do to its rests_on edges
+(`declared_refs`, `plan_rests_on`), what a written address names (`parse_address`), and
+what a reader is told. Current edges are always keyed by `edge_id`: every erased edge has
+`target_key` 0.
 
 Pure: no I/O.
 """
@@ -18,11 +20,20 @@ import json
 import posixpath
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Final, Literal, Protocol, get_args
 
 from server.code.domain.index import repo_documents
 from server.core.naming import validate_namespace_name
 from server.knowledge.domain import marks
+from server.knowledge.domain.decision_links import (
+    DECISIONS_MAX,
+    FM_KEY,
+    DecisionRef,
+    join_address,
+    parse_ref,
+    split_address,
+)
 from server.memory.domain.use_guidance import SourceState
 
 Kind = Literal["derived_from", "replaces", "rests_on"]
@@ -47,6 +58,8 @@ LinkWarningCode = Literal[
 DERIVED_FROM_MAX = 50  # not a setting: sources one write may name
 REPLACES_MAX = 10  # not a setting: documents one field or one frontmatter may replace
 UNVERIFIED = "unverified"  # a replaces_unknown detail: no request could check the writer
+# a not_linked_yet detail: the writer's grants allowed the link while the gate was closed
+VERIFIED = "verified"
 # A rests_on edge is checked this long before its read, so a change between the read and
 # the insert is after its checked_at.
 # not a setting: it bounds the read-to-insert gap a stored checked_at assumes
@@ -73,6 +86,15 @@ class DecisionOwner(Protocol):
     def team_live(self) -> bool: ...
     @property
     def last_user_id(self) -> str: ...
+
+
+class DecisionState(DecisionOwner, Protocol):
+    """What a new rests_on edge records of its decision as read."""
+
+    @property
+    def ordinal(self) -> int: ...
+    @property
+    def digest(self) -> str: ...
 
 
 def edge_user(state: DecisionOwner) -> str:
@@ -445,6 +467,107 @@ def plan_replaces(
     for at, (r, declared_by) in desired.items():
         if at not in stored:
             writes.append(EdgeWrite(None, _replaces_edge(r, declared_by, new_id())))
+    return LinkDiff(tuple(writes))
+
+
+@dataclass(frozen=True)
+class DeclaredRefs:
+    """A parse's `decisions:` entries as references: each address once, the first
+    DECISIONS_MAX entries named."""
+
+    refs: tuple[tuple[str, DecisionRef], ...]  # (entry as written, reference), in order
+    # not_a_key and limit_exceeded, each with the index of the entry it follows
+    warnings: tuple[tuple[int, LinkWarning], ...]
+    order: Mapping[str, int]  # address -> the index of the entry that named it
+
+
+def declared_refs(entries: Sequence[str], home_ns: str) -> DeclaredRefs:
+    """`entries` (a frontmatter's `decisions:`) read in `home_ns`: an entry that is no
+    decision key warns `not_a_key`, a second entry naming an address is left out, and past
+    DECISIONS_MAX named entries one `limit_exceeded` counts them all."""
+    refs: list[tuple[str, DecisionRef]] = []
+    warnings: list[tuple[int, LinkWarning]] = []
+    order: dict[str, int] = {}
+    named = 0
+    for i, entry in enumerate(entries):
+        ref = parse_ref(entry, home_ns)
+        if ref is not None and ref.address in order:
+            continue
+        named += 1
+        if named > DECISIONS_MAX:
+            continue
+        if ref is None:
+            warnings.append((i, LinkWarning("not_a_key", FM_KEY, entry)))
+        else:
+            order[ref.address] = i
+            refs.append((entry, ref))
+    if named > DECISIONS_MAX:
+        warnings.append((len(entries), LinkWarning("limit_exceeded", FM_KEY, "", str(named))))
+    return DeclaredRefs(tuple(refs), tuple(warnings), order)
+
+
+def decision_key_in_supersedes(links: Sequence[tuple[str, str]], home_ns: str) -> list[LinkWarning]:
+    """A warning for each of a frontmatter's first REPLACES_MAX `replaces` / `supersedes`
+    entries that is a decision key: those name documents, so it links nothing."""
+    return [
+        LinkWarning("decision_key_in_supersedes", FM_KEY, raw, key)
+        for key, raw in links[:REPLACES_MAX]
+        if parse_ref(raw, home_ns) is not None
+    ]
+
+
+@dataclass(frozen=True)
+class Linkable:
+    """A decision a write links: its address and its state as read."""
+
+    address: str  # <namespace>/decision:<hex>
+    state: DecisionState
+    checked_at: datetime  # read time minus READ_SLACK_S
+
+
+def plan_rests_on(
+    current: Sequence[EdgeFacts],
+    *,
+    declared: Collection[str],
+    linkable: Sequence[Linkable],
+    org: str,
+    new_id: Callable[[], str],
+) -> LinkDiff:
+    """The rests_on edges of one document: `current` its live rests_on edges, `declared`
+    the addresses its frontmatter names now, `linkable` declared addresses that resolve.
+    A live edge whose address is declared stays as it is, whatever its decision's state
+    (the version it saw and the state a confirm kept are kept); one whose address is no
+    longer declared, or that an erasure scrubbed, ends; a linkable address with no live
+    edge gets a new live edge at the state read. A second live edge at one address ends
+    (a crash repair)."""
+    writes: list[EdgeWrite] = []
+    kept: set[str] = set()
+    for e in current:
+        address = join_address(e.target_namespace, e.target_uri)
+        if not e.target_key or address not in declared or address in kept:
+            writes.append(EdgeWrite(e, {}, end=True))
+        else:
+            kept.add(address)
+    for item in linkable:
+        if item.address in kept:
+            continue
+        kept.add(item.address)
+        ns, key = split_address(item.address)
+        fields: dict[str, object] = {
+            "edge_id": new_id(),
+            "kind": "rests_on",
+            "declared_by": "frontmatter",
+            "target_namespace": ns,
+            "target_uri": key,
+            "target_key": target_key(org, ns, key),
+            "target_user_id": edge_user(item.state),
+            "target_revision": item.state.ordinal,
+            "target_revision_now": item.state.ordinal,
+            "target_sha256": item.state.digest,
+            "state": "live",
+            "checked_at": item.checked_at,
+        }
+        writes.append(EdgeWrite(None, fields))
     return LinkDiff(tuple(writes))
 
 

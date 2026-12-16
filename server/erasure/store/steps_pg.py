@@ -1490,6 +1490,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "content. Deleted by its sender once the insert landed, or past its lease and the "
         "insert bound by the namespace's next send; an erasure waits its lease out."
     ),
+    "loom.chunk_vector_state": (
+        "the state of a namespace's document vector index and of its postings: names, a "
+        "method or state word, counters, version ids, and a cursor and sampled keys that "
+        "copy a `loom.chunks` key; no chunk text and no vector; deleted with its org."
+    ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "

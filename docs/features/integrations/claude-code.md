@@ -351,14 +351,16 @@ Type a switch as the first line of a prompt, alone or with the prompt after it, 
 line (`loom: off the record, fix the login bug`) or on the next. Plugin 1.2.274 and later
 read them, in Claude Code and in Codex:
 
-| Switch                    | What it does                                                                              |
-| ------------------------- | ----------------------------------------------------------------------------------------- |
-| `loom: off-record`        | keeps the rest of this session out of Loom, from this prompt on                           |
-| `loom: on-record`         | puts the session back on the record from this prompt                                      |
-| `loom: no-recall`         | answers this prompt, or the next one when typed alone, with no recall and no file context |
-| `loom: save`              | hands this session's recent turns to Loom now; the next prompt says what was kept         |
-| `loom: save "<sentence>"` | keeps that sentence as you wrote it, as a memory you said, and answers with its key       |
-| `loom: help`              | says what the switches do and where this session stands                                   |
+| Switch                    | What it does                                                                                   |
+| ------------------------- | ---------------------------------------------------------------------------------------------- |
+| `loom: off-record`        | keeps the rest of this session out of Loom, from this prompt on                                |
+| `loom: on-record`         | puts the session back on the record from this prompt                                           |
+| `loom: no-recall`         | answers this prompt, or the next one when typed alone, with no recall and no file context      |
+| `loom: save`              | hands this session's recent turns to Loom now; the next prompt says what was kept              |
+| `loom: save "<sentence>"` | keeps that sentence as you wrote it, as a memory you said, and answers with its key            |
+| `loom: work <name>`       | binds this session to a named workstream; `work new <name>` starts one, `work close` closes it |
+| `loom: work`              | lists the open workstreams                                                                     |
+| `loom: help`              | says what the switches do and where this session stands, its workstream included               |
 
 `/clickhouse-loom:loom-switch <switch>` in Claude Code and `$loom-switch <switch>` in
 Codex do the same. Only the person sets a switch: no op and no tool sets it, and the agent
@@ -412,6 +414,27 @@ to carry them out: send them again without the save line. `LOOM_SESSION_MEMORY=o
 not stop this form, since you write the memory yourself; off the record, no token or the
 memory plane off do. It works on the generic wiring too; Cline answers that save is not
 available.
+
+`loom: work <name>` (plugin 1.2.524 and later, with the server release that serves
+`session.brief_close`) binds the session to the workstream `work/<name>`: its brief saves
+go there, across branches, and the agent gets the workstream's brief with the next prompt
+([workstreams](../plans-and-handoffs.md#workstreams)). `loom: work new <name>` starts one,
+and `loom: work close` closes the session's workstream and unbinds it. A `work` line that
+holds anything else, such as `loom: work in progress`, is refused with the forms and the
+name rule. Right after loom: save, a compaction or another work switch, a work switch can
+answer that Loom is still saving the brief; send it again in a minute.
+
+`loom: work` alone (plugin 1.2.527 and later, with a server that serves the
+`session.brief_list` filters `key_prefixes` and `state`) lists the open workstreams you can
+read, most recently saved first, up to 10, one line each: its name, marked `(this session)`
+for this session's; its last branch, with the repository when it is not this one and the
+branch count when it has several; who saved it last, unless you did; how long ago; and its
+goal's first line. `loom: help` names this session's workstream and says `(closed)` when it
+is. A new session on a branch other than the default, bound to none, is pointed at the
+workstream saved from that branch in the last 30 days when there is exactly one and the
+branch's own brief is not newer: the start shows the line to type, at most once a day for
+one workstream. A resumed, compacted or forked session that is bound shows the workstream
+it continues; a fork also says that `loom: work new <name>` starts separate work.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory
@@ -3190,8 +3213,10 @@ Run it if the user asked you to open or edit this PR, then tell the user which d
 - **Silent** while the session is off the record, with no Loom token, for a pull request
   of another repository (a fork's), when `gh pr view` fails or the changed paths are not
   read whole, when the server does not serve `decision.pr_block` or answers that a part
-  could not be read, for a repository on another host than github.com
-  (`loom pr decisions` prints the block to paste there), and past 5 seconds.
+  could not be read, when the repository's maintainers turned its decisions blocks off
+  ([decisions in pull requests](../tasks-and-decisions.md#decisions-in-pull-requests)),
+  for a repository on another host than github.com (`loom pr decisions` prints the block
+  to paste there), and past 5 seconds.
 - **The helper.** `bin/loom-pr-decisions.mjs` takes `[<n>] [--repo host/owner/name]
 [--apply] [--expect <hash>] [--overwrite] [--raw]` and prints and exits as
   [`loom pr decisions`](../../reference/cli.md#decisions-in-a-pull-request) does, with

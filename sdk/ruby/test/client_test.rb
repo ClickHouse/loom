@@ -104,6 +104,25 @@ class ClientTest < LoomTest
     assert_in_delta 0.91, out.results.first.similarity
   end
 
+  def test_search_maps_a_decisions_origin_confirmation_and_check_flags
+    respond_json(200, { results: [
+                    { memory_key: "d1", memory_type: "decision", content_excerpt: "Ship on Tuesday.", similarity: 0.8,
+                      version: 1, origin: "meeting", confirmation: { state: "unconfirmed", by: [] },
+                      check_flags: [{ category: "number", text: "Tuesday", field: "outcome", char_start: 8,
+                                      char_end: 15 }] },
+                    { memory_key: "f1", memory_type: "semantic", content_excerpt: "Deploys run Tue.", similarity: 0.6 }
+                  ] })
+
+    decision, fact = client.search("when do we ship?").results
+
+    assert_equal "meeting", decision.origin
+    assert_equal "unconfirmed", decision.confirmation["state"]
+    assert_equal ["Tuesday"], decision.check_flags.map { |f| f["text"] }
+    assert_nil fact.origin
+    assert_nil fact.confirmation
+    assert_nil fact.check_flags
+  end
+
   def test_search_with_no_hits_returns_an_empty_list
     respond_json(200, { results: [], abstain: true })
 

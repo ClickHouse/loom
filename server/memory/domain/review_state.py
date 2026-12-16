@@ -455,6 +455,13 @@ def derive_confirmation(
     )
 
 
+def unconfirmed_kind(origin: str, state: str) -> str:
+    """`meeting` or `chat` for a decision mined from one that no person stands behind at its
+    current content (`state` unconfirmed): what an agent reads as a lead to check. ''
+    for any other decision."""
+    return origin if origin in DISCUSSION_ORIGINS and state == "unconfirmed" else ""
+
+
 def _named(actor: str, process: bool) -> str:
     """An actor as `verified_by` holds it: an erased one keeps its kind."""
     if actor != ERASED:
@@ -660,5 +667,6 @@ __all__ = [
     "repeat_of",
     "standing_reject",
     "stands_at",
+    "unconfirmed_kind",
     "upgrade_review_id",
 ]

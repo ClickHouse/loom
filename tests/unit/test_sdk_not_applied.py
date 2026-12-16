@@ -200,6 +200,35 @@ async def test_knowledge_client_sends_expected_revision_only_when_given(
     ]
 
 
+async def test_knowledge_client_sends_decisions_only_when_they_name_a_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `add` or `upsert` drops given `decisions`, or sends none or `[]`: that
+    adds nothing, and an older server would name it ignored and the call would raise."""
+    key = "decision:" + "a" * 16
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = ["decisions"] if "decisions" in body else []
+        return httpx.Response(200, json={"written": True, "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "docs", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.knowledge.add("t", source_uri="u", decisions=[])
+        await a.knowledge.upsert("t", source_uri="u")
+        with pytest.raises(NotAppliedError):
+            await a.knowledge.upsert("t", source_uri="u", decisions=[key])
+    assert [body.get("decisions", "absent") for body in sent] == ["absent", "absent", [key]]
+
+
 async def test_a_review_brief_in_call_order_from_an_older_server_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

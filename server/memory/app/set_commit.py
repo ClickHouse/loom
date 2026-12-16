@@ -50,7 +50,7 @@ from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_batch, pg_publish
+from server.memory.store import pg_publish
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -212,15 +212,15 @@ async def _project_set_entities_fail_open(
     beside the response) returns only once its edges are readable. `ents`: the
     entities the caller already extracted. `content_sha256`: the value projected, so
     a projection landing after a revision of the row leaves no edge.
-    `answered_at_commit`: the write answered before its flush, so its edges go in once
-    that flush lands or its lease ends (`pg_batch.own_write_published`), since every
-    edge close judges a pair by the rows in `loom.memory`.
+    `answered_at_commit`: the write answered before its publication, so its edges go in
+    once the lanes publish it or its lease ends (`pg_publish.own_write_published`), since
+    every edge close judges a pair by the rows in `loom.memory`.
     """
     try:
         from server.memory.app.edge_links import project_memory_set_entities
 
         if answered_at_commit:
-            await pg_batch.own_write_published()
+            await pg_publish.own_write_published()
         await project_memory_set_entities(
             input,
             memory_key=input.memory_key,
@@ -332,10 +332,16 @@ class VerdictStale(Exception):
 
 
 async def commit_set_rows(
-    w: _SetWrite, rows: list[dict[str, Any]], targets: int, *, semantic: bool = False
+    w: _SetWrite,
+    rows: list[dict[str, Any]],
+    targets: int,
+    *,
+    semantic: bool = False,
+    documents: list[dict[str, Any]] | None = None,
 ) -> Any:
-    """Commit a memory.set's rows to the Postgres authority, rechecking its head and,
-    for a `semantic` write, the generations its verdict was reached at. When they
+    """Commit a memory.set's rows, with their search `documents`, to the Postgres
+    authority, rechecking its head and, for a `semantic` write, the generations its
+    verdict was reached at. When they
     moved, the commits in between are added to the verdict's peer rows and
     VerdictStale sends the write back to its verdict. What the head recheck holds the
     write to: `pg_memory.write_recheck`."""
@@ -358,7 +364,13 @@ async def commit_set_rows(
             write_scope=_write_scope(w.input),
         )
     try:
-        return await pg_publish.commit(rows, targets=targets, admission=admission, idempotent=True)
+        return await pg_publish.commit(
+            rows,
+            targets=targets,
+            admission=admission,
+            idempotent=True,
+            documents=documents or (),
+        )
     except AdmissionMoved as moved:
         pg_admission.restart_on_policy(moved.generations)
         absorbed = None
@@ -466,17 +478,75 @@ async def _announce_set(w: _SetWrite) -> None:
 
 
 def _answers_at_commit(w: _SetWrite) -> bool:
-    """Under Postgres, whether the write answers once it commits, before its flush: a write
-    of a key with no live head (new, or deleted since) that states no relations and is not
-    'high', whose only graph work is the background entity projection, which waits for that
-    flush (`pg_batch.own_write_published`). A revision, a write with relations and a 'high'
-    row wait for their flush, so what follows them reads their row in ClickHouse; past their
-    lease they answer PUBLICATION_PENDING."""
+    """Under Postgres, whether the write answers at its commit rather than after its
+    publication. A write with relations, a 'high' row and a write of or over a profile
+    section wait: edge closes, the high fence, profile.render and loom_search's profile leg
+    read ClickHouse with no barrier."""
+    types = (w.memory_row.get("memory_type"), getattr(w.existing, "memory_type", None))
     return (
         pg.enabled()
-        and not w.had_existing_row
         and not w.input.relations
         and w.memory_row.get("sensitivity") != "high"
+        and "profile" not in types
+    )
+
+
+def _graph_beside_answer(w: _SetWrite) -> bool:
+    """A revision that answers at its commit: its graph work waits for its publication
+    beside the answer (`_revision_graph_beside`), not in the request."""
+    return w.had_existing_row and _answers_at_commit(w)
+
+
+async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
+    """A revision that answered at its commit: its projection, relations and follow in a
+    task beside the answer, recorded in flight first unless it only reinforces its row."""
+    from server.memory.app import graph_write_marks
+
+    input = w.input
+    moves = not _only_reinforces(w)
+
+    async def graph() -> None:
+        if moves:
+            # In flight until ClickHouse has the row: a walk after the record ends memoizes
+            # what it reads there, and the lane's insert of the row marks no graph write.
+            await pg_publish.own_write_published()
+        await asyncio.gather(
+            *_entity_projection_tail(
+                input,
+                memory_id=w.memory_id,
+                content_sha256=w.new_sha,
+                revised=True,
+                answered_at_commit=True,
+            )
+        )
+        await _relations_and_follow(w, ch)
+
+    org, namespace = input.org, input.namespace
+    task = after_write.schedule(graph(), name="loom-set-revision-graph", scope=(org, namespace))
+    if moves:
+        await graph_write_marks.track(org, namespace, task)
+
+
+async def _relations_and_follow(w: _SetWrite, ch: Any) -> None:
+    """The relations the write states (a revision's also close the facts its value
+    dropped), then the follow of the rows it retired, which sees the successor they
+    state. A plain insert retires none."""
+    input = w.input
+    await project_stated_relations(
+        w.memory_row,
+        input.value,
+        input.relations,
+        revised=w.had_existing_row,
+        op="memory.set",
+        ch=ch,
+    )
+    follow_beside_response(
+        org=input.org,
+        namespace=input.namespace,
+        pairs=w.follows,
+        op="memory.set",
+        agent=input.agent,
+        user_id=input.user_id,
     )
 
 
@@ -525,8 +595,8 @@ async def _audit_set_receipt(
 
 async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
     """Write the plain row and announce it, and fence a 'high' one whenever it may be in:
-    under Postgres committed and handed to the publication batch, on ClickHouse inserted
-    and lifted above a delete that landed meanwhile. Returns the version it landed at."""
+    under Postgres committed for the publication lanes, on ClickHouse inserted and lifted
+    above a delete that landed meanwhile. Returns the version it landed at."""
     from server.observability.otel import traced
 
     memory_row = w.memory_row
@@ -546,7 +616,7 @@ async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
             try:
                 wait = not _answers_at_commit(w)
                 with traced("pg.publish", wait=wait):
-                    await pg_publish.publish(committed, ch=ch, wait=wait)
+                    await pg_publish.publish(committed, wait=wait)
             except pg_lease.PublicationPending as e:
                 w.pending = e  # committed: what follows still runs
             finally:
@@ -670,9 +740,13 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
     high = memory_row.get("sensitivity") == "high"
     # A high row's value is never mined into the graph; the entities its writer declared
     # still project. Fenced on its value as `_set_post_insert` projects it: a revision
-    # awaits it, a first write leaves it running beside the response.
+    # awaits it, unless it answered at its commit, and a first write leaves it running
+    # beside the response.
     declared = declared_entities(input.entities) if high else None
     _note_revised_value(w)
+    if _graph_beside_answer(w):
+        await _revision_graph_beside(w, ch)
+        return
     if not high or declared:
         await asyncio.gather(
             *_entity_projection_tail(
@@ -690,14 +764,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
         await drop_undeclared_edges_beside(
             input, {memory_id: int(memory_row["version"])}, op="memory.set"
         )
-    await project_stated_relations(
-        memory_row,
-        input.value,
-        input.relations,
-        revised=had_existing_row,
-        op="memory.set",
-        ch=ch,
-    )
+    await _relations_and_follow(w, ch)
 
 
 async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
@@ -1034,22 +1101,26 @@ def _set_dry_run_answer(
 
 
 async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str, Any]) -> None:
-    """The version row, then its embedding row; under the Postgres
-    authority, committed there and handed to the publication batch with the embedding
-    row, the write answering at its commit or after its flush (`_answers_at_commit`)."""
+    """The version row, then its embedding row; under the Postgres authority, committed
+    there with the embedding row's vectors staged for the publication lanes, the write
+    answering at its commit or once they publish it (`_answers_at_commit`)."""
     from server.observability.otel import traced
 
     memory_row = w.memory_row
     if pg.enabled():
         with traced("pg.commit.memory"):
             committed = await commit_set_rows(
-                w, [memory_row], MEMORY_ROW | SEARCH_DOC | AUDIT_ROW, semantic=True
+                w,
+                [memory_row],
+                MEMORY_ROW | SEARCH_DOC | AUDIT_ROW,
+                semantic=True,
+                documents=[embedding_row],
             )
         pg_admission.remember(identity_key(memory_row), int(memory_row["version"]), w.embedding)
         try:
             wait = not _answers_at_commit(w)
             with traced("pg.publish", wait=wait):
-                await pg_publish.publish(committed, documents=[embedding_row], ch=ch, wait=wait)
+                await pg_publish.publish(committed, wait=wait)
         finally:
             await _announce_set(w)  # committed, whatever failed after it
         return
@@ -1134,8 +1205,10 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
             verdict = "duplicate" if w.memory_row.get("duplicate_of") else conflict_result.verdict
             await finish_followups(_receipt_for_set(w, ch, verdict), name="memory.set.receipt")
         raise
-    # Its version was drawn when the write began: a slow write indexes its own BM25 stats.
-    after_write.index_late_rows([embedding_row], ch=ch)
+    # Its version was drawn when the write began: a slow write indexes its own BM25 stats
+    # (under Postgres the lane that sends it does).
+    if not pg.enabled():
+        after_write.index_late_rows([embedding_row], ch=ch)
 
     # Post-insert (so the new row's UUID exists for the cross-link): flag
     # both the new row and every close-but-different peer as conflicted.
@@ -1196,29 +1269,18 @@ async def _set_after_write(
     embedder, had_existing_row = w.embedder, w.had_existing_row
 
     async def _projections() -> None:
+        beside = _graph_beside_answer(w)
         await _set_post_insert(
             w,
             ch=ch,
             cfg=_cfg,
             verdict="duplicate" if duplicate_of_id else conflict_result.verdict,
+            project=not beside,
         )
-        await project_stated_relations(
-            w.memory_row,
-            input.value,
-            input.relations,
-            revised=had_existing_row,
-            op="memory.set",
-            ch=ch,
-        )
-        # After the write's own relations, so the follow sees the successor they state.
-        follow_beside_response(
-            org=input.org,
-            namespace=input.namespace,
-            pairs=w.follows,
-            op="memory.set",
-            agent=input.agent,
-            user_id=input.user_id,
-        )
+        if beside:
+            await _revision_graph_beside(w, ch)
+        else:
+            await _relations_and_follow(w, ch)
 
     async def _chunks() -> int:
         # Written after the row is in and never as a condition of it. A duplicate writes
@@ -1290,6 +1352,7 @@ async def _set_post_insert(
     ch: Any,
     cfg: Any,
     verdict: str,
+    project: bool,
 ) -> None:
     """What a committed point write does after its row is in.
 
@@ -1300,7 +1363,8 @@ async def _set_post_insert(
     is written beside the response instead of in it, because its canonical read + insert +
     edge inserts would be the serial tail of every set (5–6 s when inserts are slow). A
     revision (`revised`) awaits it with the tail: the close of what it dropped runs next,
-    and keeps an edge open only for a value whose edge links are in."""
+    and keeps an edge open only for a value whose edge links are in. `project` False: the
+    caller projects it (`_revision_graph_beside`)."""
     from server.memory.app.key_supersession import supersede_same_key_rows
     from server.observability.otel import traced
 
@@ -1319,17 +1383,15 @@ async def _set_post_insert(
         )
 
     _note_revised_value(w)
-    tail = [
-        _supersession(),
-        _receipt_for_set(w, ch, verdict),
-        *_entity_projection_tail(
+    tail: list[Awaitable[Any]] = [_supersession(), _receipt_for_set(w, ch, verdict)]
+    if project:
+        tail += _entity_projection_tail(
             input,
             memory_id=memory_id,
             content_sha256=w.new_sha,
             revised=w.had_existing_row,
             answered_at_commit=_answers_at_commit(w),
-        ),
-    ]
+        )
     with traced("memory.set.post_insert", concurrent=len(tail)):
         await finish_followups(after_write.await_followups(tail), name="memory.set.post_insert")
 
@@ -1375,8 +1437,9 @@ def _entity_projection_tail(
         answered_at_commit=answered_at_commit,
     )
     if revised:
-        # Its edges flushed before the close runs and before the write answers, so a walk
-        # on any replica reads them and a failed flush is reported, not dropped.
+        # Its edges flushed before the close runs and before the write answers, or before
+        # the task of `_revision_graph_beside` ends, so a walk on any replica reads them and
+        # a failed flush is reported, not dropped.
         return [projection]
     # A first write does not wait. Nothing waits on this task but a read of the same
     # namespace (`after_write.settle`), so its edges wait for their flush: once it is
