@@ -438,11 +438,10 @@ def _linked_history_guidance(task_pack: str | None) -> str:
 
 
 def _initialize_rules(toolset: str | None, defaults: dict[str, Any] | None) -> str:
-    """The Loom-first rules `initialize` carries on a connection that is neither a coding
-    one nor a plugin's: each rule that decides a call, without the prose the full rules
-    and the tool descriptions add. A client writes these instructions into every
-    session's prompt, while a client that defers tool schemas reads no description, so
-    the triggers stay here and the detail stays in the cached listing."""
+    """The rules `initialize` carries on a toolset without `coding`, other than `assistant`:
+    each rule that decides a call, since a client that defers tool schemas reads no
+    description, without the prose of the full rules, since a client writes these into
+    every session's prompt."""
     tool = _tool_refs(toolset)
     collections = knowledge_search_reads_collections()
     head = (
@@ -464,7 +463,10 @@ def _initialize_rules(toolset: str | None, defaults: dict[str, Any] | None) -> s
         )
         + ". If it returns nothing relevant, say so and answer from this conversation."
     )
-    write = f"On a remember/save intent, {_shape(tool)}"
+    write = (
+        f"On a remember/save/store intent, call {tool['memory.set']}; Loom holds the durable "
+        f"facts that teammates and the user's other tools share. {_shape(tool)}"
+    )
     skills = f"\n\n{_SKILLS_SENTENCE}" if tool["skill.get"] else ""
     text = (
         f"{head} {clause}".rstrip()

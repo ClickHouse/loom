@@ -209,8 +209,7 @@ def test_mcp_primer_skills_sentence(toolset: str, profile: str | None, said: str
 
 def test_a_core_connection_reads_each_rule_that_decides_a_call_at_initialize() -> None:
     """Fails when `initialize` drops a rule that decides a call: a client that defers tool
-    schemas reads no tool description, so the pack's own text cannot carry it. It also
-    fails when the short form grows back the full rules' prose."""
+    schemas reads no tool description, so the pack's own text cannot carry it."""
     started = _split(asyncio.run(mcp_primer._initialize_instructions(object(), "core")))[0]
     for rule in (
         "call `loom_context_pack` first in a task",
@@ -218,7 +217,8 @@ def test_a_core_connection_reads_each_rule_that_decides_a_call_at_initialize() -
         "search after it only for what it lacks",
         "call `loom_search` once",
         "say so and answer from this conversation",
-        "On a remember/save intent, `loom_memory_set` takes one plain-text claim",
+        "On a remember/save/store intent, call `loom_memory_set`; Loom holds the durable facts",
+        "`loom_memory_set` takes one plain-text claim",
         "a document or anything over ~2 KB goes to `knowledge.add`",
         "load it with `skill.get` (via loom_op) before you start",
     ):
@@ -609,4 +609,4 @@ def test_every_non_coding_connection_reads_the_first_call_rule_at_initialize(
 ) -> None:
     rules = mcp_primer._initialize_rules(toolset, None)
     assert "first in a task" in rules
-    assert ("On a remember/save intent" in rules) != ("read-only" in rules)
+    assert ("On a remember/save/store intent" in rules) != ("read-only" in rules)
