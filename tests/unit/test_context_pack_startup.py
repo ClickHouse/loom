@@ -476,7 +476,7 @@ def test_startup_slack_includes_out_of_line(monkeypatch: pytest.MonkeyPatch) -> 
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import (
         OUT_OF_LINE_SLACK,
-        STARTUP_UNDECIDED_SLACK,
+        STARTUP_SLACK,
         handle_context_pack,
     )
 
@@ -525,8 +525,72 @@ def test_startup_slack_includes_out_of_line(monkeypatch: pytest.MonkeyPatch) -> 
         )
     )
     # the memories section's search (the decisions section makes its own)
-    assert asked[0] == 2 + OUT_OF_LINE_SLACK + STARTUP_UNDECIDED_SLACK
+    assert asked[0] == 2 + OUT_OF_LINE_SLACK + STARTUP_SLACK
     memories = out.sections["memories"]
     assert "other" not in memories
     assert "text of rule1" in memories and "text of rule2" in memories
     assert "text of rule3" not in memories
+
+
+def test_a_startup_search_serves_no_refuted_or_set_aside_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A startup pack with a query (a resumed session) leaves its search's refuted and
+    set-aside hits out of the memories and decisions sections, as the listing without a
+    query does, and serves the current hits beside them."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.api.models_kinds import KindState, SetAside
+    from server.memory.app.context_pack import handle_context_pack
+
+    _no_clickhouse(monkeypatch)
+
+    def hit(key: str, memory_type: str, state: KindState | None = None) -> SimpleNamespace:
+        return SimpleNamespace(
+            namespace="ns",
+            memory_key=key,
+            content_excerpt=f"text of {key}",
+            source="fact",
+            source_resource_id="",
+            rank_score=0.9,
+            temporal_anchor="",
+            valid_at="",
+            memory_type=memory_type,
+            stage="decided",
+            kind_state=state,
+            _row_tags=(),
+            _row_identity=("a", "-", "-"),
+        )
+
+    refuted = KindState(kind="hypothesis", status="refuted", status_by="writer")
+    aside = KindState(kind="decision", set_aside=SetAside(reason="priority", on="2026-12-14"))
+    results = [
+        hit("hyp_refuted", "hypothesis", refuted),
+        hit("dec_aside", "decision", aside),
+        hit("hyp_open", "hypothesis", KindState(kind="hypothesis", status="open")),
+        hit("dec_current", "decision"),
+        hit("rule", "semantic"),
+    ]
+
+    async def _search(inp: Any, *a: Any, **k: Any) -> Any:
+        return MemorySearchOutput.model_construct(
+            results=list(results),
+            abstain=False,
+            abstain_reason="",
+            retrieval_confidence=0.9,
+            retrieval_risk="low",
+            route_agreement=1.0,
+        )
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    out = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", mode="startup")
+        )
+    )
+    assert "text of rule" in out.sections["memories"]
+    assert "text of hyp_open" in out.sections["memories"]
+    assert "text of dec_current" in out.sections["decisions"]
+    printed = "\n".join(out.sections.values())
+    for key in ("hyp_refuted", "dec_aside"):
+        assert key not in printed, key
+    assert "(refuted by" not in printed and "(set aside:" not in printed

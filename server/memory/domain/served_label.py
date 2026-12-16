@@ -101,6 +101,8 @@ LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
     LegendPart("(undecided", RULE_PART),
     LegendPart("(out of date:", OUT_OF_DATE_PART, OTHERS_CLAUSE, sign_in_only=True),
     LegendPart("(contradicted", CONTRADICTED_PART),
+    # Keyed on the word its sentence opens with, as the contradicted part is: every
+    # refuted label opens `(refuted by`.
     LegendPart("(refuted", REFUTED_PART),
     LegendPart("(set aside:", SET_ASIDE_PART),
     LegendPart(UPSTREAM_MARK, UPSTREAM_PART, OTHERS_CLAUSE, sign_in_only=True),

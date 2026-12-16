@@ -268,9 +268,16 @@ def _is_decision(hit: dict[str, Any]) -> bool:
     return is_decision(str(hit.get("memory_type") or ""), hit.get("tags") or [])
 
 
+def _standing(hit: dict[str, Any]) -> bool:
+    """Whether the row states what holds now: neither refuted nor set aside
+    (`record_kinds.state_value`)."""
+    return not record_kinds.state_value(str(hit.get("memory_type") or ""), hit.get("tags") or ())
+
+
 def _is_whole(hit: dict[str, Any]) -> bool:
-    """A decision or a constraint: printed whole, outside the token budget."""
-    return is_whole_row(str(hit.get("memory_type") or ""), hit.get("tags") or [])
+    """A decision or a constraint that holds now: printed whole, outside the token budget.
+    A refuted or set-aside one is held to the budget on one capped line, as other rows are."""
+    return _standing(hit) and is_whole_row(str(hit.get("memory_type") or ""), hit.get("tags") or [])
 
 
 def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, str]]:
@@ -338,9 +345,10 @@ class _Stage(NamedTuple):
     and the one parenthetical its line prints (`printed`), each "" for none: read once per
     row (`_stage_of`), where the row is first laid out, and handed to what prints its line
     and its legend. The out-of-date label, when the row carries an event, else the day a
-    user contradicted it, else its scope label is the one printed; the stage's label still
-    says what the row is (the `[decision]` marker, a team line's head), since an
-    out-of-date, contradicted or scoped rule or decision is still one."""
+    user contradicted it, else its kind label when it is refuted or set aside
+    (`served_label.kind_label`), else its upstream or scope label is the one printed; the
+    stage's label still says what the row is (the `[decision]` marker, a team line's
+    head), since an out-of-date, contradicted or scoped rule or decision is still one."""
 
     stage: str
     label: str
@@ -1548,12 +1556,7 @@ async def listing_rows(
     )
     # A review brief or a lesson is standing guidance, and its header has no place for a
     # label legend: an undecided, refuted or set-aside row is left out.
-    rows = [
-        r
-        for r in rows
-        if memory_stage.row_stage(r) != "undecided"
-        and not record_kinds.state_value(str(r.get("memory_type") or ""), r.get("tags") or ())
-    ]
+    rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
     await guided_file_rows(input.org, rows)
     return [
         _with_ids(_hit(r, input), r)
@@ -1679,7 +1682,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
                 namespace=str(h["namespace"]),
                 memory_key=str(h["memory_key"]),
                 line=h["line"],
-                binding=_is_whole(h) or _is_team(h, input.namespace),
+                binding=_is_whole(h) or (_is_team(h, input.namespace) and _standing(h)),
             )
             for h in shown
         ],

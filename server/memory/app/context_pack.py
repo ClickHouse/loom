@@ -66,7 +66,13 @@ from server.memory.app.serve_line import (
     printed_scope_label,
 )
 from server.memory.app.stack import recall_guidance_with_events
-from server.memory.domain import code_change, memory_stage, served_label, session_change
+from server.memory.domain import (
+    code_change,
+    memory_stage,
+    record_kinds,
+    served_label,
+    session_change,
+)
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
     _DEFAULT_SECTION_TOKENS,
@@ -625,7 +631,7 @@ def _startup_listing(
         "include_superseded": False,
         "include_proposed": False,
         "include_lapsed": False,
-        "exclude_undecided": True,
+        "standing_only": True,
         "exclude_memory_types": (
             excluded_from_unfiltered_search() if ident.session_id == "*" else []
         ),
@@ -707,7 +713,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
     labels = [
         # No undecided row is listed: a pinned idea prints the option alone, and only an
         # event, an upstream change or the row's scope labels a row. The listing leaves out
-        # refuted and set-aside rows too (`exclude_undecided`), so none prints that label.
+        # refuted and set-aside rows too (`standing_only`), so none prints that label.
         served_label.line_label(
             "", "", flag, not_current="", upstream=changed, scope=printed_scope_label(h)
         )
@@ -1497,17 +1503,23 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
     )
 
 
-# The hits a startup pack's search asks for beyond `top_k`, so the undecided hits it
-# drops do not leave the primer short.
-STARTUP_UNDECIDED_SLACK = 5  # not a setting: a few more rows scored by the same search
+# The hits a startup pack's search asks for beyond `top_k`, so the undecided, refuted and
+# set-aside hits it drops (`_standing_only`) do not leave the primer short.
+STARTUP_SLACK = 5  # not a setting: a few more rows scored by the same search
 # The hits every pack's search asks for beyond `top_k`, so the hits off the request's line
 # it drops (`serve_line.pack_hits`) do not leave the section short.
 OUT_OF_LINE_SLACK = 5  # not a setting: room for scoped hits a pack drops
 
 
-def _decided_only(hits: list[Any]) -> list[Any]:
-    """`hits` without the undecided ones (`memory_stage`)."""
-    return [h for h in hits if getattr(h, "stage", "") != "undecided"]
+def _standing_only(hits: list[Any]) -> list[Any]:
+    """`hits` without the undecided (`memory_stage`), refuted and set-aside
+    (`record_kinds.pursuit`) ones, as the startup listing leaves them out."""
+    return [
+        h
+        for h in hits
+        if getattr(h, "stage", "") != "undecided"
+        and not record_kinds.pursuit(getattr(h, "kind_state", None))
+    ]
 
 
 async def _pack_memories(st: _PackState) -> None:
@@ -1545,12 +1557,10 @@ async def _pack_memories(st: _PackState) -> None:
         session_id=_own_session(input),
         read_scope=input.read_scope,
         query=input.query,
-        # The hits off the request's line, and at session start the undecided hits, are
-        # dropped below, so the search asks for a few more, and the section is not left
-        # short.
-        top_k=input.top_k
-        + OUT_OF_LINE_SLACK
-        + (STARTUP_UNDECIDED_SLACK if input.mode == "startup" else 0),
+        # The hits off the request's line, and at session start the undecided, refuted and
+        # set-aside hits, are dropped below, so the search asks for a few more, and the
+        # section is not left short.
+        top_k=input.top_k + OUT_OF_LINE_SLACK + (STARTUP_SLACK if input.mode == "startup" else 0),
         exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
@@ -1592,9 +1602,10 @@ async def _pack_memories(st: _PackState) -> None:
     found = list(out.results or [])
     taken_up_found = list(out.taken_up_results)
     if input.mode == "startup":
-        # An undecided memory answers queries, never the primer.
-        found = _decided_only(found)
-        taken_up_found = _decided_only(taken_up_found)
+        # An undecided, refuted or set-aside memory answers queries, never the primer: the
+        # memories and decisions sections print none, as the listing without a query.
+        found = _standing_only(found)
+        taken_up_found = _standing_only(taken_up_found)
     found, taken_up_found = pack_hits(found, taken_up_found, line, top_k=input.top_k)
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}

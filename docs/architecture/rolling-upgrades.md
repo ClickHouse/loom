@@ -6898,11 +6898,18 @@ full stop covers it.
      every line that serves such a row, answers its `use_guidance` with `inspect_only`
      and reason `evidence_refuted` or `not_pursued`, serves it below current search rows
      of equal relevance (`score_components.not_current_places`), and leaves it out of
-     session start, both sections of `memory.stack`, profiles, code-read lessons and
-     review brief listings. N-1 does none of this, so an N-1 replica serves such a row as a
-     current one until every replica is N. Clients read the two reasons through the open
-     `UseGuidanceReasonsItem` enum. Rollback: nothing stored. The mixed-version gate does
-     not check this rule.
+     session start (with a query or without), both sections of `memory.stack`, profiles,
+     code-read lessons and review brief listings; `memory.for_file` prints such a decision
+     or constraint on one capped line and never marks it `binding`. N-1 does none of this,
+     so an N-1 replica serves such a row as a current one until every replica is N. A
+     structured profile whose user holds set-aside decision rows counts other sources on N
+     than on N-1, so it may be rebuilt once more, one model call, each time the profile
+     worker's lease moves between N-1 and N; this ends when every replica is N. The
+     refuted legend part points at `memory.chain`, which a later release adds: until then
+     both builds answer it as an unknown operation, and `memory.get` on the row's key and
+     on the experiment its label names is the read. Clients read the two reasons through
+     the open `UseGuidanceReasonsItem` enum. Rollback: nothing stored. The mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

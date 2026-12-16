@@ -10,25 +10,23 @@ write, however close their texts: both stay active, unmerged and unflagged. Only
 `namespace.worklist` lists both rows with their kind.
 
 The refuted status is written through the store in the test process, where the
-hypothesis writer will write it. Runs against a real Control Plane + ClickHouse
+hypothesis writer will write it (`kinds_ops.add_tags`). Runs against a real Control Plane + ClickHouse
 (LOOM_BASE_URL); the fake embedder and LLM do.
 """
 
 from __future__ import annotations
 
 import json
-import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 
 from tests.integration._eventually import eventually
-from tests.integration._resources import unique_org
+from tests.integration.kinds_ops import KindsNamespace, add_tags, kinds_namespace
 
 pytestmark = pytest.mark.asyncio
 
-AGENT = "a"
 CLAIM = "Warming the cache before a deploy halves the first-minute latency"
 CLOSE = "Warming the cache before a deploy doubles the first-minute latency"
 QUERY = "warming the cache before a deploy latency"
@@ -50,88 +48,30 @@ FACTS = {
 }
 
 
-class _Namespace:
-    """One namespace of a fresh org, called with an admin token."""
-
-    def __init__(self, agent: Any, org: str, namespace: str) -> None:
-        self.agent, self.org, self.namespace = agent, org, namespace
-
-    async def call(self, op: str, **body: Any) -> dict[str, Any]:
-        sent = {"org": self.org, "namespace": self.namespace, "agent": AGENT, **body}
-        out: dict[str, Any] = await self.agent.transport.post(f"/v1/{op}", sent)
-        return out
-
-    async def set(self, key: str, value: str, memory_type: str, **kw: Any) -> dict[str, Any]:
-        return await self.call(
-            "memory.set", memory_key=key, value=value, memory_type=memory_type, **kw
-        )
-
-    async def search(self, query: str = QUERY, **kw: Any) -> list[dict[str, Any]]:
-        out = await self.call("memory.search", query=query, top_k=10, **kw)
-        return list(out["results"])
-
-    async def searched(self, keys: set[str], **kw: Any) -> list[dict[str, Any]]:
-        """The search's hits once every key in `keys` is among them."""
-        hits: list[dict[str, Any]] = []
-
-        async def _all() -> bool:
-            nonlocal hits
-            hits = await self.search(**kw)
-            return {h["memory_key"] for h in hits} >= keys
-
-        await eventually(_all, max_wait=20.0, description=f"{sorted(keys)} searchable")
-        return hits
-
-    async def rows(self) -> dict[str, dict[str, Any]]:
-        """Each key's live row as `memory.get` serves it."""
-        listed = await self.call("memory.list", limit=50)
-        return {
-            e["memory_key"]: await self.call("memory.get", memory_key=e["memory_key"])
-            for e in listed["entries"]
-        }
-
-
 @pytest.fixture
-async def ns(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[_Namespace]:
-    from loom import Agent
-
-    org, namespace = unique_org("kinds"), f"kinds-{uuid.uuid4().hex[:8]}"
-    token = mint_test_token(org=org, namespaces=[namespace], roles=["admin"])
-    async with Agent(
-        org=org, namespace=namespace, agent=AGENT, base_url=control_plane_url, api_key=token
-    ) as agent:
-        yield _Namespace(agent, org, namespace)
+async def ns(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[KindsNamespace]:
+    async with kinds_namespace(control_plane_url, mint_test_token, "kinds") as opened:
+        yield opened
 
 
-async def _add_tags(org: str, namespace: str, memory_id: str, tags: list[str]) -> None:
-    """Write a version of the row holding `tags` as well, through the store."""
-    from server.core.ch import get_client
-    from server.memory.store.lifecycle import write_versions_by_ids
-
-    ch = get_client()
-    await ch.connect()
-    try:
-        written = await write_versions_by_ids(
-            org,
-            [memory_id],
-            lambda row: {"tags": [*row.tags, *tags]},
-            namespace=namespace,
-            ch=ch,
-            strong=True,
-        )
-    finally:
-        await ch.disconnect()
-    assert written == 1
+async def _hits(ns: KindsNamespace, **kw: Any) -> list[dict[str, Any]]:
+    return list((await ns.search(QUERY, **kw))["results"])
 
 
-def _guidance(pack: dict[str, Any], ns: _Namespace, key: str) -> dict[str, Any]:
-    citation = f"memory:{ns.namespace}/{key}"
-    lines = [g for g in pack.get("use_guidance") or [] if g["citation"] == citation]
-    assert lines, (citation, pack.get("use_guidance"))
-    return dict(lines[0])
+async def _searched(ns: KindsNamespace, keys: set[str], query: str = QUERY) -> list[dict[str, Any]]:
+    return list((await ns.searched(keys, query))["results"])
 
 
-async def test_a_namespace_without_kinds_reads_no_kind_state(ns: _Namespace) -> None:
+async def _rows(ns: KindsNamespace) -> dict[str, dict[str, Any]]:
+    """Each key's live row as `memory.get` serves it."""
+    listed = await ns.call("memory.list", limit=50)
+    return {
+        e["memory_key"]: await ns.call("memory.get", memory_key=e["memory_key"])
+        for e in listed["entries"]
+    }
+
+
+async def test_a_namespace_without_kinds_reads_no_kind_state(ns: KindsNamespace) -> None:
     for key, value in FACTS.items():
         await ns.set(key, value, "semantic")
     decision = await ns.set(
@@ -140,7 +80,7 @@ async def test_a_namespace_without_kinds_reads_no_kind_state(ns: _Namespace) -> 
         "decision",
         tags=["decision", "decision:proposed"],
     )
-    await ns.searched({"deploy_day", "deploy_window"}, query="deploy cache")
+    await _searched(ns, {"deploy_day", "deploy_window"}, "deploy cache")
 
     bodies = {
         "memory.get": await ns.call("memory.get", memory_key="deploy_window"),
@@ -159,7 +99,7 @@ async def test_a_namespace_without_kinds_reads_no_kind_state(ns: _Namespace) -> 
         assert "kind_state" not in json.dumps(body), op
 
 
-async def test_a_hypothesis_row_reads_its_kind_on_every_read(ns: _Namespace) -> None:
+async def test_a_hypothesis_row_reads_its_kind_on_every_read(ns: KindsNamespace) -> None:
     # Pinned for memory.stack's pinned section, and about a file for memory.for_file.
     written = await ns.set("hyp:warm-cache", CLAIM, "hypothesis", pinned=True, files=[PATH])
     # The stack serves the pin with its state while the hypothesis is open, and leaves it
@@ -169,7 +109,7 @@ async def test_a_hypothesis_row_reads_its_kind_on_every_read(ns: _Namespace) -> 
     assert [(e["memory_key"], e["kind_state"]["status"]) for e in pinned] == [
         ("hyp:warm-cache", "open")
     ]
-    await _add_tags(ns.org, ns.namespace, written["memory_id"], REFUTED)
+    await add_tags(ns, written["memory_id"], REFUTED)
     want = {
         "kind": "hypothesis",
         "status": "refuted",
@@ -186,10 +126,10 @@ async def test_a_hypothesis_row_reads_its_kind_on_every_read(ns: _Namespace) -> 
     assert [e["kind_state"] for e in listed["entries"]] == [want]
     projected = await ns.call("memory.list", limit=10, fields=["value"])
     assert [e["kind_state"] for e in projected["entries"]] == [want]
-    hits = await ns.searched({"hyp:warm-cache"})
+    hits = await _searched(ns, {"hyp:warm-cache"})
     assert hits[0]["kind_state"] == want
     pack = await ns.call("context.pack", mode="task", query=QUERY)
-    assert _guidance(pack, ns, "hyp:warm-cache")["kind_state"] == want
+    assert ns.guidance(pack, "hyp:warm-cache")["kind_state"] == want
     stack = await ns.call("memory.stack")
     assert "hyp:warm-cache" not in [e["memory_key"] for e in stack["entries"]]
     for_file = await ns.call("memory.for_file", path=PATH)
@@ -198,7 +138,7 @@ async def test_a_hypothesis_row_reads_its_kind_on_every_read(ns: _Namespace) -> 
     ]
 
 
-async def test_search_filters_by_each_new_type(ns: _Namespace) -> None:
+async def test_search_filters_by_each_new_type(ns: KindsNamespace) -> None:
     rows = {
         "requirement": ("req:warm-cache", f"{CLAIM} must hold for every release"),
         "hypothesis": ("hyp:warm-cache", CLAIM),
@@ -207,11 +147,11 @@ async def test_search_filters_by_each_new_type(ns: _Namespace) -> None:
     }
     for memory_type, (key, value) in rows.items():
         await ns.set(key, value, memory_type)
-    await ns.searched({key for key, _ in rows.values()})
+    await _searched(ns, {key for key, _ in rows.values()})
 
     status = {"requirement": "", "hypothesis": "open", "experiment": "done"}
     for memory_type, want in status.items():
-        hits = await ns.search(memory_type=memory_type)
+        hits = await _hits(ns, memory_type=memory_type)
         assert [h["memory_key"] for h in hits] == [rows[memory_type][0]], memory_type
         assert hits[0]["memory_type"] == memory_type
         assert hits[0]["kind_state"] == {
@@ -221,20 +161,20 @@ async def test_search_filters_by_each_new_type(ns: _Namespace) -> None:
             "status_on": "",
             "set_aside": None,
         }
-    semantic = await ns.search(memory_type="semantic")
+    semantic = await _hits(ns, memory_type="semantic")
     assert [h["memory_key"] for h in semantic] == ["warm_cache"]
     assert "kind_state" not in semantic[0]
 
 
-async def _written_alone(ns: _Namespace, memory_type: str, rows: dict[str, str]) -> None:
+async def _written_alone(ns: KindsNamespace, memory_type: str, rows: dict[str, str]) -> None:
     """Write `rows` in order and check each stays active, unmerged and unflagged."""
     for key, value in rows.items():
         out = await ns.set(key, value, memory_type)
         assert out["memory_key"] == key and out["status"] == "active", out
         assert not out["duplicate_of"] and not out["merged_into_key"], out
         assert out["conflict_verdict"] in ("", "clear") and out["peers"] == [], out
-    await ns.searched(set(rows))
-    served = await ns.rows()
+    await _searched(ns, set(rows))
+    served = await _rows(ns)
     assert set(served) == set(rows)
     for key, row in served.items():
         assert row["value"] == rows[key] and row["status"] == "active", row
@@ -243,21 +183,21 @@ async def _written_alone(ns: _Namespace, memory_type: str, rows: dict[str, str])
     assert conflicts["rows"] == []
 
 
-async def test_two_hypotheses_under_two_keys_are_never_judged_revisions(ns: _Namespace) -> None:
+async def test_two_hypotheses_under_two_keys_are_never_judged_revisions(ns: KindsNamespace) -> None:
     await _written_alone(ns, "hypothesis", RESTATED)
 
 
-async def test_two_near_identical_experiments_write_without_conflict(ns: _Namespace) -> None:
+async def test_two_near_identical_experiments_write_without_conflict(ns: KindsNamespace) -> None:
     await _written_alone(ns, "experiment", RUNS)
 
 
-async def test_two_close_hypotheses_write_without_conflict(ns: _Namespace) -> None:
+async def test_two_close_hypotheses_write_without_conflict(ns: KindsNamespace) -> None:
     await _written_alone(ns, "hypothesis", OPPOSED)
 
 
 @pytest.mark.parametrize("rows", [RESTATED, RUNS, OPPOSED], ids=["restated", "runs", "opposed"])
 async def test_the_same_pairs_typed_semantic_are_judged(
-    ns: _Namespace, rows: dict[str, str]
+    ns: KindsNamespace, rows: dict[str, str]
 ) -> None:
     """The control for the three cases above: written as `semantic` rows, the second row of
     each pair is merged into the first or flagged against it."""
@@ -268,7 +208,7 @@ async def test_the_same_pairs_typed_semantic_are_judged(
 
 
 async def test_a_contradicts_link_between_two_hypotheses_opens_a_conflict(
-    ns: _Namespace,
+    ns: KindsNamespace,
 ) -> None:
     await ns.set("hyp:warm-cache", CLAIM, "hypothesis")
     await ns.set("hyp:cold-cache", CLOSE, "hypothesis")

@@ -63,6 +63,20 @@ describe("signed / whyTerms", () => {
     expect(terms.map(termText)).toEqual(["-3", "+0.25"]);
   });
 
+  it("shows one term when one move recorded its code and that it is not current", () => {
+    const terms = whyTerms({ code_changed_places: -3, not_current_places: -3, semantic: 0.25 });
+    expect(terms.map((t) => t.label)).toEqual(["code changed and not current", "semantic"]);
+    expect(terms.map(termText)).toEqual(["-3", "+0.25"]);
+  });
+
+  it("joins every term one move recorded", () => {
+    const terms = whyTerms({ not_current_places: -2, upstream_changed_places: -2, code_changed_places: -2 });
+    expect(terms.map((t) => t.label)).toEqual(["code and upstream changed and not current"]);
+    expect(terms.map(termText)).toEqual(["-2"]);
+    const upstream = whyTerms({ upstream_changed_places: -1, not_current_places: -1 });
+    expect(upstream.map((t) => t.label)).toEqual(["upstream changed and not current"]);
+  });
+
   it("keeps the two terms apart when their places differ", () => {
     const terms = whyTerms({ upstream_changed_places: -2, code_changed_places: -3 });
     expect(terms.map((t) => t.label)).toEqual(["code changed", "upstream changed"]);

@@ -65,7 +65,7 @@ async def test_list_undecided_only_where(kept: KeptCH) -> None:
     )
     assert count == 1
     others = await reads.list_by_namespace(
-        ident, scope=WHOLE_NAMESPACE, exclude_undecided=True, ch=kept
+        ident, scope=WHOLE_NAMESPACE, standing_only=True, ch=kept
     )
     assert sorted(r.memory_key for r in others) == ["adopted", "direct", "pinned_idea"]
 
@@ -120,7 +120,7 @@ async def test_session_start_and_the_stack_leave_refuted_and_set_aside_rows_out(
     await kept.execute(KIND_ROWS)
     ident = Identity(org="o", namespace="ns", agent="x")
     primer = await reads.list_by_namespace(
-        ident, scope=WHOLE_NAMESPACE, exclude_undecided=True, ch=kept
+        ident, scope=WHOLE_NAMESPACE, standing_only=True, ch=kept
     )
     assert sorted(r.memory_key for r in primer) == ["adopted", "direct", "hyp_open", "pinned_idea"]
     listed = await reads.list_by_namespace(ident, scope=WHOLE_NAMESPACE, ch=kept)

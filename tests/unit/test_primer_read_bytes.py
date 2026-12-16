@@ -1,7 +1,8 @@
-"""The session primer's listing (`reads.list_by_namespace` with `exclude_undecided`, as
+"""The session primer's listing (`reads.list_by_namespace` with `standing_only`, as
 `context.pack` lists at session start) leaves refuted and set-aside rows out with a
 predicate over the `memory_type` and `tags` it already reads: it selects no new column, and
-on clickhouse-local it reads no more bytes than the same statement without the predicate."""
+on clickhouse-local a namespace of facts reads the same bytes as the same statement without
+the predicate, and one holding kind rows at most 5% more."""
 
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ async def _primer_statement(**kw: Any) -> tuple[str, dict[str, Any]]:
 
 
 async def test_the_primer_leaves_not_current_rows_out_and_selects_no_new_column() -> None:
-    primer, _ = await _primer_statement(exclude_undecided=True)
+    primer, _ = await _primer_statement(standing_only=True)
     plain, _ = await _primer_statement()
     assert PREDICATE in primer and NOT_CURRENT_SQL not in plain
     assert primer.split("FROM", 1)[0] == plain.split("FROM", 1)[0]
@@ -77,7 +78,7 @@ async def test_the_not_current_filter_reads_no_more_bytes(
 ) -> None:
     """Fails when the filter reads a column the listing did not: a namespace of facts
     reads the same bytes, and one holding kind rows at most 5% more."""
-    sql, params = await _primer_statement(exclude_undecided=True)
+    sql, params = await _primer_statement(standing_only=True)
     setup = [ddl("memory"), _seed(states)]
     filtered = bytes_read(setup, sql, params)
     unfiltered = bytes_read(setup, sql.replace(PREDICATE, ""), params)

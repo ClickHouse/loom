@@ -301,9 +301,9 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
 
 
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
-    """Section 3: recent recall (excludes pinned, already returned, and undecided rows,
-    which are standing context in no mode). Returns the most recent recalled excerpt, the
-    knowledge section's fallback query."""
+    """Section 3: recent recall (excludes pinned, already returned, and undecided, refuted
+    or set-aside rows, which are standing context in no mode). Returns the most recent
+    recalled excerpt, the knowledge section's fallback query."""
     pinned_keys = {e.memory_key for e in fill.entries if e.section == "pinned"}
     # Recent recall is query-independent: it replays whatever was recalled
     # lately into every pack. A `medium` row (a contact detail) recalled by an

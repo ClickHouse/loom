@@ -261,7 +261,8 @@ def _placed(hit: Any) -> bool:
 
 
 # The marks a search sets on a hit to move it down, each with the score component that
-# records the places it moved: its code changed, or a memory it rests on changed.
+# records the places it moved: its code changed, a memory it rests on changed, or it is a
+# refuted or set-aside row.
 _RANK_DOWN_MARKS: Final = (
     ("_code_ranked_down", "code_changed_places"),
     ("_upstream_ranked_down", "upstream_changed_places"),
