@@ -932,3 +932,30 @@ def test_glob_matching_stays_within_one_directory() -> None:
     assert _glob_to_regex("src/**/*.ts").match("src/index.ts")
     assert _glob_to_regex("src/**/*.ts").match("src/deep/index.ts")
     assert _glob_to_regex("./src/*.ts").match("src/index.ts")
+
+
+def test_a_literal_file_include_reaches_a_member_outside_a_repository(
+    tmp_path: Path,
+) -> None:
+    """Outside a repository the working tree stands in for the tracked set:
+    a literal file include still reaches its member through the file it
+    names, as it does inside one."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src/index.ts"]}))
+    _write(tmp_path, "src/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "src/index.ts", "export const a = 1;\n")
+    assert discover_umbrella_projects(tmp_path) == ["src", "."]
+
+
+def test_a_js_exclude_on_a_typescript_only_tree_drops_no_members_outside_a_repository(
+    tmp_path: Path,
+) -> None:
+    """The working-tree probe set is real files too: `exclude: ["**/*.js"]`
+    on a tree of TypeScript sources matches no file and excludes no member."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["**/*.ts"], "exclude": ["**/*.js"]}),
+    )
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "app/src/a.ts", "export const a = 1;\n")
+    assert discover_umbrella_projects(tmp_path) == ["app", "."]
