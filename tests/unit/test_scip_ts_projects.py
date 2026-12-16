@@ -981,6 +981,12 @@ def test_delta_glob_question_at_component_start_does_not_match_a_leading_dot(
     assert _MOD._entry_matches("shared/helper.ts", "shared/?elper.ts")
     assert not _MOD._entry_matches("shared/.helper.ts", "shared/?elper.ts")
     assert _MOD._entry_matches("shared/h.lper.ts", "shared/h?lper.ts")
+    assert not _MOD._entry_matches("shared/.b.ts", "shared/??.ts")
+    assert _MOD._entry_matches("shared/ab.ts", "shared/??.ts")
+    assert not _MOD._entry_matches("shared/.helper.ts", "shared/?*.ts")
+    assert _MOD._entry_matches("shared/helper.ts", "shared/?*.ts")
+    assert not _MOD._entry_matches("shared/.helper.ts", "shared/*?.ts")
+    assert _MOD._entry_matches("shared/a.ts", "shared/*?.ts")
 
 
 def test_delta_glob_double_star_inside_a_component_stays_in_one_component(
@@ -1036,3 +1042,21 @@ def test_delta_glob_double_star_excludes_package_directories(tmp_path: Path) -> 
         == []
     )
     assert _MOD._entry_matches("shared/node_modules/x.ts", "shared/node_modules/*.ts")
+
+
+def test_delta_explicit_node_modules_include_matches_with_an_empty_exclude(
+    tmp_path: Path,
+) -> None:
+    """A literal node_modules include still names its files with `exclude: []`;
+    the package-folder guard applies only to wildcard components."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../node_modules/foo/*.ts"], "exclude": []}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["node_modules/foo/x.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["node_modules/bar/x.ts"], checkout=tmp_path) == []
