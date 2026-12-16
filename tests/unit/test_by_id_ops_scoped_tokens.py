@@ -194,9 +194,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # `resolve_namespaces` admits at viewer.
     # `_list_scope` builds `erasure.list`'s scope from the namespaces the gate lets the
     # caller read.
-    # `readable_repository` answers a repository only when `row_in_scope` admits its code
-    # namespace at viewer; `requested_repository` is `readable_repository` of the one a
-    # request names by `repo` or code `namespace`.
+    # `requested_repository` answers the repository a request names by `repo` or code
+    # `namespace` only when `row_in_scope` admits its code namespace at viewer.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -206,7 +205,6 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "_sync_namespaces",
         "resolve_namespaces",
         "_list_scope",
-        "readable_repository",
         "requested_repository",
     )
     # memory.apply_everywhere authorizes where it resolves the head it revises.

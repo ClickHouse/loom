@@ -66,7 +66,17 @@ def test_since_hex_without_dashes_is_a_commit(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["yesterday", "abc12", "a" * 41, "2026-13-01", "2026-12-01#x", "2026-12-01#99999999999", "#5"],
+    [
+        "yesterday",
+        "abc12",
+        "a" * 41,
+        "2026-13-01",
+        "2026-12-01#x",
+        "2026-12-01#99999999999",
+        "#5",
+        # A digit `str.isdigit` admits and `int` refuses.
+        "2026-12-01#²",
+    ],
 )
 def test_since_in_any_other_form_is_refused(text: str) -> None:
     with pytest.raises(ValidationError, match="^code.catch_up: "):
@@ -84,6 +94,13 @@ def test_until_a_date_runs_through_its_last_second() -> None:
 def test_until_names_no_position(text: str) -> None:
     with pytest.raises(ValidationError, match="^code.catch_up: "):
         cu.parse_until(text)
+
+
+@pytest.mark.parametrize("text", ["0001-01-01T00:00+01:00", "9999-12-31T23:59-01:00"])
+def test_an_offset_past_the_first_or_last_year_is_refused(text: str) -> None:
+    for parse in (cu.parse_since, cu.parse_until):
+        with pytest.raises(ValidationError, match="^code.catch_up: "):
+            parse(text)
 
 
 def test_the_default_window_is_thirty_days_to_the_second() -> None:

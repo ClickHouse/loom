@@ -66,7 +66,7 @@ from server.tasks.app.linked_runs import LinkedViews
 
 logger = logging.getLogger(__name__)
 
-_OP = "code.catch_up"
+_OP = cu.OP
 # The bounds of one answer, not settings, as code.why keeps its own: the runs listed for
 # one pull request and in all, the runs whose newest decisions are read and how many of
 # each, the decisions one pull request lists, the files whose linked decisions are read

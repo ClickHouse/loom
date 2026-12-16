@@ -84,7 +84,7 @@ async def insert(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> 
 async def insert_cursor(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """Write a position's receipt and wait for it: the caller answers that it is kept, and
     reads it back on the next call. A request waits on it, so it takes the request window
-    of the table's other waited async inserts."""
+    (`async_insert_settings()`), not the read batch's background one."""
     from server.core.repo_base import _default_client
 
     await (ch or _default_client()).insert(TABLE, rows, settings=async_insert_settings())
