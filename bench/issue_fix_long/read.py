@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Reads the per-session rows of the Loom long-task issue-fix benchmark and prints its result.
 
-    python3 read.py rows.jsonl tasks.json [--unplaced-dollars X]
+    python3 read.py rows.tsv tasks.json [--unplaced-dollars X]
     python3 read.py --selftest
 
-rows.jsonl: one JSON object a counted session with exactly these nine columns (the tab-separated
-table with the same header is read too): task, repository, arm (N = No Loom, L = Loom), repetition
-(1 to 5), dollars, wall_seconds, answered_requests, graded (yes or no), resolved (yes or no; blank
-where the session is not graded).
+rows.tsv: one line a counted session under a header of exactly these nine tab-separated columns
+(one JSON object a line with the same keys is read too): task, repository, arm (N = No Loom,
+L = Loom), repetition (1 to 5), dollars, wall_seconds, answered_requests, graded (yes or no),
+resolved (yes or no; blank where the session is not graded). A task's repetition holds one row an
+arm.
 tasks.json: a list of {"id", "repository", "group" ("older" or "newer"), "graded" (true or false),
 "source"}.
---unplaced-dollars: the server's model dollars that no session took; the result's first lines print
-them, and they are added to Loom in the reading of both groups together alone.
+--unplaced-dollars: the server's model dollars that no session took. They are printed, and added
+to Loom in the reading of both groups together alone.
 
 The rule was fixed before any session ran. Each group is read alone, over its own distinct tasks:
   older   dollars per resolved issue at -10% and seconds per resolved issue at -20%;
@@ -112,6 +113,11 @@ def load(rows_path, tasks_path):
         }
         for r in raw
     ]
+    cells = [(s["task"], s["arm"], s["rep"]) for s in S]
+    if len(set(cells)) != len(cells) or any(s["rep"] not in REPS for s in S):
+        sys.exit(
+            "a task's repetition (1 to 5) holds one row an arm: a row is repeated or out of it"
+        )
     return S, tasks
 
 
@@ -311,6 +317,7 @@ def read(S, tasks, unplaced=0.0):
     mine, floor = sums(S, tasks), sums(S, tasks, FLOOR_PAIRS)
     of = lambda rows, group: [t for t in rows if tasks[t["task"]]["group"] == group]  # noqa: E731
     out = {"sessions": {a: sum(s["arm"] == a for s in S) for a in ARMS}, "groups": {}}
+    out["unplaced_dollars"] = unplaced
     for group in GROUPS:
         g = figure(of(mine, group))
         out["groups"][group] = {"reading": g, "decision": decided(group, g)}
@@ -410,6 +417,11 @@ def text(j):
         f"intervals: 2.5% and 97.5% of {DRAWS} draws of a reading's distinct tasks, "
         f"seed {DRAW_SEED}",
     ]
+    if j["unplaced_dollars"]:
+        lines.append(
+            f"the server's model dollars that no session took: {j['unplaced_dollars']:.4f} "
+            "(added to Loom in the reading of both groups together alone)"
+        )
     for group in GROUPS:
         G = j["groups"][group]
         lines += _line(HEADS[group], G["reading"])
@@ -535,10 +547,16 @@ def selftest():
     assert near(
         j2["apart"]["both_groups_together"]["dollars_a_session"]["point"], (0.8 * 59 + 6.0) / 59 - 1
     )
+    assert "no session took: 6.0000" in text(j2) and "no session took" not in text(j)
     assert (
         verdict({"point": -0.15, "high": 0.01}, -0.10) == "reads more than 10%, not resolved"
         and level({"low": 0.01, "high": 0.2}) == "higher"
     )
+    # the rule's edges: a point on the line counts, an upper end of exactly 0 reaches 0
+    assert verdict({"point": -0.10, "high": -0.01}, -0.10) == "shown"
+    assert verdict({"point": -0.0999, "high": -0.01}, -0.10) == "not shown"
+    assert verdict({"point": -0.15, "high": 0.0}, -0.10) == "reads more than 10%, not resolved"
+    assert level({"low": -0.2, "high": 0.0}) == "level"
     print("read.py selftest: ok")
 
 

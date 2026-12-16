@@ -263,6 +263,7 @@ External harnesses with loom plugged in live in their own folders:
   `issue_fix_long/preregistration-full.txt` is the full text with the prediction made before the
   run, `issue_fix_long/tasks.json` the task list, and `issue_fix_long/read.py` prints every
   figure and verdict from `results/issue_fix_long_sessions.tsv`.
+  `results/issue_fix_long_hook_text.tsv` counts what the plugin's hooks put into each session.
   [Protocol](../docs/benchmarks/issue-fix-long.md).
 
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
