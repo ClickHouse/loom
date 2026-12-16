@@ -1,8 +1,9 @@
 """Each action on the release path that caches by default sets the input that turns its cache off.
 
 An action's default is no guarantee: setup-uv's `auto` restores and saves a cache
-on a manual dispatch, setup-node caches once a root package.json names npm, and
-trivy-action restores and saves the Trivy binary and its vulnerability database.
+on a manual dispatch, setup-node caches once a root package.json names npm,
+setup-buildx caches the buildx binary it downloads, and trivy-action restores and
+saves the Trivy binary and its vulnerability database.
 The release path is release.yml and every local workflow it calls, found by
 walking each job's `uses:`, so a newly called workflow is checked too."""
 
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CACHE_OFF = {
     "astral-sh/setup-uv": "enable-cache",
     "actions/setup-node": "package-manager-cache",
+    "docker/setup-buildx-action": "cache-binary",
     "aquasecurity/trivy-action": "cache",
 }
 
@@ -40,12 +42,13 @@ def _release_workflows() -> dict[str, dict[str, Any]]:
     return workflows
 
 
-def _caching_steps() -> Iterator[tuple[str, str, dict[str, Any]]]:
+def _caching_steps() -> Iterator[tuple[str, str, str, dict[str, Any]]]:
     for path, jobs in _release_workflows().items():
         for name, job in jobs.items():
             for step in job.get("steps", []):
-                if step.get("uses", "").partition("@")[0] in CACHE_OFF:
-                    yield path, name, step
+                action = step.get("uses", "").partition("@")[0]
+                if action in CACHE_OFF:
+                    yield path, name, action, step
 
 
 def test_the_release_path_includes_the_workflows_release_calls() -> None:
@@ -59,8 +62,7 @@ def test_the_release_path_includes_the_workflows_release_calls() -> None:
 def test_every_release_step_that_caches_by_default_turns_its_cache_off() -> None:
     found: set[str] = set()
     cached: list[str] = []
-    for path, job, step in _caching_steps():
-        action = step["uses"].partition("@")[0]
+    for path, job, action, step in _caching_steps():
         found.add(action)
         key = CACHE_OFF[action]
         if (step.get("with") or {}).get(key) is not False:
