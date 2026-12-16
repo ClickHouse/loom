@@ -225,7 +225,7 @@ def example(
 
 
 class TooLongToShow(Exception):
-    """A call holds more values than an example has characters."""
+    """A call holds more values than an example has characters, or a name longer than one."""
 
 
 # The name rule reads a field name in lower snake case; an object with no model holds

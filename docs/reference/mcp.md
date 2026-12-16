@@ -704,8 +704,9 @@ arguments."` followed by each field error, every unknown key with the field
   it cannot be listed (the rule for a name under Transport errors). The example
   is left out when it cannot be written as UTF-8. In the example, at any depth,
   a non-empty string, array or object under an argument whose name marks a
-  credential (such as `password`, `client_secret` or `access_token`, in any
-  case and with any separator: `clientSecret`, `X-Api-Key`) reads `…`, in the
+  credential (such as `password`, `client_secret` or `access_token`, also
+  written in camel case, in upper case or with another separator:
+  `clientSecret`, `CLIENT_SECRET`, `X-Api-Key`) reads `…`, in the
   text and in `structuredContent`, so a retry puts the value back; an argument
   the op declares with a fixed set of values, such as `credential_mode`, keeps
   its value. An op that changes
