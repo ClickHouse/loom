@@ -280,10 +280,20 @@ they decide on as a default:
 - `incident_context`, when it can read neither the incident (`core_incidents`, under
   the configured incident repository) nor the incident lifecycle table.
 
-The release health row (`tracker.release`, `memory.ask`) and the component risk row
-(`tracker.component`, `memory.ask`) are left out when their table is absent or their
-counts are defaults. The other reads of an optional table answer `tracker_unavailable`
-when it is absent, and read its defaults when it holds only its minimum.
+A `not_provided` section of `tracker.answer` lists what its read needs and does not have
+under `lacking`, and its line names them.
+
+These parts of a read are left out when their table is absent, and the read answers
+without them:
+
+- the release health row (`tracker.release`, `memory.ask`) and the component risk row
+  (`tracker.component`, `memory.ask`), also when their counts are defaults;
+- the instance mentions (`rel_instance_mentions`) of the incident and escalation context
+  reads;
+- the incident lifecycle row of `incident_context`, which still answers with the incident.
+
+The other reads of an optional table answer `tracker_unavailable` when it is absent, and
+read its defaults when it holds only its minimum.
 
 | Table                                        | Minimum columns                                                                                                                                                                                        |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -437,6 +447,10 @@ schema through the source's own credential (`system.columns`, or `DESCRIBE` per 
 that is hidden) and caches the verdict for `LOOM_TRACKER_CONTRACT_TTL_S` (3,600 s), a
 failed one for 60 s so a fixed view is picked up within a minute. A source that fails
 answers every read `tracker_unavailable` naming what is missing, never a partial answer.
+When a `DESCRIBE` of an optional table fails for a reason other than its absence, such as
+a refusal or a timeout, that table and the ones not yet described are unknown: a
+`tracker.answer` section that needs one is read, not answered `not_provided`, and the
+parts of a read listed under [optional tables](#optional-tables) are left out.
 `tracker.source.check` runs the check on demand.
 
 ## Related

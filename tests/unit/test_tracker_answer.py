@@ -2,6 +2,7 @@
 into named templates; the router runs them against one tracker namespace and
 reports per section what it searched, `restricted_required` for incident /
 escalation / customer / instance templates on a standard namespace,
+`not_provided` for a template whose table or deciding column the source lacks,
 `tracker_unavailable` when the source fails, `empty` for no rows; the readers
 enforce the restricted class themselves and every statement is keyed or
 index-served; memory.ask hands the shapes it does not know to the same
@@ -556,8 +557,11 @@ async def test_prs_touching_is_not_provided_by_a_source_without_pr_file_lists(mo
     (sec,) = ans.sections
     assert sec.template == "prs_touching" and sec.status == "not_provided" and seen == []
     assert "rows" not in sec.as_dict() and sec.ms == 0.0
-    line = router.render_lines(ans)[0]
-    assert line.startswith("Merged PRs touching this path: the tracker source does not record")
+    assert sec.as_dict()["lacking"] == ["github_prs.affected_file_paths"]
+    assert router.render_lines(ans) == [
+        "Merged PRs touching this path: not provided, it needs github_prs.affected_file_paths "
+        "(template prs_touching)."
+    ]
     # `memory.ask` answers such a question from memories, not with a record of nothing
     assert await ask._catalogue("PRs last week touching src/Storage/", ORG, PUB, "x") == ([], "")
 
@@ -637,7 +641,8 @@ async def test_an_incident_context_is_not_provided_without_either_incident_table
     """Neither `core_incidents` nor the incident lifecycle table: the incident's section
     is `not_provided`, unread, where a read would fail on the absent table. With the
     lifecycle table and no incident repository the lifecycle is read alone, and the
-    absent incidents table never is."""
+    absent incidents table never is. With neither the lifecycle table nor an incident
+    repository, the section names the unset repository with the absent table."""
     from tests.unit.test_tracker_sources import _full_schema
 
     monkeypatch.setattr(settings, "tracker_restricted_repos_json", '{"incident": "acme/incidents"}')
@@ -655,6 +660,14 @@ async def test_an_incident_context_is_not_provided_without_either_incident_table
     ans = await router.answer("incident #2124", org=ORG, tracker_namespace=PRIV)
     assert [(s.template, s.status) for s in ans.sections] == [("incident_context", "empty")]
     assert len(seen) == 1 and "FROM qa_intelligence.slack_incidents FINAL" in seen[0]
+    described = _full_schema()
+    del described["slack_incidents"]
+    reports.reset_for_tests()
+    seen = _checked_source(monkeypatch, described)
+    ans = await router.answer("incident #2124", org=ORG, tracker_namespace=PRIV)
+    (sec,) = ans.sections
+    assert sec.status == "not_provided" and seen == []
+    assert sec.lacking == ["incident repository", "slack_incidents"]
 
 
 def test_op_is_registered_experimental_viewer_read() -> None:

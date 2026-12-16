@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -291,6 +292,9 @@ class ContractReport:
     type_mismatches: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     optional_present: list[str] = field(default_factory=list)
     optional_incomplete: dict[str, list[str]] = field(default_factory=dict)
+    # optional tables a failed DESCRIBE left unknown (a hidden catalogue is
+    # described table by table): neither provided nor known to be absent
+    undescribed: list[str] = field(default_factory=list)
     features: dict[str, bool] = field(default_factory=dict)
     # Contract columns the source expresses another way
     # (table → column → expression), and those it does not provide at all
@@ -530,12 +534,19 @@ def diff(
     database: str,
     described: Described,
     columns: dict[str, dict[str, str]] | None = None,
+    *,
+    undescribed: Iterable[str] = (),
 ) -> ContractReport:
     """Compare a described schema with the contract — pure. `columns` is the
     source's configured renames, table → {contract column: live column}: a live
-    column serves the contract column it names, verified like the column itself."""
+    column serves the contract column it names, verified like the column itself.
+    `undescribed`: the tables `describe` left unknown."""
     rep = ContractReport(
-        source=source, database=database, checked_at=time.monotonic(), described=described
+        source=source,
+        database=database,
+        checked_at=time.monotonic(),
+        described=described,
+        undescribed=list(undescribed),
     )
     described = _renamed(rep, described, columns or {})
     for table, want in REQUIRED.items():

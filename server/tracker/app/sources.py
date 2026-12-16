@@ -670,7 +670,7 @@ async def _probe_or_refuse(
     if mapping is not None:
         mapped = _mapped_report_or_refuse(name, database, user, mapping, probe, refuse_contract)
         return probe, mapped
-    report = record_contract.diff(name, database, probe.described)
+    report = record_contract.diff(name, database, probe.described, undescribed=probe.undescribed)
     if not report.ok and refuse_contract:
         raise ValidationError(
             f"{database} does not meet the record contract: {report.summary()} "

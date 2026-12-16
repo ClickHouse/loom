@@ -301,8 +301,9 @@ class ItemReads(SourceBase):
     ) -> dict[str, dict[str, Any]]:
         """The newest nightly snapshot row per component (≤ 64). Snapshots
         are repository-agnostic aggregates (counts, ratios); any tracker namespace
-        serves them. None when the source lacks the snapshot's counts: the ask
-        route reads this outside the router's `needs`."""
+        serves them. An empty dict when the source lacks the snapshot's counts:
+        `tracker.component` and the ask route call this outside the router's
+        `needs`."""
         comps = sorted({str(c) for c in components if c})[:64]
         if not comps or await self.lacking(RISK_SNAPSHOT):
             return {}
@@ -353,9 +354,9 @@ class ItemReads(SourceBase):
         repos = self.repos()
         if not repos:
             return []
-        # The health row reads an optional table; a source without it, or
-        # without its counts, answers the blockers alone instead of failing
-        # the read or claiming no blocker.
+        # The health row reads an optional table; a source without it, not
+        # known to have it, or without its counts, answers the blockers alone
+        # instead of failing the read or claiming no blocker.
         health = (
             f"""
             UNION ALL
@@ -368,7 +369,7 @@ class ItemReads(SourceBase):
                 ORDER BY computed_at DESC
                 LIMIT 1
             )"""
-            if not await self.lacking(_HEALTH)
+            if not await self.lacking(_HEALTH, unknown_lacks=True)
             else ""
         )
         sql = f"""

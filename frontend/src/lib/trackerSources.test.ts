@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { joinState } from "./joinActions";
 import {
   canAdminister,
+  contractRows,
   FEED_ERROR_TEXT,
   feedErrorText,
   feedProviderLabel,
@@ -13,6 +14,7 @@ import {
   namespaceState,
   operatorOwned,
   sortSources,
+  type TrackerContractReport,
   type TrackerSource,
   type TrackerSourceNamespace,
 } from "./trackerSources";
@@ -237,5 +239,26 @@ describe("mappingProblems", () => {
   it("asks for the items table first when it is absent, and nothing for no mapping", () => {
     expect(mappingProblems(null)).toEqual([]);
     expect(mappingProblems({ version: 1, tables: {} })).toEqual(["Pick the table that holds your items."]);
+  });
+});
+
+describe("contractRows", () => {
+  it("says which columns of a present optional table are read another way or as a default", () => {
+    const report: TrackerContractReport = {
+      ok: true,
+      summary: "ok",
+      optional_present: ["core_incidents", "slack_threads"],
+      aliased: { core_incidents: { has_test: "toUInt8(metadata.has_test.:Bool)" } },
+      defaulted: { core_incidents: { url: "''", closed_at: "toDateTime(0)" } },
+    };
+    expect(contractRows(report).filter((r) => !r.required)).toEqual([
+      {
+        table: "core_incidents",
+        required: false,
+        state: "aliased",
+        detail: "optional, present; read another way: has_test; not provided: url, closed_at",
+      },
+      { table: "slack_threads", required: false, state: "ok", detail: "optional, present" },
+    ]);
   });
 });

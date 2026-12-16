@@ -38,12 +38,13 @@ def _tables_of_interest() -> list[str]:
 
 async def describe(
     credential: str, database: str, *, budget_s: float = 5.0, query: Any | None = None
-) -> Described:
+) -> tuple[Described, list[str]]:
     """table → column → type for the contract's tables, through the source's
     credential: `system.columns` in one statement, and `DESCRIBE` per table
-    when the catalogue is not readable by that user. `query`
-    (`async (sql, params) -> rows`) replaces the configured client — the
-    onboarding probe describes a source before it is configured."""
+    when the catalogue is not readable by that user; and the tables a failed
+    `DESCRIBE` left unknown. `query` (`async (sql, params) -> rows`) replaces
+    the configured client — the onboarding probe describes a source before it
+    is configured."""
     from server.tracker.store.source import qa_intel
 
     async def _q(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -68,12 +69,14 @@ async def describe(
             r.get("type") or ""
         )
     if any(t in out for t in REQUIRED):
-        return out
+        return out, []
     # The catalogue is hidden from this user: ask each table, the required ones
-    # first. An optional table it may not describe is absent, and the first such
-    # refusal leaves the rest unasked: a user denied them all costs the source's
-    # breaker one failure, not one per table.
-    for table in [*REQUIRED, *(t for t in tables if t not in REQUIRED)]:
+    # first. An absent optional table is passed over. A failed DESCRIBE of one
+    # (refused, timed out) leaves it and the rest unasked and unknown, neither
+    # present nor absent: a user denied them all costs the source's breaker one
+    # failure, not one per table.
+    order = [*REQUIRED, *(t for t in tables if t not in REQUIRED)]
+    for i, table in enumerate(order):
         try:
             desc = await asyncio.wait_for(
                 _q(f"DESCRIBE TABLE {database}.{table}"), timeout=budget_s
@@ -85,9 +88,9 @@ async def describe(
             log.info("contract[%s] DESCRIBE %s.%s: %s", credential, database, table, e)
             if absent or table in REQUIRED:
                 continue
-            break
+            return out, order[i:]
         out[table] = {str(r.get("name") or ""): str(r.get("type") or "") for r in desc}
-    return out
+    return out, []
 
 
 async def describe_mapped(
@@ -160,8 +163,14 @@ async def check(credential: str, database: str) -> ContractReport:
         live = await describe_mapped(credential, database, mp)
         rep = diff_mapped(credential, database, mp, live)
     else:
-        described = await describe(credential, database)
-        rep = diff(credential, database, described, _sources.column_renames(credential))
+        described, undescribed = await describe(credential, database)
+        rep = diff(
+            credential,
+            database,
+            described,
+            _sources.column_renames(credential),
+            undescribed=undescribed,
+        )
     reports.remember(credential, rep)
     if not rep.ok:
         log.error(

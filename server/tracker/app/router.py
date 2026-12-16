@@ -106,6 +106,8 @@ class Section:
     rows: Any = None
     cites: str = ""
     ms: float = 0.0  # wall time of the read; 0 when nothing was read
+    # not_provided: what the read needs and does not have
+    lacking: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -120,6 +122,8 @@ class Section:
         }
         if self.status == "served":
             out["rows"] = self.rows
+        elif self.status == "not_provided":
+            out["lacking"] = list(self.lacking)
         return out
 
 
@@ -199,7 +203,7 @@ async def _run_step(
         return sec
     if lacking:
         logger.info("tracker.answer %s not provided: %s", t.name, ", ".join(lacking))
-        sec.status = "not_provided"
+        sec.status, sec.lacking = "not_provided", list(lacking)
         _record(sec, 0.0, restricted)
         return sec
     sec.rows = _jsonable(rows)
@@ -359,7 +363,7 @@ def render_lines(ans: TrackerAnswer, *, max_rows: int = 5) -> list[str]:
     """Prose lines a record answer can carry: a head per served section and
     up to `max_rows` cited rows; a `restricted_required` section is one line
     naming what exists behind the restricted namespace, a `not_provided` one a
-    line saying the source does not record it."""
+    line naming what it needs and does not have."""
     lines: list[str] = []
     for s in ans.sections:
         if s.status == "restricted_required":
@@ -370,8 +374,7 @@ def render_lines(ans: TrackerAnswer, *, max_rows: int = 5) -> list[str]:
             continue
         if s.status == "not_provided":
             lines.append(
-                f"{s.title}: the tracker source does not record what this needs "
-                f"(template {s.template})."
+                f"{s.title}: not provided, it needs {', '.join(s.lacking)} (template {s.template})."
             )
             continue
         if s.status != "served":

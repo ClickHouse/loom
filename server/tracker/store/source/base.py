@@ -96,12 +96,15 @@ class SourceBase:
     def known(self) -> bool:
         return self.cfg is not None
 
-    async def lacking(self, needs: Iterable[str]) -> list[str]:
+    async def lacking(self, needs: Iterable[str], *, unknown_lacks: bool = False) -> list[str]:
         """Which of `needs` (`table` or `table.column`) the source does not hold:
         a table it does not provide, or a column it lacks or reads as a default.
         Admission runs first, as before a read, so an unchecked source is
         checked before the verdict; with no contract enforced nothing is known
-        and nothing is lacking. Raises `TrackerUnavailable` as a read would."""
+        and nothing is lacking. A table the check could not describe is unknown:
+        not lacking, so the read runs, unless `unknown_lacks` — for a part of a
+        larger read, which an absent table would fail as a whole. Raises
+        `TrackerUnavailable` as a read would."""
         await self._admit()
         assert self.cfg is not None
         rep = contract_reports.cached(self.cfg.credential)
@@ -110,7 +113,10 @@ class SourceBase:
         out: list[str] = []
         for need in needs:
             table, _, column = need.partition(".")
-            if not rep.provides(table) or (column and not rep.has_column(table, column)):
+            if table in rep.undescribed:
+                if unknown_lacks:
+                    out.append(need)
+            elif not rep.provides(table) or (column and not rep.has_column(table, column)):
                 out.append(need)
         return out
 

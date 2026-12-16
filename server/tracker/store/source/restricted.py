@@ -32,6 +32,10 @@ _RCA_COLS = (
 )
 
 
+async def _no_rows() -> list[dict[str, Any]]:
+    return []
+
+
 def restricted_repo(kind: str) -> str:
     """The `Org/repo` whose numbers name `kind` records ("escalation", "incident"),
     from `tracker_restricted_repos_json`; '' when none is configured."""
@@ -217,6 +221,8 @@ class RestrictedReads(SourceBase):
         self._require_restricted("incident context")
         repo = restricted_repo("incident")
         lacking = await self.lacking(("core_incidents", "slack_incidents"))
+        if not repo:  # Loom's setting, not the source: no number names an incident
+            lacking.insert(0, "incident repository")
         head = bool(repo) and "core_incidents" not in lacking
         if not head and "slack_incidents" in lacking:
             raise NotProvided(lacking)
@@ -265,7 +271,9 @@ class RestrictedReads(SourceBase):
         # an incident carries its recorded root cause (the RCA columns, about
         # one incident in five with a confidence): read it with the head
         extra = _RCA_COLS if table == "core_incidents" else ""
-        # an optional table: a source without it names no instance
+        # an optional table: a source without it, or not known to have it,
+        # names no instance
+        has_mentions = not await self.lacking(("rel_instance_mentions",), unknown_lacks=True)
         mentions_read = (
             self._rows(
                 "doc_instances",
@@ -275,8 +283,8 @@ class RestrictedReads(SourceBase):
                 {"id": doc_id},
                 cache_key=["mentions", doc_id],
             )
-            if not await self.lacking(("rel_instance_mentions",))
-            else asyncio.sleep(0, result=[])
+            if has_mentions
+            else _no_rows()
         )
         head, linked, mentions = await asyncio.gather(
             self._rows(

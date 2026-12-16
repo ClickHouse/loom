@@ -394,8 +394,10 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
   answer `not_provided`, never `empty`, when the source lacks their table or fills a
   column they decide on with a default, such as the file list `prs_touching` reads. On
   a source without `github_issues.has_test` the bug board's `untested` is null in every
-  cell, never a count. Other reads of an absent optional table answer
-  `tracker_unavailable` ([optional tables](record-contract.md#optional-tables)).
+  cell, never a count. The release health row, the component risk row, the instance
+  mentions and the incident lifecycle row are left out when their table is absent, and
+  other reads of an absent optional table answer `tracker_unavailable`
+  ([optional tables](record-contract.md#optional-tables)).
 
 ## Related
 

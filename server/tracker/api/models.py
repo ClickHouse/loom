@@ -286,7 +286,8 @@ class TrackerAnswerOutput(BaseModel):
     # The anchors the plan used: the prose's merged with the ones passed in.
     anchors: dict[str, Any] = Field(default_factory=dict)
     # [{template, title, access, params, why, status served|empty|restricted_required|
-    #   not_provided|tracker_unavailable|planned, cites, rows}]
+    #   not_provided|tracker_unavailable|planned, cites, rows (served),
+    #   lacking (not_provided: the tables, columns or setting the read needs)}]
     sections: list[dict[str, Any]] = Field(default_factory=list)
     # one string per section: template(params) — what was searched
     searched: list[str] = Field(default_factory=list)
