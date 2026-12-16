@@ -679,6 +679,7 @@ _RESULTS = {
     "go": "CodeScipGoDeltaResult",
     "typescript": "CodeScipTsDeltaResult",
     "python": "CodeScipPyDeltaResult",
+    "clang": "CodeScipDeltaResult",
 }
 
 
@@ -702,6 +703,63 @@ async def test_a_file_the_fast_tier_writes_while_a_native_build_runs_reads_stale
     assert await repo.scip_stale_paths(org, ns, [path]) == {path}
     # the next pass finds the tier current at `2`, and stamps it with its own start
     await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
+    assert await repo.scip_stale_paths(org, ns, [path]) == (set() if written == C2 else {path})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("written", [C2, C3], ids=["target", "later"])
+@pytest.mark.parametrize("tier", ["python", "clang"])
+async def test_a_file_the_fast_tier_writes_after_a_build_s_move_reads_current_from_a_later_pass(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, written: str
+) -> None:
+    """The Python and C++ workers stamp a build's watermark when they move it, so a row the
+    fast tier writes after that second reads stale by its age, also on a branch that does
+    not move again. A later pass that finds the tier current at `2` moves the stamp past
+    the row when it was indexed at `2`; a row of a later commit stays stale."""
+    from server.code.app.index import gitrepo
+    from server.code.workers import scip_delta as cpp_worker
+    from server.code.workers import scip_py_delta as py_worker
+
+    worker, path = (py_worker, PY) if tier == "python" else (cpp_worker, CPP)
+    org, ns = unique_org(f"scip-{tier}-after-move"), f"code-{tier}-after-move"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(180))
+    await apply_delta(repo, org, ns, ScipDelta(commit=C1, files=[_go_file(path)]), tier=tier)
+    await _tiers_ran(repo, org, ns, _ago(120), [worker.WATERMARK], monkeypatch, commit=C1)
+    await repo.set_state(org, ns, "git_head", C2)
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=C2))
+    delta = {"delta_version": 1, "commit": C2, "files": [_go_file(path).model_dump()]}
+
+    def build(out: Path) -> None:
+        out.write_text(json.dumps(delta))
+
+    if tier == "python":
+
+        async def py_harness(co: Path, base: str, head: str, out: Path, **_: Any) -> None:
+            build(out)
+
+        monkeypatch.setattr(worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+        monkeypatch.setattr(worker, "git", AsyncMock())
+        monkeypatch.setattr(worker, "_run_harness", py_harness)
+    else:
+
+        async def cpp_harness(*_: Any, out_dir: Path, **__: Any) -> tuple[int, str, Unmasked]:
+            build(out_dir / "delta.json")
+            return 0, "", Unmasked(b"")
+
+        paths = (tmp_path, "scip-clang", tmp_path, None)
+        monkeypatch.setattr(worker, "_resolve_paths", lambda cfg: paths)
+        monkeypatch.setattr(worker, "move_checkout", AsyncMock())
+        monkeypatch.setattr(worker, "run_harness", cpp_harness)
+    cfg = repo_config(org=org, namespace=ns, scip_producer=tier, git_branch="main")
+    await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
+    assert await repo.get_state(org, ns, worker.WATERMARK) == C2
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(-1), written)  # after the move's stamp
+    assert await repo.scip_stale_paths(org, ns, [path]) == {path}
+    with monkeypatch.context() as clock:
+        clock.setattr(worker, "target_stamp", lambda: _ago(-2))  # a later pass's start
+        await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
+    assert await repo.get_state(org, ns, worker.WATERMARK) == C2
     assert await repo.scip_stale_paths(org, ns, [path]) == (set() if written == C2 else {path})
 
 

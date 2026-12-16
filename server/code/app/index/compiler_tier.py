@@ -859,7 +859,8 @@ async def restamp_current(
     to `stamp` (`target_stamp`) when the tier has a file row newer than the watermark's
     stamp and every such row was indexed at `target` (`indexed_commit`): it holds the
     content the build compiled. So a file the fast tier wrote from the target while the
-    last build ran reads current from a later pass on. A newer row of another commit, from
+    last build ran, or after a Python or C++ build's move, which stamps the watermark as it
+    moves it, reads current from a later pass on. A newer row of another commit, from
     a fast tier on another host whose mirror is ahead of this one, keeps them all stale.
     A watermark whose stamp is not before `stamp`, or that a Go batch wrote (its detail
     names the batch, which vouches only for the modules it holds), stays as it is, and so

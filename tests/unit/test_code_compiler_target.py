@@ -240,19 +240,27 @@ def test_the_stamp_is_the_margin_before_this_second(monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("worker", "result"),
-    [("scip_ts_delta", "CodeScipTsDeltaResult"), ("scip_go_delta", "CodeScipGoDeltaResult")],
+    ("worker", "result", "fence_first"),
+    [
+        ("scip_ts_delta", "CodeScipTsDeltaResult", True),
+        ("scip_go_delta", "CodeScipGoDeltaResult", True),
+        ("scip_py_delta", "CodeScipPyDeltaResult", False),
+        ("scip_delta", "CodeScipDeltaResult", False),
+    ],
 )
 @pytest.mark.parametrize("held", [False, True], ids=["settled", "fence-held"])
 async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
-    monkeypatch: pytest.MonkeyPatch, worker: str, result: str, held: bool
+    monkeypatch: pytest.MonkeyPatch, worker: str, result: str, fence_first: bool, held: bool
 ) -> None:
     """A file row the fast tier writes while the build runs is newer than the watermark,
     so it reads stale against the build instead of current with its edges; a pass that
     finds the tier current re-stamps it (`restamp_current`). Between the stamp and the
     target it takes and gives up the file-rows fence, so every row stamped before the
     stamp is there for those reads; a held fence holds the pass before it reads
-    anything (`FileRowsHeld`)."""
+    anything (`FileRowsHeld`). The Python and C++ passes stamp a build's watermark when
+    they move it (`move_watermark`), and a row the fast tier writes from the build's
+    commit after that stamp reads stale too: a pass that finds the tier current takes the
+    stamp before it reads its target and the fence after, before the restamp reads."""
     import importlib
 
     from server.code.store.index import base as store_base
@@ -291,15 +299,12 @@ async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
         monkeypatch.setattr(w, "_kept_when_nothing_built", AsyncMock(return_value=False))
     repo = _repo("c" * 40, **{w.WATERMARK: "c" * 40})
     cfg = repo_config(org="org", namespace="n")
+    before = ["stamp"] if fence_first else ["stamp", "target"]
     if held:
         with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of org/n"):
             await w._run_repo(repo, cfg, getattr(w, result)())
-        assert steps == ["stamp"]
+        assert steps == before
         return
     await w._run_repo(repo, cfg, getattr(w, result)())
-    assert steps == [
-        "stamp",
-        "fence [('org', 'n')]",
-        "target",
-        f"restamp {w.PRODUCER} {w.WATERMARK} c {_STAMP}",
-    ]
+    fenced = ["fence [('org', 'n')]", "target"] if fence_first else ["fence [('org', 'n')]"]
+    assert steps == [*before, *fenced, f"restamp {w.PRODUCER} {w.WATERMARK} c {_STAMP}"]

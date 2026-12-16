@@ -40,8 +40,10 @@ from server.code.app.index.compiler_tier import (
     refusal_held,
     resolve_binary,
     resolve_checkout,
+    restamp_current,
     run_harness,
     run_tier,
+    target_stamp,
 )
 from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
@@ -105,17 +107,25 @@ def _delta_shape() -> dict[str, object]:
 
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult) -> None:
+    from server.code.app.index.scip_delta import apply_delta, move_watermark, settle_file_rows
+
+    stamp = target_stamp()  # before the target: the stamp a current pass restamps to
     target = await compiler_target(repo, cfg)
     scip_commit, past, _ = await read_watermark(repo, cfg, WATERMARK)
     if not target or not scip_commit:
         # code_scip_full seeds scip_commit with the entry's first full index
         result.skipped.append(f"{cfg.namespace}: watermarks not seeded")
         return
+    if target == scip_commit:
+        # a file the fast tier wrote from the target after a build's move (this worker's or
+        # code_scip_full's) reads stale by its age until a pass moves the stamp past it;
+        # the rows stamped before `stamp` have landed for its reads
+        await settle_file_rows(cfg.org, cfg.namespace)
+        await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
+        return  # compiler tier is current
     shape = _delta_shape()  # one read for the harness and its hold
-    if target == scip_commit or await refusal_held(
-        repo, cfg, WATERMARK, scip_commit, target, result, shape
-    ):
-        return  # compiler tier is current, or its delta at target was refused
+    if await refusal_held(repo, cfg, WATERMARK, scip_commit, target, result, shape):
+        return  # its delta at target was refused
 
     checkout, scip_clang_abs, bare, missing = await asyncio.to_thread(_resolve_paths, cfg)
     if missing:
@@ -131,8 +141,6 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
     # pins, and only the ones at the target itself; it fetches the URLs the
     # repository's .gitmodules names, so it goes through the egress proxy.
     await move_checkout(checkout, bare, target, cfg)
-
-    from server.code.app.index.scip_delta import apply_delta, move_watermark
 
     with tempfile.TemporaryDirectory(prefix="scip_delta_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"

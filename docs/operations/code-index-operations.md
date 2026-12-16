@@ -2662,7 +2662,10 @@ the stamp forward leaves it as it is until no write that read the row can still 
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
 mark (below), so on those tiers a file the fast tier writes while a build runs can read
-current against that build when its row was indexed at a commit the build contains. A JVM
+current against that build when its row was indexed at a commit the build contains. One
+written after that stamp reads stale by its age until a later Python or C++ pass that
+finds the tier current moves the stamp forward, as above, also on a branch that does not
+move again. A JVM
 batch is stamped when the fast tier reached the commit it built (its delta's
 `indexed_at`), and its `.java` and `.scala` rows read current when written before that
 second or indexed at that commit: it reads and marks no row, and takes no fence.
