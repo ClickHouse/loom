@@ -148,16 +148,18 @@ class OrgSnapshots[V]:
 class NamedEntries[V]:
     """A cache of registry values keyed (org, namespace) that notices keep current: a
     notice drops the entry it names, and a move that names nothing every entry of the
-    org. An entry holds the count of its org's whole drops when it was put, and a read
-    serves it only while that count stands, so a whole drop touches no entry. `put` keeps
-    nothing read while a notice of its org arrived: the read may have begun before that
-    change committed. Under ClickHouse-only no notice arrives and the entries live their
-    TTL."""
+    org. An entry holds the count of its org's whole drops when it was put, and the cache
+    treats it as expired once that count moved (`TtlCache.voided`), so a whole drop visits
+    no entry and the entries it voided leave like expired ones, not counted as evictions.
+    `put` keeps nothing read while a notice of its org arrived: the read may have begun
+    before that change committed. Under ClickHouse-only no notice arrives and the entries
+    live their TTL."""
 
     def __init__(self, cache: TtlCache[tuple[str, str], tuple[int, V]]) -> None:
         self._cache = cache
         self._heard: dict[str, int] = {}
         self._dropped: dict[str, int] = {}
+        cache.voided = self._voided
         grant_cache.on_namespace(self._drop)
 
     def heard(self, org: str) -> int:
@@ -170,12 +172,7 @@ class NamedEntries[V]:
     def get[D](self, key: tuple[str, str], default: D) -> V | D: ...
     def get(self, key: tuple[str, str], default: Any = None) -> Any:
         hit = self._cache.get(key)
-        if hit is None:
-            return default
-        if hit[0] != self._dropped.get(key[0], 0):
-            self._cache.pop(key)
-            return default
-        return hit[1]
+        return default if hit is None else hit[1]
 
     def put(
         self, key: tuple[str, str], value: V, heard: int, *, started: float | None = None
@@ -190,6 +187,9 @@ class NamedEntries[V]:
 
     def clear(self) -> None:
         self._cache.clear()
+
+    def _voided(self, key: tuple[str, str], hit: tuple[int, V]) -> bool:
+        return hit[0] != self._dropped.get(key[0], 0)
 
     def _drop(self, org: str, namespace: str | None) -> None:
         self._heard[org] = self.heard(org) + 1
