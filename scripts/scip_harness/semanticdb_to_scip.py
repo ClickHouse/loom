@@ -353,8 +353,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--semanticdb-dir",
         default="",
-        help="a META-INF/semanticdb directory under a target/ (Maven's target/classes/, "
-        "sbt's target/scala-<version>/meta/) to convert",
+        help="a META-INF/semanticdb directory a build wrote under a target/ (main or test "
+        "output) to convert",
     )
     p.add_argument(
         "--merge-from",
