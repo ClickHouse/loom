@@ -7241,9 +7241,9 @@ full stop covers it.
      no guard and no sender, as N-1. A rollback is the full stop's restore; N-1 does not
      read the table. The mixed-version gate does not check this rule.
 
-369. **The namespace registry's Postgres head** (`loom.namespaces`, Postgres migration
-     `066_namespaces.sql`): under the Postgres authority N writes every registry row to the
-     head and owes its ClickHouse row to the mirror sender (rule 359), refuses any other
+374. **The namespace registry's Postgres head** (`loom.namespaces`, Postgres migration
+     `068_namespaces.sql`): under the Postgres authority N writes every registry row to the
+     head and owes its ClickHouse row to the mirror sender (rule 373), refuses any other
      ClickHouse write to `loom.namespaces`, and answers an explicit registry write 503
      `PUBLICATION_PENDING` with `committed: true` once the call's other steps ran and its
      row has waited `LOOM_PG_MIRROR_WAIT_S` for the sender (an autoregistration does not
