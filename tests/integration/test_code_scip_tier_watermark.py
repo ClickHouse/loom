@@ -30,6 +30,7 @@ from tests.integration._resources import own_scip_batches, unique_org
 from tests.unit.code_fixtures import repo_config
 
 TS, GO, STUB, PY, CPP = "web/app.ts", "cmd/main.go", "lib/api.pyi", "lib/run.py", "src/core.cpp"
+JAVA, SCALA = "core/src/main/java/App.java", "core/src/main/scala/Main.scala"
 
 
 def _go_file(path: str) -> ScipFile:
@@ -113,7 +114,7 @@ async def test_each_file_reads_against_the_watermark_of_the_tier_that_owns_it(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org, ns = unique_org("scip-tier-watermark"), "code-tier-watermark"
-    paths = [TS, GO, STUB, CPP]
+    paths = [TS, GO, STUB, JAVA, CPP]
     repo = await _repo()
 
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180))
@@ -122,7 +123,7 @@ async def test_each_file_reads_against_the_watermark_of_the_tier_that_owns_it(
         org,
         ns,
         _ago(120),
-        ["scip_commit_ts", "scip_commit_go", "scip_commit_py"],
+        ["scip_commit_ts", "scip_commit_go", "scip_commit_py", "scip_commit_jvm"],
         monkeypatch,
     )
     # no C++ run in the namespace: only the C++ file has no watermark to be current against
@@ -131,13 +132,22 @@ async def test_each_file_reads_against_the_watermark_of_the_tier_that_owns_it(
     _fast_tier_writes(ch_client, org, ns, paths, _ago(60))
     assert await repo.scip_stale_paths(org, ns, paths) == set(paths)
 
-    await _tiers_ran(repo, org, ns, _ago(15), ["scip_commit_ts", "scip_commit_go"], monkeypatch)
+    await _tiers_ran(
+        repo,
+        org,
+        ns,
+        _ago(15),
+        ["scip_commit_ts", "scip_commit_go", "scip_commit_jvm"],
+        monkeypatch,
+    )
     assert await repo.scip_stale_paths(org, ns, paths) == {STUB, CPP}
 
     # a reset for a full run clears the watermark: the tier's rows are not current again
     # until that run lands
-    await _tiers_ran(repo, org, ns, _ago(10), ["scip_commit_go"], monkeypatch, commit="")
-    assert await repo.scip_stale_paths(org, ns, paths) == {GO, STUB, CPP}
+    await _tiers_ran(
+        repo, org, ns, _ago(10), ["scip_commit_go", "scip_commit_jvm"], monkeypatch, commit=""
+    )
+    assert await repo.scip_stale_paths(org, ns, paths) == {GO, STUB, JAVA, CPP}
 
 
 @pytest.mark.asyncio
@@ -145,13 +155,13 @@ async def test_a_cpp_run_vouches_for_no_other_tiers_file(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org, ns = unique_org("scip-tier-watermark"), "code-tier-watermark"
-    paths = [TS, GO, STUB, PY, CPP]
+    paths = [TS, GO, STUB, PY, JAVA, SCALA, CPP]
     repo = await _repo()
 
     _fast_tier_writes(ch_client, org, ns, paths, _ago(60))
     await _tiers_ran(repo, org, ns, _ago(30), ["scip_commit"], monkeypatch)
-    # a Python file reads stale too while the Python tier has not run
-    assert await repo.scip_stale_paths(org, ns, paths) == {TS, GO, STUB, PY}
+    # a Python, Java or Scala file reads stale too while its tier has not run
+    assert await repo.scip_stale_paths(org, ns, paths) == {TS, GO, STUB, PY, JAVA, SCALA}
 
 
 GO_A, GO_B = "a/x.go", "b/y.go"

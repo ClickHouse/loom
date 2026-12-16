@@ -158,8 +158,9 @@ async def run_tier[R: TierResult](
         # The watermark reset is one of the entry's writes: under its lock too.
         skips = len(result.skipped)
         try:
-            # Its first apply claims the tier's compiler rows of the entry, in this process,
-            # until the run ends, before the gc (`tier_rows`).
+            # Its first apply, or its first read of the marks when it applies nothing,
+            # claims the tier's compiler rows of the entry, in this process, until the run
+            # ends, before the gc (`tier_rows`).
             with tier_rows(watermark, cfg.org, cfg.namespace):
                 ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
         except BaseUnknown as e:
@@ -767,8 +768,9 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     a batch that publishes while the pass builds writes past that, so it keeps the
     watermark and the next pass builds from the batch's (the previous build's batch takes
     the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
-    327). The pass's first apply finds that batch's row and applies nothing
-    (`entry_lock.built_from`, `claim_tier_rows`)."""
+    327). The pass's claim, at its first apply or its first read of the marks, finds that
+    batch's row, and the pass applies, marks and moves nothing (`entry_lock.built_from`,
+    `claim_tier_rows`)."""
     from server.core.ch import own_write_reads
 
     with own_write_reads():
@@ -777,7 +779,7 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     if entry is not None:
         value, detail = str(entry.get("value") or ""), str(entry.get("detail") or "")
         read = Watermark(value, int(entry.get("version") or 0), detail)
-    built_from(watermark, cfg.org, cfg.namespace, read.version)  # its first apply checks it
+    built_from(watermark, cfg.org, cfg.namespace, read.version)  # its claim checks it
     return read
 
 

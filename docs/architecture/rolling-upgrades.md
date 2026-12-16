@@ -6354,11 +6354,13 @@ full stop covers it.
      the mixed-version gate does not check this rule.
 
 327. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
-     compiler delta marks each file it applied whose fast-tier row, no newer than the
+     compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
+     row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror
      (`scip_stale:<tier>:<path>`, value `revision:` and the commit). Each N watermark
-     move, an uploaded batch's or a native worker's of any tier, marks such a row newer
+     move, an uploaded batch's or a native worker's of any tier but the JVM's, marks such
+     a row newer
      than the watermark it replaces and no newer than the stamp it writes; an N batch
      reads the watermark's stamp once before it applies, and its move reads the rows from
      the earlier of that stamp and the watermark's, so an N pass that moves the stamp
@@ -6381,12 +6383,12 @@ full stop covers it.
      runs the native passes, a late batch of an older commit, or a build on a mirror
      behind another host's fast tier, can leave a later row reading current, as it did
      before. N stamps a batch of another tier than Go, and a Python or C++ native move,
-     two seconds before its read of the rows, where N-1 stamps it when it writes it. A
-     JVM batch (rule 316) is stamped at its delta's `indexed_at` when that is earlier and
-     ties no row: a `.java` or `.scala` row reads current when written before that second
-     or indexed at the watermark's commit, and N reads such a file against
-     `scip_commit_jvm` alone, as stale while that is unset, where N-1 reads it against
-     `scip_commit`. An
+     two seconds before its read of the rows, where N-1 stamps it when it writes it, and
+     a batch whose delta names `indexed_at` at that second when it is earlier. A JVM
+     batch (rule 316) names it and ties no row: a `.java` or `.scala` row reads current
+     when written before that second or indexed at the watermark's commit, and N reads
+     such a file against `scip_commit_jvm` alone, as stale while that is unset, where N-1
+     reads it against `scip_commit`. An
      N TypeScript or Go pass that finds its tier current moves the watermark's stamp
      forward when every row newer than it was indexed at its target and no uploaded batch
      of the tier waits to move, keeping the entry's detail; N-1 has no such pass. That

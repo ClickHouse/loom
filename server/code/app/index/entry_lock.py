@@ -39,10 +39,11 @@ take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
 `code_refresh:<org>/<namespace>`.
 
 A tier's native pass and an uploaded batch of the tier in one process never write the
-entry's compiler rows at once: the pass claims them from its first apply to the end of
-its run (`tier_rows`), the batch from its apply through its move (`batch_held`). A pass
-whose claim finds the watermark moved since it read it, by a batch that published while
-it built, applies nothing (`BuildSuperseded`).
+entry's compiler rows at once: the pass claims them from its first apply, or its first
+read of the marks when it applies nothing, to the end of its run (`tier_rows`), the batch
+from its apply through its move (`batch_held`). A pass whose claim finds the watermark
+moved since it read it, by a batch that published while it built, applies, marks and
+moves nothing (`BuildSuperseded`).
 
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
@@ -258,15 +259,17 @@ _writing: set[tuple[str, str, str]] = set()
 
 
 class BuildSuperseded(Exception):
-    """A native pass's first apply found its tier's watermark moved past the row the pass
-    built from (`claim_tier_rows`): the row was written since the pass read it, as a batch
-    writes it when it publishes while the pass builds, whatever its commit. The pass
-    applies nothing, and its next one builds from the watermark it then finds."""
+    """A native pass's claim, at its first apply or its first read of the marks, found its
+    tier's watermark moved past the row the pass built from (`claim_tier_rows`): the row
+    was written since the pass read it, as a batch writes it when it publishes while the
+    pass builds, whatever its commit. The pass applies, marks and moves nothing, and its
+    next one builds from the watermark it then finds."""
 
 
 class _RowsClaim:
-    """A pass's claim on its tier's compiler rows of one entry, taken at its first apply
-    (`claim_tier_rows`), and the version of the watermark's row the pass built from
+    """A pass's claim on its tier's compiler rows of one entry, taken at its first apply,
+    or its first read of the marks when it applies nothing (`claim_tier_rows`), and the
+    version of the watermark's row the pass built from
     (`built_from`), None until it read it."""
 
     def __init__(self, key: tuple[str, str, str]) -> None:
@@ -275,7 +278,8 @@ class _RowsClaim:
         self.version: int | None = None
 
 
-# The claim the native pass the current task runs takes at its first apply (`tier_rows`).
+# The claim the native pass the current task runs takes at its first apply, or its first
+# read of the marks (`tier_rows`).
 _claim: contextvars.ContextVar[_RowsClaim | None] = contextvars.ContextVar(
     "loom_tier_rows_claim", default=None
 )
@@ -284,12 +288,13 @@ _claim: contextvars.ContextVar[_RowsClaim | None] = contextvars.ContextVar(
 @contextlib.contextmanager
 def tier_rows(watermark: str, org: str, namespace: str) -> Iterator[None]:
     """Run a native pass of the tier whose watermark is `watermark` on the entry
-    (`run_tier`): its first apply claims the tier's compiler rows of the entry in this
-    process, waiting while an uploaded batch of the tier holds them (`claim_tier_rows`),
+    (`run_tier`): its first apply, or its first read of the marks when it applies nothing,
+    claims the tier's compiler rows of the entry in this process, waiting while an
+    uploaded batch of the tier holds them (`claim_tier_rows`),
     and the claim holds until the block ends, after the pass's move. So no batch applies or
     moves between the pass's apply and its move, and the pass applies nothing between a
-    batch's apply and its move (`batch_held`). While the pass builds, before its first
-    apply, it holds nothing and batches apply."""
+    batch's apply and its move (`batch_held`). While the pass builds, before its claim, it
+    holds nothing and batches apply."""
     claim = _RowsClaim((watermark, org, namespace))
     token = _claim.set(claim)
     try:
@@ -303,7 +308,7 @@ def tier_rows(watermark: str, org: str, namespace: str) -> Iterator[None]:
 def built_from(watermark: str, org: str, namespace: str, version: int) -> None:
     """Record `version`, the version of the entry's `watermark` row that the native pass the
     current task runs read before it built (`compiler_tier.read_watermark`), or wrote
-    since, as the row its first apply must find (`claim_tier_rows`). Nothing outside a
+    since, as the row its claim must find (`claim_tier_rows`). Nothing outside a
     pass of that watermark on the entry (`tier_rows`)."""
     claim = _claim.get()
     if claim is not None and claim.key == (watermark, org, namespace):
@@ -311,13 +316,14 @@ def built_from(watermark: str, org: str, namespace: str, version: int) -> None:
 
 
 async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
-    """Take the claim of the native pass the current task runs on the entry, at its
-    apply: wait while a batch of the tier holds the entry's rows, the pass stopping at its
-    deadline (`pass_context.check_stop`). Then read the watermark's row again: one past the
-    row the pass built from (`built_from`) was written by a batch that published while
-    the pass built, whose rows the pass's older ones would replace while the batch's
-    watermark stays, so the pass applies nothing (`BuildSuperseded`). Nothing outside a
-    pass (`tier_rows`), for another entry, or once taken."""
+    """Take the claim of the native pass the current task runs on the entry, at its first
+    apply, or before its first read of the marks when it applies nothing: wait while a
+    batch of the tier holds the entry's rows, the pass stopping at its deadline
+    (`pass_context.check_stop`). Then read the watermark's row again: one past the row the
+    pass built from (`built_from`) was written by a batch that published while the pass
+    built, whose rows and marks the pass's older ones would replace while the batch's
+    watermark stays, so the pass applies, marks and moves nothing (`BuildSuperseded`).
+    Nothing outside a pass (`tier_rows`), for another entry, or once taken."""
     from server.core.ch import own_write_reads
     from server.workers import pass_context
 

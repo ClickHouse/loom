@@ -106,8 +106,9 @@ CLOCK_MARGIN = timedelta(seconds=2)
 # indexed (the delta's `indexed_at`), on the clock that stamps the fast tier's rows: a
 # row written before it holds that commit's bytes, and one indexed at that commit holds
 # them whatever its second. Their files read current by age and commit alone
-# (`scip_stale_paths`), and no build of theirs ties a row to its commit through a mirror
-# (`scip_delta.uncovered_of`). The JVM harness's delta covers every Maven module at once.
+# (`scip_stale_paths`), and no build of theirs ties a row to its commit through a mirror:
+# neither its apply (`scip_delta._mark_stale`) nor its move (`scip_apply._publish`)
+# marks one. The JVM harness's delta covers every Maven module at once.
 INDEXED_AT_TIERS: frozenset[str] = frozenset({"jvm"})
 
 # The source files each producer emits documents for. An entry can run more than one

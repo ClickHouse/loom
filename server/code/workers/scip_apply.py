@@ -205,7 +205,7 @@ async def _publish(
     *,
     tier: str,
     held_to: datetime | None,
-    at: datetime | None = None,
+    at: datetime | None,
 ) -> bool:
     """Move the batch's producer's watermark and record the batch applied. The batch first
     takes and releases its namespace's file-rows fence (`file_rows_fence`), after which
