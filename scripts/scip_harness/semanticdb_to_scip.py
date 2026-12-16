@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert SemanticDB payloads (semanticdb-scalac) into a SCIP index.
+"""Convert SemanticDB payloads (semanticdb-scalac, or the Scala 3 compiler) into a SCIP index.
 
 The Scala lane of the JVM compiler tier: a Maven build with the
 semanticdb-scalac compiler plugin, or an sbt build with SemanticDB on, emits
@@ -353,7 +353,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--semanticdb-dir",
         default="",
-        help="the .semanticdb tree (target/*/META-INF/semanticdb) to convert",
+        help="a META-INF/semanticdb directory under a target/ (Maven's target/classes/, "
+        "sbt's target/scala-<version>/meta/) to convert",
     )
     p.add_argument(
         "--merge-from",
