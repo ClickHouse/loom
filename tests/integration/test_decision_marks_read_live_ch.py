@@ -3,18 +3,19 @@ neither, from rows as a later build writes them: a stale list narrowed by cause,
 repository's stale list holding its own document marked only by a decision, and a list
 of the documents resting on one decision; every read of a marked document answers; a
 revision that removes the whole `decisions` key ends the document's `rests_on` edges and
-closes its decision parts; a move carries the edges and the mark, and a restore brings
-back the edges its delete ended; the tombstone purge and both erasures reach `rests_on`
-rows.
+closes its decision parts, and one whose frontmatter cannot be read keeps them; a move
+carries the edges and the mark, and a restore brings back the edges its delete ended; the
+tombstone purge and both erasures reach `rests_on` rows.
 
 A defect these fail on: a `cause` filter that keeps another cause's marks, a `repo`
 filter that reads no namespace holding only a decision mark (a decision part names no
 repository), a `rests_on`
 filter that lists a document resting on another decision, a read that refuses a
 `decision` cause or a `decision` part, a revision that leaves a `rests_on` edge live for a
-document that no longer names a decision, a move or a delete and restore that leaves an
-open decision mark with no live edge, and a keyed statement whose bound enum type cannot
-hold `rests_on` (a purge or an erasure that fails or leaves the row).
+document that no longer names a decision, or ends one on a frontmatter it cannot read, a
+move or a delete and restore that leaves an open decision mark with no live edge, and a
+keyed statement whose bound enum type cannot hold `rests_on` (a purge or an erasure that
+fails or leaves the row).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -336,6 +337,20 @@ def test_a_revision_here_that_removes_decisions_leaves_no_live_edge(
     assert rec["parse_version"] == grammar.PARSE_VERSION
     assert not grammar.names_decisions(rec["properties"], rec["properties_skipped"])
     assert all(kind != "decisions" for kind, _ in rec["fm_links"])
+
+
+def test_a_revision_here_whose_frontmatter_cannot_be_read_keeps_the_edge(
+    loom: _Loom, ch_client: Any
+) -> None:
+    _later_build(loom, ch_client)
+    out = loom.write(S, f"---\ndecisions: [\n---\n{S_TEXT}")
+    assert out["marks_cleared"] == []
+    assert _live_rests_on(ch_client, loom, S) == 1
+    (mark,) = loom.post("knowledge.get", {"source_uri": S})["stale_sections"]
+    assert mark["cause"] == "decision"
+    out = loom.write(S, S_TEXT)
+    assert [m["cause"] for m in out["marks_cleared"]] == ["decision"]
+    assert _live_rests_on(ch_client, loom, S) == 0
 
 
 def test_a_move_carries_the_rests_on_edge_and_the_decision_mark(

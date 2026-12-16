@@ -623,7 +623,8 @@ rests on. A `mark_id` entry closes every part of the mark whose decision you can
 
 A part also closes `decision_dropped` when the document no longer names its decision
 (a revision that removes the whole `decisions` frontmatter key ends the document's
-`rests_on` links), `decision_returned` when the decision is back as the document last
+`rests_on` links; one whose frontmatter Loom cannot read keeps the links and the
+marks), `decision_returned` when the decision is back as the document last
 saw it, and `decision_gone` when the decision holds no row: erased or removed for
 privacy. From a terminal, `loom docs stale --cause decision` lists these marks and
 `loom docs confirm --document --seen-decision` confirms them

@@ -2238,11 +2238,14 @@ planners of `replaces` and `derived_from` read only their kind, so a revision th
 the `decisions` frontmatter key leaves the edges as they are. A revision that removes the
 whole key (`anchoring.drops_decisions`: the previous live record named decisions, the
 new parse names none) ends them and closes the decision parts `decision_dropped`
-(`LinkItem.drops_decisions`, `LinkWave.close_decisions`); a delete ends them, a new
-document written over a deleted one ends any the delete left live when its effects did
-not land, and closes their parts the same way (`LinkItem.drops_rests_on`), and a restore
-that revives the parse record revives the edges the delete ended (`anchoring.revive`),
-since every build reads that record as current and none links them again. An identity
+(`LinkItem.drops_decisions`, `LinkWave.close_decisions`). A revision whose frontmatter
+cannot be read removes nothing: the edges and the mark stay, and its record counts as
+naming decisions, so the next revision that is read and names none ends them. A delete
+ends them, a new document written over a deleted one ends any the delete left live when
+its effects did not land, and closes their parts the same way
+(`LinkItem.drops_rests_on`), and a restore that revives the parse record revives the
+edges the delete ended (`anchoring.revive`), since every build reads that record as
+current and none links them again. An identity
 move carries them to the new identity (`_item_diff`), and a `knowledge.move` copies them
 to the destination with its derived_from edges (`link_effects.carry_on_move`). The links
 leg observes no `rests_on` edge against a document head: it only writes one again whose

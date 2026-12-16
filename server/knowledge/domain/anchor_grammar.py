@@ -305,6 +305,16 @@ def names_decisions(properties: Mapping[str, str], properties_skipped: Sequence[
     return FM_KEY in properties or any(s.startswith(f"{FM_KEY}:") for s in properties_skipped)
 
 
+def frontmatter_unread(warnings: Sequence[AnchorWarning]) -> bool:
+    """Whether a parse's `warnings` say its frontmatter was not read: the warning a
+    `fault` draws (`_Declarations.frontmatter`, detail `frontmatter_too_large` or
+    `frontmatter:<rule>`)."""
+    return any(
+        w.code == "bad_syntax" and w.channel == "frontmatter" and w.detail.startswith("frontmatter")
+        for w in warnings
+    )
+
+
 def row_inputs(tags: Sequence[str], auto_anchors_off: int | bool, hidden_json: str) -> str:
     """The SHA-256 of what of the document row beside its text decides a parse: the
     sorted `repo:` tags, the document's automatic-anchors switch and its hidden spans

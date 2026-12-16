@@ -367,16 +367,20 @@ def _decision_pairs(rec: ParseRow | None) -> list[str]:
 def drops_decisions(fm: Frontmatter, rec: ParseRow | None) -> bool:
     """Whether a revision whose frontmatter is `fm` removed the whole `decisions` key that
     the previous record `rec` named, in any form: a later build's pairs, or this build's
-    property or skipped entry. Only such a record can sit beside live rests_on edges,
-    which the build that links them would never re-plan for a record naming none. A
-    deleted document's record names none: its delete ended the edges and closed the mark,
-    and a new document over it ends any its delete left (`LinkItem.drops_rests_on`)."""
+    property or skipped entry. A frontmatter that was not read (`fault`) removes nothing:
+    its edges and decision mark stay, so a record whose frontmatter was not read counts
+    as naming decisions. Only such records can sit beside live rests_on edges, which the
+    build that links them would never re-plan for a record naming none. A deleted
+    document's record names none: its delete ended the edges and closed the mark, and a
+    new document over it ends any its delete left (`LinkItem.drops_rests_on`)."""
     if rec is None or rec["tombstoned_at"] is not None:
         return False
-    if grammar.names_decisions(fm.properties, fm.skipped):
+    if fm.fault or grammar.names_decisions(fm.properties, fm.skipped):
         return False
-    return bool(_decision_pairs(rec)) or grammar.names_decisions(
-        rec["properties"], rec["properties_skipped"]
+    return (
+        bool(_decision_pairs(rec))
+        or grammar.names_decisions(rec["properties"], rec["properties_skipped"])
+        or grammar.frontmatter_unread(decode_warnings(rec["anchor_warnings"]))
     )
 
 

@@ -1797,6 +1797,35 @@ async def test_drops_decisions_only_when_the_previous_record_named_them(world: _
     assert plan.drops_decisions
 
 
+async def test_an_unread_frontmatter_drops_no_decisions(world: _World) -> None:
+    """Fails when a revision whose frontmatter YAML is refused ends the rests_on edges and
+    closes the decision mark of the record before it, or when the next revision, read
+    and naming no decisions, leaves the edges that revision kept."""
+    first = _doc("---\ndecisions:\n  - decision:" + "a" * 16 + "\n---\n# Guide\n", namespace="docs")
+    as_skipped = (await _plan(first)).parse
+    assert as_skipped is not None
+    with_pairs = {
+        **as_skipped,
+        "parse_version": PARSE_VERSION + 1,
+        "properties_skipped": [],
+        "fm_links": [("decisions", DECISION_ADDRESS)],
+    }
+    faulty = _doc("---\ndecisions: [\n---\n# Guide\n", namespace="docs", version=2)
+    fm_faulty = read_frontmatter(faulty.content)
+    assert fm_faulty.fault
+    for rec in (with_pairs, as_skipped):
+        assert not anchoring.drops_decisions(fm_faulty, rec)  # type: ignore[arg-type]
+    world.records[first.source_uri] = as_skipped
+    kept = await _plan(faulty, prior=first, at=T0 + timedelta(minutes=1))
+    assert not kept.drops_decisions and kept.parse is not None
+    world.records[first.source_uri] = kept.parse
+    without = _doc("# Guide\n\nEdited.\n", namespace="docs", version=3)
+    plan = await _plan(without, prior=faulty, at=T0 + timedelta(minutes=2))
+    assert plan.drops_decisions
+    fm_with = read_frontmatter(first.content)
+    assert not anchoring.drops_decisions(fm_with, kept.parse)
+
+
 async def test_links_skip_decisions_pairs(world: _World) -> None:
     """Fails when a later build's `decisions` pairs reach the links planner as `replaces`
     entries, which would plan each as a link to a document."""
