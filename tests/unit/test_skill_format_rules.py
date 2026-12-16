@@ -159,6 +159,7 @@ def test_an_emoji_flag_tag_sequence_is_reported_and_any_other_tag_is_refused() -
     for hidden in (
         "\U000e0041",
         "\U0001f3f4\U000e0061\U000e0062\U000e0063\U000e007f",  # the tags of no flag
+        "\U0001f3f4\U000e0075\U000e0073\U000e0074\U000e0078\U000e007f",  # a flag not of the three
         scotland[:-1],  # no cancel tag
         scotland[1:],  # no black flag
         scotland + "\U000e0041",  # a tag after the cancel tag
