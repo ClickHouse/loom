@@ -347,6 +347,7 @@ async def apply_delta(
                 break
             # a skipped path keeps its rows, deleted or not (the full run's rule)
             batch = [f for f in batch if not (f.deleted and f.path in skipped_paths)]
+            batch = await _with_rows_to_retire(repo, org, ns, batch, marked)
             if not batch:
                 continue
             refreshed.update(f.path for f in batch)
@@ -736,6 +737,19 @@ async def _mark_stale(
     if rows:
         check_held()
         await repo.set_states(org, ns, rows)
+
+
+async def _with_rows_to_retire(
+    repo: Any, org: str, ns: str, batch: list[ScipFile], marked: set[str]
+) -> list[ScipFile]:
+    """`batch` without its deleted paths that hold no compiler row (`scip_rowed_paths`)
+    and no mark of the tier (`marked`): they have nothing to retire. A rebuild lists every
+    tracked file its build leaves out, most of them never built."""
+    if not (gone := [f.path for f in batch if f.deleted and f.path not in marked]):
+        return batch
+    with own_write_reads():
+        rowed = await repo.scip_rowed_paths(org, ns, gone)
+    return [f for f in batch if not f.deleted or f.path in marked or f.path in rowed]
 
 
 async def _apply_files(

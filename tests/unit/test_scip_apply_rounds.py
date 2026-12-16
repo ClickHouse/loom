@@ -98,6 +98,9 @@ class _RoundRepo:
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = value
 
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths)  # every path holds rows: each deletion reaches the apply
+
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         return set()
 
@@ -141,6 +144,9 @@ class _PerFileRepo:
 
     async def set_state(self, *a: Any, **k: Any) -> None:
         return None
+
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths)  # every path holds rows: each deletion reaches the apply
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         return set()

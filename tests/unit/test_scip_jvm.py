@@ -1100,6 +1100,9 @@ def test_a_retired_java_path_loses_its_compiler_rows_and_keeps_the_fast_tier_s()
         async def scip_stale_marks(self, org, ns, tier):
             return set()
 
+        async def scip_rowed_paths(self, org, ns, paths):
+            return set(paths)
+
     repo = Repo()
     delta = sd.ScipDelta(delta_version=3, commit="c" * 40, files=[], deleted_files=[path])
     with patch("server.code.domain.index.repos.repo_for_namespace", return_value=None):

@@ -248,3 +248,25 @@ async def test_a_late_batch_of_a_commit_before_the_file_keeps_its_revision_mark(
     third = _commit(work, "delete late")
     await apply_delta(repo, ORG, NS, ScipDelta(commit=third, deleted_files=[LATE]), tier="clang")
     assert await _marks(repo) == set()
+
+
+async def test_a_deleted_path_with_no_compiler_row_and_no_mark_is_left_out_of_the_rounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rebuild lists every tracked file its build leaves out, most of them never built.
+    A deleted path is applied only while it holds a compiler row (`OTHER`) or a mark
+    (`LATE`, a skipped document with no rows): the rows retire and the mark ends, and a
+    path with neither costs its read of the rows and no apply."""
+    work = _mirror(tmp_path)
+    first = _commit(work, "one")
+    repo = _world(tmp_path, monkeypatch, work)
+    delta = ScipDelta(commit=first, files=[_file(first)], skipped_files=[LATE])
+    await apply_delta(repo, ORG, NS, delta, tier="clang")
+    assert await repo.scip_rowed_paths(ORG, NS, [OTHER, LATE]) == {OTHER}
+    assert await _marks(repo) == {LATE}
+
+    gone = ScipDelta(commit=first, deleted_files=[OTHER, LATE, "src/never.cc"])
+    stats = await apply_delta(repo, ORG, NS, gone, tier="clang")
+    assert stats.files == 2
+    assert await repo.scip_rowed_paths(ORG, NS, [OTHER]) == set()
+    assert await _marks(repo) == set()

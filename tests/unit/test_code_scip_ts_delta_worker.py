@@ -53,6 +53,8 @@ def _repo(git_head: str, scip_commit_ts: str) -> AsyncMock:
 
     repo.get_state.side_effect = get_state
     repo.get_state_entry.side_effect = get_state_entry
+    # every path holds rows: each deletion reaches the apply
+    repo.scip_rowed_paths.side_effect = lambda org, ns, paths: set(paths)
     return repo
 
 

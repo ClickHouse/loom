@@ -178,6 +178,9 @@ class _State:
         self.rows = rows
         self.read = asyncio.Barrier(2)
 
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths)  # every path holds rows: each deletion reaches the apply
+
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         prefix = f"scip_stale:{tier}:"
         marked = {k[len(prefix) :] for k, v in self.rows.items() if k.startswith(prefix) and v}
