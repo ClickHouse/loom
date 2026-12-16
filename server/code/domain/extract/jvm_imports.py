@@ -63,6 +63,9 @@ EXTENSIONS: dict[str, tuple[str, ...]] = {
 }
 # The source set every other one (`test`, `testFixtures`, `integrationTest`) compiles against
 _MAIN = "main"
+# The origin of a Scala candidate in a directory outside every origin dotted like one of
+# their packages (another sbt subproject's copy of the package)
+_ELSEWHERE = -1
 # The public top-level types of package java.lang in Java SE 21, which every Java file
 # imports. Generated, not hand-picked: `jimage list` over the java.base module of a JDK 21
 # for the `java/lang/<Name>.class` entries, then the types `javap -public` prints as public.
@@ -303,9 +306,8 @@ class TypeOrigins:
     def _package_dirs(self, dotted: str) -> list[str]:
         """The directories that hold the files of the package or class `dotted` under the
         file's roots ('' for the root itself): a `?` specifier under each ancestor."""
-        root, _left_out = source_root(self._from, self._package)
         if not dotted:
-            return roots(root)
+            return roots(source_root(self._from, self._package)[0])
         return [
             d
             for spec in import_specs(self._from, self._package, dotted)
@@ -318,12 +320,12 @@ class TypeOrigins:
         wildcards: list[JvmImport],
         type_table: Mapping[str, list[tuple[str, str, str]]],
     ) -> None:
-        """Scala's rule: a wildcard is a repository package when a candidate of a file type
-        name lies directly in its directory, or (once Scala imports resolve) a file of its
-        name resolved; with any other wildcard the file is `foreign`, since a wildcard
-        shadows its own package, and so it is when no package in force is known. Otherwise
-        a name comes from a file directly in a directory of one origin: the wildcards (with
-        the object files they open), or a package in force."""
+        """Scala's rule: a wildcard is a repository package when a candidate of one of the
+        file's type names lies directly in its directory, or (once Scala imports resolve) a
+        file of its name resolved; with any other wildcard the file is `foreign`, since a
+        wildcard shadows its own package, and so it is when no package in force is known.
+        Otherwise a name comes from a file directly in a directory of one origin: the
+        wildcards (with the object files they open), or a package in force."""
         if not packages:
             self._foreign = True
             return
@@ -379,7 +381,7 @@ class TypeOrigins:
                 origins.add(origin)
                 out.append(c)
             elif f".{scope.rpartition('.')[0]}".endswith(self._elsewhere):
-                origins.add(-1)
+                origins.add(_ELSEWHERE)
         return out if len(origins) == 1 else []
 
     def _directly_in(self, scope: str, dirs: Collection[str]) -> bool:
