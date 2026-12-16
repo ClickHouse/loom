@@ -1,5 +1,6 @@
 """What the kind tests share: one namespace of a fresh org, called with an admin token,
-and the state tags a kind writer adds to a row, written through the store."""
+the state tags a kind writer adds to a row, written through the store, and the record ops
+of the kinds, each sent as one call through an SDK agent."""
 
 from __future__ import annotations
 
@@ -90,3 +91,16 @@ async def add_tags(ns: KindsNamespace, memory_id: str, tags: list[str]) -> None:
     finally:
         await ch.disconnect()
     assert written == 1
+
+
+async def record_hypothesis(agent: Any, *, name: str, claim: str, **kw: Any) -> dict[str, Any]:
+    out: dict[str, Any] = await agent.call(
+        "hypothesis.record", {"name": name, "claim": claim, **kw}
+    )
+    return out
+
+
+async def record_requirement(agent: Any, *, name: str, statement: str, **kw: Any) -> dict[str, Any]:
+    body = {"name": name, "statement": statement, **kw}
+    out: dict[str, Any] = await agent.call("requirement.record", body)
+    return out

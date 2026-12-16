@@ -2,7 +2,9 @@
 tools: Maven's settings.xml proxies, written into HOME only when JVM_OWN_HOME says HOME
 is the pass's own, and the JVM proxy properties in MAVEN_OPTS after the harness's own
 options. Any other proxy (an operator's, with credentials or without a port) is not
-wired, and it says so on stderr without echoing the value."""
+wired, and it says so on stderr without echoing the value. Gradle gets the relay in
+GRADLE_OPTS, and the heap rule of the gradle.properties it writes into GRADLE_USER_HOME
+(the harness's tests read the whole file)."""
 
 from __future__ import annotations
 
@@ -102,3 +104,38 @@ def test_keeps_harness_options(tmp_path: Path) -> None:
     env, _err = _run(tmp_path / "h", MAVEN_OPTS=harness, HTTPS_PROXY="http://127.0.0.1:3128")
     assert env["MAVEN_OPTS"].startswith(harness + " ")
     assert env["MAVEN_OPTS"] == f"{harness} {_RELAY} -Duser.home={tmp_path / 'h'}"
+
+
+def test_gradle_opts_carry_the_relay_and_the_jobs_paths(tmp_path: Path) -> None:
+    """Gradle's client JVM gets the relay, user.home and the build's temporary directory
+    after an inherited GRADLE_OPTS; without GRADLE_USER_HOME no gradle.properties is
+    written anywhere."""
+    home = tmp_path / "h"
+    env, _err = _run(
+        home, HTTPS_PROXY="http://127.0.0.1:3128", GRADLE_OPTS="-Dx=1", JVM_TMP=str(tmp_path / "t")
+    )
+    assert (
+        env["GRADLE_OPTS"] == f"-Dx=1 {_RELAY} -Duser.home={home} -Djava.io.tmpdir={tmp_path / 't'}"
+    )
+    assert list(tmp_path.rglob("gradle.properties")) == []
+    env, _err = _run(home, TMPDIR=str(tmp_path / "tmp"))
+    assert env["GRADLE_OPTS"] == f"-Duser.home={home} -Djava.io.tmpdir={tmp_path / 'tmp'}"
+
+
+def test_gradle_properties_keep_a_heap_that_names_xmx_alone(tmp_path: Path) -> None:
+    """Only an -Xmx option is the repository's heap: -XX:MaxRAMPercentage is not, so
+    the tier's heap is added after it."""
+    home, gradle = tmp_path / "h", tmp_path / "g"
+    for jvmargs, line in (
+        ("-Xmx3g", "-Xmx3g"),
+        ("-XX:MaxRAMPercentage=50 -Dfoo=-Xmx", "-XX:MaxRAMPercentage=50 -Dfoo=-Xmx -Xmx1024m"),
+    ):
+        _run(
+            home,
+            GRADLE_USER_HOME=str(gradle),
+            JVM_GRADLE_JVMARGS=jvmargs,
+            JVM_HEAP_MB="1024",
+            JVM_TMP="/t",
+        )
+        props = (gradle / "gradle.properties").read_text().splitlines()
+        assert props[2] == f"org.gradle.jvmargs={line} -Duser.home={home} -Djava.io.tmpdir=/t"
