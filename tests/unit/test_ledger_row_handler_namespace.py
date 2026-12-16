@@ -21,6 +21,7 @@ import dataclasses
 import importlib
 import inspect
 import json
+import sys
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
@@ -1190,7 +1191,9 @@ def _sites() -> tuple[Counter[tuple[str, str, str]], set[tuple[str, str]]]:
     finders: set[tuple[str, str]] = set()
     for path in sorted(_SERVER.rglob("*.py")):
         text = path.read_text()
-        if any(name in text for name in ("files_row", "gate_row", *_NOTE_CALLS)):
+        if any(
+            name in text for name in ("files_row", "gate_row", *_NOTE_CALLS, *_FINDS_THE_NAMESPACE)
+        ):
             sites = _Sites(path.relative_to(_SERVER.parent).as_posix(), found)
             sites.visit(ast.parse(text))
             finders |= sites.finders
@@ -1252,7 +1255,6 @@ _FINDS_IT_FOR = {
     ("server/memory/app/apply_everywhere.py", "_resolve"): "handle_memory_apply_everywhere",
     ("server/memory/app/verify.py", "_resolve_row"): "handle_memory_verify",
     ("server/memory/app/decision_review.py", "_reviewed_row"): "handle_decision_review",
-    ("server/memory/app/handlers.py", "_history_namespace_of_id"): "_memory_get_by_id_at",
     ("server/erasure/app/handlers.py", "_authorize_status_read"): "handle_erasure_status",
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names
@@ -1291,6 +1293,22 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
     # A copy names the namespace it writes to, which its handler's check notes.
     assert judged - row_scoped == {"memory.copy_to", "memory.cross_promote"}
     assert row_scoped - judged == _NOTES_NO_ROW
+
+
+@pytest.mark.parametrize("finder", _FINDS_THE_NAMESPACE)
+def test_a_file_whose_one_such_call_finds_a_rows_namespace_is_read_for_its_sites(
+    finder: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `_sites` skips a file of `server/` whose one call that decides the
+    namespace of a ledger row is a `_FINDS_THE_NAMESPACE` call: the case above would pass
+    a function that finds a row's namespace and asks no history rule."""
+    server = tmp_path / "server"
+    server.mkdir()
+    (server / "lone.py").write_text(
+        f"async def handle(org, memory_id):\n    return await {finder}(org, memory_id)\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_SERVER", server)
+    assert _sites() == (Counter(), {("server/lone.py", "handle")})
 
 
 def _function_of(where: tuple[str, str]) -> Any:

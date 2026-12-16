@@ -1328,13 +1328,13 @@ verdict = await agent.policy.check(
 # verdict: {decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
 ```
 
-A namespace's rules judge every call that acts in it. A call that names the namespace is judged before its handler
-runs. A call addressed by a row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` and
-`memory.verify` by `memory_id`, `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern,
-`erasure.status` of a namespace's or a session's erasure) and a copy into the namespace (`memory.copy_to`,
-`memory.cross_promote`) are judged by the same rules once the handler has found the row and admitted the caller on its
-namespace, before it writes or serves. An id the caller cannot read answers as a missing one, and no rule is read for
-it. The leaves read the agent, user and session the call is recorded under in the trace.
+A call that names the namespace is judged by that namespace's rules before its handler runs. A call addressed by a
+row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` and `memory.verify` by `memory_id`,
+`memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, `erasure.status` of a namespace's or a
+session's erasure) and a copy into the namespace (`memory.copy_to`, `memory.cross_promote`) are judged by the same
+rules once the handler has found the row and admitted the caller on its namespace, before it writes or serves. An id
+the caller cannot read answers as a missing one, and no rule is read for it. For these calls the leaves read the agent,
+user and session the call is recorded under in the trace.
 
 ### Modes
 
