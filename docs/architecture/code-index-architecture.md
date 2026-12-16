@@ -635,7 +635,7 @@ delta gives the same live set.
 | `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
 | `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_apply`                                      | Upload only: `run_jvm_delta.sh` builds each Maven module in a worktree of the indexed commit with scip-java (and the SemanticDB compiler plugin for Scala) and uploads one delta; no worker runs it.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds the Maven tree in the tier's own checkout with scip-java (and the SemanticDB compiler plugin for Scala); a first run indexes the tree. The worker is off by default; an upload of the same harness, run elsewhere, moves the watermark too.                                                                                                                                                                                                                                                                                                                                   |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -644,18 +644,30 @@ mirror, not the network), runs the producer in a subprocess and applies the delt
 through the same path `code.scip_ingest` uses. One pass covers every merge since the
 watermark.
 
-The JVM tier has no worker: an operator or a CI job runs its harness with a writer token,
-and `code_scip_apply` applies the upload. `scip_to_delta.py` writes `delta_version` 3 for
-any JVM producer (`scip-jvm`, `scip-java`, `jvm`), which a build that applies versions 1
-and 2 only refuses instead of applying it as the C++ tier's. A
-delta file that a worker or `loom code scip-full --apply-delta` reads applies as the
-reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is the second
-the fast tier reached the commit the build indexed (the delta's `indexed_at`), not the
-second the upload applied: a Java or Scala file row is current for the tier when the fast
+The JVM tier's worker, `code_scip_jvm_delta`, is off by default; an operator or a CI job
+can instead run its harness with a writer token, and `code_scip_apply` applies the
+upload. A pass of the worker is one repository job: the whole harness, every Maven build
+in it, runs in the tier's checkout, which the worker first moves to the target with a
+forced checkout and `git clean -ffdxq`, each a job of its own. Because that clean removes
+everything git does not track, the worker takes only a checkout it created, one its
+marker in `.git` names, or one at a path Loom derives for the entry, and refuses any other
+tree before touching it. What a pass writes outside the checkout (the delta, the Maven
+repository, the build's `HOME`) lives in the entry's directory under
+`LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's, and is removed after the pass.
+`scip_to_delta.py` writes `delta_version` 3 for any JVM producer (`scip-jvm`,
+`scip-java`, `jvm`), which a build that applies versions 1 and 2 only refuses instead of
+applying it as the C++ tier's. The JVM worker reads its own delta file at version 3 only;
+every other delta file that a worker or `loom code scip-full --apply-delta` reads applies
+as the reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is the
+second the fast tier reached the commit the build indexed, not the second the delta
+applied: an upload names it as `indexed_at`, and the worker reads it from the `git_head`
+row as its pass begins. A Java or Scala file row is current for the tier when the fast
 tier wrote it before that second or at that commit, so a file it rewrote while the build
 ran is stale for compiler reads. A JVM batch without `indexed_at` therefore fails before
 the apply, with no row written and no watermark moved, and the converter refuses to
-upload one.
+upload one. When the harness reports that no build root builds the tree (its
+`>> jvm: no build root builds this tree:` line), the entry's `jvm` record gets a note
+(kind `jvm_not_built`), not a failure, and the watermark moves.
 
 An external producer such as a CI job can upload a delta in parts with
 `code.scip_ingest`; parts are staged in `code_scip_batches` / `code_scip_parts` and

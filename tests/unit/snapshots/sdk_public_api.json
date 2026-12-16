@@ -802,6 +802,10 @@
               "body",
               "options"
             ],
+            "pr_block": [
+              "body",
+              "options"
+            ],
             "precedents": [
               "body",
               "options"
@@ -1281,6 +1285,10 @@
               "options"
             ],
             "source_rotate": [
+              "body",
+              "options"
+            ],
+            "source_set_retention": [
               "body",
               "options"
             ],
@@ -3105,6 +3113,10 @@
           "memory_id",
           "action",
           "if_match_sha256",
+          "outcome",
+          "reasoning",
+          "alternatives",
+          "reason",
           "note"
         ]
       }
@@ -3533,6 +3545,8 @@
           "tags_none",
           "stale",
           "repo",
+          "cause",
+          "rests_on",
           "mine",
           "holds_hidden_text",
           "hidden_not_checked",

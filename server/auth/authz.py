@@ -38,6 +38,7 @@ from server.auth.fail_closed import (
     reset,
     unreadable,
 )
+from server.core import request_work
 from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.logging_config import log_value
@@ -1722,7 +1723,12 @@ def scope_flags(op: Operation) -> dict[str, bool]:
 
 
 async def row_in_scope(
-    org: str, namespace: str, required_role: Role = Role.VIEWER, *, hides_answer: bool = True
+    org: str,
+    namespace: str,
+    required_role: Role = Role.VIEWER,
+    *,
+    hides_answer: bool = True,
+    files_row: bool = False,
 ) -> bool:
     """Second gate for ops addressed by an org-wide id (memory_id, …), asked
     once the handler has the row. True when the current principal may act on
@@ -1731,10 +1737,14 @@ async def row_in_scope(
     (`found=False`): a 403 would confirm the id exists. A refusal that could
     not be verified marks the request the server's (`fail_closed`);
     `hides_answer=False` when this refusal does not decide what the caller
-    asked for."""
+    asked for. `files_row`: this check decides the namespace of the row the call
+    acts on, and a true verdict files the call's ledger row there
+    (`request_work.note_row_namespace`)."""
     verdict = await row_reach(org, namespace, required_role)
     if verdict is None and hides_answer:  # the server's failure
         note_answered_unverified()
+    if verdict and files_row:
+        request_work.note_row_namespace(org, namespace)
     return bool(verdict)
 
 

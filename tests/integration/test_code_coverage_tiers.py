@@ -2,20 +2,26 @@
 only as text, from the stored rows: a Python and a C# file are read at the fast tier, and
 the Elixir and Dart files the index read as text are listed in `text_languages` by the
 `text_exts` count published with the coverage row, which a second reader takes from that
-row. A text language whose files a JVM upload gave compiler-tier symbols (Scala) is at
-tier `compiler`."""
+row. Scala, read at the fast tier, is at tier `compiler` once a JVM upload gives its file
+compiler-tier symbols, and so is Java once the JVM worker's delta is applied as the worker
+applies it."""
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.code.api.models_status import CodeCoverageInput
 from server.code.app import index_status
+from server.code.app.index.delta_file import open_delta
 from server.code.app.index.ingest import ingest_file
 from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol, apply_delta
+from server.code.domain.index.state import written_at
 from server.code.store.index import CodeRepo
+from server.code.workers import scip_jvm_delta as w
 from server.core.ch import get_client
 from server.embedding.fake import FakeNGramEmbedder
 from server.settings import settings
@@ -79,13 +85,12 @@ async def test_coverage_names_tiers_and_text_languages(
 
 
 @pytest.mark.asyncio
-async def test_a_text_language_a_jvm_upload_read_is_at_tier_compiler(
+async def test_scala_a_jvm_upload_read_is_at_tier_compiler(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Scala and a Dart file are text rows. A JVM upload gives the Scala file a live
-    compiler-tier symbol, so the symbols scan names `.scala` on the text row's compiler
-    tier: Scala reads `compiler`, Dart, which no upload read, stays text search only, and
-    the text row itself is no compiler tier."""
+    """A Scala file is read at the fast tier and a Dart file as text. A JVM upload gives the
+    Scala file a live compiler-tier symbol: Scala reads `compiler`, and Dart, which no
+    upload read, stays text search only."""
     org, ns = unique_org("coverage-jvm"), "source"
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     monkeypatch.setattr(
@@ -120,10 +125,58 @@ async def test_a_text_language_a_jvm_upload_read_is_at_tier_compiler(
     await repo.set_state(org, ns, "scip_commit_jvm", "a" * 40)  # as the apply worker does
 
     out = await index_status.handle_code_coverage(CodeCoverageInput(org=org, namespace=ns))
+    scala = next(row for row in out.languages if row.lang == "scala")
+    assert (scala.tier, scala.symbols_scip) == ("compiler", 1)
     got = [(t.name, t.extensions, t.files, t.tier) for t in out.text_languages]
-    assert got == [
-        ("Dart", [".dart"], 1, "text_search_only"),
-        ("Scala", [".scala"], 1, "compiler"),
-    ]
-    text = next(row for row in out.languages if row.lang == "text")
-    assert (text.symbols_scip, text.tier) == (1, "text_search_only")
+    assert got == [("Dart", [".dart"], 1, "text_search_only")]
+
+
+@pytest.mark.asyncio
+async def test_java_reads_compiler_after_the_jvm_workers_delta(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Java file read at the fast tier reads `compiler` after the worker's steps: the
+    harness's version-3 file read through `open_delta`, applied at tier `jvm`, and
+    `scip_commit_jvm` moved to the commit, dated when the fast tier reached git_head."""
+    org, ns = unique_org("coverage-jvm-worker"), "source"
+    cfg = repo_config(org=org, namespace=ns)
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
+    embedder = FakeNGramEmbedder(dim=settings.embedding_dim)
+    monkeypatch.setattr(settings, "embedding_model", embedder.model_name)
+    index_status.reset_repo_status_cache()
+    await get_client().connect()
+    repo = CodeRepo()
+    head, path = "b" * 40, "src/main/java/com/acme/Greeter.java"
+    source = (
+        b"package com.acme;\n\npublic class Greeter {\n"
+        b'    public String greet() {\n        return "hi";\n    }\n}\n'
+    )
+    await ingest_file(
+        repo,
+        org,
+        ns,
+        path=path,
+        source=source,
+        commit_sha=head,
+        embedding_model=embedder.model_name,
+        embedder=embedder,
+    )
+    await repo.set_state(org, ns, "git_head", head)
+    reached_at = written_at((await repo.all_state(org, ns)).get("git_head"))
+    greet = {
+        "qualified_name": "src.main.java.com.acme.Greeter::Greeter.greet",
+        "kind": "method",
+        "line_start": 4,
+    }
+    out = tmp_path / "delta.json"
+    files = [{"path": path, "symbols": [greet]}]
+    out.write_text(json.dumps({"delta_version": 3, "commit": head, "files": files}))
+    await apply_delta(
+        repo, org, ns, open_delta(out, versions=w.JVM_DELTA_VERSIONS), tier=w.PRODUCER
+    )
+    await w._move_watermark(repo, cfg, head, reached_at)
+
+    cov = await index_status.handle_code_coverage(CodeCoverageInput(org=org, namespace=ns))
+    java = next(row for row in cov.languages if row.lang == "java")
+    assert (java.tier, java.symbols_scip) == ("compiler", 1)

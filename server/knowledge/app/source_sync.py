@@ -109,7 +109,7 @@ import logging
 import time
 import uuid
 from collections import Counter, defaultdict, deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
@@ -145,6 +145,7 @@ from server.knowledge.app import (
     extractors,
     legal_holds,
     private_sync,
+    source_gate,
     source_retag,
     suite_checks,
     writes,
@@ -158,6 +159,7 @@ from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap
 from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
+from server.knowledge.domain.source_controls import merge_blocked
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.sources import (
@@ -415,6 +417,10 @@ class TurnResult:
     # The turn failed because the owner disconnected the worker account a copied source
     # reads through: the pass leaves it out of its tally (`PassResult.refused_orgs`).
     owner_revoked: bool = False
+    # What the sync gate could not read (`source_gate.Blocked.found`), and every state it
+    # tried: `_record_turn` merges them into the sync state's `blocked`.
+    blocked: list[str] = field(default_factory=list)
+    block_checked: tuple[str, ...] = ()
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -422,6 +428,13 @@ class TurnResult:
         self.complete = False
         if not self.error or status != "failed":
             self.status, self.error = status, error
+
+    def block(self, b: source_gate.Blocked) -> None:
+        """Governed state could not be read; nothing was listed or fetched. Called only
+        by `_sync_turn`."""
+        self.blocked = list(b.found)
+        self.block_checked = b.checked
+        self.fail("blocked", b.reason)
 
     def mark(self, why: TurnMark, *, bound: str = "") -> None:
         """Record why the turn stopped short, once: it keeps its stamp and retires
@@ -946,14 +959,21 @@ async def _sync_turn(
             # A start that fails (a busy sources lease) ends the turn here: no turn
             # runs on the pass's older copy, and nothing is written.
             src, state = await _turn_start(src, prompt=prompt, wait_s=lease_wait_s)
+            gate: source_gate.Gate | None = None
             try:
                 if src.credential_mode == "connected":
                     from server.knowledge.app.source_sync_connected import ensure_current
 
                     await ensure_current(src)
-                turn = await _turn_of(src)(src, await _read_held(src, state), run)
+                if served(src):  # retention and holds read first: unread, nothing is listed
+                    gate = await source_gate.open_gate(src, state)
+                with source_gate.bound(gate):
+                    turn = await _turn_of(src)(src, await _read_held(src, state), run)
                 if src.credential_mode == "connected":
                     await ensure_current(src)
+            except source_gate.Blocked as b:
+                turn = TurnResult()
+                turn.block(b)  # nothing listed, fetched, written or retired
             except SourceGone:
                 log.info("knowledge_source_sync: %s was removed during its turn", _cursor_of(src))
                 return None
@@ -962,6 +982,7 @@ async def _sync_turn(
                     log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
                 turn = TurnResult()
                 turn.fail("failed", type(e).__name__)
+            await _close_gate(gate, turn)
             await _retag(src, state, turn)
             await _write_state(src, state, turn, wait_s=lease_wait_s)
     except leases.LeaseBusy:
@@ -993,6 +1014,17 @@ async def _sync_turn(
         return turn
     _tally(src, turn, result)
     return turn
+
+
+async def _close_gate(gate: source_gate.Gate | None, turn: TurnResult) -> None:
+    """What the turn's gate learned, into the turn: the kept-out ids by reason, the
+    states it read (so `_record_turn` clears a block they no longer raise), and its new
+    kept items, in one insert."""
+    if gate is None:
+        return
+    turn.kind_state.update(gate.kind_state(whole=turn.full and turn.complete))
+    turn.block_checked = gate.checked
+    await source_gate.flush(gate)
 
 
 def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
@@ -1148,13 +1180,21 @@ def full_due(detail: dict[str, Any]) -> bool:
     return age >= int(settings.knowledge_source_sync_full_interval_seconds)
 
 
+def full_listing_due(state: Mapping[str, str]) -> bool:
+    """Whether a folder turn from `state` lists every file: a full sync was asked for,
+    the stamp is not one, or `full_due`."""
+    detail = json_object(state.get("detail", ""))
+    stamp = state.get("state_value", "")
+    return bool(detail.get("full")) or not valid_stamp(stamp) or full_due(detail)
+
+
 async def _turn(src: KnowledgeSource, state: dict[str, str], run: Pass) -> TurnResult:
     """List, fetch, convert and write one source's changed files; retire those a
     complete full listing no longer has."""
     detail = json_object(state.get("detail", ""))
     stamp = state.get("state_value", "")
     turn = TurnResult()
-    turn.full = bool(detail.get("full")) or not valid_stamp(stamp) or full_due(detail)
+    turn.full = full_listing_due(state)
     start_waits(turn, detail)
     # Files whose stored copy the picture check flags but whose conversion changes
     # nothing (a definition in a code sample): file id -> the revision checked.
@@ -1623,6 +1663,7 @@ async def sync_item(
     *,
     refetch: bool = False,
     address_prefix: str = "https://",
+    meta: ItemMeta | None = None,
 ) -> bool:
     """Handle one listed item (`f`: its `id` and its revision as `modifiedTime`) at
     address `uri`; False when the turn must stop listing. In order: an item with no
@@ -1639,7 +1680,10 @@ async def sync_item(
     to write), `skipped`, `waiting`, `given_up` or `stop`; only a new item `written`
     takes room under the bound. A written item that moved to a new address has its old
     one retired. With `refetch`, a stored copy at this revision is fetched again all
-    the same (a kind's own conversion changed, a page read too soon after its edit)."""
+    the same (a kind's own conversion changed, a page read too soon after its edit).
+    In a gated turn, right after the address check, an item the gate keeps out (past the
+    source's retention) is recorded in `kept_out` and never fetched or written; `meta` is
+    the listing's own description of it, else `source_gate.meta_of`."""
     file_id = str(f["id"])
     revision = str(f.get("modifiedTime") or "")
     turn.checks_seen.add(file_id)
@@ -1647,12 +1691,15 @@ async def sync_item(
         turn.unconverted_for("no_address")
         _forget_held(turn, file_id)  # nothing is written under no address
         return True
-    if (
+    unchanged = bool(
         not refetch
         and prior
         and prior["source_revision"] == revision
         and prior["source_uri"] == uri
-    ):
+    )
+    if _gate_keeps(src, f, uri, prior, turn, unchanged=unchanged, meta=meta):
+        return True  # never fetched, never written, none of the pass bound
+    if unchanged:
         turn.waits.pop(file_id, None)
         _forget_held(turn, file_id)
         return True  # unchanged: no fetch, no embedding
@@ -1714,6 +1761,33 @@ async def sync_item(
         turn.room -= 1
     if outcome == "written" and prior and prior["source_uri"] != uri:
         await _retire_moved(src, prior["source_uri"], run, turn)
+    return True
+
+
+def _gate_keeps(
+    src: KnowledgeSource,
+    f: dict[str, Any],
+    uri: str,
+    prior: dict[str, str] | None,
+    turn: TurnResult,
+    *,
+    unchanged: bool,
+    meta: ItemMeta | None,
+) -> bool:
+    """Whether the turn's gate keeps the listed item `f` out (past the source's
+    retention): recorded in `kept_out`, its waits and checks records dropped. An
+    unchanged item, which `sync_item` skips right after, is checked as not final, since
+    nothing is written for it."""
+    if (gate := source_gate.current()) is None:
+        return False
+    item = meta or source_gate.meta_of(src, f, uri)
+    final = src.kind not in source_gate.DESCRIBED_LATER and not unchanged
+    if not (reason := gate.check(item, final=final)):
+        return False
+    revision = str(f.get("modifiedTime") or "")
+    gate.kept(reason, item, prior=prior if prior and prior["source_revision"] != revision else None)
+    turn.waits.pop(str(f["id"]), None)
+    _forget_held(turn, str(f["id"]))
     return True
 
 
@@ -1858,6 +1932,15 @@ async def _fetch_and_write(
         # reconversion, or its redo after a write cut before its chunks) is mined again;
         # a write that fails leaves the old copy and its old key.
         extra["text_sha256"] = sha256_text(f"{f.get('name') or ''}\n{fetched.content}")
+    if fetched.ingested_format == "transcript" and (gate := source_gate.current()) is not None:
+        # Under `discussions` a Drive file is known to be a meeting only once its export is
+        # read: one past retention is not written, and remembered so the next listing at
+        # this modified time skips it with no fetch.
+        seen = dataclasses.replace(source_gate.meta_of(src, f, uri), item_type="meeting_transcript")
+        if reason := gate.check(seen):
+            gate.remember(reason, seen)
+            turn.skipped += 1
+            return "skipped"
     try:
         if fetched.ingested_format == "transcript":  # a Meet export: a meeting with its turns
             item = _meet_export(f, uri, fetched.content, extra)
@@ -2263,7 +2346,9 @@ async def _held_or_none(src: KnowledgeSource) -> HeldSet | None:
 
 
 async def _turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
-    """`_held_or_none`, read once a turn."""
+    """The gate's held set in a gated turn, else `_held_or_none`, read once a turn."""
+    if (gate := source_gate.current()) is not None:
+        return gate.held
     if turn.holds is _Unread.UNREAD:
         turn.holds = await _held_or_none(src)
     return turn.holds
@@ -2394,6 +2479,11 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         error=turn.error or turn.state_error,
     )
     detail.update(turn.kind_state)
+    blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)
+    if blocked:
+        detail["blocked"] = blocked
+    else:
+        detail.pop("blocked", None)
     if turn.waits_read:
         detail["file_waits"] = turn.waits
         if turn.waits_reset_for:

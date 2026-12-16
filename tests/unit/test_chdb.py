@@ -91,8 +91,11 @@ def test_lite_runs_no_compiler_tier() -> None:
 
 @pytest.mark.parametrize("overrides", [{}, {"storage_authority": "postgres"}])
 def test_a_server_keeps_every_compiler_tier_default(overrides: dict[str, Any]) -> None:
+    """A server runs every compiler tier but the JVM tier, whose worker is off by default
+    (it runs the repository's Maven build on every merge)."""
     s = Settings(_env_file=None, **overrides)  # type: ignore[call-arg]
-    assert all(getattr(s, switch) for switch in COMPILER_TIER_SWITCHES)
+    off = [switch for switch in COMPILER_TIER_SWITCHES if not getattr(s, switch)]
+    assert off == ["code_scip_jvm_delta_enabled"]
 
 
 def test_a_lite_user_turns_one_compiler_tier_back_on(monkeypatch: pytest.MonkeyPatch) -> None:

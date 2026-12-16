@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -58,6 +58,11 @@ RECORDING_ID_RE = {
     "zoom": re.compile(r"[0-9]{9,12}"),
 }
 MAX_RECORDING_IDS = 20  # not a setting: the add op's wire contract (1 to 20 ids)
+# The title a recording turn gives a transcript from its listing (source_sync_recording),
+# which names the meeting: "Meeting <id> <YYYY-MM-DD HH:MM> UTC".
+LISTING_TITLE_RE = re.compile(
+    r"^Meeting ([0-9]{9,12}) [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC$"
+)
 
 # A Slack source's channels: public ones only, by id (C…); an old private (G…) or a
 # direct (D…) conversation is never read.
@@ -924,6 +929,17 @@ SYNC_FIELDS: dict[str, type] = {
 }
 
 
+def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
+    """A stored recording transcript's meeting id: `metadata["source_meeting_id"]` when it
+    is a string `RECORDING_ID_RE["zoom"]` accepts, else the id in a listing title
+    (`LISTING_TITLE_RE`), else ''. A title a speaker erasure rewrote names none."""
+    stated = metadata.get("source_meeting_id")
+    if isinstance(stated, str) and RECORDING_ID_RE["zoom"].fullmatch(stated):
+        return stated
+    found = LISTING_TITLE_RE.match(title or "")
+    return found.group(1) if found else ""
+
+
 def sync_of(detail: str) -> dict[str, Any]:
     """The parts of a stored sync state a reader sees, each of its type; {} before
     any request or pass. The cut reason is the last turn's alone: a turn that stamps
@@ -939,6 +955,11 @@ def sync_of(detail: str) -> dict[str, Any]:
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
         shown.pop("cut_reason", None)
     shown.update(checks_held_shown(state))
+    # Governed state Loom could not read blocks the source whatever its last turn did:
+    # governance can block a source whose sync is off.
+    blocked = state.get("blocked")
+    if isinstance(blocked, list) and (reasons := [r for r in blocked if isinstance(r, str)]):
+        shown["status"], shown["reason"] = "blocked", reasons[0]
     return shown
 
 
@@ -1039,6 +1060,7 @@ __all__ = [
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
+    "LISTING_TITLE_RE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
     "LIMIT_SELECTED_GROUPS_ONLY",
@@ -1090,6 +1112,7 @@ __all__ = [
     "item_key",
     "items_from_config",
     "json_object",
+    "meeting_id_of",
     "max_items",
     "mines",
     "mirror_synced",

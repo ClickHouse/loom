@@ -5746,6 +5746,41 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:deferred_deletions"
     );
     assert_eq!(
+        encoded["retention_days"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.inspect:retention_days"
+    );
+    assert_eq!(
+        encoded["retention_scope"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:retention_scope"
+    );
+    assert_eq!(
+        encoded["effective_retention"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:effective_retention"
+    );
+    assert_eq!(
+        encoded["retention_unknown_time"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.inspect:retention_unknown_time"
+    );
+    assert_eq!(
+        encoded["retention_pending"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.inspect:retention_pending"
+    );
+    assert_eq!(
+        encoded["pending_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.inspect:pending_changes"
+    );
+    assert_eq!(
+        encoded["retention_unreadable"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:retention_unreadable"
+    );
+    assert_eq!(
         encoded["cascade"],
         serde_json::from_str::<serde_json::Value>("{\"retired\":0,\"deleted\":0,\"kept\":0}")
             .unwrap(),
@@ -6108,6 +6143,47 @@ fn knowledge_source_worker_assign_preview() {
         encoded["source_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker_assign_preview:source_id"
+    );
+}
+#[test]
+fn knowledge_source_set_retention() {
+    let value: clickhouse_loom::KnowledgeSourceSetRetentionInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceSetRetentionOutput = serde_json::from_str("{\"name\":\"sample\",\"retention_days\":1,\"retention_scope\":\"sample\",\"changed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["effective_retention"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.set_retention:effective_retention"
+    );
+    assert_eq!(
+        encoded["would_delete"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.set_retention:would_delete"
+    );
+    assert_eq!(
+        encoded["pending_change"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.set_retention:pending_change"
+    );
+    assert_eq!(
+        encoded["previous"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.set_retention:previous"
+    );
+    assert_eq!(
+        encoded["restored"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.set_retention:restored"
+    );
+    assert_eq!(
+        encoded["retention_unreadable"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.set_retention:retention_unreadable"
     );
 }
 #[test]
@@ -8845,6 +8921,16 @@ fn decision_review() {
         encoded["participant"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "decision.review:participant"
+    );
+    assert_eq!(
+        encoded["reopened"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.review:reopened"
+    );
+    assert_eq!(
+        encoded["as_admin"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.review:as_admin"
     );
 }
 #[test]

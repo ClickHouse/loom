@@ -352,6 +352,82 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A sync turn reads its source's retention and its acting changes, and a source's
+    add, list, inspect and removal read or write its controls, changes and governance
+    row (`server.knowledge.store.source_controls`, `source_governance`), and list and
+    inspect read the namespace's documents retention beside it. The unit fakes hold none
+    of them: each read finds no row and no namespace retention and each write is dropped,
+    unless a test is marked `source_controls` or patches the statement it runs. No
+    `monkeypatch`, as above."""
+    from server.knowledge.app import source_controls as controls_app
+    from server.knowledge.store import source_controls as controls
+    from server.knowledge.store import source_governance as governance
+
+    async def _none(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def _no_rows(*_args: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def _no_map(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+        return {}
+
+    async def _no_keys(*_args: Any, **_kwargs: Any) -> set[Any]:
+        return set()
+
+    async def _zero(*_args: Any, **_kwargs: Any) -> int:
+        return 0
+
+    async def _first(*_args: Any, **_kwargs: Any) -> int:
+        return 1
+
+    async def _nothing_counted(*_args: Any, **_kwargs: Any) -> Any:
+        return governance.Counts(0, 0, 0)
+
+    async def _no_namespace_retention(*_args: Any, **_kwargs: Any) -> tuple[int, str]:
+        return 0, ""
+
+    stubs: dict[Any, dict[str, Any]] = {
+        controls: {
+            "read_controls": _no_map,
+            "read_controls_across": _no_map,
+            "read_changes": _no_rows,
+            "read_kept_items": _no_map,
+            "controls_in_force": _no_keys,
+            "due_changes": _no_keys,
+            "controls_version": _zero,
+            "controls_next_version": _first,
+            "change_next_version": _first,
+            "next_change_no": _first,
+            "insert_controls": _none,
+            "insert_changes": _none,
+            "insert_kept_items": _none,
+            "delete_namespaces": _none,
+        },
+        governance: {
+            "read_states": _no_map,
+            "read_states_across": _no_map,
+            "update_state": _no_map,
+            "update_states": _no_map,
+            "plan_items": _no_rows,
+            "retention_page": _no_rows,
+            "counts": _nothing_counted,
+            "pass_order": _no_map,
+        },
+        controls_app: {"namespace_retention": _no_namespace_retention},
+    }
+    before = {(m, n): getattr(m, n) for m, names in stubs.items() for n in names}
+    if not request.node.get_closest_marker("source_controls"):
+        for module, names in stubs.items():
+            for name, stub in names.items():
+                setattr(module, name, stub)
+    yield
+    for (module, name), real in before.items():
+        setattr(module, name, real)
+
+
+@pytest.fixture(autouse=True)
 def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
     """A read that serves memory rows reads the watched edges out of their keys for
     upstream notes (`server.memory.app.upstream`), and the worklist, `memory.health` and
@@ -1799,6 +1875,18 @@ def _request_work_left_as_found() -> Iterator[None]:
     token = _current.set(None)
     yield
     _current.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _election_term_left_as_found() -> Iterator[None]:
+    """Start every test in no workers term, and put back what was there: a sync test that
+    begins a pass under a held or `on` lease binds its term in the main thread's context,
+    and every later test's leader-only write would then carry its token or none."""
+    from server.core.election_fence import NO_TERM, _term
+
+    token = _term.set(NO_TERM)
+    yield
+    _term.reset(token)
 
 
 @pytest.fixture(autouse=True)

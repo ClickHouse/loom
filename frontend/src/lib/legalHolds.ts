@@ -169,6 +169,19 @@ export function causeBy(cause: string, kind = ""): string {
 
 const plural = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
 
+/** The warning of what a hold keeps that its source's retention would delete: "3 of these
+ *  documents are past their source's retention. The hold keeps them until it is released;
+ *  then they are deleted."; '' when the count is 0 or unread. */
+export function conflictsLine(hold: Pick<LegalHold, "conflicts" | "documents">): string {
+  const n = hold.conflicts?.past_retention ?? 0;
+  if (n <= 0) return "";
+  if (n === 1 && hold.documents === 1)
+    return "This document is past its source's retention. The hold keeps it until it is released; then it is deleted.";
+  if (n === 1)
+    return "1 of these documents is past its source's retention. The hold keeps it until it is released; then it is deleted.";
+  return `${n.toLocaleString()} of these documents are past their source's retention. The hold keeps them until it is released; then they are deleted.`;
+}
+
 /** Deletions waiting on legal holds: their total and `retention passed 2, deleted at the
  *  source 1`, the causes at 0 left out. A hold counts across source kinds, so `{store}`
  *  reads "the source"; a surface that shows one source passes its `kind`. */

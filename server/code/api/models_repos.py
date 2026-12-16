@@ -260,7 +260,7 @@ class CodeRepoAddInput(BaseModel):
     exclude_generated: bool = True
     # The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go,
     # tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject →
-    # python)
+    # python, a root pom.xml → jvm)
     scip_producer: Literal["", "go", "typescript", "clang", "python"] = ""
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity and paths; per-branch refusals come

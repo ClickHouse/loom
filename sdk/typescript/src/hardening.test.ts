@@ -403,6 +403,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
       "a header of the headers option holds a character it cannot carry",
+      true,
     ],
     [
       "a header name of the headers option",
@@ -410,6 +411,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
       "a header of the headers option holds a character it cannot carry",
+      false,
     ],
     [
       "onBehalfOf",
@@ -417,6 +419,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
       "the onBehalfOf option holds a character a header cannot carry",
+      false,
     ],
     [
       "a call's idempotencyKey",
@@ -424,6 +427,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}, { idempotencyKey: WORDS }),
       "memory.set",
       "the idempotencyKey option holds a character a header cannot carry",
+      false,
     ],
     [
       "the namespace header of a stream",
@@ -431,6 +435,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-Loom-Namespace": WORDS } }),
       ASSISTANT_ROUTE,
       "the namespace option holds a character a header cannot carry",
+      false,
     ],
     [
       "another header of a stream",
@@ -438,10 +443,11 @@ describe("credential hygiene", () => {
       (t: Transport) => t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-Team": WORDS } }),
       ASSISTANT_ROUTE,
       "a header of the headers option holds a character it cannot carry",
+      false,
     ],
   ])(
     "does not send a request with %s that the runtime refuses: the error names the option to fix, and it and the message text of each log line hold no part of the header",
-    async (_, opts, call, op, said) => {
+    async (_, opts, call, op, said, credential) => {
       const f = runtimeFetch();
       const kept = keptLines();
       const t = new Transport({
@@ -463,8 +469,10 @@ describe("credential hygiene", () => {
       expect(refused.message).toBe(`${op}: not sent: ${said} (TypeError)`);
       expect(refused.cause).toBeUndefined();
       holdsNone(inspect(refused, { depth: 5, showHidden: true }), WORD_PARTS);
-      // The message text of each line; the debug line's header argument is `redactHeaders`' to prepare.
+      // A header outside the credential set is the debug line's argument as it is, so every row
+      // reads the message text of each line, and a credential header's row each line whole.
       holdsNone(kept.lines.map((l) => l.message).join("\n"), WORD_PARTS);
+      if (credential) holdsNone(inspect(kept.lines, { depth: 5 }), WORD_PARTS);
       expect(kept.lines.filter((l) => l.level === "warn")).toEqual([]);
       expect(f.calls).toEqual([]);
     },

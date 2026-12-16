@@ -296,7 +296,7 @@ def test_checkout_gc_never_initializes_a_directory(
     gc = AsyncMock()
     monkeypatch.setattr(mirrors, "gc_if_due", gc)
 
-    asyncio.run(compiler_tier._gc_checkout(cfg, "python"))
+    asyncio.run(compiler_tier.gc_tier_checkout(cfg, "python"))
 
     if layout == "standalone":
         gc.assert_awaited_once_with(str(checkout / ".git"))
@@ -481,7 +481,7 @@ def _tier_pass(cfg: object) -> str | None:
 
     checkout, bare, missing = resolve_checkout(cfg, "python")  # type: ignore[arg-type]
     _fetch_and_check_out(checkout, bare)
-    asyncio.run(compiler_tier._gc_checkout(cfg, "python"))  # type: ignore[arg-type]
+    asyncio.run(compiler_tier.gc_tier_checkout(cfg, "python"))  # type: ignore[arg-type]
     return missing
 
 

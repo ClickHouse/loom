@@ -963,39 +963,6 @@ def test_a_jvm_source_outside_every_module_is_retired(tmp_path: Path) -> None:
     assert "deleted mod/a.java" not in calls
 
 
-def test_upload_mode_refuses_a_partial_module_selection(repos) -> None:
-    """MODULES names a subset of the tree's modules. An upload under that
-    selection emits documents at the repository head but leaves other
-    modules' changed sources unindexed — and the applied batch advances the
-    watermark past them. A partial selection is only safe for an offline
-    output, where no watermark moves. The upload refuses it before reading the
-    store (an identity read that would fail here) or fetching into the
-    checkout."""
-    r = repos
-    done = _script(r, FAKE_IDENT_EXIT="1", MODULES="a-module")
-    assert done.returncode == 2
-    assert "MODULES" in done.stderr and "offline" in done.stderr
-    assert "identity failed" not in done.stderr
-    calls = Path(str(r["calls"]))
-    assert not calls.exists() or calls.read_text() == ""
-
-
-def test_offline_mode_allows_a_partial_module_selection(repos) -> None:
-    r = repos
-    delta = Path(str(r["calls"])).parent / "delta.json"
-    done = _script(
-        r,
-        str(r["checkout"]),
-        "--full",
-        str(r["c1"]),
-        DELTA_OUT=str(delta),
-        MODULES=".",
-    )
-    done.check_returncode()
-    calls = Path(str(r["calls"])).read_text()
-    assert "--dry-run" in calls
-
-
 def test_a_pom_only_change_reindexes_the_modules_it_touches(tmp_path: Path) -> None:
     """Enabling the semanticdb plugin in a pom makes the module's unchanged
     Scala sources indexable. A pom-only window must therefore emit the whole
@@ -1346,8 +1313,9 @@ def _delta_out_build(tmp_path: Path):
 
 
 def test_a_standalone_offline_run_still_sandboxes_its_build(tmp_path: Path) -> None:
-    """DELTA_OUT is offline output: no worker of this deployment runs the harness
-    inside a repository job, so every build goes through jvm_build.py."""
+    """DELTA_OUT without JVM_JOB is offline output: no worker runs the harness inside a
+    repository job there (the worker sets JVM_JOB), so every build goes through
+    jvm_build.py."""
     assert "JVM BUILD JOB" in _delta_out_build(tmp_path)
 
 
@@ -1425,7 +1393,7 @@ def test_a_build_can_write_none_of_the_pass_s_lists_or_its_index(tmp_path: Path)
     ]
     assert len(writable) == 2  # the root build's temp dir and the module's
     for path in writable:
-        for name in ("changed.txt", "deleted.txt", "index.scip"):
+        for name in ("changed.txt", "deleted.txt", "kept.txt", "index.scip"):
             assert not (work / name).is_relative_to(path), path
 
 
@@ -1708,26 +1676,6 @@ def test_a_changed_java_source_the_pass_index_lacks_is_retired(tmp_path: Path, r
     assert "deleted src/main/java/A.java" not in calls
 
 
-def test_a_partial_module_selection_retires_nothing_outside_its_modules(tmp_path: Path) -> None:
-    """A MODULES run builds part of the tree on purpose: the sources of a module it
-    leaves out have no document in its index and are not retired."""
-    work = _payload_work(
-        tmp_path,
-        "partial",
-        {
-            "a/pom.xml": _POM.replace("__ARTIFACT__", "a"),
-            "a/A.java": "class A {}\n",
-            "b/pom.xml": _POM.replace("__ARTIFACT__", "b"),
-            "b/B.java": "class B {}\n",
-        },
-    )
-    head = _git(work, "rev-parse", "HEAD")
-    _bins(tmp_path)
-    calls = _offline(tmp_path, work, "--full", head, MODULES="a")
-    assert "changed b/B.java" in calls
-    assert "deleted b/B.java" not in calls
-
-
 def test_a_changed_scala_source_beside_java_payloads_only_is_retired(tmp_path: Path) -> None:
     """A mixed module whose pom no longer declares the Scala plugin, while
     semanticdb-javac still writes Java payloads under its target/: the build
@@ -2005,6 +1953,108 @@ def test_an_upload_builds_no_module_outside_the_entry_s_prefixes(tmp_path: Path)
     assert (tmp_path / "calls").read_text().count("scip-java index") == 1
 
 
+def test_an_upload_s_list_holds_every_tracked_path_the_entry_keeps(tmp_path: Path) -> None:
+    """An entry indexing `app/` only: the upload's list holds every tracked path under it,
+    a pom and a file no build reads included, NUL-terminated in byte order, and no path
+    of `tools` or the root pom. The stub converter copies the list as it reads it."""
+    work = _payload_work(
+        tmp_path,
+        "list-work",
+        {
+            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
+            "app/README.md": "app\n",
+            "app/src/main/java/A.java": "class A {}\n",
+            "tools/pom.xml": _POM.replace("__ARTIFACT__", "tools"),
+            "tools/src/main/java/T.java": "class T {}\n",
+        },
+    )
+    head = _git(work, "rev-parse", "HEAD")
+    copies_list = _FAKE_PYTHON.replace(
+        'echo "py ', 'cp "$TMPDIR/kept.txt" "$(dirname "$0")/../kept.seen"\necho "py ', 1
+    )
+    r = {"checkout": work, "bin": _bins(tmp_path, python=copies_list), "calls": "calls"}
+    done = _script(r, FAKE_IDENT=_ident("", head, "", keep=json.dumps({"path_prefixes": ["app/"]})))
+    assert done.returncode == 0, done.stderr
+    seen = (tmp_path / "kept.seen").read_bytes()
+    assert seen == b"app/README.md\0app/pom.xml\0app/src/main/java/A.java\0"
+
+
+# ---- JVM_KEPT: the list the DELTA_OUT modes build from ---------------------------------
+
+
+def _app_and_tools(tmp_path: Path) -> tuple[Path, str]:
+    """A tree of two modules, `app` and `tools`, each with one Java source, under a root
+    pom with no source of its own, checked out at its one commit."""
+    work = _payload_work(
+        tmp_path,
+        "app-and-tools",
+        {
+            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
+            "app/src/main/java/A.java": "class A {}\n",
+            "tools/pom.xml": _POM.replace("__ARTIFACT__", "tools"),
+            "tools/src/main/java/T.java": "class T {}\n",
+        },
+    )
+    return work, _git(work, "rev-parse", "HEAD")
+
+
+def _kept(tmp_path: Path, *paths: str) -> str:
+    """A JVM_KEPT file listing `paths`, NUL-separated, in the order given."""
+    kept = tmp_path / "kept.txt"
+    kept.write_bytes(b"".join(p.encode() + b"\0" for p in paths))
+    return str(kept)
+
+
+def _scip_java_dirs(calls: str) -> list[str]:
+    """The directory of each scip-java run, as `_RECORDING_SCIP_JAVA` logs it."""
+    prefix = "scip-java in "
+    return [line.removeprefix(prefix) for line in calls.splitlines() if line.startswith(prefix)]
+
+
+def test_offline_without_a_list_builds_every_module(tmp_path: Path) -> None:
+    work, head = _app_and_tools(tmp_path)
+    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
+    calls = _offline(tmp_path, work, "--full", head)
+    assert sorted(Path(d).name for d in _scip_java_dirs(calls)) == ["app", "tools"]
+
+
+def test_an_offline_run_with_a_kept_list_retires_nothing_outside_it(tmp_path: Path) -> None:
+    """JVM_KEPT is how an offline run builds part of a tree: a module that holds no listed
+    source is not built, and its sources, which the pass index then lacks, are no sources
+    of this run, so none is retired."""
+    work = _payload_work(
+        tmp_path,
+        "partial",
+        {
+            "a/pom.xml": _POM.replace("__ARTIFACT__", "a"),
+            "a/A.java": "class A {}\n",
+            "b/pom.xml": _POM.replace("__ARTIFACT__", "b"),
+            "b/B.java": "class B {}\n",
+        },
+    )
+    head = _git(work, "rev-parse", "HEAD")
+    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
+    calls = _offline(
+        tmp_path, work, "--full", head, JVM_KEPT=_kept(tmp_path, "a/A.java", "a/pom.xml")
+    )
+    assert calls.count("scip-java index") == 1
+    assert [Path(d).name for d in _scip_java_dirs(calls)] == ["a"]
+    assert "deleted b/B.java" not in calls
+
+
+@pytest.mark.parametrize("named", ["missing", "directory"])
+def test_jvm_kept_naming_no_file_exits_2(tmp_path: Path, named: str) -> None:
+    work, head = _app_and_tools(tmp_path)
+    _bins(tmp_path)
+    kept = tmp_path / "none"
+    if named == "directory":
+        kept.mkdir()
+    done = _job_pass(tmp_path, work, head, JVM_KEPT=str(kept))
+    assert done.returncode == 2
+    assert "JVM_KEPT names no readable file" in done.stderr
+    assert not (tmp_path / "calls").exists()  # nothing built
+
+
 # ---- job mode: the in-server worker's, inside one repository job ------------------------
 
 # What a job-mode build sees, one line a stub run.
@@ -2169,3 +2219,17 @@ def test_job_mode_writes_delta_version_3(tmp_path: Path) -> None:
     delta = json.loads((tmp_path / "out" / "delta.json").read_text())
     assert delta["delta_version"] == 3
     assert delta["commit"] == head
+
+
+def test_job_mode_skips_a_module_the_list_lacks(tmp_path: Path) -> None:
+    """The worker's list names `app`'s paths alone, not in byte order: `tools` holds no
+    listed source, so it gets a skip line and no build."""
+    work, head = _app_and_tools(tmp_path)
+    _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
+    kept = _kept(tmp_path, "app/src/main/java/A.java", "app/pom.xml")
+    done = _job_pass(tmp_path, work, head, JVM_KEPT=kept)
+    assert done.returncode == 0, done.stderr
+    assert "skip tools (the entry keeps none of its sources)" in done.stdout
+    calls = (tmp_path / "calls").read_text()
+    assert calls.count("scip-java index") == 1
+    assert [Path(d).resolve() for d in _scip_java_dirs(calls)] == [(work / "app").resolve()]

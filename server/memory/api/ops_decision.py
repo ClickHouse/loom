@@ -87,9 +87,10 @@ decision_review = Operation(
     input_model=DecisionReviewInput,
     output_model=DecisionReviewOutput,
     handler=handle_decision_review,
-    # A repeat by the same caller (a confirm at the same content, a withdraw already
-    # made) writes no record and answers changed=false, finishing what an earlier attempt
-    # left.
+    # A repeat by the same caller (a confirm at the same content, a mark that stands at
+    # the content it marked, a withdraw already made) writes no record and answers
+    # changed=false, finishing what an earlier attempt left. A correction's retry meets the
+    # content it wrote and answers 409.
     idempotent=True,
     required_role=Role.VIEWER,
     audit=True,

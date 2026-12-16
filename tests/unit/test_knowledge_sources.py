@@ -3231,3 +3231,420 @@ def test_clickhouse_only_source_writes_open_no_postgres_session(
     asyncio.run(sync_turn())
     lease = app._sources_lease_name(ORG, NS)
     assert fake.leases.count(lease) >= 4 and not pg.authority_state_present()
+
+
+# ---- source retention: add, list, inspect, removal ---------------------------
+
+
+class _Governed:
+    """The controls, change and governance rows of a namespace's sources, newest each,
+    with every statement logged beside whether the sources lease was held."""
+
+    def __init__(self) -> None:
+        self.controls: dict[str, dict[str, Any]] = {}
+        self.changes: dict[str, dict[str, Any]] = {}  # by change id
+        self.states: dict[str, tuple[str, dict[str, Any]]] = {}
+        self.sent: list[tuple[str, bool]] = []
+        self.order: list[str] = []
+        self.cancelled: list[tuple[str, bool]] = []
+        self.versions: list[int] = []
+        self.held = False
+        self.fleet = True
+        self.admin = True
+        self.fail_reads = False
+
+    def log(self, statement: str) -> None:
+        self.sent.append((statement, self.held))
+        if self.fail_reads and statement.startswith("read"):
+            raise RuntimeError("the replica did not answer")
+
+    def under_lease(self) -> list[str]:
+        return [s for s, held in self.sent if held]
+
+    def count_of(self, statement: str) -> int:
+        return sum(s == statement for s, _ in self.sent)
+
+    def controls_row(self, src: KnowledgeSource, days: int, **over: Any) -> None:
+        self.controls[src.name] = {
+            "source_name": src.name,
+            "source_id": src.source_id,
+            "retention_days": days,
+            "retention_scope": "",
+            "follow_store": 0,
+            "recording_links": 0,
+            "optout_reaction": "",
+            "version": 3,
+            **over,
+        }
+
+    def pending(self, src: KnowledgeSource, change_id: str, **over: Any) -> None:
+        at = datetime.now(UTC).replace(microsecond=0)
+        self.changes[change_id] = {
+            "source_name": src.name,
+            "source_id": src.source_id,
+            "change_id": change_id,
+            "cause": "retention",
+            "rule_id": "",
+            "state": "pending",
+            "deletes_at": at,
+            "documents": 4,
+            "by_type": json.dumps({"other_document": 4}),
+            "previous": json.dumps({"retention_days": 0, "retention_scope": "discussions"}),
+            "next": json.dumps({"retention_days": 30, "retention_scope": "discussions"}),
+            "confirmed_by": "human:ana@acme.com",
+            "created_at": at,
+            "changed_at": at,
+            "version": 1,
+            **over,
+        }
+
+
+@pytest.fixture
+def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
+    from server.auth import machines
+    from server.knowledge.app import document_removals, source_controls
+    from server.knowledge.domain.source_controls import apply_state_delta
+    from server.knowledge.store import source_controls as controls_store
+    from server.knowledge.store import source_governance as gov_store
+
+    g = _Governed()
+
+    @contextlib.asynccontextmanager
+    async def sources_lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        g.held = True
+        try:
+            yield
+        finally:
+            g.held = False
+
+    async def read_controls(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
+        g.log("read controls")
+        return {n: dict(g.controls[n]) for n in names if n in g.controls}
+
+    async def read_changes(org: str, ns: str, names: Any, **kw: Any) -> list[dict[str, Any]]:
+        g.log("read changes")
+        return [
+            dict(r)
+            for r in g.changes.values()
+            if r["source_name"] in names and r["state"] in kw["states"]
+        ]
+
+    async def next_version(*_: Any, **__: Any) -> int:
+        g.log("next version")
+        g.versions.append(len(g.versions) + 10)
+        return g.versions[-1]
+
+    async def insert_controls(rows: Any, **_: Any) -> None:
+        g.log("insert controls")
+        g.order.append("controls")
+        g.controls.update((r["source_name"], dict(r)) for r in rows)
+
+    async def insert_changes(rows: Any, **_: Any) -> None:
+        g.log("insert changes")
+        g.changes.update((r["change_id"], dict(r)) for r in rows)
+
+    async def read_states(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
+        g.log("read states")
+        return {n: gov_store.StoredState(*g.states[n]) for n in names if n in g.states}
+
+    async def update_states(org: str, ns: str, deltas: Any, **_: Any) -> dict[str, Any]:
+        if not deltas:
+            return {}
+        g.log("read states")
+        written = {}
+        for name, (source_id, delta) in deltas.items():
+            stored_id, detail = g.states.get(name, ("", None))
+            written[name] = apply_state_delta(detail, stored_id, source_id, delta)
+            g.states[name] = (source_id, written[name])
+        g.log("insert states")
+        return written
+
+    async def fleet_at(client: Any, migration: int) -> bool:
+        return g.fleet
+
+    async def is_admin(org: str, ns: str) -> bool:
+        return g.admin
+
+    async def cancel_candidates(org: str, ns: str, change_id: str) -> int:
+        g.cancelled.append((change_id, g.held))
+        return 0
+
+    real_insert = fake.insert_source
+
+    async def insert_source(src: KnowledgeSource) -> None:
+        g.order.append("source")
+        await real_insert(src)
+
+    for target, name, fn in [
+        (app, "sources_lease", sources_lease),
+        (controls_store, "read_controls", read_controls),
+        (controls_store, "read_changes", read_changes),
+        (controls_store, "controls_next_version", next_version),
+        (controls_store, "change_next_version", next_version),
+        (controls_store, "insert_controls", insert_controls),
+        (controls_store, "insert_changes", insert_changes),
+        (gov_store, "read_states", read_states),
+        (gov_store, "update_states", update_states),
+        (machines, "fleet_at", fleet_at),
+        (source_controls, "is_admin", is_admin),
+        (document_removals, "cancel_candidates", cancel_candidates),
+        (fake, "insert_source", insert_source),
+    ]:
+        monkeypatch.setattr(target, name, fn)
+    return g
+
+
+def _retention(days: int = 30, scope: str | None = None) -> dict[str, Any]:
+    return {"retention_days": days, "retention_scope": scope}
+
+
+def test_an_add_with_retention_writes_its_controls_before_the_source_row(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(retention=_retention(30))))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    assert governed.order == ["controls", "source"]  # in force before the first sync pass
+    row = governed.controls["design-decks"]
+    assert (row["source_id"], row["retention_days"], row["retention_scope"]) == (
+        src.source_id,
+        30,
+        "",  # no scope sent: a Drive source's default, discussions, applies
+    )
+    assert ("insert controls", True) in governed.sent
+
+
+def test_an_add_with_retention_waits_for_every_replica_to_read_controls(
+    fake: _Store, governed: _Governed
+) -> None:
+    governed.fleet = False
+    with pytest.raises(OverloadedError) as e:
+        asyncio.run(app.handle_knowledge_source_add(_add(retention=_retention(30))))
+    assert e.value.to_detail().get("retry_after_s") == 30
+    assert fake.rows == {} and governed.controls == {}
+    # A dry run validates and writes nothing, whatever the fleet runs.
+    out = asyncio.run(app.handle_knowledge_source_add(_add(retention=_retention(30), dry_run=True)))
+    assert out.dry_run and fake.rows == {} and governed.order == []
+
+
+@pytest.mark.parametrize(
+    ("kw", "reason"),
+    [
+        # Notion holds no transcripts: retention there names every document.
+        (
+            {"kind": "notion", "config": {"page_ids": ["0123456789abcdef0123456789abcdef"]}},
+            "scope_required",
+        ),
+        ({"credential_mode": "connected"}, "not_governable"),
+    ],
+)
+def test_an_add_whose_retention_cannot_apply_is_refused_before_any_probe(
+    fake: _Store, governed: _Governed, kw: dict[str, Any], reason: str
+) -> None:
+    with pytest.raises(BadConfigError) as e:
+        asyncio.run(app.handle_knowledge_source_add(_add(retention=_retention(30), **kw)))
+    assert e.value.to_detail()["reason"] == reason
+    assert fake.probes == [] and fake.rows == {} and governed.order == []
+
+
+def _listed_and_inspected() -> tuple[Any, Any]:
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    return listed.sources[0], asyncio.run(app.handle_knowledge_source_inspect(body))
+
+
+def test_list_and_inspect_show_retention_and_a_change_s_values_to_admins_only(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    governed.controls_row(src, 30)
+    governed.pending(src, "pc_1")
+    counts = {"retention_pending": 5, "retention_pending_held": 2, "retention_unknown_time": 1}
+    governed.states["design-decks"] = (src.source_id, {"counts": counts})
+    for entry in _listed_and_inspected():
+        assert (entry.retention_days, entry.retention_scope) == (30, "discussions")
+        assert (entry.retention_pending, entry.retention_unknown_time) == (5, 1)
+        [change] = entry.pending_changes
+        assert change.id == "pc_1" and change.confirmed_by == "human:ana@acme.com"
+        assert change.next == {"retention_days": 30, "retention_scope": "discussions"}
+        assert not entry.retention_unreadable
+    governed.admin = False
+    for entry in _listed_and_inspected():
+        assert entry.retention_days == 30 and entry.retention_pending == 3  # held left out
+        [change] = entry.pending_changes
+        assert (change.previous, change.next, change.confirmed_by) == (None, None, None)
+        assert change.documents == 4
+
+
+def test_a_source_whose_retention_does_not_read_shows_blocked_with_the_defaults(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    governed.controls_row(src, 99_999)  # out of range: never the defaults silently
+    for entry in _listed_and_inspected():
+        assert entry.retention_unreadable and entry.retention_days == 0
+        assert (entry.sync.status, entry.sync.reason) == ("blocked", "retention_unreadable")
+    # Readable controls beside a change row that does not decode: blocked, with values.
+    governed.controls_row(src, 30)
+    governed.pending(src, "pc_7", by_type="[]")
+    for entry in _listed_and_inspected():
+        assert not entry.retention_unreadable and entry.retention_days == 30
+        assert entry.sync.reason == "retention_unreadable"
+    # Reads that fail answer every source unreadable, never "no retention".
+    governed.fail_reads = True
+    for entry in _listed_and_inspected():
+        assert entry.retention_unreadable and entry.sync.status == "blocked"
+
+
+def test_removing_a_source_cancels_its_changes_and_resets_its_rows(
+    fake: _Store, governed: _Governed
+) -> None:
+    from server.knowledge.store.source_controls import NIL_SOURCE_ID
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    governed.controls_row(src, 30)
+    governed.pending(src, "pc_1")
+    governed.states["design-decks"] = (
+        src.source_id,
+        {"unsettled": ["pc_0"], "counts": {"retention_pending": 9}, "more": True},
+    )
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    asyncio.run(app.handle_knowledge_source_remove(body))
+    assert governed.changes["pc_1"]["state"] == "cancelled"
+    controls = governed.controls["design-decks"]
+    assert (controls["source_id"], controls["retention_days"]) == (NIL_SOURCE_ID, 0)
+    assert governed.states["design-decks"][1] == {"v": 1, "unsettled": ["pc_0", "pc_1"]}
+    # The candidates are cancelled after the lease, the sources' rows under it.
+    assert governed.cancelled == [("pc_1", False)]
+    assert {"insert changes", "insert controls", "insert states"} <= set(governed.under_lease())
+
+
+def test_retiring_a_namespace_s_sources_leaves_their_ids_to_governance(
+    fake: _Store, governed: _Governed
+) -> None:
+    for name in ("calls", "decks", "notes"):
+        asyncio.run(app.handle_knowledge_source_add(_add(name=name)))
+        src = fake.rows[(ORG, NS, name)]
+        governed.pending(src, f"pc_{name}")
+    asyncio.run(app.deactivate_namespace_sources(ORG, NS))
+    assert {c["state"] for c in governed.changes.values()} == {"cancelled"}
+    for name in ("calls", "decks", "notes"):
+        assert governed.states[name][1]["unsettled"] == [f"pc_{name}"]
+    assert governed.cancelled == []  # governance's next pass settles them
+
+
+# What `_drop_governance` sends while the sources lease is held, one term per change:
+DROP_GOVERNANCE_STATEMENTS = (
+    3  # one read each of the controls, pending changes and governance rows
+    + 2  # the cancelled changes: their version and one insert
+    + 2  # the controls back to the defaults: their version and one insert
+    + 2  # the governance rows: one re-read and one insert
+)
+
+
+def _sources(count: int, prefix: str, **kw: Any) -> list[KnowledgeSource]:
+    return [
+        KnowledgeSource(
+            org=ORG,
+            namespace=NS,
+            name=f"{prefix}-{i:03}",
+            kind="gdrive",
+            source_id=str(uuid.UUID(int=i + (1000 if prefix == "served" else 0))),
+            **kw,
+        )
+        for i in range(count)
+    ]
+
+
+@pytest.mark.parametrize("served_count", [3, 300])
+def test_dropping_governance_sends_the_same_statements_for_any_count(
+    governed: _Governed, served_count: int
+) -> None:
+    unserved = _sources(20, "mirror", access=domain.MIRRORED_ACCESS)
+    unserved += _sources(20, "connected", credential_mode="connected")
+    served = _sources(served_count, "served")
+    for src in served:
+        governed.controls_row(src, 30)
+        governed.pending(src, f"pc_{src.name}")
+        governed.states[src.name] = (src.source_id, {"unsettled": []})
+    governed.held = True
+    asyncio.run(app._drop_governance(ORG, NS, unserved + served))
+    assert len(governed.sent) == DROP_GOVERNANCE_STATEMENTS
+    for table in ("controls", "changes", "states"):
+        assert governed.count_of(f"insert {table}") == 1
+    # Each written row's version is newer than any it replaces.
+    assert all(r["version"] > 3 for r in governed.controls.values())
+    assert all(r["version"] > 1 for r in governed.changes.values())
+
+
+def test_dropping_governance_of_sources_with_none_sends_only_the_reads(
+    governed: _Governed,
+) -> None:
+    asyncio.run(
+        app._drop_governance(ORG, NS, _sources(40, "mirror", access=domain.MIRRORED_ACCESS))
+    )
+    assert governed.sent == []
+    asyncio.run(app._drop_governance(ORG, NS, _sources(3, "served")))
+    assert [s for s, _ in governed.sent] == ["read controls", "read changes", "read states"]
+
+
+def test_the_erasure_step_deletes_the_controls_once_every_turn_has_ended(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add(namespace="team-a")))
+    clock = _clocked(monkeypatch, {_turn("design-decks"): 110.0})
+    deleted: list[float] = []
+
+    async def delete_namespaces(org: str, namespaces: list[str], **_: Any) -> None:
+        deleted.append(clock.t)
+
+    monkeypatch.setattr(controls_store, "delete_namespaces", delete_namespaces)
+    # A turn still running at the deadline: nothing is deleted, the retry deletes.
+    with pytest.raises(OverloadedError):
+        asyncio.run(app.retire_sources_of(ORG, ["team-a"], wait_s=5.0))
+    assert deleted == []
+    asyncio.run(app.retire_sources_of(ORG, ["team-a"], wait_s=30.0))
+    assert deleted == [110.0]
+
+
+def test_the_list_counts_each_source_s_cascade_in_one_read(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import decision_lineage
+    from server.memory.store import decision_sources
+
+    for name in ("calls", "decks"):
+        asyncio.run(app.handle_knowledge_source_add(_add(name=name)))
+    reads: list[list[str]] = []
+
+    async def cascade_by_sources(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
+        reads.append(list(names))
+        return {"calls": {"retired": 2, "deleted": 1}}
+
+    monkeypatch.setattr(decision_sources, "cascade_by_sources", cascade_by_sources)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    cascades = {s.name: s.cascade.model_dump() for s in listed.sources if s.cascade}
+    assert cascades == {
+        "calls": {"retired": 2, "deleted": 1, "kept": 0},
+        "decks": {"retired": 0, "deleted": 0, "kept": 0},  # no edge: zeros
+    }
+    assert reads == [["calls", "decks"]]
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("the replica did not answer")
+
+    monkeypatch.setattr(decision_lineage, "cascade_by_sources", down)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert [s.cascade for s in listed.sources] == [None, None]

@@ -199,6 +199,16 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.jobs", (("id", "uuid"),)),
     Batch("loom.job_users", (("user_id", "text"), ("job_id", "uuid"))),
     Batch("loom.job_memories", (("namespace", "text"), ("memory_id", "uuid"), ("job_id", "uuid"))),
+    Batch(
+        "loom.learning_supporters",
+        (
+            ("namespace", "text"),
+            ("candidate_id", "uuid"),
+            ("user_id", "text"),
+            ("session_id", "text"),
+        ),
+    ),
+    Batch("loom.learning_candidates", (("namespace", "text"), ("candidate_id", "uuid"))),
     # After every table a sealed row lives in.
     Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
     Batch("loom.org_admins", (("subject", "text"),)),
@@ -432,8 +442,9 @@ async def delete_pg_batch(
     conn: Any, org: str, batch: Batch, after: Sequence[str] | None, limit: int
 ) -> tuple[int, float | None, list[str] | None]:
     """One batch of `org`'s rows in `batch`'s table on `conn`, inside the caller's
-    transaction: the rows deleted, the largest lease a removed delivery had left (None for
-    none), and the last key deleted, the next batch's `after` (None once none was)."""
+    transaction, which `election_fence.transaction()` opened: the rows deleted, the largest
+    lease a removed delivery had left (None for none), and the last key deleted, the next
+    batch's `after` (None once none was)."""
     args: list[Any] = [org, limit, *(after or [])]
     if batch.table == "loom.memory_revisions":
         args.append(pg.insert_bound_s())

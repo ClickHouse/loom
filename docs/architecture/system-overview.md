@@ -131,7 +131,7 @@ from the injected success response do not transfer to an error response.
 | Check body           | `_checked_body`                                   | 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate, or when the unread argument names cannot all be listed; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                   |
 | Fill identity        | `gates.with_single_user_identity`                 | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only. |
 | Resolve branch       | `_resolve_branch_name` → `gates.with_branch_name` | 404 `UNKNOWN_BRANCH` when a code op names `<repository>@<branch>` and the caller can read no such branch; 403 `AUTH_INSUFFICIENT` when that read check could not run.                                                                                       |
-| Validate             | `gates.with_resolved_org`, `_validate_payload`    | 422 `VALIDATION_FAILED` naming the fields. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                                         |
+| Validate             | `gates.with_resolved_org`, `_validate_payload`    | 422 `VALIDATION_FAILED` naming the fields of its first 20 errors. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                  |
 | Authorize            | `_authorize` → `gates.authorize`                  | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                   |
 | Rate limit           | `_rate_limit` → `gates.rate_limit`                | 429 `RATE_LIMITED` with `Retry-After` when the namespace's bucket or the actor's is empty. The `X-RateLimit-*` headers show whichever of this tier and the early charge has less room left.                                                                 |
 | Admitted             | `gates.admitted`                                  | None. Writes the `namespace.restricted_access` audit row of a restricted namespace and registers a namespace on its first write.                                                                                                                            |
@@ -178,7 +178,20 @@ naming its path), so a misspelt predicate cannot widen a filter.
 
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of the
 call. Its `org` and `namespace` are the ones the gate admitted the call in, and the body is
-not read for them. Before admission the row takes an `org` or a `namespace` only where the
+not read for them. A call addressed by a row's id is filed in the namespace that holds the
+row once the handler has admitted the caller on it: `memory.get_by_id`,
+`memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
+`decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
+erasure of a namespace or of a session, read with a token. `memory.copy_to` and
+`memory.cross_promote` are filed in the namespace they write to. The check names the
+namespace of such a row and never its org, and only in the org the row is filed under. A
+call answered as for an id no namespace holds (a row outside the caller's read scope, past
+its retention or gone) is filed as the gate admitted it. Until a handler has named that
+namespace, the row of an op addressed by a row's id holds no text-class argument (the
+`value` of `memory.update_by_id`, the `reason` of `memory.redact`, `decision.review` and
+`blacklist.remove`): whether the namespace is restricted is not known there, and a
+restricted namespace's row holds none. Before admission the row takes an `org` or a
+`namespace` only where the
 op's input has the field, and takes no org the token may not act in; a namespace sent with
 an org the row does not take names nothing either. An org that stays absent is the token's
 own, or with no token the install's own on a single-user server. A row whose org is still

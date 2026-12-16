@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -22,7 +23,11 @@ TIERS = [
     ("code_scip_ts_delta", "server.code.workers.scip_ts_delta", "scip_commit_ts"),
     ("code_scip_py_delta", "server.code.workers.scip_py_delta", "scip_commit_py"),
     ("code_scip_go_delta", "server.code.workers.scip_go_delta", "scip_commit_go"),
+    ("code_scip_jvm_delta", "server.code.workers.scip_jvm_delta", "scip_commit_jvm"),
 ]
+# The tiers that run the repository's own build, so a self-registered entry gets them
+# only inside the sandbox (`runs_repo_code`).
+RUNS_REPO_CODE = {"code_scip_delta", "code_scip_jvm_delta"}
 
 
 class _Cfg:
@@ -44,10 +49,18 @@ class _Cfg:
 def _repo(watermark: str, **state: str) -> AsyncMock:
     repo = AsyncMock()
 
+    values = {"git_head": "b" * 40, watermark: "a" * 40, **state}
+
     async def get_state(org: str, ns: str, key: str) -> str:
-        return {"git_head": "b" * 40, watermark: "a" * 40, **state}.get(key, "")
+        return values.get(key, "")
+
+    async def all_state(org: str, ns: str) -> dict[str, dict[str, Any]]:
+        # naive UTC, as code_index_state's updated_at reads
+        at = datetime(2026, 1, 1, 12, 0)
+        return {key: {"value": value, "updated_at": at} for key, value in values.items()}
 
     repo.get_state.side_effect = get_state
+    repo.all_state.side_effect = all_state
     entries_from_state(repo)  # no upload wrote the watermark
     return repo
 
@@ -106,7 +119,10 @@ async def test_an_operator_scip_clang_entry_without_its_build_tree_is_skipped(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("worker", "module", "watermark"), TIERS[1:])
+@pytest.mark.parametrize(
+    ("worker", "module", "watermark"),
+    [t for t in TIERS[1:] if t[0] != "code_scip_jvm_delta"],  # the JVM tier checks its tools first
+)
 async def test_an_entry_without_a_checkout_gets_an_empty_one(
     worker: str, module: str, watermark: str, tmp_path: Path
 ) -> None:
@@ -400,7 +416,7 @@ async def test_without_the_sandbox_a_self_registered_network_repo_gets_no_tier(
         reason = compiler_tier.UNSANDBOXED_NETWORK_SKIP
         if git_unsandboxed:
             reason = compiler_tier.UNSANDBOXED_TIER_SKIP
-        if worker == "code_scip_delta":
+        if worker in RUNS_REPO_CODE:
             reason = compiler_tier.UNSANDBOXED_SKIP
         assert result.skipped == [f"code-x: {reason}"]
 
@@ -427,10 +443,10 @@ async def test_a_self_registered_repo_gets_no_build_tier_without_the_sandbox(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The C++ tier runs the repository's CMake configure, so a self-registered
-    entry gets it only when the sandbox holds; an operator's entry runs either
-    way. The other tiers run static indexers (installs skip lifecycle scripts)
-    and are not gated."""
+    """The C++ tier runs the repository's CMake configure and the JVM tier its Maven
+    build, so a self-registered entry gets them only when the sandbox holds; an
+    operator's entry runs either way. The other tiers run static indexers (installs
+    skip lifecycle scripts) and are not gated."""
     from server.code.app.index import sandbox
 
     w = importlib.import_module(module)
@@ -442,7 +458,7 @@ async def test_a_self_registered_repo_gets_no_build_tier_without_the_sandbox(
 
     monkeypatch.setattr(w, "_run_repo", run_repo)
     result, _ = await _run(w, cfg_type(tmp_path), _repo(watermark), owns=True)
-    builds = builds or worker != "code_scip_delta"
+    builds = builds or worker not in RUNS_REPO_CODE
     assert ran == (["code-x"] if builds else [])
     if not builds:
         assert result.skipped == [f"code-x: {compiler_tier.UNSANDBOXED_SKIP}"]

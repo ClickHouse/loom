@@ -38,6 +38,7 @@ from uuid import UUID
 import numpy as np
 
 from server.core import (
+    election_fence,
     jobs,
     org_quota,
     org_registry,
@@ -2188,15 +2189,17 @@ _SETTLED = (
 async def sweep_settled(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` settled deliveries (`complete`) past the insert bound, oldest
     lease first from `after` (the retention worker's cursor). Returns how many, and the
-    latest lease deleted."""
+    latest lease deleted. Leader-only: fenced by the workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.memory_deliveries WHERE ctid IN ("
         f"  SELECT ctid FROM loom.memory_deliveries WHERE {_SETTLED} "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY lease_until LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING lease_until) "
         "SELECT count(*), max(lease_until) FROM gone",
         pg.insert_bound_s(),
         after,
         limit,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 
@@ -2234,15 +2237,18 @@ _STAGE_LEFT = (
 async def sweep_staged(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` staged vectors no delivery owes any more, staged at least
     `STAGE_GRACE_S` ago, oldest first from `after` (the retention worker's cursor).
-    Returns how many, and the latest `staged_at` deleted."""
+    Returns how many, and the latest `staged_at` deleted. Leader-only: fenced by the
+    workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.memory_vector_stage WHERE ctid IN ("
         f"  SELECT v.ctid FROM loom.memory_vector_stage v WHERE {_STAGE_LEFT} "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY v.staged_at LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING staged_at) "
         "SELECT count(*), max(staged_at) FROM gone",
         STAGE_GRACE_S,
         after,
         limit,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 
@@ -2322,15 +2328,15 @@ async def clear_payloads(horizon_s: float, held: Sequence[Clearable]) -> int:
     """Clear the payloads of `held`, revisions ClickHouse's history holds, that are still
     clearable; one a writer holds locked (a redaction, an erasure) is left for a later
     pass. Returns how many were cleared. The metadata stays in the typed columns
-    (`003_revision_metadata.sql`)."""
+    (`003_revision_metadata.sql`). Leader-only: fenced by the workers election's term."""
     if not held:
         return 0
     n = await pg.fetchval(
         "WITH c AS (SELECT r.org, r.namespace, r.seq FROM loom.memory_revisions r, "
         "unnest($2::text[], $3::text[], $4::bigint[]) AS k(org, namespace, seq) "
         f"WHERE (r.org, r.namespace, r.seq) = (k.org, k.namespace, k.seq) AND {CLEARABLE} "
-        f"AND {_PAST_HORIZON} ORDER BY r.org, r.namespace, r.seq "
-        "FOR NO KEY UPDATE OF r SKIP LOCKED), "
+        f"AND {_PAST_HORIZON} AND {election_fence.fence(5, 6)} "
+        "ORDER BY r.org, r.namespace, r.seq FOR NO KEY UPDATE OF r SKIP LOCKED), "
         "gone AS (UPDATE loom.memory_revisions r SET row = NULL FROM c "
         "WHERE (r.org, r.namespace, r.seq) = (c.org, c.namespace, c.seq) RETURNING 1) "
         "SELECT count(*) FROM gone",
@@ -2338,6 +2344,7 @@ async def clear_payloads(horizon_s: float, held: Sequence[Clearable]) -> int:
         [h.org for h in held],
         [h.namespace for h in held],
         [h.seq for h in held],
+        *election_fence.fence_args(),
     )
     return int(n)
 
@@ -2475,12 +2482,14 @@ async def sweep_erasure_evidence(
     """Delete up to `limit` erased memories' ids older than LOOM_PG_ERASURE_EVIDENCE_HOURS,
     oldest first from `after` (the retention worker's cursor), with the counter row of
     each that no head holds: a usage fold that raced the erasure can add one after it.
-    Returns how many ids, and the latest erasure time deleted."""
+    Returns how many ids, and the latest erasure time deleted. Leader-only: fenced by the
+    workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.erased_memories WHERE ctid IN ("
         "  SELECT ctid FROM loom.erased_memories "
         "  WHERE erased_at < now() - make_interval(hours => $1) "
         "  AND erased_at >= coalesce($3::timestamptz, '-infinity') "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) "
         "  RETURNING org, namespace, memory_id, erased_at), "
         "counters AS (DELETE FROM loom.memory_usage_counters u USING gone g "
@@ -2491,6 +2500,7 @@ async def sweep_erasure_evidence(
         settings.pg_erasure_evidence_hours,
         limit,
         after,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 
@@ -3705,12 +3715,12 @@ async def fold_usage(
     (org, namespace, memory_id, evidence_count, recall_count, last_recalled_at), one entry
     per memory, since a duplicate fails the ON CONFLICT statement
     (docs/architecture/storage-authority.md#usage-counters). Returns the number of
-    counter rows written."""
+    counter rows written. Leader-only: fenced by the workers election's term."""
     targets = [t for t in targets if not pg.unstorable(t[:2])]
     if not targets:
         return 0
     done = await pg.execute(
-        """
+        f"""
         -- A MATERIALIZED CTE drops covered targets before any head is read: the fold
         -- re-reads its visibility window and the reconcile walk a day of totals, so most
         -- are covered, and ON CONFLICT would lock every row it reaches, even for no change.
@@ -3733,6 +3743,7 @@ async def fold_usage(
             SELECT 1 FROM loom.memory_current c
             WHERE c.org = s.org AND c.memory_id = s.memory_id AND c.namespace = s.namespace
               AND c.row->>'tombstoned_at' IS NULL)
+          AND {election_fence.fence(7, 8)}
         -- In the primary key's order, so two folds overlapping at a leader handover lock
         -- the counter rows alike and never deadlock.
         ORDER BY s.org COLLATE "C", s.namespace COLLATE "C", s.memory_id
@@ -3747,6 +3758,7 @@ async def fold_usage(
         [int(t[3]) for t in targets],
         [int(t[4]) for t in targets],
         [to_naive_utc_second(t[5]) if t[5] is not None else None for t in targets],
+        *election_fence.fence_args(),
     )
     return int(done.split()[-1])
 

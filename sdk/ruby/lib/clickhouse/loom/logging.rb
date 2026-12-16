@@ -30,16 +30,21 @@ module ClickHouse
       # level names.
       STDLIB_ALIASES = { "warning" => :warn, "critical" => :error, "fatal" => :error, "notset" => :debug }.freeze
 
-      # Credential headers: only the last four characters survive, and for the
-      # authorization headers their scheme ("Bearer"). A cookie or an API key has no
-      # scheme, so its first word is part of the secret.
+      # Credential headers: at most the last four characters of the last word of the
+      # value survive, and for the authorization headers a scheme word of SCHEMES
+      # ("Bearer"). A cookie or an API key has no scheme, so its first word is part of
+      # the secret.
       CREDENTIAL_HEADERS = %w[authorization proxy-authorization x-api-key cookie set-cookie].freeze
       SCHEME_HEADERS = %w[authorization proxy-authorization].freeze
+
+      # The scheme words a line keeps, in lower case, in a header and in free text. Any
+      # other first word of a header is part of the secret.
+      SCHEMES = %w[bearer basic token].freeze
 
       # The user information in a URL: "https://user:secret@host" keeps "https://host".
       URL_USERINFO = %r{\b([a-z][a-z0-9+.-]*://)[^\s/?#@]+@}i
 
-      BEARER = /\b(Bearer|Basic|Token)\s+([A-Za-z0-9._~+\/=-]{8,})/i
+      BEARER = %r{\b(#{SCHEMES.join("|")})\s+([A-Za-z0-9._~+/=-]{8,})}i
 
       # What a text holds in place of a server address that cannot be shown. No client
       # takes it as an address.
@@ -63,14 +68,24 @@ module ClickHouse
         secret.length > 8 ? "…#{secret[-4..]}" : "…"
       end
 
+      # +secret+ behind its scheme word. A Basic credential decodes to a user name and a
+      # password, so no character of it is shown.
+      def after_scheme(scheme, secret)
+        scheme.downcase == "basic" ? "#{scheme} …" : "#{scheme} #{redact_secret(secret)}"
+      end
+      private_class_method :after_scheme
+
       # The value of header +name+ as it may appear in a log line.
       def redact_header_value(name, value)
-        name = name.to_s.downcase
+        name = name.to_s.strip.downcase
         return value unless CREDENTIAL_HEADERS.include?(name)
-        return redact_secret(value) unless SCHEME_HEADERS.include?(name)
 
-        scheme, secret = value.to_s.strip.split(/\s+/, 2)
-        secret ? "#{scheme} #{redact_secret(secret)}" : redact_secret(scheme)
+        # The eight characters are counted on the last word, so a short one shows no character.
+        words = value.to_s.split
+        scheme = words.first if words.size > 1 && SCHEME_HEADERS.include?(name)
+        return redact_secret(words.last) unless scheme && SCHEMES.include?(scheme.downcase)
+
+        after_scheme(scheme, words.last)
       end
 
       # A copy of +headers+ safe for a log line. The one redaction point.
@@ -82,7 +97,7 @@ module ClickHouse
       # user information from any URL in it.
       def redact_text(text)
         text.to_s
-            .gsub(BEARER) { "#{Regexp.last_match(1)} #{redact_secret(Regexp.last_match(2))}" }
+            .gsub(BEARER) { after_scheme(Regexp.last_match(1), Regexp.last_match(2)) }
             .gsub(URL_USERINFO, '\1')
       end
 

@@ -1,6 +1,7 @@
 """The dashboard's words for a decision by where it came from
 (frontend/src/lib/decisionWords.ts) cover each origin the server serves, no more and no
-fewer, each with its badge and what Confirm means there; a chat decision's words name
+fewer, each with its badge, what Confirm means there and what the Mark as wrong dialog
+says a mark does; a chat decision's words name
 Slack and never a thread, since `chat` covers Slack threads and channel-days alike. The
 server's own origin words (`review_copy.ORIGIN_WORDS`, for refusals) cover the discussion
 origins exactly."""
@@ -19,7 +20,7 @@ from server.memory.domain.review_state import DISCUSSION_ORIGINS
 WORDS = "frontend/src/lib/decisionWords.ts"
 # An entry of ORIGIN_WORDS: its key at two spaces, then its object, on one line or wrapped.
 _ENTRY = re.compile(r"^  ([a-z]+): \{(.*?)\},?$", re.MULTILINE | re.DOTALL)
-_FIELD = re.compile(r'(\w+): (?:"([^"]*)"|([A-Z_]+))')
+_FIELD = re.compile(r'(\w+):\s+(?:"([^"]*)"|([A-Z_]+))')
 
 
 def _entries() -> dict[str, dict[str, str]]:
@@ -47,6 +48,24 @@ def test_a_discussions_confirm_says_it_is_no_agreement() -> None:
         assert "It doesn't mean you agree." in entries[origin]["confirmTip"]
     for origin in set(ORIGINS) - set(DISCUSSION_ORIGINS):
         assert entries[origin]["confirmTip"] == "Confirm this decision is right, as written."
+
+
+def test_the_mark_dialog_says_what_a_mark_does_where_the_decision_came_from() -> None:
+    entries = _entries()
+    places = {
+        "meeting": "in this transcript",
+        "chat": "in this Slack conversation",
+        "document": "in this document",
+    }
+    for origin, words in entries.items():
+        mark = words.get("markWrong", "")
+        assert mark.startswith("Mark this decision as wrong? It leaves search"), origin
+        assert mark.endswith("You or a namespace admin can reopen it from the decision."), origin
+        assert "Undo" not in mark, origin
+        if origin in places:
+            assert "will not mine it again from this quote " + places[origin] in mark
+        else:
+            assert "mine" not in mark, origin
 
 
 def test_chat_words_name_slack_and_never_a_thread() -> None:

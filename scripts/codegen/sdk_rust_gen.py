@@ -97,7 +97,9 @@ FIELD_NAMES = {
 
 # Enums a newer server adds values to that a client still reads: a value this build
 # does not know reads as `Unknown` instead of failing the whole response.
-OPEN_ENUMS = frozenset({"UseGuidanceReasonsItem"})
+OPEN_ENUMS = frozenset(
+    {"UseGuidanceReasonsItem", "UpstreamChangeChange", "UpstreamFlagChange", "SettledNoteChange"}
+)
 
 # A setter takes `self` and one value and returns Self, the shape of these std operator
 # methods; clippy's should_implement_trait refuses a setter of a field named after one.

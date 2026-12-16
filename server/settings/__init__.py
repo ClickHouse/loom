@@ -104,6 +104,7 @@ LITE_DEFAULTS: dict[str, Any] = {
     "code_scip_ts_delta_enabled": False,
     "code_scip_py_delta_enabled": False,
     "code_scip_go_delta_enabled": False,
+    "code_scip_jvm_delta_enabled": False,
 }
 # Ask AI's model, unless the operator names a provider of their own: a free model on the
 # machine's own Ollama, the default `local_llm_base_url`.
@@ -115,6 +116,7 @@ LITE_DIRECTORIES = {
     "code_scip_checkout_dir": "var/code_repos/checkout",
     "code_scip_lock_dir": "var/cron/locks",
     "code_scip_go_modcache": "var/gocache",
+    "code_scip_jvm_cache": "var/jvmcache",
 }
 
 

@@ -53,6 +53,9 @@ export interface LegalHold {
   /** The erasures waiting on documents the hold keeps; null when unread, or on a
    *  placement's dry run. */
   waiting_erasures?: WaitingErasure[] | null;
+  /** What the hold keeps that would otherwise be deleted: documents past their source's
+   *  retention. Null when the count could not be read; absent from an older server. */
+  conflicts?: HoldConflicts | null;
 }
 
 /** An erasure waiting on documents a hold keeps: it finishes for them when the hold is
@@ -64,6 +67,10 @@ export interface WaitingErasure {
   documents: number;
   /** Turns of a speaker erasure the hold keeps. */
   turns: number;
+}
+
+export interface HoldConflicts {
+  past_retention: number;
 }
 
 export interface StillHeld {

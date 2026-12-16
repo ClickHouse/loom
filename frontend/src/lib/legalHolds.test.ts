@@ -8,6 +8,7 @@ import {
   CAUSE_WORDS,
   causeBy,
   causeWords,
+  conflictsLine,
   holdErrorCopy,
   holdLink,
   letGoSentence,
@@ -117,6 +118,21 @@ describe("waitingDeletions", () => {
 
   it.each([undefined, null, {}])("counts nothing for %j", (counts) => {
     expect(waitingDeletions(counts)).toEqual({ total: 0, byCause: "" });
+  });
+});
+
+describe("conflictsLine", () => {
+  it("words the documents past their source's retention, and nothing at 0 or unread", () => {
+    expect(conflictsLine({ conflicts: { past_retention: 3 }, documents: 31 })).toBe(
+      "3 of these documents are past their source's retention. The hold keeps them until it is released; then they are deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 1 }, documents: 1 })).toBe(
+      "This document is past its source's retention. The hold keeps it until it is released; then it is deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 1 }, documents: 4 })).toMatch(/^1 of these documents is past/);
+    expect(conflictsLine({ conflicts: { past_retention: 0 }, documents: 4 })).toBe("");
+    expect(conflictsLine({ conflicts: null, documents: 4 })).toBe("");
+    expect(conflictsLine({ documents: 4 })).toBe("");
   });
 });
 

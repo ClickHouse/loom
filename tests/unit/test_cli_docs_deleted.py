@@ -331,3 +331,22 @@ def test_a_refused_listing_exits_2(wired: Wire, capsys: pytest.CaptureFixture[st
     code, out, _ = docs(capsys, "deleted", "--namespace", "team")
     assert code == 2 and out == ""
     assert len(server.sent("knowledge.list")) == 1
+
+
+def test_a_copy_past_its_sources_retention_prints_no_restore_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a copy the source's next pass would delete again is offered a restore,
+    or the line names another source or retention than the server judged."""
+    # Two sources hold the copy: the server and the line both name the first by name.
+    row = _row(
+        "",
+        tags=["source:board-calls", "source:archive"],
+        past_retention=True,
+        retention_days=30,
+    )
+    _, code, lines, _ = _deleted(wired, capsys, _page(row))
+    assert code == 0
+    assert lines[0].endswith("  past archive's 30-day retention")
+    assert lines[1:] == [CLI_TEXT["cli.deleted.not_restorable"].format(source="archive")]
+    assert not any("knowledge.restore" in line for line in lines)

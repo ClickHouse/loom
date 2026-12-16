@@ -632,14 +632,19 @@ async def move_watermark(
     pass passes `past`, the version of the watermark it read before it built
     (`read_watermark`): the move lands one version past it, and a batch that moved the
     watermark since keeps it. A pass claims its tier's rows before it reads the marks, as
-    its first apply does, also when it applied nothing (`claim_tier_rows`)."""
+    its first apply does, also when it applied nothing (`claim_tier_rows`). A tier dated
+    by indexed_at (`INDEXED_AT_TIERS`) claims and moves only: its stamp alone reads a row
+    the fast tier wrote for a later commit as stale, as its batch's move does (`_publish`)."""
     from server.core.datetimes import naive_utc_now_seconds
 
+    dated = tier in INDEXED_AT_TIERS
     if stamp is None:
         stamp = naive_utc_now_seconds() - CLOCK_MARGIN
-        await settle_file_rows(org, ns)
+        if not dated:
+            await settle_file_rows(org, ns)
     await claim_tier_rows(repo, org, ns)
-    await mark_uncovered(repo, org, ns, tier, commit, until=stamp)
+    if not dated:
+        await mark_uncovered(repo, org, ns, tier, commit, until=stamp)
     check_held()
     await repo.set_state(org, ns, _WATERMARKS[tier], commit, updated_at=stamp, past=past)
 

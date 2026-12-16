@@ -1481,13 +1481,22 @@ class KnowledgeListInput(BaseModel):
     # Living documents
 
     # Only documents with an open mark: a section whose described code changed, moved or
-    # went, or a source it was built from changed. Default off.
+    # went, a source it was built from changed, or a decision it rests on changed. Default
+    # off.
     stale: bool = False
     # With `stale`: the stale sections of this repository (its id, owner/name or a code
     # namespace), in its trunk code namespace and every namespace you can read, in place of
     # `namespace` and `namespaces`; an unknown repository lists nothing. '' for no
     # repository filter.
     repo: str = Field(default="", max_length=256)
+    # With stale: only documents whose open mark has this cause: code (their code changed),
+    # source (a document they are built from changed) or decision (a decision they rest on
+    # changed). 422 cause_needs_stale without stale. Not with `delimiter` or `deleted_only`.
+    cause: Literal["code", "source", "decision"] | None = None
+    # Only documents that rest on this decision: <namespace>/decision:<16 hex>,
+    # memory:<namespace>/decision:<16 hex>, or decision:<16 hex> in a list of one namespace
+    # without `repo`. Not with `delimiter` or `deleted_only`.
+    rests_on: str = Field(default="", max_length=300)
     # Only documents you are responsible for, as stewardship.list's `mine` means it.
     # Default off.
     mine: bool = False
@@ -1605,6 +1614,13 @@ class _KnowledgeListEntry(ProjectedRow):
     # The memory ids of the decisions `decisions_restorable` counts, at most 50, so a
     # decision's Recently deleted row can offer to restore its document instead.
     decisions_restorable_ids: list[str] = Field(default_factory=list)
+    # Its source's retention has passed for it: a restore makes it live again and the
+    # source's next retention pass deletes it for good. False when no source retention
+    # applies, or when the source's retention settings cannot be read (governance then
+    # deletes nothing).
+    past_retention: bool = False
+    # That retention in days when `past_retention` is true; 0 otherwise.
+    retention_days: int = 0
 
     @model_serializer(mode="wrap")
     def _project(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

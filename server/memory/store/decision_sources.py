@@ -879,6 +879,34 @@ async def cascade_counts(
     return {str(r["state"]): int(r["n"]) for r in rows}
 
 
+async def cascade_by_sources(
+    org: str, namespace: str, names: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, int]]:
+    """name → state → edges of the decisions the cascade retired, deleted or kept, citing
+    each named source's documents of the namespace: one statement for each list of names
+    one parameter carries."""
+    client = ch or _default_client()
+    out: dict[str, dict[str, int]] = {}
+    for part in ch_params.chunks(sorted(set(names))):
+        rows = await client.query_all(
+            f"""SELECT source_name, state, count() AS n FROM loom.decision_sources FINAL
+            WHERE {_PREFIX} AND doc_namespace = {{ns:String}}
+              AND source_name IN {{names:Array(String)}} AND state IN {{states:Array(String)}}
+            GROUP BY source_name, state
+            LIMIT {{limit:UInt32}}""",
+            {
+                "org": org,
+                "ns": namespace,
+                "names": part,
+                "states": list(_COUNTED_STATES),
+                "limit": len(part) * len(_COUNTED_STATES),
+            },
+        )
+        for r in rows:
+            out.setdefault(str(r["source_name"]), {})[str(r["state"])] = int(r["n"])
+    return out
+
+
 async def source_decisions(
     org: str, namespace: str, source_name: str, *, ch: _CHClient | None = None
 ) -> tuple[int, int]:

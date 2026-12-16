@@ -165,12 +165,13 @@ full stop covers it.
    replica cannot verify yet.
 6. **Workers:** one leader runs them, elected by a lease: a KeeperMap key under
    ClickHouse-only, a `loom.leases` row under the Postgres authority. Workers stay
-   idempotent under one overlapping in-flight statement, since no write checks a fencing
-   token. An older build leaves the lease to a newer one only when their schema versions
-   differ (each build's last migration number): a code-only release never hands over, and
-   the old leader keeps the workers until it stops. Either way the order replicas are
-   replaced in does not matter. Under the Postgres authority every workers pod also runs the
-   code workers that read an entry's mirror over the entries it owns
+   idempotent under one overlapping in-flight statement: only the leader-only Postgres
+   writes check the election's token (`LEADER_WRITES`), and no ClickHouse write does. An
+   older build leaves the lease to a newer one only when their schema versions differ (each
+   build's last migration number): a code-only release never hands over, and the old leader
+   keeps the workers until it stops. Either way the order replicas are replaced in does not
+   matter. Under the Postgres authority every workers pod also runs the code workers that
+   read an entry's mirror over the entries it owns
    ([entry shards](../operations/code-index-operations.md#entry-shards)), and those never
    hand over: a pod of the older build runs its entries beside the newer schema until it is
    replaced. That is safe for the same reason an older leader may keep its workers: each run
@@ -6102,10 +6103,12 @@ full stop covers it.
      `scip_commit_jvm` and that names no `indexed_at` before it writes a row, while N-1
      applies a version 1 or 2 batch under `scip-java` as C++ rows that move
      `scip_commit`: during the upgrade, the replica that picks such a batch decides
-     which. A delta file that a worker or
-     `scip-full --apply-delta` reads applies as the reader's own tier, so it stays at
-     versions 1 and 2. N-1 applies versions 1 and 2 only and maps a
-     producer it does not know to the C++ tier, so it fails a version-3 batch
+     which. The JVM worker reads its own delta file at version 3
+     (`open_delta(…, versions=(3,))`); every other delta-file reader,
+     `scip-full --apply-delta` included, applies the file as its own tier, so it stays at
+     versions 1 and 2. N-1 runs no JVM worker, and the worker's file lives in the entry's
+     work directory, which only N's worker opens. N-1 applies versions 1 and 2 only and
+     maps a producer it does not know to the C++ tier, so it fails a version-3 batch
      (`unsupported delta_version 3`) and moves no watermark, instead of applying the
      upload as C++ rows and advancing `scip_commit`; a rollback past N does the same.
      The harness reads the failed batch from `code.scip_status` and exits nonzero, so
@@ -6278,11 +6281,14 @@ full stop covers it.
      as a `loom.jobs` row of kind `delete_version_check` that the tombstone's commit
      inserts, and its delete and worker neither write nor read `loom.delete_version_checks`,
      where erasure still deletes rows an earlier build left; N-1 records and reads every
-     check there. Neither build would run the other's checks. N is the first release after
-     1.4, whose upgrade is a full stop, so no N-1 process serves beside N and the full stop
-     covers the move. Under the ClickHouse authority nothing changes. A rollback is the full
-     stop's restore: the checks N left owed are in Postgres jobs alone, which N-1 does not
-     read. The mixed-version gate does not check this rule.
+     check there. Before the first process of N serves under the Postgres authority, its
+     boot carries once the checks the table still owes as jobs (the one-time step
+     `queue_carried:delete_version_checks`), and no later boot reads the table, so no check
+     N-1 left is lost. N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process serves beside N and the full stop covers the move. Under the ClickHouse
+     authority nothing changes. A rollback is the full stop's restore: the checks N left
+     owed are in Postgres jobs alone, which N-1 does not read. The mixed-version gate does
+     not check this rule.
 
 324. **An MCP `decision.record` carries the caller's claimed run** (no migration): N
      stamps a `decision.record` that names no run with the run the `X-Loom-Run-Id`
@@ -6371,14 +6377,177 @@ full stop covers it.
      keys unread: Slack edits, deletions and stopped channels are followed again once N
      serves. The mixed-version gate does not check this rule.
 
-329. **A Go module the tier moved past without building** (no migration): N's
+329. **The JVM worker** (`code_scip_jvm_delta`, off by default; no migration). The JVM
+     worker writes `scip_commit_jvm` and `tier_health:jvm`, as JVM uploads do, and
+     `scip_commit_jvm_refused`, which only N's worker reads (`refusal_held`). Its delta
+     files stay in the entry's work directory, which N-1 never reads. N-1 runs no JVM
+     worker, and its upload harness does not yield to N's worker: the worker is off by
+     default, and an operator stops host runs of the upload harness before turning it
+     on. Under the Postgres authority an N-1 workers pod runs its own shard's entries
+     and never hands them over (rule 6), so an entry in that shard gets no JVM pass
+     until an N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere
+     no JVM pass runs while N-1 leads the workers. N-1's checkout sweep may remove a
+     `.jvm` checkout of an entry that names no producer; N's worker clones it again. N-1
+     shows the `jvm_not_built` note with an unknown kind. N-1 neither reads nor writes
+     the checkout marker in `.git`, and runs no JVM worker that would clean the
+     checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
+     create is refused by N's worker with kind `permission`, where N-1's upload harness
+     read it through a worktree. A rollback to a build without the worker leaves
+     `code_scip_jvm_cache` on disk; the operator removes it. The mixed-version gate does
+     not check this rule.
+
+330. **A validation refusal's error list is bounded by N only** (no migration, no stored
+     form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
+     of the MCP tool error of the same call in `structuredContent.errors` and of a
+     route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
+     `ctx`, within the lengths of the
+     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none
+     has `input`; `errors_more` counts the errors left out. N-1 lists every error, over
+     HTTP each with its `input`, and sends no count. A client reads `type`, `loc` and
+     `msg` of the errors listed, which both builds serve, and reads an absent
+     `errors_more` as no error left out. The ledger row's and the code trace row's
+     error text are built from the list each build answers, so the same refused call
+     can read differently on the two builds; the code, the class and the
+     200-character bound are the same. N's MCP `ORG_MISMATCH` refusal names the org the
+     call sent only when the name can be listed; N-1 names it always. No fleet gate,
+     and a rollback leaves nothing behind.
+     `tests/unit/test_validation_refusal_bounds.py` and
+     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version
+     gate does not check this rule.
+
+331. **Clients read upstream change kinds they do not know** (no migration, no wire
+     change): the Rust SDK reads a `change` it does not know on `UpstreamChange`,
+     `UpstreamFlag` and `SettledNote` as `Unknown`, where an older build fails to parse
+     the whole answer. The dashboard and `loom worklist` print any change kind as words
+     (`set_aside` reads "set aside") with its Still holds settle, which the worklist
+     prints as the `settle:` line, and the dashboard offers Compare only for a revision,
+     a supersession or a retirement. No server sends `refuted` or `set_aside` until a
+     published release carries these readers. Nothing is stored, so a rollback changes
+     nothing. The mixed-version gate does not check this rule.
+
+332. **Decision review corrections, marks and reopen** (`decision.review` `correct` and
+     `reject`; no migration): N accepts `correct` and `reject` and a `withdraw` that
+     reopens a rejected decision; N-1 refuses `correct` and `reject` at request
+     validation. N-1's extractor holds the review guards (rule 318), so a quote marked
+     wrong through N is not mined back by either build. Four differences are accepted
+     while both serve: (1) N-1's `memory.reject` still rejects an extractor decision and
+     writes no record, where N refuses it with `use_decision_review`; (2) N-1's
+     `memory.reject` does not stamp `updated_at`, so N's review worker can reopen a
+     decision an N-1 replica rejected after a newer withdraw, and rejecting it again
+     restores it; (3) N-1's review worker converges the projection only, and N reads a
+     cursor whose `converges` lacks `status` or `edges` as no cursor; (4) an N-1 replica
+     answers a reopen (the rejecter's or a namespace admin's `withdraw` on a rejected
+     decision) with `marked_wrong` and writes nothing, because N-1 offers no action on a
+     rejected decision; the caller retries once the rollout is done. **Rollback** to a
+     build with rule 318 or 325 holds (1) to (4) while it serves; N-1's review worker
+     stores a cursor N reads as none, so N's first run after the roll forward re-reads
+     every record and applies the status and edges N-1 left. A rollback to a build before
+     rule 318 has no guards: its extractor can revive a decision marked wrong through a
+     reworded re-mine, or delete it in the retire step, and serves a revived one while it
+     serves alone. Once N serves, the review worker's reject sweep (every
+     `BACKFILL_EVERY_S`, six hours) rejects a revived decision again, because a standing
+     reject beats a later extractor write, and a deleted one stays deleted with its quote
+     refused. Nothing is done by hand, and the mixed-version gate does not check this
+     rule.
+
+333. **`refutes` and `tests` are canonical relations, and `refutes` opens no conflict**
+     (no migration): N stores a `memory.link` with `refutes` or `refute` as `refutes` and
+     with `tests` or `test` as `tests`, from `from_key` to `to_key`, and `refuted_by` and
+     `tested_by` as the same relations from `to_key` to `from_key`. It opens a conflict
+     only for `contradicts`. An N-1 replica stores `refutes` as `contradicts`, which
+     opens a conflict between two live memories that waits for a person as any other
+     does, and stores `refute`, `test`, `refuted_by` and `tested_by` each as itself. N-1
+     reads an edge N wrote as it reads any other relation. A tombstone reaches only the
+     relation the build serving it stores: one an N-1 replica serves for `refutes` leaves
+     N's `refutes` edge live. An edge stored as `contradicts` for `refutes`, before N or
+     by an N-1 replica, stays `contradicts` and is rescinded with a `contradicts`
+     tombstone; one N-1 stored under its other four verbs cannot be rescinded through N,
+     which folds each onto `refutes` or `tests`. A rollback leaves the `refutes` and
+     `tests` edges. The mixed-version gate does not check this rule.
+
+334. **Source controls wait for the whole fleet** (migration 254,
+     `knowledge_source_controls`, `knowledge_source_changes`,
+     `knowledge_source_kept_items`): N-1 reads none of the three tables and never rewrites
+     them, so it cannot drop a retention N set: the values are not fields of the source
+     row's `options_json`, which every writer rewrites whole. Every write of source
+     controls (`knowledge.source.set_retention` that writes, and `knowledge.source.add`
+     with `retention`) answers 503 `OVERLOADED` with `retry_after_s` 30 until every live
+     replica runs migration 254 (`machines.fleet_at`), so no N-1 sync turn fetches an item
+     past a retention it does not read; a dry run is answered. N-1 names `retention` of an
+     add in `ignored_args` and has no `set_retention` route, which the SDKs and the CLI
+     report as not supported. The governance worker's sources leg runs on an N leader only;
+     the release leg's `("*", "retention")` evaluator is N's, and an N-1 leader leaves a
+     deferral of that cause waiting. A rollback leaves the tables, which N-1 never reads:
+     documents past a retention set by N stay until N runs again
+     ([source governance](source-governance.md)). The mixed-version gate does not check this
+     rule.
+
+335. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
+     Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
+     a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
+     passed, and N's CLI refuses a command that runs an erasure saga until every one has
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names one step,
+     `queue_carried:delete_version_checks`, which carries the owed delete_version checks
+     into Postgres jobs. A step may be added only by a release whose upgrade is a full
+     stop: a process of the build before it would run sagas while the step copies. N is
+     the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N's first boot.
+     Under the ClickHouse authority N runs no step and reads no record. A rollback is the
+     full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
+     `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
+     mixed-version gate does not check this rule.
+
+336. **Decision marks and `rests_on` links are read before they are written** (migration
+     `255_decision_mark_cause.sql`): the migration appends `decision` to the mark `cause`
+     enums of `document_open_marks`, `document_marks` and `document_mark_events`, and
+     `rests_on` to the link `kind` enums of `document_links` and `document_link_targets`.
+     N reads both values on every path (marks, `knowledge.list` `cause` and `rests_on`,
+     the confirm's `seen_decision`, the purge and the erasure) and writes neither. The
+     builds that write them wait for `fleet_at(ch, DECISION_LINKS_MIGRATION)`
+     (`server/knowledge/domain/decision_links.py`), so no replica reads a value its types
+     refuse. Because that gate opens once every replica holds the migration, the build
+     beside a writer may be N, and N carries every reader-side tolerance of those writes:
+     `anchoring._links` skips `decisions` pairs, and a write that keeps a writer's parse
+     record keeps its `decisions` link warnings; `LinkWave.load` reads `rests_on` edges
+     and the planners of the other kinds leave them alone, so a revision that keeps the
+     `decisions` key keeps them (its version-6 parse record names decisions, which a
+     writer re-parses once); a revision that removes the whole key ends them and closes
+     the decision parts `decision_dropped` (`LinkItem.drops_decisions`), since a writer
+     reads that record as current; a revision whose frontmatter cannot be read keeps
+     them and the mark, and a record whose frontmatter was not read
+     (`anchor_grammar.frontmatter_unread`) counts as naming decisions, so the next
+     revision that is read and names none ends them (a writer applies the same two
+     tests: a record N wrote outlives the rollout); a delete ends them, a new document
+     written over a deleted one ends any the delete left live when its effects did not
+     land and closes their parts `decision_dropped` (`LinkItem.drops_rests_on`), a
+     restore that revives the parse record revives the edges the delete ended, and an
+     identity move and a `knowledge.move` carry them. N writes a `rests_on` edge only on an edge a writer
+     made: those tolerances, a confirm of a decision mark (`seen_decision`), which closes
+     its parts and records the version read on the edge, and the links leg's reindex of
+     an edge whose reverse row is missing. **Rollback** to any build at or above this
+     rule is safe, also after the gate opened. No rollback goes below it once any
+     `rests_on` link row or `decision` mark row exists, live or ended, open or closed:
+     the enum values stay, an older build's types refuse those rows, and its keyed
+     statements bind two-value enum types that cannot hold them (a user erasure binds its
+     edge keys as two-value tuples, so one ended `rests_on` edge fails the saga; the
+     tombstone purge binds the link kind and the open-marks cause). Roll back to the
+     newest release that holds the migration. Going further is supported only while the
+     gate never opened and each count answers 0 (no `FINAL`: every version counts):
+     `SELECT count() FROM loom.document_links WHERE kind = 'rests_on'`, the same over
+     `loom.document_link_targets`, and
+     `SELECT count() FROM loom.<table> WHERE cause = 'decision'` over
+     `document_open_marks`, `document_marks` and `document_mark_events`. Loom
+     ships no statement that deletes those rows: they hold documents' declared links and
+     their mark history. The mixed-version gate does not check this rule.
+
+337. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 330), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 338), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -6387,7 +6556,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 330)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 338)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -6418,7 +6587,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-330. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+338. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -6433,10 +6602,10 @@ full stop covers it.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 329). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 337). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
-     move but a JVM batch's, which reads no row, takes and gives up that fence after it
+     move but a JVM one, which reads no row, takes and gives up that fence after it
      chose its stamp and before it reads the rows. N-1's fast tier takes no fence and
      stamps a row when it builds it, and N-1's moves take none, so a row N-1 built before
      a move's stamp and inserted after the move's read reads by its age without being
@@ -6448,45 +6617,46 @@ full stop covers it.
      reading current, as it did before. N stamps a batch of another tier than Go, and a
      Python or C++ native move, two seconds before its read of the rows, where N-1 stamps
      it when it writes it, and a batch whose delta names `indexed_at` at that second when
-     it is earlier. A JVM batch (rule 316) names it and ties no row: a `.java` or
-     `.scala` row reads current when written before that second or indexed at the
-     watermark's commit, and N reads such a file against `scip_commit_jvm` alone, as
-     stale while that is unset, where N-1 reads it against `scip_commit`. An N TypeScript
-     or Go pass that finds its tier current moves the watermark's stamp forward when
-     every row newer than it was indexed at its target and no uploaded batch of the tier
-     waits to move, keeping the entry's detail; N-1 has no such pass. That write, and
-     every N native pass's move after its build, lands one version past the watermark row
-     the pass read (`set_state`'s `past`), and every other N write of the key lands one
-     past the key's next version, two past its newest row when ClickHouse's clock is not
-     past that row: a batch N publishes after that read takes a later version and keeps
-     the watermark, its batch id with it, so the next pass builds from it. An N-1 batch
-     takes the key's next version, as before: past the pass's write while ClickHouse's
-     clock is past the row the pass read, and the same version when it is not (a replica
-     whose clock runs ahead wrote that row), and then whichever of the two inserts lands
-     last is the key's row. N-1's apply worker records a batch applied before it moves
-     the watermark, so a restamp between the two finds no batch waiting: the restamp
-     writes only once no write that read the row can still land at the version past it,
-     counted from before it reads the row: the deadline of the read that took that
-     version, every attempt of the insert after it (its describe and its send, both again
-     after a stale column cache, with their reconnects), and the servers' clock margin,
-     about 12 minutes with the default ClickHouse timeouts, and never while a ClickHouse
-     class has no deadline. Until then it leaves the stamp to a later pass, so an N-1
-     batch's move lands past it too. N-1's native passes write their moves at the key's
-     next version, as before. So while N-1 applies the batches or runs the native passes,
-     a batch can be written over by a native pass's move: a batch at a later commit goes
-     back to the build's commit until the next move, and a Go batch at the target loses
-     its batch id, so the next N pass reads it as a native one and does not run every
-     module. In N's process that runs the workers, a native pass holds its tier's
-     compiler rows of the entry from its first apply, or from before its first read of
-     the marks when it applies nothing, to the end of its run, and a batch from its apply
-     through its move: a batch that finds them held waits for a later pass, and a pass's
-     apply waits for the batch. Under its claim, a pass reads the watermark again and
-     applies, marks and moves nothing when a batch of any process moved it since the pass
-     read it before it built. The claim is the process's own, so a pass of another
-     process (a `loom code scip-full` run, or N-1's workers while they hand over) and a
-     batch can still overlap from the pass's first apply to its move, as N-1's always
-     can: a native pass that applies between a batch's apply and its move leaves its
-     older rows, which read current under the batch's watermark until an apply of the
+     it is earlier. A JVM batch (rule 316) names it, the JVM worker (rule 329) stamps its
+     move when the fast tier reached the branch head as its pass began, and neither ties
+     a row: a `.java` or `.scala` row reads current when written before that second or
+     indexed at the watermark's commit, and N reads such a file against `scip_commit_jvm`
+     alone, as stale while that is unset, where N-1 reads it against `scip_commit`. An N
+     TypeScript or Go pass that finds its tier current moves the watermark's stamp
+     forward when every row newer than it was indexed at its target and no uploaded batch
+     of the tier waits to move, keeping the entry's detail; N-1 has no such pass. That
+     write, and every N native pass's move after its build, lands one version past the
+     watermark row the pass read (`set_state`'s `past`), and every other N write of the
+     key lands one past the key's next version, two past its newest row when ClickHouse's
+     clock is not past that row: a batch N publishes after that read takes a later
+     version and keeps the watermark, its batch id with it, so the next pass builds from
+     it. An N-1 batch takes the key's next version, as before: past the pass's write
+     while ClickHouse's clock is past the row the pass read, and the same version when it
+     is not (a replica whose clock runs ahead wrote that row), and then whichever of the
+     two inserts lands last is the key's row. N-1's apply worker records a batch applied
+     before it moves the watermark, so a restamp between the two finds no batch waiting:
+     the restamp writes only once no write that read the row can still land at the
+     version past it, counted from before it reads the row: the deadline of the read that
+     took that version, every attempt of the insert after it (its describe and its send,
+     both again after a stale column cache, with their reconnects), and the servers'
+     clock margin, about 12 minutes with the default ClickHouse timeouts, and never while
+     a ClickHouse class has no deadline. Until then it leaves the stamp to a later pass,
+     so an N-1 batch's move lands past it too. N-1's native passes write their moves at
+     the key's next version, as before. So while N-1 applies the batches or runs the
+     native passes, a batch can be written over by a native pass's move: a batch at a
+     later commit goes back to the build's commit until the next move, and a Go batch at
+     the target loses its batch id, so the next N pass reads it as a native one and does
+     not run every module. In N's process that runs the workers, a native pass holds its
+     tier's compiler rows of the entry from its first apply, or from before its first
+     read of the marks when it applies nothing, to the end of its run, and a batch from
+     its apply through its move: a batch that finds them held waits for a later pass, and
+     a pass's apply waits for the batch. Under its claim, a pass reads the watermark
+     again and applies, marks and moves nothing when a batch of any process moved it
+     since the pass read it before it built. The claim is the process's own, so a pass of
+     another process (a `loom code scip-full` run, or N-1's workers while they hand over)
+     and a batch can still overlap from the pass's first apply to its move, as N-1's
+     always can: a native pass that applies between a batch's apply and its move leaves
+     its older rows, which read current under the batch's watermark until an apply of the
      file. A rollback leaves the marks, which read stale as above until an apply of the
      file. `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the
      fence, the version an N batch takes past a pass's write and the stamp a restamp

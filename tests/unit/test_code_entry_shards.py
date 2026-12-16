@@ -27,7 +27,7 @@ import pytest
 from server.code.app.index import compiler_tier, entry_lock, mirrors, shards
 from server.code.app.index import ingest_pass as ingest_worker
 from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
-from server.core import leases, pg
+from server.core import election_fence, leases, pg
 from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import leader, pass_context, status_store
@@ -210,6 +210,7 @@ def test_the_code_workers_that_read_an_entrys_mirror_are_sharded() -> None:
         "code_scip_ts_delta",
         "code_scip_py_delta",
         "code_scip_go_delta",
+        "code_scip_jvm_delta",
         "code_scip_full",
         "memory_code_links",
         "code_doc_anchors",
@@ -340,6 +341,9 @@ class _StaleLease:
 
     def fresh(self) -> bool:
         return False
+
+    def term(self) -> election_fence.Term:
+        return election_fence.NO_TERM
 
 
 @pytest.fixture

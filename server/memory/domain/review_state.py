@@ -12,7 +12,7 @@ without it) counts as the confirmation it is."""
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal, NamedTuple
@@ -20,7 +20,9 @@ from typing import Literal, NamedTuple
 from pydantic import BaseModel, Field
 
 from server.erasure.domain.scopes import ERASED
+from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain import trust
+from server.memory.domain.lineage import EXTRACTOR_ACTORS, LineageEdge
 
 # Tied to the migration file by
 # tests/unit/test_decision_review.py::test_the_gate_names_the_migration_that_creates_the_table.
@@ -37,18 +39,29 @@ WRITER_REQUIRED = "writer_required"
 PERSON_REQUIRED = "person_required"
 MARKED_WRONG = "marked_wrong"
 NOTHING_TO_WITHDRAW = "nothing_to_withdraw"
+ADMIN_REQUIRED = "admin_required"
 NOT_A_DECISION = "not_a_decision"
 HASH = "hash"
+NO_CHANGE = "no_change"
+KEY_CHANGE = "key_change"
+FIELDS = "fields"
+REASON = "reason"
+# What memory.reject answers for a decision the extractor mined.
+USE_DECISION_REVIEW = "use_decision_review"
 # Also what memory.verify and stewardship.review answer for a decision past the record
 # limit.
 REVIEW_HISTORY_FULL = "review_history_full"
 # not a setting: the wire contract of decision.review's note
 MAX_NOTE_CHARS = 500
+# not a setting: the wire contract of a reject's reason
+MAX_REASON_CHARS = 500
 # The fields a correction may change, the values `ReviewRecord.fields` holds for `correct`.
 CORRECTABLE_FIELDS = ("outcome", "reasoning", "alternatives")
 # The one `fields` value that is not a field name: on a `withdraw`, a namespace admin
 # undid another person's reject, or a rejection no record explains.
 AS_ADMIN = "as_admin"
+# A mark's `rejection_reason`: the review that made it, never the reason given.
+MARKED_WRONG_REASON = "marked wrong in review "
 # A person's records, and a process's, by the kind of confirmation they are.
 PERSON_ACTIONS = ("confirm", "correct")
 _STANDING_ACTIONS = (*PERSON_ACTIONS, "process_checked")
@@ -87,6 +100,10 @@ class RowFacts:
     verified_by: str = ""  # the attestation columns as stored (unfolded)
     verified_sha256: str = ""
     verified_at: datetime | None = None
+    # The head's `updated_at`, aware UTC: every status write stamps it, which
+    # `expected_status` compares with the record that asked for the status.
+    updated_at: datetime | None = None
+    rejection_reason: str = ""  # a mark's names its review (`reject_reason_text`)
 
 
 # Whether a person stands behind a decision at its current content.
@@ -182,17 +199,20 @@ def next_at(now: datetime, newest: datetime | None) -> datetime:
     return newest + _MS if newest is not None and at <= newest else at
 
 
+def _undoes(w: ReviewRecord, target: ReviewRecord) -> bool:
+    """The withdraw `w` undoes `target`: its own actor's record, or any reject when a
+    namespace admin withdrew it (`AS_ADMIN`; roles are not judged again at read)."""
+    return target.actor == w.actor or (target.action == "reject" and AS_ADMIN in w.fields)
+
+
 def _withdrawn(records: Sequence[ReviewRecord]) -> set[str]:
-    """The review_ids a withdraw undid: its own actor's record, or any reject when a
-    namespace admin withdrew it (`AS_ADMIN`; roles are not judged again at read). Another
-    person's withdraw of a record undoes nothing."""
+    """The review_ids a withdraw undid (`_undoes`). Another person's withdraw of a record
+    undoes nothing."""
     by_id = {r.review_id: r for r in records}
     out: set[str] = set()
     for w in records:
         target = by_id.get(w.withdraws) if w.action == "withdraw" else None
-        if target is None:
-            continue
-        if target.actor == w.actor or (target.action == "reject" and AS_ADMIN in w.fields):
+        if target is not None and _undoes(w, target):
             out.add(target.review_id)
     return out
 
@@ -283,6 +303,118 @@ def standing_reject(records: Sequence[ReviewRecord]) -> ReviewRecord | None:
     withdrawn = _withdrawn(ordered)
     rejects = [r for r in ordered if r.action == "reject" and r.review_id not in withdrawn]
     return rejects[-1] if rejects else None
+
+
+def own_reject(records: Sequence[ReviewRecord], caller: str) -> ReviewRecord | None:
+    """`standing_reject(records)` when `caller` made it, else None."""
+    standing = standing_reject(records)
+    return standing if standing is not None and standing.actor == caller else None
+
+
+def _reopens(w: ReviewRecord, by_id: Mapping[str, ReviewRecord]) -> bool:
+    if w.action != "withdraw":
+        return False
+    target = by_id.get(w.withdraws)
+    if target is None:
+        return not w.withdraws and AS_ADMIN in w.fields
+    return target.action == "reject" and _undoes(w, target)
+
+
+def reopens(w: ReviewRecord, records: Sequence[ReviewRecord]) -> bool:
+    """The withdraw `w` undoes a reject among `records`, or is a namespace admin's reopen
+    of a rejection no record explains."""
+    return _reopens(w, {r.review_id: r for r in records})
+
+
+def deciding_record(records: Sequence[ReviewRecord]) -> ReviewRecord | None:
+    """The record that decides the decision's status: the newest `reject`, or withdraw that
+    undoes one or reopens as admin; None without one."""
+    ordered = _ordered(records)
+    by_id = {r.review_id: r for r in ordered}
+    return next((r for r in reversed(ordered) if r.action == "reject" or _reopens(r, by_id)), None)
+
+
+def reject_reason_text(review_id: str) -> str:
+    """The `rejection_reason` a mark writes: the review that made it, never its reason,
+    which only the record keeps (writers alone read it, and an erasure scrubs it)."""
+    return MARKED_WRONG_REASON + review_id
+
+
+_EXTRACTOR_HEADS = frozenset(trust.fold_principal(a) for a in EXTRACTOR_ACTORS)
+
+
+def expected_status(records: Sequence[ReviewRecord], row: RowFacts) -> str | None:
+    """The status the records ask of the row, decided by `deciding_record`:
+    - a standing reject asks `rejected` when the head was written before its second and
+      holds the content it marked; or, on an extractor row whose head the extractor wrote,
+      whatever the head's time or content: a person's mark beats a later re-mine;
+    - a withdraw asks `active` when the head was written before its second, or in that
+      second by the status write of the mark it undid (the head's `rejection_reason`
+      names that mark): `updated_at` keeps whole seconds, and a reopen whose own write
+      failed in the mark's second is still finished by its retry or the leg;
+    - else None: a write after the record, or in its second, wins (a person's Revise,
+      another path's Contract)."""
+    deciding = deciding_record(records)
+    if deciding is None:
+        return None
+    updated = _aware(row.updated_at)
+    written = _second(updated) if updated is not None else None
+    at = _second(deciding.at)
+    older = written is not None and written < at
+    standing = standing_reject(records)
+    if deciding.action == "reject":
+        if standing is None:
+            return None
+        if row.extractor_row and row.head_actor in _EXTRACTOR_HEADS:
+            return "rejected"
+        return "rejected" if older and standing.sha256_before == row.current_sha256 else None
+    if standing is not None:
+        return None
+    undone = (
+        written == at
+        and bool(deciding.withdraws)
+        and row.rejection_reason == reject_reason_text(deciding.withdraws)
+    )
+    return "active" if older or undone else None
+
+
+def kept_by_another(row: RowFacts, records: Sequence[ReviewRecord], caller: str) -> bool:
+    """Another person stands behind the decision: they confirmed its current content, wrote
+    its current version, or it is pinned (a pin records no pinner)."""
+    if row.pinned:
+        return True
+    if row.head_actor.startswith(trust.HUMAN_PREFIX) and row.head_actor != caller:
+        return True
+    return any(
+        r.actor != caller and r.action in PERSON_ACTIONS and r.sha256_after == row.current_sha256
+        for r in live_reviews(records)
+    )
+
+
+def edge_moves(
+    row: RowFacts, standing: ReviewRecord | None, edges: Sequence[LineageEdge]
+) -> tuple[str, list[LineageEdge]]:
+    """The edge writes the records ask for, as (target state, edges to rewrite): a rejected
+    row with a standing reject moves its live and kept edges to refused; an active row
+    with no standing reject moves its refused edges to live; ("", []) otherwise. Only the
+    row's own edges move, never an earlier incarnation's, and retired and deleted edges
+    never do. Nor does an edge whose cause is in PRIVACY_CAUSES: that cause is the
+    cascade's only handoff for an erasure and for a kept edge whose removal record aged
+    out, an edge write sets exactly the cause it is given, and the cascade purges such a
+    decision whatever its review says."""
+    sources: tuple[str, ...]
+    if row.status == "rejected" and standing is not None:
+        target, sources = "refused", ("live", "kept")
+    elif row.status == "active" and standing is None:
+        target, sources = "live", ("refused",)
+    else:
+        return "", []
+    moved = [
+        e
+        for e in edges
+        if e.memory_id == row.memory_id and e.state in sources and e.cause not in PRIVACY_CAUSES
+    ]
+    return (target, moved) if moved else ("", [])
 
 
 def derive_confirmation(
@@ -406,6 +538,7 @@ def own_standing(records: Sequence[ReviewRecord], caller: str) -> ReviewRecord |
 def allowed_actions(
     *,
     can_write: bool,
+    is_admin: bool,
     caller: str,
     caller_participant: bool,
     item_has_emails: bool,
@@ -417,50 +550,75 @@ def allowed_actions(
     the decision, in REVIEW_ACTIONS order, and the reason each action shown refused is
     refused. An action in neither is not offered: a person whose confirmation stands at
     the current content withdraws it instead. `records` are the adopted records. A writer
-    of the namespace confirms any decision; a person whose verified email is on a meeting's
-    or chat's recorded participant list confirms with read access; only a person withdraws
-    their own confirmation. Nothing is offered on a rejected decision."""
+    of the namespace confirms, edits and marks wrong any decision; a person whose verified
+    email is on a meeting's or chat's recorded participant list confirms with read access;
+    marking wrong a decision another person stands behind needs a namespace admin. Only a
+    person withdraws, their own confirmation or mark; a namespace admin also reopens a
+    decision another person marked wrong, or one no record says who rejected."""
     if row.memory_type != "decision":
         return [], {}
     if not caller:
-        return [], dict.fromkeys(("confirm", "withdraw"), PERSON_REQUIRED)
+        return [], dict.fromkeys(REVIEW_ACTIONS, PERSON_REQUIRED)
     person = caller.startswith(trust.HUMAN_PREFIX)
     actions: list[str] = []
     refused: dict[str, str] = {}
+    if row.status == "rejected":
+        standing = standing_reject(records)
+        if not person:
+            refused["withdraw"] = PERSON_REQUIRED
+        elif (standing is not None and standing.actor == caller) or is_admin:
+            actions.append("withdraw")  # reopen: their own mark, or as a namespace admin
+        return actions, refused  # nothing else on a rejected decision
     mine = own_standing(records, caller)
-    if row.status != "rejected":
-        discussion = person and origin in DISCUSSION_ORIGINS
-        if mine is not None and mine.sha256_after == row.current_sha256:
-            pass  # already confirmed at this content
-        elif can_write or (discussion and caller_participant):
-            actions.append("confirm")
-        elif not discussion:
-            refused["confirm"] = WRITER_REQUIRED
+    discussion = person and origin in DISCUSSION_ORIGINS
+    if mine is not None and mine.sha256_after == row.current_sha256:
+        pass  # already confirmed at this content
+    elif can_write or (discussion and caller_participant):
+        actions.append("confirm")
+    elif not discussion:
+        refused["confirm"] = WRITER_REQUIRED
+    else:
+        refused["confirm"] = NOT_PARTICIPANT if item_has_emails else NO_PARTICIPANT_EMAILS
+    for action in ("correct", "reject"):
+        if not person:
+            refused[action] = PERSON_REQUIRED
+        elif not can_write:
+            refused[action] = WRITER_REQUIRED
+        elif action == "reject" and not is_admin and kept_by_another(row, records, caller):
+            refused[action] = ADMIN_REQUIRED
         else:
-            refused["confirm"] = NOT_PARTICIPANT if item_has_emails else NO_PARTICIPANT_EMAILS
+            actions.append(action)
     if not person:
         refused["withdraw"] = PERSON_REQUIRED
-    elif mine is not None and row.status != "rejected":
+    elif mine is not None:
         actions.append("withdraw")
     return actions, refused
 
 
 __all__ = [
+    "ADMIN_REQUIRED",
     "AS_ADMIN",
     "CORRECTABLE_FIELDS",
     "DECISION_REVIEW_MIGRATION",
     "DISCUSSION_ORIGINS",
+    "FIELDS",
     "HASH",
+    "KEY_CHANGE",
     "MARKED_WRONG",
+    "MARKED_WRONG_REASON",
     "MAX_NOTE_CHARS",
+    "MAX_REASON_CHARS",
     "NOTHING_TO_WITHDRAW",
+    "NO_CHANGE",
     "NOT_A_DECISION",
     "NOT_PARTICIPANT",
     "NO_PARTICIPANT_EMAILS",
     "PERSON_REQUIRED",
+    "REASON",
     "RECORD_ACTIONS",
     "REVIEW_ACTIONS",
     "REVIEW_HISTORY_FULL",
+    "USE_DECISION_REVIEW",
     "WRITER_REQUIRED",
     "Confirmation",
     "ConfirmedBy",
@@ -471,13 +629,20 @@ __all__ = [
     "adopted",
     "allowed_actions",
     "attestation_agrees",
+    "deciding_record",
     "derive_confirmation",
+    "edge_moves",
+    "expected_status",
+    "kept_by_another",
     "kind_of",
     "live_reviews",
     "newest_per_actor",
     "next_at",
+    "own_reject",
     "own_standing",
     "projection",
+    "reject_reason_text",
+    "reopens",
     "repeat_of",
     "standing_reject",
     "stands_at",

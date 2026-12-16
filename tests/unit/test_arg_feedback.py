@@ -251,6 +251,45 @@ def test_the_example_is_shown_only_when_utf8_can_encode_it(
     assert ("example:" in message) is (shown is not None)
 
 
+# A key as long as an error's path holds one, of the characters whose escaped forms are
+# the longest, with a line break.
+_WIDE_KEY = "\U0001f600" * 63 + "\n"
+
+
+@pytest.mark.parametrize(
+    ("loc", "msg", "line"),
+    [
+        (("tags", 0), "Input should be a valid string", "tags.0: Input should be a valid string"),
+        (("filter", "a b-c"), "Field required", "filter.a b-c: Field required"),
+        (("filter", "a\nb"), "Field required", "filter.'a\\nb': Field required"),
+        (("rules",), "Value error, no rule a\r\nb", "rules: 'no rule a\\r\\nb'"),
+        (("filter", _WIDE_KEY), "Field required", f"filter.{_WIDE_KEY!r}: Field required"),
+        (("rules",), "é" * 499 + "\n", "rules: (name not shown)"),
+    ],
+    ids=[
+        "names-and-indexes",
+        "a-printable-key",
+        "a-line-break-in-a-key",
+        "a-line-break-in-the-message",
+        "a-key-at-its-length-bound",
+        "a-message-that-cannot-be-listed",
+    ],
+)
+def test_an_error_is_one_line_of_the_text(loc: tuple[Any, ...], msg: str, line: str) -> None:
+    """Fails when an error makes more than one line of the text, or when a path or a
+    message whose characters are all printable is not written as it is."""
+    op = OPERATIONS_BY_NAME["memory.get"]
+    arguments = {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k"}
+    message, _ = feedback(op, arguments, [{"type": "invalid", "loc": loc, "msg": msg}])
+    lines = message.splitlines()
+    assert lines[:3] == [
+        "memory.get: invalid arguments.",
+        f"{line} [invalid]",
+        "required: memory_key",
+    ]
+    assert [text.partition(":")[0] for text in lines[3:]] == ["optional"]
+
+
 def test_hidden_and_filled_identity_fields_are_never_named() -> None:
     for op in OPERATIONS_BY_NAME.values():
         names = set(required_args(op)) | set(optional_args(op))

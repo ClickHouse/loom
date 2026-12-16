@@ -196,7 +196,8 @@ export function ConfirmationLabel({
 }
 
 function reviewWords(r: DecisionReview, actions: Map<string, string>): string {
-  if (r.action === "withdraw" && actions.get(r.withdraws) === "reject") return REOPENED_WORDS;
+  const adminReopen = !r.withdraws && r.fields.includes("as_admin");
+  if (r.action === "withdraw" && (actions.get(r.withdraws) === "reject" || adminReopen)) return REOPENED_WORDS;
   return REVIEW_ACTION_WORDS[r.action] ?? r.action;
 }
 

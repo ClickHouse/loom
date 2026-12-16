@@ -9,7 +9,8 @@ change tombstoned or an episode an older delete closed, one that revives a parse
 whose anchors the tombstone purge took (the record would read current with none), a
 carried mark that keeps its old address, a source mark of a page without anchors left
 behind by its move or not reopened by its restore, one not reopened by a restore past
-the purge horizon, and a carry that fails the move it follows."""
+the purge horizon, a restore that revives the record naming a document's decisions and
+leaves the rests_on edges its delete ended, and a carry that fails the move it follows."""
 
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.marks import Close, Mark, PartChange
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
+from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.documents import DocumentRow
 
 pytestmark = pytest.mark.document_anchors
@@ -135,6 +137,57 @@ def _source_mark(edge_id: str) -> Mark:
     return replace(m, version=7)
 
 
+DECISION = "team-arch/decision:" + "a" * 16
+
+
+def _decision_mark() -> Mark:
+    """A document's decision mark, one open part for the decision it rests on."""
+    change = PartChange(
+        key=DECISION,
+        kind="decision",
+        channel="frontmatter",
+        declared="",
+        state="revised",
+        change_kind="revised",
+        commit="",
+        author="",
+        place=None,
+        was=None,
+        revision_used=3,
+        revision_now=4,
+    )
+    m = marks.raise_parts(
+        None,
+        [change],
+        namespace=NS,
+        source_uri=URI,
+        cause="decision",
+        section_key="",
+        section_path=(),
+        section_sha256="",
+        at=OPENED,
+        mark_id="m-decision",
+    )
+    assert m is not None
+    return replace(m, version=7)
+
+
+def _rests_on(edge_id: str, tombstoned_at: datetime) -> LinkRow:
+    ns, _, key = DECISION.partition("/")
+    return document_links.link_row(
+        org=ORG,
+        namespace=NS,
+        source_uri=URI,
+        kind="rests_on",
+        edge_id=edge_id,
+        target_namespace=ns,
+        target_uri=key,
+        target_revision=3,
+        checked_at=OPENED,
+        tombstoned_at=tombstoned_at,
+    )
+
+
 def _closed(m: Mark, how: str, at: datetime) -> Mark:
     close = Close(how=how, by="human:ada", by_kind="person", channel="", at=at)  # type: ignore[arg-type]
     out = marks.close_parts(m, {p["key"] for p in m.parts}, close)
@@ -171,9 +224,11 @@ def _held(
     rows: list[AnchorRow],
     open_marks: Sequence[Mark] = (),
     history: Sequence[Mark] = (),
+    edges: Sequence[LinkRow] = (),
 ) -> list[tuple[str, str]]:
-    """The document's record, anchor rows, open marks and closed episodes, as read under
-    its claim; the documents whose open marks were read, filled as they are."""
+    """The document's record, anchor rows, open marks, closed episodes and edges (each
+    edge's newest version), as read under its claim; the documents whose open marks were
+    read, filled as they are."""
     marks_read: list[tuple[str, str]] = []
 
     async def held(org: str, ns: str, uri: str, *, with_tombstones: bool) -> Any:
@@ -196,9 +251,17 @@ def _held(
             and m.closed_at >= since
         ]
 
+    async def of_documents(
+        org: str, docs: Sequence[tuple[str, str]], *, kinds: Any, include_ended: bool = False
+    ) -> list[LinkRow]:
+        return [
+            e for e in edges if e["kind"] in kinds and (include_ended or e["tombstoned_at"] is None)
+        ]
+
     monkeypatch.setattr(anchoring, "_held_record", held)
     monkeypatch.setattr(document_marks, "open_of_documents", open_of)
     monkeypatch.setattr(document_marks, "closed_by_delete", closed_by_delete)
+    monkeypatch.setattr(document_links, "of_documents", of_documents)
     return marks_read
 
 
@@ -379,6 +442,40 @@ async def test_a_restore_past_the_purge_horizon_reopens_the_source_mark_alone(
     (t,) = wave.marks.transitions
     assert (t.before, t.after.mark_id, t.after.open) == (None, "s1", True)
     assert [(p["key"], p["closed_at"]) for p in t.after.parts] == [("e1", None)]
+
+
+async def test_a_restore_revives_the_rests_on_edges_its_delete_ended(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    """The record a restore revives names the document's decisions, and every build reads
+    it as current, so none links them again: the edges the delete ended come back live,
+    under the restored identity, with the decision mark. An edge ended before the delete
+    stays ended; past the purge horizon the record is parsed again and no edge comes
+    back, while the mark still opens."""
+    rec = _record(EFFECTS) | {"repo_ids": [], "explicit_anchors": 0}
+    by_delete = _closed(_decision_mark(), "document_deleted", EFFECTS)
+    ended = _rests_on("d1", EFFECTS)
+    dropped = _rests_on("d0", EFFECTS - timedelta(hours=1))  # a revision's, before the delete
+    _held(monkeypatch, rec, [], history=[by_delete], edges=[ended, dropped])
+    tomb = _doc(superseded_at=DELETED.replace(microsecond=0))
+    restored = _doc(version=12, agent="w", user_id="ada")
+    await anchoring.revive(tomb, restored, actor="human:ada", at=RESTORED_AT)
+    (wave,) = waves
+    (edge,) = wave.links
+    assert (edge["edge_id"], edge["tombstoned_at"], edge["actor"]) == ("d1", None, "human:ada")
+    assert (edge["agent"], edge["user_id"], edge["session_id"]) == ("w", "ada", "-")
+    assert (edge["checked_at"], edge["target_revision"]) == (OPENED, 3)
+    assert edge["version"] > ended["version"]
+    (t,) = wave.marks.transitions
+    assert (t.before, t.after.cause, t.after.open) == (None, "decision", True)
+
+    waves.clear()
+    _held(monkeypatch, None, [], history=[by_delete], edges=[ended])
+    later = EFFECTS + timedelta(days=7)
+    await anchoring.revive(tomb, restored, actor="human:ada", at=later)
+    (wave,) = waves
+    assert (wave.links, wave.parses) == ([], [])
+    assert [t.after.mark_id for t in wave.marks.transitions] == ["m-decision"]
 
 
 async def test_a_failed_carry_leaves_the_write_standing_counted_deferred(

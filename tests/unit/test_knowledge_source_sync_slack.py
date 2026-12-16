@@ -511,9 +511,11 @@ def test_a_private_channel_s_documents_are_removed_then_its_removal_settles(
     assert "conversations.history" not in world.slack.methods()
 
 
-def test_unreadable_holds_remove_nothing_while_the_turn_still_writes(
+def test_holds_the_turn_itself_cannot_read_remove_nothing_while_it_still_writes(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The turn's own read, after the gate read them: holds the gate cannot read block the
+    # turn before it starts (test_knowledge_source_sync.py).
     src = _added(world)
     gone = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
     _turn(world, src, monkeypatch)

@@ -178,7 +178,7 @@ async def run_tier[R: TierResult](
         else:
             await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
         if gc_checkout:
-            await _gc_checkout(cfg, producer)
+            await gc_tier_checkout(cfg, producer)
 
     # Recorded so /v1/admin/workers.status shows last_run_at / outcome and a
     # stalled tier is diagnosable.
@@ -332,7 +332,9 @@ async def _record_success(
         await tier_health.owned(repo, cfg.org, cfg.namespace, tier)
 
 
-async def _gc_checkout(cfg: RepoConfig, producer: str) -> None:
+async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
+    """`gc_if_due` of the `producer` tier's checkout of `cfg`, when it is a standalone
+    repository (`_checkout_metadata_error`); a failure is logged, never raised."""
     import asyncio
 
     from server.code.app.index.mirrors import gc_if_due
@@ -532,7 +534,7 @@ def _share_mirror_packs(checkout: Path, bare: Path) -> None:
     """Make the checkout's packs the mirror's files: hard-link each mirror pack it lacks,
     then drop the `.keep` of a shared pack the mirror's gc or a new clone removed. When
     the checkout may now hold objects twice (its own packs, a copy an older version
-    fetched, or a pack the mirror dropped), its gc mark goes, so `_gc_checkout`'s
+    fetched, or a pack the mirror dropped), its gc mark goes, so `gc_tier_checkout`'s
     `gc_if_due` runs after this pass and keeps only what the shared packs lack. The
     checkout stays a standalone repository, so an older version's jobs, which mount
     only the checkout, still read it. Where no pack can be linked (another filesystem,
@@ -768,7 +770,7 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     a batch that publishes while the pass builds writes past that, so it keeps the
     watermark and the next pass builds from the batch's (the previous build's batch takes
     the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
-    330). The pass's claim, at its first apply or its first read of the marks, finds that
+    338). The pass's claim, at its first apply or its first read of the marks, finds that
     batch's row, and the pass applies, marks and moves nothing (`entry_lock.built_from`,
     `claim_tier_rows`)."""
     from server.core.ch import own_write_reads
@@ -833,7 +835,7 @@ async def restamp_current(
     (`_landed_by`), and leaves the stamp to a later pass until then: the previous build's
     apply worker records its batch applied before it moves the watermark, so the batch
     holds no restamp, and its move takes that version when ClickHouse's clock is not past
-    the row (rolling-upgrades rule 330)."""
+    the row (rolling-upgrades rule 338)."""
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace
