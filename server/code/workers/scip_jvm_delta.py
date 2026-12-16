@@ -22,11 +22,15 @@ take, listed in `work/kept.txt` for the harness (`JVM_KEPT`), which skips each r
 holds none of them. The list saves builds; the apply's own keep rules drop every row of
 a refused path whatever was built.
 
-A note says what the last pass that succeeded left out. What its skips depend on outside
-the tree (the root rules of the harness's `jvm_roots.py` and the build tools on the
-job's PATH) is kept beside it in `scip_commit_jvm_note`, until a pass that succeeds
-leaves nothing out; a pass with higher rules or a build tool that one lacked clears the
-watermark and runs in full, whatever record stands since.
+A note says what the last pass that succeeded left out. Each pass that succeeds keeps in
+`scip_commit_jvm_note` what its skips depend on outside the tree (the root rules of the
+harness's `jvm_roots.py` and the build tools on the job's PATH), the watermark it moved
+to and whether it left sources out. While it did, a pass with higher rules or a build
+tool that one lacked clears the watermark and runs in full, whatever record stands since.
+The key counts only at the watermark it names, and only while no note stands beside a key
+that says nothing was left out. Otherwise a writer that keeps no key (an upload, an
+earlier worker build) may have run the entry since, past sources it does not read, so the
+next pass runs in full once too, and every JVM file reads as stale until that pass applies.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -102,9 +107,13 @@ NOTES: tuple[tuple[str, str], ...] = (
 )
 # not a setting: the line run_jvm_delta.sh prints for each build root it skips
 ROOT_SKIPPED = ">> jvm root skipped: "
-# The state key beside a note: what its skips depend on outside the tree, kept until a
-# pass that succeeds leaves nothing out.
+# The state key each pass that succeeds writes: what its skips depend on outside the
+# tree, the watermark it moved to, and whether it left sources out.
 NOTE_INPUTS = f"{WATERMARK}_note"
+# The time of a watermark cleared beside no key that reads: the first second
+# scip_stale_paths takes as a JVM watermark's, older than every fast-tier row, so no
+# `.java`, `.kt` or `.scala` compiler row reads as current until a full pass moves it.
+_VOUCHES_FOR_NONE = datetime(1970, 1, 1, 0, 0, 1)
 
 
 @dataclass
@@ -124,6 +133,14 @@ class _Tools(NamedTuple):
     path: str  # the job's PATH: <java_home>/bin, then the search path
     mounts: list[Path]  # read-only toolchain mounts
     build_tools: tuple[str, ...]  # the build tools the job sees: ("mvn",) or ("mvn", "sbt")
+
+
+class _Inputs(NamedTuple):
+    """The key as the last pass that succeeded wrote it."""
+
+    rules: int  # its ROOT_RULES
+    tools: frozenset[str]  # the build tools it found
+    left_out: bool  # whether it left sources out
 
 
 class JvmDirs(NamedTuple):
@@ -324,15 +341,14 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return None
     scip_commit = str((state.get(WATERMARK) or {}).get("value") or "")
+    stored = _stored_inputs(state)
     if (
-        scip_commit  # an empty watermark already runs in full: nothing to clear again
-        and _note_inputs_held(state)
-        and await asyncio.to_thread(_note_outdated, state)
+        bool(scip_commit)  # an empty watermark already runs in full: nothing to clear again
+        and await asyncio.to_thread(_full_pass_due, stored)
     ):
-        # higher root rules, or a build tool the noted pass lacked, may build a root that
-        # pass left out, and no window reads an unchanged root: whatever record stands
-        # now, a failure since the note included
-        await _rebuild_every_root(repo, cfg, state)
+        # a root the last pass did not build may build now, and no window reads an
+        # unchanged root: whatever record stands now, a failure since the note included
+        await _rebuild_every_root(repo, cfg, state, stored)
         scip_commit = ""
     elif target == scip_commit:
         # current: a note stands until a pass leaves nothing out
@@ -378,15 +394,15 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
                 target[:8],
                 stats.model_dump(),
             )
-        if note := _note(out):
+        note = _note(out)
+        # first, so a note never stands without the inputs it was written under
+        await _keep_inputs(repo, cfg, state, _note_inputs(tools, target, left_out=note is not None))
+        if note:
             kind, text = note
-            # first, so a note never stands without the inputs it was written under
-            await repo.set_state(cfg.org, cfg.namespace, NOTE_INPUTS, _note_inputs(tools))
             await tier_health.note_unavailable(
                 repo, cfg.org, cfg.namespace, PRODUCER, text, kind=kind
             )
             return False  # the note stands for this pass: no ok record clears it
-        await _clear_note_inputs(repo, cfg, state)
     return None
 
 
@@ -582,66 +598,85 @@ def _root_rules() -> int:
     return int(module.ROOT_RULES)
 
 
-def _note_inputs(tools: _Tools) -> str:
-    """What a note's skips depend on outside the tree: the root rules that decide which
-    roots build and why one is skipped, and the build tools found on the job's PATH."""
-    return json.dumps({"rules": _root_rules(), "tools": sorted(tools.build_tools)})
+def _note_inputs(tools: _Tools, at: str, *, left_out: bool) -> str:
+    """What a pass's skips depend on outside the tree: the root rules that decide which
+    roots build and why one is skipped, and the build tools found on the job's PATH; the
+    watermark `at` the pass moved to; and whether it left sources out (`left_out`): a key
+    whose pass left none out rebuilds nothing."""
+    rules, found = _root_rules(), sorted(tools.build_tools)
+    return json.dumps({"rules": rules, "tools": found, "at": at, "left_out": left_out})
 
 
-def _stored_inputs(state: IndexState) -> tuple[int, frozenset[str]]:
-    """(rules, tools) the last pass that left sources out was written under; a missing,
-    empty or unreadable key is (0, no tools), so a note written without one rebuilds
-    once."""
+def _stored_inputs(state: IndexState) -> _Inputs | None:
+    """The key the last pass that succeeded wrote; None when it is missing, empty or does
+    not read, or when the state contradicts it: its `at` is not the set watermark, which
+    a writer that keeps no key moved, or it says nothing was left out while a note stands,
+    which its pass did not write."""
     try:
         stored = json.loads(str((state.get(NOTE_INPUTS) or {}).get("value") or ""))
-        return int(stored["rules"]), frozenset(map(str, stored["tools"]))
+        rules, tools = int(stored["rules"]), frozenset(map(str, stored["tools"]))
+        at, left_out = stored["at"], stored["left_out"] is not False
     except (ValueError, TypeError, KeyError):
-        return 0, frozenset()
+        return None
+    if at != (state.get(WATERMARK) or {}).get("value") or (not left_out and _note_stands(state)):
+        return None
+    return _Inputs(rules, tools, left_out)
 
 
-def _note_inputs_held(state: IndexState) -> bool:
-    """Whether the last pass that succeeded left sources out: the key holds its inputs, or
-    a note stands without them. The record standing now does not decide alone: a pass
-    that failed since replaced the note's record and left the key."""
-    return bool((state.get(NOTE_INPUTS) or {}).get("value")) or _note_stands(state)
-
-
-def _note_outdated(state: IndexState) -> bool:
-    """Whether this pass can build more than the last pass that left sources out (sync:
-    _tools reads the toolchain): its root rules are higher, or it finds a build tool that
-    pass did not. Lower stored rules never rebuild, so an older build that runs the entry
-    during a roll leaves a newer build's key alone, and a lost tool can only build less.
+def _full_pass_due(stored: _Inputs | None) -> bool:
+    """Whether a pass whose watermark is set clears it and runs in full (sync: _tools
+    reads the toolchain). The key as `_stored_inputs` reads it decides, not the record
+    standing now, which a pass that failed since the key's pass may have replaced:
+    - a key whose pass left nothing out: never, and _tools is not read;
+    - no key that reads (`stored` None): a writer that keeps no key, an upload or an
+      earlier worker build, ran the entry since the key's pass, maybe past sources this
+      pass reads, whatever the entry's roots. The full pass writes a key at its
+      watermark, so this happens again only after such a writer runs the entry again;
+    - a key whose pass left sources out: when this pass can build more, its root rules
+      higher or a build tool that pass lacked. Higher stored rules never rebuild, so an
+      older build that runs the entry during a roll leaves a newer build's key alone,
+      and a lost tool can only build less.
     False when this host has no JVM toolchain (_tools gives none): a window then skips
     with the toolchain's reason, and a current pass keeps its record. The cache root is
     checked later, in _resolve_paths, after a rebuild has cleared the watermark."""
+    if stored is not None and not stored.left_out:
+        return False
     tools, _ = _tools()
     if tools is None:
         return False
-    rules, found = _stored_inputs(state)
-    return _root_rules() > rules or not found.issuperset(tools.build_tools)
+    return (
+        stored is None
+        or _root_rules() > stored.rules
+        or not stored.tools.issuperset(tools.build_tools)
+    )
 
 
-async def _rebuild_every_root(repo: CodeRepo, cfg: RepoConfig, state: IndexState) -> None:
+async def _rebuild_every_root(
+    repo: CodeRepo, cfg: RepoConfig, state: IndexState, stored: _Inputs | None
+) -> None:
     """scip_commit_jvm cleared, as a base-unknown exit clears it, so this pass and, if it
-    fails, the next ones run in full and build every root. The row keeps its time, so a
-    JVM file the fast tier rewrote after the noted pass still reads as stale. Until a
-    full pass moves the watermark the entry reads as before its first pass, with this
-    detail."""
-    at = (state.get(WATERMARK) or {}).get("updated_at")  # None: no row yet, written now
+    fails, the next ones run in full and build every root. Beside a key that reads
+    (`stored`), the watermark is at the commit that key's pass moved it to, and the row
+    keeps its time: a JVM file the fast tier rewrote since still reads as stale. Beside
+    none, a writer that keeps no key, and may have skipped sources, dated the row: it is
+    dated _VOUCHES_FOR_NONE instead, so every JVM file reads as stale. Until a full pass
+    moves the watermark the tier's card reads as before its first pass, with this detail."""
+    at = _VOUCHES_FOR_NONE if stored is None else (state.get(WATERMARK) or {}).get("updated_at")
     await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="note inputs changed", at=at)
     logger.info(
-        "code_scip_jvm_delta: %s note written under %s: %s cleared for a full run",
+        "code_scip_jvm_delta: %s note inputs %s: %s cleared for a full run",
         cfg.namespace,
-        (state.get(NOTE_INPUTS) or {}).get("value") or "{}",
+        (state.get(NOTE_INPUTS) or {}).get("value") or "none",
         WATERMARK,
     )
 
 
-async def _clear_note_inputs(repo: CodeRepo, cfg: RepoConfig, state: IndexState) -> None:
-    """The key written empty by a pass that succeeded and left nothing out, so no later
-    pass rebuilds for it. No write when it is empty or missing already."""
-    if (state.get(NOTE_INPUTS) or {}).get("value"):
-        await repo.set_state(cfg.org, cfg.namespace, NOTE_INPUTS, "")
+async def _keep_inputs(repo: CodeRepo, cfg: RepoConfig, state: IndexState, inputs: str) -> None:
+    """The key written as `inputs` by a pass that succeeded, after it moved the watermark
+    the key names, so the next pass does not read the move as one a writer that keeps no
+    key made. No write when it holds `inputs` already: a full pass at that watermark."""
+    if (state.get(NOTE_INPUTS) or {}).get("value") != inputs:
+        await repo.set_state(cfg.org, cfg.namespace, NOTE_INPUTS, inputs)
 
 
 async def _move_watermark(repo: CodeRepo, cfg: RepoConfig, target: str, reached_at: int) -> None:
