@@ -163,8 +163,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 
     A `decision` row (`KEY_IDENTIFIED_TYPES`) is identified by its key: a close peer in
     the writer's scope (`_writer_scope`, below) answers `conflict`, pinned or not, and no
-    pinned peer refuses it. A `definition` row, also key-identified, answers `clear` with
-    no peer read ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
+    pinned peer refuses it. A `definition`, `requirement`, `hypothesis` or `experiment`
+    row, also key-identified, is judged alone (`JUDGED_ALONE_TYPES`): it answers `clear`
+    with no peer read, and no flag, fold or automatic retirement judges it against a row
+    under another key; two such rows conflict only through a `memory.link contradicts`
+    ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 
     Under a token bounded to one user (`read_user_id`), or for a write that names its
     `user_id` under any token, the peer read is that user's rows (`_writer_scope`): a
@@ -1766,8 +1769,9 @@ digest to answer `stale` without a model call ([structured
 profiles](../features/memory/working-memory-and-profiles.md#structured-profiles)).
 
 `memory.consolidate` is an op, not a worker. It clusters similar active memories by
-cosine and entity overlap (never a redacted one) and asks the LLM to merge each cluster
-into one summary. A row joins a cluster when its cosine to the cluster's first row
+cosine and entity overlap (never a redacted one, nor a row judged alone:
+`JUDGED_ALONE_TYPES`) and asks the LLM to merge each cluster into one summary. A row
+joins a cluster when its cosine to the cluster's first row
 reaches `similarity_threshold` and either the two share an entity, read from the rows'
 vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0.92. The
 summary carries the union of its sources' entities. A mark the entity extractor leaves on

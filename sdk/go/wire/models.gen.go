@@ -4545,6 +4545,7 @@ type ContextPackOutput struct {
 
 // ContextUseGuidance is a model used by Loom operations.
 type ContextUseGuidance struct {
+	KindState       Optional[KindState]      `json:"kind_state,omitempty"`
 	Origin          Optional[string]         `json:"origin,omitempty"`
 	Confirmation    Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags      Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
@@ -8302,6 +8303,15 @@ type KindCoverage struct {
 	Level        string           `json:"level"`
 	RetainedFrom Optional[string] `json:"retained_from,omitempty"`
 	Reason       Optional[string] `json:"reason,omitempty"`
+}
+
+// KindState is a model used by Loom operations.
+type KindState struct {
+	Kind     string             `json:"kind"`
+	Status   *string            `json:"status,omitempty"`
+	StatusBy *string            `json:"status_by,omitempty"`
+	StatusOn *string            `json:"status_on,omitempty"`
+	SetAside Optional[SetAside] `json:"set_aside,omitempty"`
 }
 
 // KnowledgeAddInput is the request to knowledge.add.
@@ -12361,6 +12371,7 @@ type MemoryFindingRef struct {
 
 // MemoryForFileHit is a model used by Loom operations.
 type MemoryForFileHit struct {
+	KindState        Optional[KindState]      `json:"kind_state,omitempty"`
 	Origin           Optional[string]         `json:"origin,omitempty"`
 	Confirmation     Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags       Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
@@ -12460,6 +12471,7 @@ type MemoryGetByIDOutput struct {
 	DidYouMean          *map[string]string          `json:"did_you_mean,omitempty"`
 	Mirrored            *bool                       `json:"mirrored,omitempty"`
 	Degraded            *[]string                   `json:"degraded,omitempty"`
+	KindState           Optional[KindState]         `json:"kind_state,omitempty"`
 	Origin              Optional[string]            `json:"origin,omitempty"`
 	Confirmation        Optional[Confirmation]      `json:"confirmation,omitempty"`
 	CheckFlags          Optional[[]CheckFlagOut]    `json:"check_flags,omitempty"`
@@ -12543,6 +12555,7 @@ type MemoryGetOutput struct {
 	DidYouMean          *map[string]string          `json:"did_you_mean,omitempty"`
 	Mirrored            *bool                       `json:"mirrored,omitempty"`
 	Degraded            *[]string                   `json:"degraded,omitempty"`
+	KindState           Optional[KindState]         `json:"kind_state,omitempty"`
 	Origin              Optional[string]            `json:"origin,omitempty"`
 	Confirmation        Optional[Confirmation]      `json:"confirmation,omitempty"`
 	CheckFlags          Optional[[]CheckFlagOut]    `json:"check_flags,omitempty"`
@@ -13041,6 +13054,7 @@ type MemoryLinkOutput struct {
 
 // MemoryListEntry is a model used by Loom operations.
 type MemoryListEntry struct {
+	KindState       Optional[KindState]      `json:"kind_state,omitempty"`
 	Origin          Optional[string]         `json:"origin,omitempty"`
 	Confirmation    Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags      Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
@@ -13905,6 +13919,7 @@ type MemorySchemaSummary struct {
 
 // MemorySearchHit is a model used by Loom operations.
 type MemorySearchHit struct {
+	KindState          Optional[KindState]      `json:"kind_state,omitempty"`
 	Origin             Optional[string]         `json:"origin,omitempty"`
 	Confirmation       Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags         Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
@@ -14837,6 +14852,7 @@ type ModelCodeRepoRemoveOutput struct {
 
 // ModelMemoryGetOutput is a model used by Loom operations.
 type ModelMemoryGetOutput struct {
+	KindState           Optional[KindState]         `json:"kind_state,omitempty"`
 	Origin              Optional[string]            `json:"origin,omitempty"`
 	Confirmation        Optional[Confirmation]      `json:"confirmation,omitempty"`
 	CheckFlags          Optional[[]CheckFlagOut]    `json:"check_flags,omitempty"`
@@ -19428,6 +19444,13 @@ type SessionTurn struct {
 	Truncated *bool   `json:"truncated,omitempty"`
 }
 
+// SetAside is a model used by Loom operations.
+type SetAside struct {
+	Reason string  `json:"reason"`
+	Note   *string `json:"note,omitempty"`
+	On     string  `json:"on"`
+}
+
 // SettledNote is a model used by Loom operations.
 type SettledNote struct {
 	UpstreamKey string       `json:"upstream_key"`
@@ -19976,6 +19999,7 @@ type SourceWithoutReader struct {
 
 // StackEntry is a model used by Loom operations.
 type StackEntry struct {
+	KindState      Optional[KindState]      `json:"kind_state,omitempty"`
 	Origin         Optional[string]         `json:"origin,omitempty"`
 	Confirmation   Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags     Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
@@ -22406,6 +22430,7 @@ type WorklistEntry struct {
 
 // WorklistItem is a model used by Loom operations.
 type WorklistItem struct {
+	KindState      Optional[KindState]        `json:"kind_state,omitempty"`
 	Origin         Optional[string]           `json:"origin,omitempty"`
 	Confirmation   Optional[Confirmation]     `json:"confirmation,omitempty"`
 	CheckFlags     Optional[[]CheckFlagOut]   `json:"check_flags,omitempty"`

@@ -861,6 +861,24 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   and a Memories search with no agent filter read the whole namespace, so past the line
   the header search says to filter the Memories list by agent and the Memories list shows
   the refusal's message; an agent filter on the Memories list narrows its search.
+- **`bm25_hybrid` in a large namespace.** The fact read of `bm25_hybrid` keeps a row that
+  holds a query token or lies within 0.6 of the query. A distance in its WHERE is the
+  exact distance of every row, so that read takes nothing from the codes: the vector
+  column whole. Past `LOOM_MEMORY_SEARCH_BM25_CODES_MIN_ROWS` vector rows (default
+  1,000,000; 0 = off), on the flag's count, a `bm25_hybrid` search that reads the whole
+  namespace asks its distance test of the nearest rows its own filters keep, in a second
+  read inside the first, and both reads are codes first. It does so where the fact read
+  is codes first: the switch on, codes on the column, no patch part at the last reading.
+  With exact distances the read returns the rows the test in the WHERE returns; codes
+  first it returns the rows the codes keep, as the fact reads of the other vector modes
+  do. Under a few hundred thousand rows the two reads can cost more time than the one
+  exact read, so the bound is a size. At its default it equals the scope ceiling's, so
+  the searches that reach this read are the ones inside `memory.ask`, `context.pack` and
+  `search.query`. The read still tests every row for the query's tokens,
+  and the lexical pool of the same search still computes the distance of every row that
+  holds one. A narrowed search, a search at another time and an exact read keep the
+  distance in the WHERE, and so does a process that has not counted the namespace yet or
+  whose last count failed.
 
 ### Measuring
 

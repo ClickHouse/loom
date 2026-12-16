@@ -1626,6 +1626,7 @@ jobs:
           tests/integration/test_decision_purge.py
           tests/integration/test_decision_origin.py
           tests/integration/test_decision_time.py
+          tests/integration/test_kind_reads.py
           tests/integration/test_knowledge_pg_datasets.py
           tests/integration/test_knowledge_pg_jobs.py
           tests/integration/test_knowledge.py

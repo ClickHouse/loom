@@ -3822,16 +3822,16 @@ class MemorySettings(BaseModel):
     # `namespace_scan_ceiling_rows`, which only flags writes and may be set lower.
     search_scope_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
     # Seconds each process keeps a namespace's vector row count for the
-    # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before
-    # counting again.
+    # `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the
+    # `memory_search_bm25_codes_min_rows` read before counting again.
     namespace_scan_size_ttl_s: Annotated[int, LIVE] = Field(default=300, gt=0)
     # Namespaces whose vector row count each process keeps for the
-    # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it
-    # the count read least recently goes.
+    # `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the
+    # `memory_search_bm25_codes_min_rows` read; past it the count read least recently goes.
     namespace_scan_size_max_namespaces: Annotated[int, LIVE] = Field(default=4096, gt=0)
-    # Vector row counts for the `namespace_scan_ceiling_rows` flag and the
-    # `search_scope_ceiling_rows` bound running at once per process; a write or search that
-    # finds this many skips its refresh.
+    # Vector row counts for the `namespace_scan_ceiling_rows` flag, the
+    # `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read
+    # running at once per process; a write or search that finds this many skips its refresh.
     namespace_scan_size_max_counts: Annotated[int, LIVE] = Field(default=8, gt=0)
     # Label-propagation communities over the entity co-occurrence graph, per
     # namespace, into loom.entity_communities (read by namespace.taxonomy and
@@ -4747,6 +4747,9 @@ class MemorySearchSettings(BaseModel):
     # Over-fetch of the codes pass on the main leg; x1 is too low (it changes the
     # top-10 on a quarter of queries).
     memory_search_fact_codes_fetch_multiplier: Annotated[float, LIVE] = 3.0
+    # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
+    # takes its fact rows codes first, where that table's fact reads are codes first; 0 = off.
+    memory_search_bm25_codes_min_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
     # `max_threads` of the main fact statement and, under the Postgres authority, of every
     # statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs
     # more CPU and peak memory per statement.

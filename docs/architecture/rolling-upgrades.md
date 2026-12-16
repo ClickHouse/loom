@@ -6540,7 +6540,24 @@ full stop covers it.
      ships no statement that deletes those rows: they hold documents' declared links and
      their mark history. The mixed-version gate does not check this rule.
 
-337. **A collection of an op input stops at its first invalid item on N only** (no
+337. **Kind state on reads, and kind rows judged alone** (no migration): N serves
+     `kind_state` on a requirement, hypothesis or experiment row, and on a decision while
+     it is set aside, on `memory.get`, `memory.get_by_id`, `memory.list` (a
+     `fields`-projected entry included), `memory.search`, `memory.for_file`,
+     `memory.stack`, `context.pack` and `namespace.worklist`, reading it from the row's
+     own tags; it accepts `requirement`, `hypothesis` and `experiment` as
+     `memory.search`'s `memory_type`; it judges a row of those three types against no row
+     under another key, and `memory.consolidate` takes none. N-1 serves no `kind_state`
+     and refuses the three filter values with 422. An N-1 replica judges a write of those
+     types against its peers as it judges any row (a merge, a duplicate or a conflict),
+     and a flag it sets waits for a person. An N-1 replica can also retire an older row
+     of those types, one N wrote included, through a `refines` verdict under
+     `newest_wins`, the value-update pass, its resolver's update verdict or a
+     `memory.consolidate` merge; the row stays retired after the rollout until a person
+     restores it. N stores nothing N-1 does not read, and a rollback leaves nothing
+     behind but such a retirement. The mixed-version gate does not check this rule.
+
+338. **A collection of an op input stops at its first invalid item on N only** (no
      migration, no stored form): N stops a list or object of an op input at the first
      item it refuses where the collection states no maximum length, where it is an
      object whose values are checked, and where it is the widest of several lists whose
