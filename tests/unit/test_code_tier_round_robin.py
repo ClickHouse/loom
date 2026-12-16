@@ -715,22 +715,22 @@ async def test_set_state_if_is_one_conditional_insert_whose_filter_pins_the_valu
 
 
 @pytest.mark.asyncio
-async def test_clear_state_if_is_one_conditional_delete_with_no_read() -> None:
-    """The watermark's conditional clear is one DELETE whose WHERE pins the expected
-    value: the check and the write are the same statement, never a read then a write."""
+async def test_clear_state_if_is_a_tombstone_through_the_conditional_write() -> None:
+    """The watermark's conditional clear writes the empty value through `set_state_if`:
+    one newest row per key (no lightweight delete awaiting a merge), the filter pinning
+    the expected value. The only read is the write's own read-back, after the insert."""
 
     class _CH:
         def __init__(self) -> None:
             self.executed: list[tuple[str, Any]] = []
-            self.reads = 0
 
-        async def query_one(self, *_: Any, **__: Any) -> Any:
-            self.reads += 1
-            raise AssertionError("clear_state_if must not read")
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            joined = " ".join(sql.split())
+            self.executed.append((joined, params))
+            return {"v": 5} if "greatest(" in joined else None  # version floor; no row
 
         async def query_all(self, *_: Any, **__: Any) -> Any:
-            self.reads += 1
-            raise AssertionError("clear_state_if must not read")
+            raise AssertionError("clear_state_if must not read before the write")
 
         async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
             self.executed.append((" ".join(sql.split()), params))
@@ -738,19 +738,14 @@ async def test_clear_state_if_is_one_conditional_delete_with_no_read() -> None:
     ch = _CH()
     repo = CodeRepoBase(ch)  # type: ignore[arg-type]
     await repo.clear_state_if("acme", "code-feat", "git_head", "c" * 40)
-    assert ch.reads == 0
-    ((sql, params),) = ch.executed
-    assert sql == (
-        "DELETE FROM loom.code_index_state WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND state_key = {key:String}"
-        " AND state_value = {expect:String} SETTINGS lightweight_deletes_sync = 2"
-    )
-    assert params == {
-        "org": "acme",
-        "ns": "code-feat",
-        "key": "git_head",
-        "expect": "c" * 40,
-    }
+    version_sql, _ = ch.executed[0]
+    assert version_sql.startswith("SELECT greatest("), "the version floor reads first"
+    sql, params = ch.executed[1]
+    assert sql.startswith("INSERT INTO loom.code_index_state")
+    assert "WHERE ifNull((SELECT state_value FROM loom.code_index_state FINAL" in sql
+    assert "), '') = {expect:String}" in sql, "a missing row reads as the empty value"
+    assert params["expect"] == "c" * 40 and params["value"] == ""
+    assert ch.executed[2][0].startswith("SELECT max(version) AS v"), "the read-back lands after"
 
 
 @pytest.mark.usefixtures("_vector_tables")
@@ -791,5 +786,9 @@ async def test_a_client_retry_sent_after_the_lease_is_lost_never_reaches_the_ser
     fake.during = lost_in_flight
     with entry_lock.fenced(lease), pytest.raises(entry_lock.EntryLockLost):
         await _WRITES[write](CodeRepoBase(client))
-    writes = [sql for sql in fake.sent if sql == "insert" or sql.startswith("DELETE")]
+    writes = [
+        sql
+        for sql in fake.sent
+        if sql == "insert" or sql.startswith(("DELETE", "INSERT INTO loom.code_index_state"))
+    ]
     assert len(writes) == 1

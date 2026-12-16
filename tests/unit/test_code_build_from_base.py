@@ -80,10 +80,9 @@ class _Repo:
         self.discarded.append(ns)
 
     async def clear_state_if(self, org: str, ns: str, key: str, expect: str) -> None:
-        """The conditional clear: the row goes only while it still reads `expect`."""
-        row = self.state.get(ns, {}).get(key) or {}
-        if str(row.get("value") or "") == expect:
-            self.state[ns].pop(key, None)
+        """The conditional clear: the empty value lands only while the row reads `expect`
+        (the store writes a tombstone row, one newest row per key)."""
+        await self.set_state_if(org, ns, key, expect, "")
 
     async def set_state_if(
         self, org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
@@ -740,6 +739,78 @@ async def test_a_give_up_whose_clear_lands_after_a_new_head_keeps_the_new_head()
     assert repo.discarded == [], "the old discard takes no rows of the new build"
 
 
+async def test_a_lost_publication_cas_blanks_no_another_builds_cursor() -> None:
+    """The watermark CAS reports whether the publication landed. A finish whose CAS lost
+    (a newer build published during the write) is no owner of the slice cursor: the
+    newer build's pass is mid-flight and its cursor is its own to blank at its own
+    finish. The cursor blank follows the CAS's answer, never its attempt."""
+    from server.code.app.index import bootstrap
+
+    h1, h2 = "c" * 40, "d" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+
+    class _Publishing(_StateRepo):
+        async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+            return (4, 4)
+
+    repo = _Publishing({"code-feat": {}})
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        # a newer build rewinds, publishes its head, and its bootstrap pass is mid-flight
+        await seed_state.advance(_ORG, "code-feat", seed.HEAL, expect=(seed.FINISH,), head=h2)
+        await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
+        await repo.set_state(_ORG, "code-feat", "git_head", h2, detail="bootstrap")
+        await repo.set_state(_ORG, "code-feat", bootstrap.CURSOR_KEY, "7")
+
+    original = repo.set_state_if
+
+    async def pausing_write(
+        org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+    ) -> bool:
+        if key == "git_head":
+            await second_pass()
+        return await original(org, ns, key, expect, value, detail)
+
+    repo.set_state_if = pausing_write  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="published over this finish"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == h2, "the newer head stands"
+    assert await repo.get_state(_ORG, "code-feat", bootstrap.CURSOR_KEY) == "7", (
+        "a finish whose CAS lost blanks no other build's slice cursor"
+    )
+
+
+async def test_a_finish_publishes_over_a_cleared_watermark() -> None:
+    """N1 (r10): a rewind cleared the watermark — the row is GONE, not empty. The
+    publication's conditional write reads a missing row as the empty value, exactly as
+    `get_state` does: a finish that resumes after that clear publishes its head, it does
+    not silently publish nothing and leave a done document headless."""
+    from server.code.app.index import bootstrap
+
+    head = "c" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=head)
+
+    class _Publishing(_StateRepo):
+        async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+            return (4, 4)
+
+    async def holding() -> None:  # ownership stands: the document is still this finish's
+        return None
+
+    repo = _Publishing({"code-feat": {}})  # the rewind cleared `git_head`: no row at all
+    stage = await bootstrap.finish_first_index(
+        repo, _ORG, "code-feat", head, 4, seeded=True, hold_ownership=holding
+    )
+    assert stage == "ready"
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == head, (
+        "a missing row reads as the empty value: the write lands over the cleared watermark"
+    )
+
+
 async def test_a_finish_head_write_lands_only_over_the_head_it_read() -> None:
     """QA D4: the finish's watermark write was an unconditional write after its last
     ownership recheck. Pause inside the write, let a newer build rewind the document,
@@ -793,7 +864,7 @@ async def test_a_finish_head_write_lands_only_over_the_head_it_read() -> None:
             await original(org, ns, key, value, detail)
 
         repo.set_state = pausing_set_state  # type: ignore[method-assign]
-    with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
+    with pytest.raises(seed_state.SeedMoved, match="published over this finish"):
         await seed._finish(repo, _cfg(), h1, "code-main")
     assert await repo.get_state(_ORG, "code-feat", "git_head") == h2, (
         "the delayed finish writes no head over the newer build's publication"

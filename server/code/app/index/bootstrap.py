@@ -868,6 +868,7 @@ async def finish_first_index(
     of the writes inside this function cannot write its head over a build another pass has
     published while it was paused."""
     from server.code.app.index import seed as seed_build
+    from server.code.app.index import seed_state
 
     if hold_ownership is not None:
         # The publication has begun: the entry lease and the reserved generation are
@@ -892,9 +893,15 @@ async def finish_first_index(
         # value: a rewind's cleared watermark is what this write expects.
         observed = await repo.get_state(org, ns, "git_head")
         await hold_ownership()
-        await repo.set_state_if(
+        landed = await repo.set_state_if(
             org, ns, "git_head", observed, head, detail="seeded" if seeded else "bootstrap"
         )
+        if not landed:
+            # Another pass published its head between the read and this write: this
+            # publication is stale, and its slice cursor is not ours to blank — the
+            # newer build's own pass blanks its cursor at its own finish. The caller's
+            # completion CAS stops the stale finish below.
+            raise seed_state.SeedMoved(f"{ns}: another pass published over this finish's watermark")
     else:
         await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
     await repo.set_state(org, ns, CURSOR_KEY, "")

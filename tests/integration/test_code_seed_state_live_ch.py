@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import seed_state
+from server.core import election_fence
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -126,7 +127,34 @@ async def test_the_sweep_takes_only_the_documents_of_namespaces_with_no_head(wor
 
     for ns in (built, gone):
         await _stale(ns)
-    await sweep_dead()
+    await sweep_dead(term=election_fence.UNFENCED)
     assert await seed_state.read(org, gone) is None
     assert await seed_state.read(org, built) is not None
     await seed_state.forget(org, built)
+
+
+async def test_the_conditional_watermark_writes_land_and_refuse_on_clickhouse(
+    world: str,
+) -> None:
+    """A1/A3 on the real store: the watermark CAS lands over a MISSING row (the subquery
+    reads NULL, the ifNull wrap reads it as the empty value the finish expects), refuses
+    an older unmerged value it never read (a newer head stands, the clear finds no
+    match), and the clear lands as the empty value over the head it read. The unit fake
+    models one row; the merge tree behind FINAL is what this drives."""
+    from server.code.store.index import CodeRepo
+
+    org, ns = _ns()
+    repo = CodeRepo()
+    h1, h2 = "c" * 40, "d" * 40
+    # a missing row reads as the empty value: the finish publishes over a cleared watermark
+    assert await repo.set_state_if(org, ns, "git_head", "", h1, detail="seeded")
+    assert await repo.get_state(org, ns, "git_head") == h1
+    # a newer head the CAS never read stands: an older unmerged value refuses the write
+    assert not await repo.set_state_if(org, ns, "git_head", h1 + "x", h2, detail="bootstrap")
+    assert await repo.get_state(org, ns, "git_head") == h1, "the refused write lands nothing"
+    # a clear of a value the row no longer reads finds no match
+    await repo.clear_state_if(org, ns, "git_head", h1 + "x")
+    assert await repo.get_state(org, ns, "git_head") == h1, "the stale clear is refused"
+    # the clear the finish read lands: the empty value replaces the head it read
+    await repo.clear_state_if(org, ns, "git_head", h1)
+    assert await repo.get_state(org, ns, "git_head") == "", "the tombstone is the newest row"

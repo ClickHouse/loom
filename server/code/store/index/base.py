@@ -459,13 +459,15 @@ class CodeRepoBase:
         self, org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
     ) -> bool:
         """Write the `key` row only while it still reads `expect`, at a version past its
-        newest row; True when the row landed. The filter is the INSERT's own WHERE — the
-        read of the current value and the insert are one statement, so a value written
-        after the caller's read is never overwritten, and the publication's watermark
-        write is a compare-and-set like the clears, not a read followed by a write. A
-        missing row reads as the empty value: writing over a cleared watermark expects
-        the empty string. The read-back only reports whether the row landed; the CAS
-        itself never reads."""
+        newest row; True when this write's row landed. The filter is the INSERT's own
+        WHERE — the check of the current value and the insert are one conditional
+        single-statement write, so a value written after the caller's read is never
+        overwritten, and the publication's watermark write is a compare-and-set like the
+        clears, not a read followed by a separate write. A missing row reads as the empty
+        value: writing over a cleared or never-written watermark expects the empty
+        string. The read-back only reports whether the row landed (its own version, its
+        own detail: a lagging same-value row of another detail is not read as ours); the
+        write's own filter never reads."""
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
@@ -490,25 +492,19 @@ class CodeRepoBase:
             )
             row = await self._ch.query_one(
                 f"SELECT max(version) AS v FROM loom.code_index_state FINAL WHERE {key_where} "
-                f"AND state_value = {{value:String}}",
-                params={"org": org, "ns": ns, "key": key, "value": value},
+                f"AND state_value = {{value:String}} AND detail = {{detail:String}}",
+                params={"org": org, "ns": ns, "key": key, "value": value, "detail": detail},
             )
         return row is not None and int(row["v"]) >= version
 
     async def clear_state_if(self, org: str, ns: str, key: str, expect: str) -> None:
-        """Delete the `key` row while it still reads `expect`: the conditional clear a
-        delayed pass uses to return a watermark it read. A value written after that read
-        is another pass's watermark, and its newest row no longer matches the delete's
-        value, so the row stands; the check and the delete are one statement, never a
-        read followed by a separate write."""
-        with _fenced():
-            await self._ch.execute(
-                "DELETE FROM loom.code_index_state WHERE org = {org:String}"
-                " AND namespace = {ns:String} AND state_key = {key:String}"
-                " AND state_value = {expect:String}"
-                " SETTINGS lightweight_deletes_sync = 2",
-                params={"org": org, "ns": ns, "key": key, "expect": expect},
-            )
+        """Clear the `key` row while it still reads `expect`: the conditional clear a
+        delayed pass uses to return a watermark it read. The clear writes the empty
+        value through `set_state_if` — the same conditional single-statement write, one
+        newest row per key, no lightweight delete whose merge the reader would have to
+        wait for. A value written after that read is another pass's watermark, and its
+        newest row no longer matches the write's filter, so it stands."""
+        await self.set_state_if(org, ns, key, expect, "")
 
     async def rewrite_state(
         self, org: str, ns: str, key: str, value: str, detail: str = ""
