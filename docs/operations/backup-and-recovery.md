@@ -730,7 +730,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   latest of them as the erasure's `verified_at`, for one the ledger holds too: a run the
   recovery worker took over may write its receipt last, and the ledger keeps one row of a
   saga once its parts merge. A receipt an older build wrote names none, and the erasure
-  then has none. The export also
+  then has none. Its time in the file is its last receipt's when that is later than its
+  completed ledger row: that receipt follows the last run's census. The export also
   refuses a session saga that wrote its `erasure.started` row and that nothing closes: one
   whose receipt failed until the recovery worker abandoned it, one the ledger dropped
   unfinished, a request that failed after the row, or a run again of a completed saga that

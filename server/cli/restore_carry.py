@@ -674,7 +674,9 @@ async def _session_erasures(
     request's time; one an older build wrote names none, and its own time bounds it.
     A session's turns always leave the parts. The ledger's own session erasures take
     their census time from the receipts too: once its parts merge the ledger keeps one
-    row of a saga, which a run the recovery worker took over may have written last."""
+    row of a saga, which a run the recovery worker took over may have written last. So
+    do they their time, when the last receipt is later than the ledger's completion: it
+    follows its run's census, and stands for it when a receipt names none."""
     from server.cli.instance_export import stream_rows
 
     read = {str(r["id"]) for r in held}
@@ -686,6 +688,8 @@ async def _session_erasures(
     async for r in stream_rows(ch, _SESSION_ERASURES, {}):
         if (own := sessions.get(str(r["id"]))) is not None:
             own["verified_at"] = r["verified_at"]
+            ends = (own["completed_at"], r["completed_at"])
+            own["completed_at"] = max(_at(t) for t in ends if t)
         if str(r["id"]) in read or not kept(str(r["org"])):
             continue
         carried.append(

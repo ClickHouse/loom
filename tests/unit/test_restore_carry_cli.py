@@ -1855,7 +1855,9 @@ def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_hold
 ) -> None:
     """Read from its receipts, as one the ledger no longer holds: once the ledger's parts
     merge it keeps one row of a saga, which a run the recovery worker took over may have
-    written last. One with no receipt names none, and neither does any other scope's. One
+    written last. So is its time when its last receipt is later than the ledger's
+    completion: with a receipt that names no census, the last receipt bounds the last
+    run's deletes. One with no receipt names none, and neither does any other scope's. One
     the ledger no longer holds is requested at the earliest time a receipt names, or at
     its first receipt's when that is earlier: an older build's receipt names none."""
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
@@ -1883,11 +1885,15 @@ def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_hold
     # As `FORMAT JSONEachRow` streams a `DateTime64(6, 'UTC')`; the ledger row's is stale.
     receipt |= {"verified_at": "1999-12-31 23:59:58.125000"}
     ledger = [row("e-s", "1999-12-31 23:00:00"), row("e-u", "1999-12-31 23:59:00")]
+    ledger.append(row("e-m", None))
     older = receipt | {"id": "e-o", "first_at": "1999-12-31 23:50:00.000", "verified_at": None}
     named = older | {"id": "e-n", "requested_at": "1999-12-31 23:40:00.000000"}
     # An older build's receipt, then an apply's, which names the apply's time.
     applied = older | {"id": "e-a", "requested_at": "1999-12-31 23:55:00.000000"}
-    ch = _store(ledger=ledger, sessions=[receipt, older, named, applied])
+    # An older build's receipt, then a later run's after the ledger's completed row, whose
+    # census the read leaves out with the older one's missing.
+    mixed = older | {"id": "e-m", "completed_at": "2000-01-01 00:10:00.000"}
+    ch = _store(ledger=ledger, sessions=[receipt, older, named, applied, mixed])
     assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 0
     lines = [json.loads(line) for line in out.read_text().splitlines()[1:]]
     erasures = {e["id"]: e for e in lines if e["kind"] == "erasure"}
@@ -1896,6 +1902,11 @@ def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_hold
     assert erasures["e-n"]["requested_at"] == "1999-12-31T23:40:00+00:00"
     assert erasures["e-a"]["requested_at"] == "1999-12-31T23:50:00+00:00"
     assert erasures["e-o"]["at"] == "2000-01-01T00:00:00+00:00"
+    assert erasures["e-s"]["at"] == "2000-01-01T00:00:00+00:00"
+    assert (erasures["e-m"]["at"], erasures["e-m"]["verified_at"]) == (
+        "2000-01-01T00:10:00+00:00",
+        "",
+    )
     assert erasures["e-u"]["verified_at"] == ""
     assert "verified_at" not in erasures["e-1"]
 
