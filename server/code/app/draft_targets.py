@@ -30,7 +30,8 @@ from server.operations.base import Role
 async def handle_code_draft_targets(input: CodeDraftTargetsInput) -> CodeDraftTargetsOutput:
     require_code_intel()
     org = org_of(input.org)
-    rr = await repo_scope.readable_repository(org, repo=input.repo, namespace="")
+    # The op reads one trunk: the read check on it files the call's ledger row there.
+    rr = await repo_scope.readable_repository(org, repo=input.repo, namespace="", files_row=True)
     if rr is None:
         raise NotFoundError(f"No repository {written_ref(input.repo)} here, or you can't read it.")
     trunk, label = rr.repository.code_namespace, rr.repository.name

@@ -3,11 +3,13 @@
 //
 // Applies a prompt's `loom:` switch (lib/session-switches.mjs) to the session
 // record, and runs the action of one that sends something (`loom: save`,
-// `loom: work`, lib/switch-actions.mjs) within its budget. Codex cannot block
-// a prompt, and its other prompt hooks run beside this one, so the answer
-// goes to the agent: its line, then the person's line with an instruction to
-// reply with it word for word, and nothing else when the prompt was only the
-// switch or must not run (`relayContext` in lib/run-hook.mjs). Every prompt
+// `loom: work`, `loom: help` in a session bound to a workstream,
+// lib/switch-actions.mjs) within its budget. Codex cannot block a prompt, and
+// its other prompt hooks run beside this one, so the answer goes to the
+// agent: its line, then the person's line with an instruction to reply with
+// it word for word ("these lines" for the workstream list), and nothing else
+// when the prompt was only the switch or must not run (`relayContext` in
+// lib/run-hook.mjs). Every prompt
 // reaches the model, so each also carries what the session's earlier saves
 // kept (lib/save-report.mjs), once each, and the brief of a workstream the
 // session just continued. The hooks beside it read the session toward off

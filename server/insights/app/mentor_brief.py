@@ -180,6 +180,17 @@ async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]
     ]
 
 
+async def _named_keys(profile: mentor_rules.MentorProfile) -> dict[str, dict[str, str]]:
+    """The key and the key prefix two hints are about, read at each brief; a failed
+    read names none, noted."""
+    try:
+        return await svc.named_keys(profile)
+    except Exception as exc:  # noqa: BLE001 — the brief omits the names
+        log.warning("mentor key evidence read failed: %s", exc)
+        degradations.partial("mentor.brief", "keys_unread", exc)
+        return {}
+
+
 # What each rung counts, and what it does not show; the attribution rules are in
 # docs/features/namespaces-and-sharing.md#the-mentor.
 _RUNG_MEANING: dict[UsageRungName, str] = {
@@ -306,13 +317,14 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
             skipped=["profile: unavailable", *ladder.skipped],
             healthy=True,
         )
+    named = await _named_keys(profile)
     hints = [
         MentorHint(
             code=h.code,
             severity=h.severity,
             text=svc.named_for_caller(h.text),
             ops=list(h.ops),
-            evidence=dict(h.evidence),
+            evidence={**h.evidence, **named.get(h.code, {})},
             plane=mentor_rules.hint_plane(h.ops),
         )
         for h in profile.hints

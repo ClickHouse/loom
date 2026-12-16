@@ -85,6 +85,7 @@ from server.transport._common import (
     errors_more,
     ledger_arguments,
     ledger_identity,
+    ledger_keeps_error_message,
     op_audit_actor,
     request_id_from,
     sli_columns,
@@ -1029,9 +1030,8 @@ def _mentor_headers(
         from server.insights.app import mentor as _mentor
 
         # The tenant the call's ledger row names. The mentor is handed that row's
-        # namespace, which the gate checked or, for a call addressed by a row's id, a
-        # handler's check noted: none for an op that skips the gate's namespace check,
-        # which is then told nothing.
+        # namespace, which the gate checked or a handler's check noted: none for a call
+        # no check admitted on a namespace, which is then told nothing.
         tenant = ledger_identity(op.name, raw_body)
         hint = _mentor.call_hint(
             op.name,
@@ -1039,7 +1039,7 @@ def _mentor_headers(
             result,
             session_key=_mentor.session_key_for("", {**raw_body, **tenant}),
             org=present(tenant["org"]) or "",
-            namespace="" if op.skip_namespace_authz else present(tenant["namespace"]) or "",
+            namespace=present(tenant["namespace"]) or "",
             agent=tenant["agent"] or "-",
             user_id=tenant["user_id"] or "-",
         )
@@ -1098,6 +1098,7 @@ def _emit_event(
         raw_args=filed,
         result=result,
         error=error,
+        keep_error_message=ledger_keeps_error_message(op.name),
         answered=answered,
         server_fault=answered_unverified(),
         **sli_columns(op.name, "http"),
