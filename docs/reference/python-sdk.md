@@ -42,8 +42,12 @@ Routes outside the operation registry are on `agent.account` (service
 accounts, MCP client setup, the default namespace, the sharing summary) and
 `agent.deployment` (health, workers, model settings, claim release); see
 [use Loom without the dashboard](../guides/without-the-dashboard.md). A blank `LOOM_API_KEY` counts as unset. The key never appears in a
-`repr` or a log line: credential headers are redacted to their scheme and last
-four characters. A server address in the `repr` of a client or of its transport,
+`repr` or a log line: a credential header (`Authorization`,
+`Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…`
+followed, when the secret is longer than eight characters, by its last four; the
+secret is the whole value, or for `Authorization` and `Proxy-Authorization` what
+follows the scheme word, which is kept (`Bearer …1234`). A server address in the
+`repr` of a client or of its transport,
 an error message, the lines `loom.login()` prints and the `server` of
 `loom.whoami()` is written without any `user:password@`, query or fragment.
 `loom.login()` takes the server's address alone, an `@` in its path written

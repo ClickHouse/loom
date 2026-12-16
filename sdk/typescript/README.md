@@ -239,7 +239,7 @@ await loom.memory.setFromMessages(input, { retry: { retryTimeouts: "always" } })
 
 ## Logging
 
-Pass a `logger` (four methods: debug/info/warn/error) and a `logLevel` (`debug | info | warn | error | off`; default `LOOM_LOG_LEVEL`, which also takes Python's names such as `warning` and `critical` and warns on a value it cannot read, or `warn`). The SDK writes one line per completed call at info (`memory.get 200 12 ms attempts=2 rid=…`), retries and rate-limit waits at warn, the final failure at error, and the request line with headers at debug. Credential headers are redacted to their scheme and last four characters before they reach the sink: the key never appears at any level.
+Pass a `logger` (four methods: debug/info/warn/error) and a `logLevel` (`debug | info | warn | error | off`; default `LOOM_LOG_LEVEL`, which also takes Python's names such as `warning` and `critical` and warns on a value it cannot read, or `warn`). The SDK writes one line per completed call at info (`memory.get 200 12 ms attempts=2 rid=…`), retries and rate-limit waits at warn, the final failure at error, and the request line with headers at debug. A credential header (`Authorization`, `Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…` followed, when the secret is longer than eight characters, by its last four; the secret is the whole value, or for `Authorization` and `Proxy-Authorization` what follows the scheme word, which is kept (`Bearer …1234`). Credential headers are redacted before they reach the sink: the key never appears at any level.
 
 ```ts
 const loom = new LoomClient({ baseUrl, apiKey, logger: myPinoAdapter, logLevel: "info" });

@@ -21,10 +21,14 @@ from collections.abc import Mapping
 
 logger = logging.getLogger("loom")
 
-#: Credential headers: the scheme and the last four characters survive.
+#: Credential headers: at most the last four characters of the value survive, and for
+#: the two authorization headers their scheme.
 CREDENTIAL_HEADERS: frozenset[str] = frozenset(
     {"authorization", "proxy-authorization", "x-api-key", "cookie", "set-cookie"}
 )
+
+#: The credential headers whose value starts with a scheme word. A key or a cookie has none.
+SCHEME_HEADERS: frozenset[str] = frozenset({"authorization", "proxy-authorization"})
 
 _BEARER_RE = re.compile(r"(?i)\b(Bearer|Basic|Token)\s+([A-Za-z0-9._~+/=-]{8,})")
 
@@ -36,11 +40,14 @@ def redact_secret(secret: str) -> str:
 
 def redact_header_value(name: str, value: str) -> str:
     """The value of header `name` as it may appear in a log line."""
-    if name.lower() not in CREDENTIAL_HEADERS:
+    lower = name.lower()
+    if lower not in CREDENTIAL_HEADERS:
         return value
-    parts = value.strip().split(None, 1)
-    if len(parts) == 2:
-        return f"{parts[0]} {redact_secret(parts[1])}"
+    if lower in SCHEME_HEADERS:
+        # The scheme ends at the first run of white space; what follows is the secret.
+        parts = value.strip().split(None, 1)
+        if len(parts) == 2:
+            return f"{parts[0]} {redact_secret(parts[1])}"
     return redact_secret(value)
 
 

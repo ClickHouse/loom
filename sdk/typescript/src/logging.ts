@@ -64,7 +64,10 @@ export function withLevel(sink: Logger, level: LogLevel): Logger {
 
 export const NOOP_LOGGER: Logger = { debug: drop, info: drop, warn: drop, error: drop };
 
-/** Credential headers: the scheme and the last four characters survive, nothing else. */
+/**
+ * Credential headers: at most the last four characters of the value survive, and for the
+ * two authorization headers their scheme.
+ */
 const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
   "authorization",
   "proxy-authorization",
@@ -73,16 +76,21 @@ const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
   "set-cookie",
 ]);
 
+/** The credential headers whose value starts with a scheme word. A key or a cookie has none. */
+const SCHEME_HEADERS: ReadonlySet<string> = new Set(["authorization", "proxy-authorization"]);
+
 /** A secret as a log line or `toJSON` may show it: `…` and, past 8 characters, its last four. */
 export function redactSecret(secret: string): string {
   return secret.length > 8 ? `…${secret.slice(-4)}` : "…";
 }
 
 export function redactHeaderValue(name: string, value: string): string {
-  if (!CREDENTIAL_HEADERS.has(name.toLowerCase())) return value;
-  const m = /^(\S+)\s+(\S+)$/.exec(value.trim());
-  const [scheme, secret] = m ? [m[1], m[2]] : ["", value.trim()];
-  return `${scheme ? `${scheme} ` : ""}${redactSecret(secret)}`;
+  const lower = name.toLowerCase();
+  if (!CREDENTIAL_HEADERS.has(lower)) return value;
+  const trimmed = value.trim();
+  // The scheme ends at the first run of white space; what follows is the secret, whatever it holds.
+  const m = SCHEME_HEADERS.has(lower) ? /^(\S+)\s+([\s\S]+)$/.exec(trimmed) : null;
+  return m ? `${m[1]} ${redactSecret(m[2])}` : redactSecret(trimmed);
 }
 
 /** A copy of `headers` safe for a log line. The one redaction point. */
