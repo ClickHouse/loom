@@ -137,6 +137,8 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
     for path in ("server/cli/_lite_child.py", "server/core/file_lock.py"):
         assert re.search(selector, path), path
     assert jobs["smoke"]["defaults"]["run"]["shell"] == "bash"
+    (smoke,) = [s for s in jobs["smoke"]["steps"] if "lite_smoke.py" in s.get("run", "")]
+    assert smoke["working-directory"] == "${{ runner.temp }}"
     triggers = workflow[True]  # YAML reads the key `on` as True
     pr = triggers["pull_request"]["paths"]
     # Everything the server wheel ships (hatch_build.py), and the SDK the smoke drives.

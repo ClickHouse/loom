@@ -252,13 +252,16 @@ jobs:
             --find-links dist clickhouse-loom-lite
           echo "$bin" >> "$GITHUB_PATH"
       - name: Start it through the SDK, write, search, ingest, stop
+        # The supervisor runs python -m server.cli. From the checkout that would
+        # load the source package and look for a dashboard outside the wheel.
+        working-directory: ${{ runner.temp }}
         env:
           PYTHON: ${{ matrix.python }}
           LOOM_ADOPTION_TELEMETRY_ENABLED: "false"
           LOOM_LLM_PROVIDER: fake
         run: |
-          uv run --no-project --python "$PYTHON" --with ./sdk/python \
-            python -X utf8 scripts/gates/lite_smoke.py "$RUNNER_TEMP/lite-data"
+          uv run --no-project --python "$PYTHON" --with "$GITHUB_WORKSPACE/sdk/python" \
+            python -X utf8 "$GITHUB_WORKSPACE/scripts/gates/lite_smoke.py" "$RUNNER_TEMP/lite-data"
       - name: Loom Lite's log
         if: ${{ failure() }}
         run: tail -n 200 "$RUNNER_TEMP/lite-data/lite.log" "$RUNNER_TEMP/lite-data/extractor.log" || true
