@@ -47,7 +47,8 @@ class CodeReposInput(_CodeIdentity):
     repos: list[RepoReference] = Field(default_factory=list, max_length=8)
     # The output fields the caller reads (a whitelist resolved against the row model; an
     # unknown name is a 422); unset, every field. `namespace`, `tier_health`, `groups`,
-    # `default_branch` and `documents` are always returned. Every list operation is projectable.
+    # `default_branch`, `documents` and `pr_decisions` are always returned. Every list
+    # operation is projectable.
     fields: list[str] | None = Field(default=None, fail_fast=True)
 
     @field_validator("repos")
@@ -99,6 +100,28 @@ class CodeRepoDocuments(BaseModel):
     notice: str = ""
     # What turning the option on does, worded for the person who decides.
     enable_effects: str = ""
+
+
+class CodeRepoPrDecisionsEffects(BaseModel):
+    # What decision offers do for this repository when on, and what off changes, one sentence.
+    offers: str = ""
+
+
+class CodeRepoPrDecisions(BaseModel):
+    """The repository's PR decision switches, served to its maintainers only."""
+
+    # The trunk code namespace that holds the switches.
+    namespace: str
+    # Whether coding agents are offered decisions blocks and `loom pr decisions` prints one.
+    offers: bool = True
+    # Each switch's effect sentence, worded for the repository's forge.
+    effects: CodeRepoPrDecisionsEffects = Field(default_factory=CodeRepoPrDecisionsEffects)
+    # Live undecided trunk decisions read back from merged PRs; null when the count could
+    # not be read.
+    undecided: int | None = None
+    # When the switches were last set, ISO-8601 UTC to the millisecond; empty before the
+    # first set.
+    set_at: str = ""
 
 
 class CodeRepoSummary(ProjectedRow):
@@ -202,6 +225,9 @@ class CodeRepoSummary(ProjectedRow):
     # on every branch row; None (absent) on a row the caller may not read, and on a
     # branch row whose trunk the caller may not read.
     documents: CodeRepoDocuments | None = None
+    # The repository's PR decision switches (`code.repo.set_pr_decisions`), the same on
+    # every row of the repository; only for a caller that operation admits on the trunk.
+    pr_decisions: CodeRepoPrDecisions | None = None
     # Set only when the call named `repos` candidates. `candidate` = the row's
     # repository is one of them; `fork_of` = a candidate is a GitHub fork of the row's
     # repository. `checkout_slug` is the candidate (lower-case owner/name) that led to
@@ -484,6 +510,32 @@ class CodeRepoSetDocumentsOutput(BaseModel):
     # How a body-only change marks a section, as stored and before this call.
     body_marks: BodyMarks = "demote"
     previous_body_marks: BodyMarks = "demote"
+
+
+class CodeRepoSetPrDecisionsInput(BaseModel):
+    """A maintainer turns decision offers on or off for one repository. `namespace` is the
+    repository's trunk code namespace; `code.repos` names it in `pr_decisions.namespace`.
+    Off, `decision.pr_block` answers no block for the repository's PRs."""
+
+    org: str
+    namespace: str
+    # True offers decisions blocks for this repository's PRs; false stops; null keeps the
+    # stored value.
+    offers: bool | None = None
+
+
+class CodeRepoSetPrDecisionsOutput(BaseModel):
+    org: str
+    namespace: str
+    # Whether offers are on, as stored.
+    offers: bool
+    # Whether offers were on before this call.
+    previous_offers: bool
+    # Each switch's effect sentence.
+    effects: CodeRepoPrDecisionsEffects
+    # When the switches were last set, ISO-8601 UTC to the millisecond: this call's time
+    # when it changed them, else the stored one (empty before the first set).
+    set_at: str = ""
 
 
 class CodeRepoRemoveOutput(BaseModel):

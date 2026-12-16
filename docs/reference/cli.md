@@ -366,11 +366,13 @@ The exit code:
 
 - 0: the block is shown, applied or already current, or there is nothing to add: the runs
   recorded no current decision, or every decision is kept private. A private one is named
-  with the `loom memory apply-everywhere` command that lets it in.
-- 1: nothing is written: no run is linked or found on the branch, a part of the decisions
-  could not be read, the description's block is broken or leaves no room, the block
-  changed since the dry run, it was edited by hand, or `--apply` has no PR on github.com
-  to write.
+  with the `loom memory apply-everywhere` command that lets it in. Also 0, with the line
+  `PR decisions blocks are off for <owner/name> (set by its maintainers).` and no write,
+  when the repository's maintainers turned its decisions blocks off.
+- 1: nothing is written: no run is linked or found on the branch, the repository's
+  decisions blocks switch or a part of the decisions could not be read, the description's
+  block is broken or leaves no room, the block changed since the dry run, it was edited by
+  hand, or `--apply` has no PR on github.com to write.
 - 2: the command could not run: no repository you can read, gh missing or not signed in,
   a failed gh call, no branch to look a PR up by (outside a checkout or on a detached
   HEAD), a PR that gh resolves to another repository, a description that could not be
@@ -850,6 +852,9 @@ python scripts/codegen/docs_reference.py
 | `loom holds list` | the namespace's legal holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all-namespaces`, `--include-released`, `--limit`, `--cursor` |
 | `loom audit` | Check whether and why one document was deleted (`loom audit --help`). |  |
 | `loom audit document` | whether and why one document was deleted | `<ADDRESS_OR_LINK>`, `--namespace`, `--source`, `--day`, `--json`, `--org`, `--server`, `--profile` |
+| `loom erasure` | Preview one person's words in a namespace's meetings and chats, with what could not be checked, names they may appear under and titles that name them (`loom erasure --help`). |  |
+| `loom erasure speaker` | one person's words in meetings and chats |  |
+| `loom erasure speaker preview` | list where the person's words are | `--namespace`, `--all-namespaces`, `--email`, `--slack-user-id`, `--speaker-name`, `--from-preview`, `--skip-document`, `--limit`, `--save`, `--json`, `--org`, `--server`, `--profile` |
 | `loom sources` | Read and change one source's retention, previewed and confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); adding a source or its channels is the server CLI's… |  |
 | `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending` |
 | `loom sources show` | print one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
