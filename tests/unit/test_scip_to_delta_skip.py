@@ -298,6 +298,39 @@ def test_a_window_reads_every_document_of_the_index_as_held(tmp_path: Path) -> N
     assert window["deleted_files"] == ["src/gone.cpp"]
 
 
+def test_a_file_the_index_lacks_after_a_config_did_not_load_is_listed_as_failed(
+    tmp_path: Path,
+) -> None:
+    """`--failed-unless-indexed` names the files a project the indexer skipped may own:
+    each the index holds no document for is read as a failed file, listed as skipped (its
+    rows kept, marked stale) and named on stderr, never deleted. One the index holds is
+    converted. A window lists only its own."""
+    index = _bad_utf8_index(tmp_path)
+    listed = tmp_path / "unindexed.txt"
+    listed.write_bytes(b"src/a.cpp\0src/bad.cpp\0src/gone.cpp\0pkg/b.ts\0")
+    out = tmp_path / "delta.json"
+    proc = _run(index, out, "--failed-unless-indexed", str(listed))
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
+    assert delta["skipped_files"] == ["pkg/b.ts", "src/bad.cpp", "src/gone.cpp"]
+    assert delta["deleted_files"] == []
+    assert "skipped document 'src/gone.cpp'" in proc.stderr
+    assert "a project's config did not load" in proc.stderr
+    window = _converter().convert(
+        str(_index_with(tmp_path, "g")),
+        {"src/a.cpp", "pkg/b.ts"},
+        [],
+        "h" * 40,
+        "b" * 40,
+        source_root="",
+        failed_unless_indexed=["src/a.cpp", "src/gone.cpp", "pkg/b.ts"],
+    )
+    assert [f["path"] for f in window["files"]] == ["src/a.cpp"]
+    assert window["skipped_files"] == ["pkg/b.ts"]
+    assert window["deleted_files"] == []
+
+
 def _ts_index(tmp_path: Path, *, with_b: bool) -> tuple[Path, Path]:
     """pkg/a/`a.ts` defines run(), which calls the arrow-function constant `helper` of
     pkg/b/`b.ts`. Without b's document the index cannot say `helper` is a function."""

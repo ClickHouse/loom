@@ -6766,8 +6766,12 @@ full stop covers it.
      is read from, a nested one included; a window N-1 runs keeps those rows, which then
      read as current on both builds, as they do on N-1 alone, until N's next full run or
      a window N runs that rebuilds the file's project for a config change (any such
-     window, for a file no member owns). A rollback leaves the marks, which read stale as
-     above.
+     window, for a file no member owns). When N's one indexer process, with no member
+     list, skipped a project whose config does not load, N's harness lists each tracked
+     file the index lacks as failed instead, so it keeps its rows, marked stale
+     (`scip_stale:typescript:<path>`, the commit), where N-1 keeps them unmarked in a
+     window and retires them in a first run. A rollback leaves the marks, which read
+     stale as above.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends of
      the marks, `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key, and
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's

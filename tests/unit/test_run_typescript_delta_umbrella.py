@@ -1752,9 +1752,13 @@ def test_a_member_directory_holding_a_tab_is_indexed_whole(tmp_path: Path) -> No
 # projects it references, writes one document for each of its project's root files, the
 # `files` list and each `include` directory's TypeScript files (the project's directory
 # when it names neither), as `indexSingleProject` indexes `config.fileNames` alone. A
-# config's `extends` is read beneath it, without its references.
+# config's `extends` is read beneath it, without its references. `--pnpm-workspaces`
+# targets each `packages/*` directory with a tsconfig.json. A config with the option
+# `strictt`, or one that extends a missing file, does not load: as `loadConfigFile` does,
+# its diagnostic goes to stdout and neither the project nor its references are indexed,
+# and the process still exits 0 once another project wrote a document.
 _FILES_WRITER = """
-import json, os, sys
+import glob, json, os, sys
 sys.path.insert(0, os.environ["SCIP_VENDOR"])
 import scip_pb2
 
@@ -1762,13 +1766,23 @@ SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 args = sys.argv[2:]
 out = args[args.index("--output") + 1]
 targets = [a for a in args[: args.index("--output")] if not a.startswith("-")] or ["."]
+if "--pnpm-workspaces" in args:
+    targets = sorted(os.path.dirname(c) for c in glob.glob("packages/*/tsconfig.json"))
 index = scip_pb2.Index()
 seen = set()
 
+class NotLoaded(Exception):
+    pass
+
 def load(config):
     data = json.load(open(config))
+    if "strictt" in data.get("compilerOptions", {}):
+        raise NotLoaded("error TS5025: Unknown compiler option 'strictt'. Did you mean 'strict'?")
     if "extends" in data:
-        base = load(os.path.join(os.path.dirname(config), data["extends"]))
+        extended = os.path.join(os.path.dirname(config), data["extends"])
+        if not os.path.isfile(extended):
+            raise NotLoaded(f"error TS5083: Cannot read file '{os.path.abspath(extended)}'.")
+        base = load(extended)
         base.pop("references", None)
         data = {**base, **{k: v for k, v in data.items() if k != "extends"}}
     return data
@@ -1788,7 +1802,11 @@ def walk(root):
     if config in seen:
         return
     seen.add(config)
-    data = load(config)
+    try:
+        data = load(config)
+    except NotLoaded as e:
+        print(e, end="\\n\\n")
+        return
     for ref in data.get("references", []):
         walk(os.path.join(os.path.dirname(config), ref["path"]))
     for file in roots(config, data):
@@ -1800,6 +1818,7 @@ if not index.documents:
     print("error: no files got indexed.")
     sys.exit(1)
 open(out, "wb").write(index.SerializeToString())
+print(f"done {out}")
 """
 
 
@@ -1814,11 +1833,11 @@ def _layout(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
     return repo, _commit(repo, "init")
 
 
-def _compiled_delta(
+def _compiled_status(
     tmp_path: Path, repo: Path, base: str, head: str, extra_env: dict[str, str] | None = None
-) -> dict[str, Any]:
-    """The delta the real converter writes for the window, over an index of each
-    project's root files (`_FILES_WRITER`)."""
+) -> subprocess.CompletedProcess[str]:
+    """The pass over the window with the real converter and an index of each project's
+    root files (`_FILES_WRITER`)."""
     writer = tmp_path / "files_writer.py"
     writer.write_text(_FILES_WRITER)
     env = {
@@ -1828,7 +1847,15 @@ def _compiled_delta(
         **(extra_env or {}),
     }
     (tmp_path / "delta.json").unlink(missing_ok=True)
-    _run(tmp_path, repo, base, head, env, scip=_FAKE_SCIP_INDEXING)
+    return _run_status(tmp_path, repo, base, head, env, scip=_FAKE_SCIP_INDEXING)[0]
+
+
+def _compiled_delta(
+    tmp_path: Path, repo: Path, base: str, head: str, extra_env: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """The delta the real converter writes for the window (`_compiled_status`)."""
+    proc = _compiled_status(tmp_path, repo, base, head, extra_env)
+    assert proc.returncode == 0, proc.stderr
     return json.loads((tmp_path / "delta.json").read_text())
 
 
@@ -2034,3 +2061,84 @@ def test_a_member_that_turns_into_a_hub_has_its_own_files_retired(tmp_path: Path
     delta = _compiled_delta(tmp_path, repo, base, head)
     assert [f["path"] for f in delta["files"]] == ["packages/lib/src/b.ts", "packages/m/sub/s.ts"]
     assert delta["deleted_files"] == ["packages/m/src/m.ts"]
+
+
+_ONE_PROCESS_LAYOUTS = {
+    # no root tsconfig: scip-typescript indexes each package, a's then b's
+    "workspace": {
+        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+        "package.json": '{"name": "root", "private": true}\n',
+        "packages/a/package.json": '{"name": "a"}\n',
+        "packages/a/tsconfig.json": json.dumps({"include": ["."]}),
+        "packages/a/a.ts": "export function a() {}\n",
+    },
+    # a root project that is no umbrella: its process indexes b, then the root's files
+    "references": {
+        "tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "packages/b"}]}),
+        "src/a.ts": "export function a() {}\n",
+    },
+}
+
+
+# b's tsconfig at the window's head, and the diagnostic scip-typescript prints for it: an
+# option tsc 5.9.3 rejects, an `extends` of a missing file, or a config that loads and
+# names none of b's files.
+_B_CONFIGS = {
+    "unknown-option": ({"compilerOptions": {"strictt": True}, "include": ["."]}, "TS5025"),
+    "missing-extends": ({"extends": "./missing.json", "include": ["."]}, "TS5083"),
+    "loads-without-b": ({"include": ["src"]}, ""),
+}
+
+
+@pytest.mark.parametrize("config", sorted(_B_CONFIGS))
+@pytest.mark.parametrize("window", ["config", "full"])
+@pytest.mark.parametrize("layout", sorted(_ONE_PROCESS_LAYOUTS))
+def test_a_root_pass_keeps_the_rows_of_a_project_whose_config_does_not_load(
+    tmp_path: Path, config: str, window: str, layout: str
+) -> None:
+    """With no member list one indexer process indexes every project. When b's tsconfig
+    gains an option tsc 5.9.3 rejects (TS5025) or an `extends` of a missing file (TS5083),
+    scip-typescript 0.4.0 prints the diagnostic on stdout, indexes nothing of b and exits 0
+    on the other project's documents. The pass succeeds and lists b.ts as failed, as a
+    failed member's file: skipped, its rows kept and marked stale, where a config window's
+    `--rebuilt-files` or a first run's `gone_documents` would have retired them. When b's
+    config loads and names none of b's files, the pass retires b.ts as before."""
+    from server.code.app.index.compiler_tier import SKIPPED_WARNING, gone_documents
+    from server.code.app.index.delta_file import open_delta
+
+    repo, base = _layout(
+        tmp_path,
+        {
+            **_ONE_PROCESS_LAYOUTS[layout],
+            "packages/b/package.json": '{"name": "b"}\n',
+            "packages/b/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/b/b.ts": "export function b() {}\n",
+        },
+    )
+    other = "packages/a/a.ts" if layout == "workspace" else "src/a.ts"
+    delta = _compiled_delta(tmp_path, repo, "--full", base)
+    assert sorted(f["path"] for f in delta["files"]) == sorted([other, "packages/b/b.ts"])
+    tsconfig, diagnostic = _B_CONFIGS[config]
+    (repo / "packages/b/tsconfig.json").write_text(json.dumps(tsconfig))
+    head = _commit(repo, "b's config changes")
+    proc = _compiled_status(tmp_path, repo, base if window == "config" else "--full", head)
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert [f["path"] for f in delta["files"]] == [other]
+    # the worker's first run retires what the delta neither holds nor skips
+    gone = gone_documents(
+        {other, "packages/b/b.ts"}, open_delta(tmp_path / "delta.json"), "typescript"
+    )
+    if diagnostic:
+        assert f"error {diagnostic}: " in proc.stderr
+        assert "a project's config did not load" in proc.stderr
+        # the line the worker logs for each skipped document (`run_harness`)
+        assert f"{SKIPPED_WARNING} 'packages/b/b.ts'" in proc.stderr
+        assert delta["skipped_files"] == ["packages/b/b.ts"]
+        assert delta["deleted_files"] == []
+        assert gone == []
+    else:
+        assert "config did not load" not in proc.stderr
+        assert delta["skipped_files"] == []
+        assert delta["deleted_files"] == (["packages/b/b.ts"] if window == "config" else [])
+        assert gone == ["packages/b/b.ts"]

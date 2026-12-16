@@ -1878,7 +1878,9 @@ class DeltaStream:
     of the projects the index rebuilt whole: one it holds no document for, that no failed
     run owns and that the run did not skip, is no longer compiled by any build, and the
     delta lists it as deleted, as a full run's apply retires a document its index does not
-    emit (`gone_documents`)."""
+    emit (`gone_documents`). `failed_unless_indexed` names files a project the indexer
+    skipped may own (a config that did not load, which scip-typescript reports without
+    failing): one the index holds no document for is read as one of `failed`."""
 
     def __init__(
         self,
@@ -1897,26 +1899,31 @@ class DeltaStream:
         delta_version: int = 1,
         indexed_at: int = 0,
         rebuilt: list[str] | None = None,
+        failed_unless_indexed: list[str] | None = None,
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
         self._skips = _Skips(stop_on_failed_document, whole=changed is None)
+        self._rebuilt = set(rebuilt or ())
+        unindexed = set(failed_unless_indexed or ())
+        self._held = _document_names(data, self._skips) if self._rebuilt or unindexed else set()
         # files whose indexer run failed: in no index, their rows stay, marked stale.
         # The delta's own are warned about and counted as skipped documents; the rest
         # tell `_ts_needs_failed_kind` which definitions the index lacks.
         self._failed = set(failed or ())
+        left_out = unindexed - self._held - self._failed
         failure = RuntimeError("its indexer run failed")
-        for path in sorted(self._failed):
+        unloaded = RuntimeError("the index lacks it and a project's config did not load")
+        for path in sorted(self._failed | left_out):
             if changed is None or path in changed:
-                self._skips.add(path, failure, -1)
+                self._skips.add(path, unloaded if path in left_out else failure, -1)
+        self._failed |= left_out
         self._changed = changed
         self._run = _prepare(
             data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
         )
         self._deleted = sorted(set(deleted))
         self._prefix = path_prefix.strip("/")
-        self._rebuilt = set(rebuilt or ())
-        self._held = _document_names(data, self._skips) if self._rebuilt else set()
         # A FULL index converted with its source claims the feature: the
         # server records that this namespace's compiler tier carries
         # constructor calls through factories, and code.callers stops
@@ -2023,6 +2030,7 @@ def convert(
     failed: list[str] | None = None,
     delta_version: int = 1,
     rebuilt: list[str] | None = None,
+    failed_unless_indexed: list[str] | None = None,
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
@@ -2034,7 +2042,8 @@ def convert(
     this delta covers the whole namespace (the harness's --full run lists every
     tracked file as changed, so `changed is None` alone cannot tell).
     `path_prefix`: the module's directory, prefixed onto every emitted path. `rebuilt`:
-    the files of the projects the index rebuilt whole (`DeltaStream`)."""
+    the files of the projects the index rebuilt whole, `failed_unless_indexed` those a
+    project the indexer skipped may own (`DeltaStream`)."""
     stream = DeltaStream(
         index_path,
         changed,
@@ -2049,6 +2058,7 @@ def convert(
         failed=failed,
         delta_version=delta_version,
         rebuilt=rebuilt,
+        failed_unless_indexed=failed_unless_indexed,
     )
     files = list(stream.files)
     return {**stream.head, "files": files, **stream.tail()}
@@ -2255,6 +2265,12 @@ def main() -> int:
         "for it are retired",
     )
     ap.add_argument(
+        "--failed-unless-indexed",
+        help="NUL-separated list of files a project the indexer skipped without failing may "
+        "own (a TypeScript config that did not load): one the index holds no document for "
+        "is read as in --failed-files",
+    )
+    ap.add_argument(
         "--source-root",
         default=None,
         help="directory at --commit that the index's document paths are relative to, "
@@ -2313,6 +2329,7 @@ def main() -> int:
         delta_version=delta_version,
         indexed_at=args.indexed_at,
         rebuilt=rebuilt,
+        failed_unless_indexed=_path_list(args.failed_unless_indexed),
     )
 
     if args.dry_run:

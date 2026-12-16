@@ -136,6 +136,14 @@ indexed_no_file() {
     && ! grep -qvE '^[[:space:]]*(error: no files got indexed\..*)?$' "$part.log"
 }
 
+# config_not_loaded <log>: whether an indexer's stdout holds a TypeScript diagnostic,
+# which scip-typescript 0.4.0 prints there only for a project whose config does not
+# load (an unknown option, an `extends` it cannot read). It indexes nothing of that
+# project or its references, and still exits 0 once another project wrote a document.
+config_not_loaded() {
+  grep -qE '(^|\): )error TS[0-9]+: ' "$1"
+}
+
 # paths_rewrite [tsconfig...]: scip_ts_paths.py over the given configs, or
 # over every workspace package's tsconfig.json when none is given; the same
 # files are restored on exit.
@@ -243,15 +251,28 @@ JSONEOF
     # delta that selected none (only TypeScript files no member owns changed), still
     # writes an empty index: the root pass is what the list exists to avoid.
     if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
+      local rc=0
       (
         # A subshell, not `env`: env would read a binary path holding `=` as a variable.
         [[ ${#yarn_env[@]} -eq 0 ]] || export "${yarn_env[@]}"
         NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-          "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
-      )
-      # A config change rebuilt the whole tree: a tracked file the index holds no
-      # document for is compiled by no build now, and the delta retires its rows.
-      if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+          "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >"$WORK/index.log"
+      ) || rc=$?
+      cat "$WORK/index.log" >&2
+      ((rc == 0)) || exit "$rc"
+      if config_not_loaded "$WORK/index.log"; then
+        # One process indexed every project of the tree and left out one whose config
+        # does not load. Nothing tells which tracked files the index lacks are that
+        # project's, so each is listed as failed, as a failed member's files are: its
+        # rows stay, marked stale, where the delta would retire them (`--rebuilt-files`
+        # here, `gone_documents` on a first run), and the other projects move on.
+        echo ">> a project's config did not load: the files the index lacks keep their" \
+          "rows, marked stale" >&2
+        git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/unindexed.txt"
+        CONVERT_ARGS+=(--failed-unless-indexed "$WORK/unindexed.txt")
+      elif [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+        # A config change rebuilt the whole tree: a tracked file the index holds no
+        # document for is compiled by no build now, and the delta retires its rows.
         git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/rebuilt.txt"
         CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
       fi

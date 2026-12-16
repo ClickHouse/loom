@@ -889,7 +889,15 @@ memory the workers process has. The full index of such a tree takes about an hou
   tsconfig still extends runs the
   indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
   the watermark past the change, and under an umbrella root the member that extends it
-  fails, so its files read stale.
+  fails, so its files read stale. With no member list (one root tsconfig with references,
+  or a pnpm or Yarn workspace) the indexer indexes every project in one process and skips
+  a project whose config does not load (an `extends` it cannot read, an option its
+  TypeScript does not know), printing the diagnostic without failing. The diagnostic
+  rarely names the project, so the pass lists each tracked file the index lacks as a
+  failed file instead of retiring it: the file keeps its rows, marked stale, as a failed
+  member's do (in a window, the window's files; in a full run or a config rebuild, every
+  such file, excluded tests and scripts included), and the other projects move on. A
+  config window that loads every project ends those marks again.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its exit
