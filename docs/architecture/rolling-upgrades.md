@@ -6496,6 +6496,24 @@ full stop covers it.
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
      mixed-version gate does not check this rule.
 
+336. **An MCP message with no `id`, a session id header, a client name and a refused
+     namespace follow N's rules on N only** (`POST /mcp`, `DELETE /mcp`; no migration,
+     no stored form): N runs nothing and sends no answer for a message with no `id`
+     member, whatever its method; N-1 runs it and answers it under a null id. A client
+     sends a string or integer `id` with every request it wants run and answered, which
+     both builds serve. N reads an `Mcp-Session-Id` header as a session only when it is
+     1 to 1,024 visible ASCII characters, and a `clientInfo.name` as a client only when
+     it is not blank and can be listed; N-1 takes any value. A session whose header is
+     outside the rule therefore opens its implicit run on an N-1 replica only, and a
+     client whose name is outside it writes as the default agent on N. Every id either
+     build assigns is within the rule, so a session started on one build continues on
+     the other under the same run id. N refuses a `namespace` argument that cannot be
+     listed with `NAMESPACE_NOT_ACCESSIBLE` on every tool, as `(name not shown)` with
+     no `namespace` field and before any grant is read; N-1 repeats the name, and on a
+     code or tracker tool can answer `UNKNOWN_NAMESPACE` for it. A rollback leaves
+     nothing behind. `tests/unit/test_mcp_request_bounds.py` checks N's answers. The
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
