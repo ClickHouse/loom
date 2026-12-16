@@ -772,13 +772,15 @@ async def _set_conflict_verdict(
             write_scope=_write_scope(input),
             **check_kwargs,
         )
-    # An undecided write disputes nothing: its conflict lands clear, owing no judgement.
+    # An undecided write, or a distilled event, disputes nothing: its conflict lands clear,
+    # owing no judgement.
     conflict_result = memory_stage.undisputed(
         conflict_result,
         input.memory_type,
         input.tags or (),
         pinned=input.pinned,
         person_attested=_head_attested(w),
+        source_trace=str(w.memory_row.get("source_trace") or ""),
     )
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.

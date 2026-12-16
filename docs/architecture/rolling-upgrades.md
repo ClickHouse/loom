@@ -6956,7 +6956,17 @@ full stop covers it.
      retires it with a 422 `bad_cursor`, after which a client reads the first page again.
      A rollback leaves nothing behind. The mixed-version gate does not check this rule.
 
-359. **`admin.users` and the restricted namespaces the caller may not read** (no
+359. **A distilled event disputes nothing** (no migration): N lands the `conflict` or
+     `refines` verdict of an event `observe_extract` writes (source trace
+     `observe.extract:event:…`) `clear` with no peers (`memory_stage.disputes_nothing`),
+     so neither the event nor its peers are marked `conflicted`; its revision probes no
+     restatement, and it owes the conflict resolver no judgement. N-1 still marks both
+     for the events it writes, and the conflict resolver judges those rows as before. A
+     rollback changes no data. `tests/unit/test_memory_stage.py` and
+     `tests/integration/test_conflicts_stage.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+360. **`admin.users` and the restricted namespaces the caller may not read** (no
      migration): N's `admin.users` leaves out the memberships of the restricted
      namespaces the caller may not read (their grants, requests and owner rows, in the
      page, `total` and the counts) and answers a call that names one as a call that names

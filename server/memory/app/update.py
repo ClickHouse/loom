@@ -1196,9 +1196,9 @@ async def _embed_and_check(
     verdict, the replaced value's vector) for a searchable row; empty ones and None for a
     row with no `embedder`. An undecided revision (by its new `tags`, and `attested`: a
     person's attestation binds its new text) disputes nothing: its conflict lands clear,
-    owing no judgement, and it probes no restatement. `probe`: the replaced value of a
-    decided revision, when live and searchable, is embedded in the same request, for the
-    restate probe (`restates`)."""
+    owing no judgement, and it probes no restatement; so does a distilled event's.
+    `probe`: the replaced value of a decided revision, when live and searchable, is
+    embedded in the same request, for the restate probe (`restates`)."""
     if embedder is None:
         return [], [], "", None, []
     # Same embed text as memory.set (topic-keying aside). Recompute the
@@ -1210,7 +1210,12 @@ async def _embed_and_check(
     stage = memory_stage.stage_of(
         existing.memory_type, tags, person_attested=attested, pinned=existing.pinned
     )
-    embed_retired = probe and stage != "undecided" and existing.status in SERVED_STATUSES
+    embed_retired = (
+        probe
+        and stage != "undecided"
+        and not memory_stage.is_distilled_event(existing.source_trace)
+        and existing.status in SERVED_STATUSES
+    )
     embedding, key_embedding, retired_vec = await _embed_value_and_key(
         embedder,
         _build_embed_text(serialized_value, memory_key=existing.memory_key),
@@ -1231,6 +1236,7 @@ async def _embed_and_check(
         tags,
         pinned=existing.pinned,
         person_attested=attested,
+        source_trace=existing.source_trace or "",
     )
     return embedding, key_embedding, key_text, conflict_result, retired_vec
 
