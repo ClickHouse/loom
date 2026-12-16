@@ -708,7 +708,7 @@ def _settle_step(
     if unchanged and bool(row["pinned"]) == held.pinned:
         if not held.confirms:
             return StepOutcome.UNCHANGED
-        _keep_stored_validity(state, step)
+        _confirm_stored_row(state, step)
     if held.pinned and not same_bytes and not row["pinned"]:
         return StepOutcome.PINNED
     sha, expires_at = str(row["content_sha256"]), row.get("expires_at")
@@ -722,14 +722,43 @@ def _settle_step(
     return StepOutcome.RELABEL if same_bytes else StepOutcome.LAND
 
 
-def _keep_stored_validity(state: _BulkWriteState, step: _Step) -> None:
-    """A restatement that only confirms the stored row keeps its validity bounds, which
-    the unchanged skip would keep: on the row and on its vector, which search filters by."""
+# The columns a vector shares with its memory row that describe the fact: a confirmation
+# carries them from the stored row (`_confirm_stored_row`).
+_VECTOR_FACT_COLUMNS = (
+    "memory_type",
+    "run_id",
+    "source_class",
+    "source_resource_id",
+    "confidence",
+    "tags",
+    "entities",
+    "files",
+    "concepts",
+    "temporal_anchor",
+    "temporal_confidence",
+    "valid_at",
+    "valid_to",
+    "invalid_at",
+    "expires_at",
+    "mentioned_at",
+    "reinforcement_count",
+    "last_reinforced_at",
+)
+
+
+def _confirm_stored_row(state: _BulkWriteState, step: _Step) -> None:
+    """A restatement that only confirms the stored row writes that row again with its
+    recheck time moved and every other column carried, as `memory.verify` confirms: with
+    no time to move the unchanged skip keeps the row, so the entry's own tags, files,
+    validity or confidence do not replace it. Its vector takes the same columns."""
+    import server.memory.store as memory_repo
+
+    row = step.row
+    moved = {c: row[c] for c in ("version", "updated_at", "recheck_at", "recheck_after_seconds")}
     live = state.existing_rows[step.result.memory_key]
-    bounds = {"valid_at": live.valid_at, "valid_to": live.valid_to}
-    step.row.update(bounds)
+    row.update(memory_repo.build_memory_version_row(live, **moved))
     if step.embedding is not None:
-        step.embedding.update(bounds)
+        step.embedding.update({c: row[c] for c in _VECTOR_FACT_COLUMNS})
 
 
 def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) -> StepOutcome:

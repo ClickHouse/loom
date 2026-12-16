@@ -323,23 +323,46 @@ async def test_a_replayed_repeat_of_an_active_row_confirms_its_recheck_time(monk
     assert row["status"] == "active" and row["recheck_at"] == week
 
 
-async def test_a_repeat_that_only_confirms_keeps_the_stored_validity(monkeypatch) -> None:
-    # Without the recheck time the repeat writes nothing, so the stored bounds stay; the
-    # confirmation lands a row, and that row and its vector keep them.
+async def test_a_repeat_that_only_confirms_writes_the_stored_row_with_its_time_moved(
+    monkeypatch,
+) -> None:
+    # Without the recheck time the repeat writes nothing, so the stored row stays; the
+    # confirmation lands that row again, its vector too, with only the time moved.
     from server.memory.app.bulk_rows import StepOutcome
 
     value = "Alice lives in Berlin"
-    due = (NOW - timedelta(days=1)).replace(tzinfo=None, microsecond=0)
-    since = (NOW - timedelta(days=10)).replace(tzinfo=None, microsecond=0)
-    until = (NOW + timedelta(days=1)).replace(tzinfo=None, microsecond=0)
-    stored = _stored(value, recheck_at=due, valid_at=since, valid_to=until)
-    state, plan = await _settled(monkeypatch, stored, {}, {"memory_key": "k", "value": value})
+    day = timedelta(days=1)
+    clock = NOW.replace(tzinfo=None, microsecond=0)
+    kept = {
+        "tags": ["policy", "team:infra"],
+        "files": ["deploy/README.md"],
+        "concepts": ["deploy"],
+        "entities": ["Alice"],
+        "confidence": 1.0,
+        "source_class": "asserted",
+        "temporal_anchor": clock - 20 * day,
+        "valid_at": clock - 10 * day,
+        "valid_to": clock + day,
+    }
+    stored = _stored(value, recheck_at=clock - day, **kept)
+    entry = {
+        "memory_key": "k",
+        "value": value,
+        "tags": ["team:infra"],
+        "confidence": 0.5,
+        "source_trace": "pipeline:extract",
+        "entities": ["Berlin"],
+    }
+    state, plan = await _settled(monkeypatch, stored, {}, entry)
     assert [s.outcome for s in state.steps] == [StepOutcome.RELABEL]
     (row,) = plan.memory_rows
     (vector,) = plan.embedding_rows
-    assert row["recheck_at"] is None
-    assert (row["valid_at"], row["valid_to"]) == (since, until)
-    assert (vector["valid_at"], vector["valid_to"]) == (since, until)
+    assert row["recheck_at"] is None and row["version"] > stored.version
+    assert {c: row[c] for c in kept} == kept
+    assert {c: vector[c] for c in kept if c in vector} == {
+        c: v for c, v in kept.items() if c in vector
+    }
+    assert row["source_trace"] == stored.source_trace
 
 
 async def test_a_reviewed_batch_leaves_a_due_fact_it_restates_unchanged(monkeypatch) -> None:
