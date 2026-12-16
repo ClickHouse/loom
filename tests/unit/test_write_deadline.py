@@ -70,7 +70,9 @@ class _Driver:
     async def query(self, sql: str, parameters: Any, settings: Any, **kwargs: Any) -> Any:
         self.sent.append(sql)
         if self.row is _NO_ROW:
-            return SimpleNamespace(column_names=["key", "rev", "by", "gen", "body"], result_rows=[], summary={})
+            return SimpleNamespace(
+                column_names=["key", "rev", "by", "gen", "body"], result_rows=[], summary={}
+            )
         if self.row is None:
             return SimpleNamespace(column_names=["v"], result_rows=[(1,)], summary={})
         return SimpleNamespace(
@@ -806,7 +808,7 @@ def _readonly_242() -> DatabaseError:
 
 async def _keeper_state(
     monkeypatch: pytest.MonkeyPatch, clock: ManualClock, driver: tuple[ch_mod.CHClient, _Driver]
-) -> "Any":
+) -> Any:
     """A `KeeperControlState` over the scripted driver, with the reconnect the 242
     retry performs stubbed out."""
     from server.core.control_state import KeeperControlState
@@ -828,7 +830,6 @@ async def test_a_control_state_cas_retry_past_the_deadline_never_resends_its_alt
     """The first ALTER answers 242 after the deadline passed; the client's internal retry
     would resend it, and the per-attempt check refuses: only the first command reaches
     the driver."""
-    from server.core import control_state as cs_mod
     from server.core.errors import RequestDeadlineError
 
     _client, fake = driver
@@ -855,7 +856,6 @@ async def test_a_control_state_delete_retry_past_the_deadline_never_resends_its_
 ) -> None:
     """As the compare-and-set: a `delete_if` whose first tombstone ALTER answers 242 past
     the deadline is not resent; the read-back (a read, not a write) still answers."""
-    from server.core import control_state as cs_mod
     from server.core.errors import RequestDeadlineError
 
     _client, fake = driver
