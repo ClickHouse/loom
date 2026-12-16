@@ -20,13 +20,15 @@ between pages, the open ledger row of the erasure refuses every commit it may re
 page then advances the generations of the namespaces it removes rows from, so an
 admission that captured the old one checks the gap again. A user's scope also takes the
 consolidated rows the user's memories fed in their own namespace, in the same page as
-the rows that fed them, so a crash leaves both or neither. Only the last page marks the
+the rows that fed them, so a crash leaves both or neither. A user's last page marks the
 saga's step. Then the step waits out every publisher that may still be sending what any
 page deleted: a publisher stops sending when its lease is about to end, an insert it
 sent before then starts within the transit allowance of the lease's end
 (`pg_lease.leased`), and it runs for at most the write limit (`ch.write_limit_s`,
 `pg.wait_out`). The ClickHouse steps that follow then find every copy that arrives
-within that bound.
+within that bound. After the wait a namespace's step deletes every unconfirmed marker of
+the namespaces and marks the saga's step in one transaction: a digest send a page
+waited out commits its marker once its insert has landed, holding no lock a page takes.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
@@ -124,14 +126,27 @@ _BUMP_SCOPES = (
     "ON CONFLICT (org, scope) DO UPDATE SET generation = g.generation + 1"
 )
 
+_DELETE_MARKERS = (
+    "DELETE FROM loom.memory_unconfirmed WHERE org = $1 AND namespace = ANY($2::text[])"
+)
+
 
 async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
-    """The scope's rows out of Postgres, then the wait for their publishers."""
+    """The scope's rows out of Postgres, then the wait for their publishers, then, for a
+    namespace, the delete of the namespaces' markers with the saga's mark."""
     removed, leases = await _erase_once(org, namespaces, user_id)
     # A delivery another holder finished is kept settled until the insert bound has
     # passed after its lease and any fence (`pg_memory.sweep_settled`): its lease is
     # among these.
     await pg.wait_out(leases)
+    if namespaces is not None:
+        # Every row of the namespaces is gone, so every marker goes: a direct write's too,
+        # which names no revision. After the wait: a digest send the pages waited out
+        # commits its marker once its insert lands, holding no lock a page takes. The mark
+        # commits with the delete, so a restored copy holds both or neither.
+        async with pg.dedicated(session_class="long") as conn, conn.transaction():
+            await conn.execute(_DELETE_MARKERS, org, namespaces)
+            await _mark_step(conn, org)
     return removed
 
 
@@ -219,7 +234,7 @@ async def _erase_page(
 ) -> tuple[int, list[float], bool]:
     """One page of the step in its own transaction, committed on return: the rows it
     removed, the leases of their publishers, and whether it was the last page, which
-    marks the step."""
+    marks a user's step (a namespace's marks after its wait, `_erase`)."""
     from server.erasure.store.consent import current_policy
 
     refusals = current_policy()
@@ -233,6 +248,7 @@ async def _erase_page(
             await refusals.lock_namespaces(conn, org, names)
         # Read before this page deletes anything; a user's scope reads the org's evidence.
         earlier = await _earlier_run(conn, org, names if user_id is None else None)
+        sends = await _summary_sends(conn, org, names, user_id)
         candidates, read_all = await _candidates(conn, org, names, user_id, limit)
         cut = _within(candidates, limit)
         dependents: list[tuple[str, UUID]] = []
@@ -325,21 +341,39 @@ async def _erase_page(
         # freed pages and backups stays readable until the key's partition is rewritten and
         # the backups and WAL archived before then expire (storage-authority.md).
         await conn.execute(DELETE_CONTENT_KEYS_SQL, *args[:3])
-        if last:
-            if user_id is None:
-                # Every row of the namespaces goes, so every marker does: a direct write's
-                # too, which names no revision and witnesses its key and identity.
-                await conn.execute(
-                    "DELETE FROM loom.memory_unconfirmed WHERE org = $1 "
-                    "AND namespace = ANY($2::text[])",
-                    org,
-                    names,
-                )
+        if last and user_id is not None:
             await _mark_step(conn, org)
         # Last, so the counter row is the last lock taken and held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
-    leases = [float(x) for x in [*removed["left_s"], *earlier]]
+    leases = [float(x) for x in [*removed["left_s"], *earlier, *sends]]
     return int(removed["n"] or 0) + int(heads["n"]) + int(follow), leases, last
+
+
+# The latest lease of the verified digest sends in flight (`summary_sources`) in the
+# namespaces ($2), or of the user ($2) in every namespace.
+_NAMESPACE_SENDS = (
+    "SELECT extract(epoch FROM max(lease_until) - now()) FROM loom.summary_deliveries "
+    "WHERE org = $1 AND namespace = ANY($2::text[])"
+)
+_USER_SENDS = (
+    "SELECT extract(epoch FROM max(lease_until) - now()) FROM loom.summary_deliveries "
+    "WHERE org = $1 AND user_id = $2"
+)
+
+
+async def _summary_sends(conn: Any, org: str, names: list[str], user_id: str | None) -> list[float]:
+    """The lease left on the digest sends in flight in the page's scope, as one lease. As in
+    `_candidates`, `user_id` picks the scope: the user's rows in every namespace, with
+    `names` unread, or else the rows of `names`. Read under the lock a digest's checking
+    transaction shares (the user's `user_erasure` lock, or each namespace's), so a delivery
+    committed before it is found and none commits after (the open ledger row refuses it).
+    Read, not deleted: a send has one lease, and a run of the step after a crash reads it
+    again."""
+    if user_id is None:
+        left_s = await conn.fetchval(_NAMESPACE_SENDS, org, names)
+    else:
+        left_s = await conn.fetchval(_USER_SENDS, org, user_id)
+    return [] if left_s is None else [float(left_s)]
 
 
 def _page_where(alias: str) -> str:
@@ -1383,6 +1417,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
+    ),
+    "loom.summary_deliveries": (
+        "a user id, a random token and a lease end per verified digest send in flight; no "
+        "content. Deleted by its sender once the insert landed, or past its lease and the "
+        "insert bound by the namespace's next send; an erasure waits its lease out."
     ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
