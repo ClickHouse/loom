@@ -3,11 +3,12 @@ row with kind state is never consolidated, end to end.
 
 A hypothesis's status is written through the store in the test process, where the
 status writer writes it. A `memory.set`, `memory.update_by_id` or `memory.bulk_set` of
-the key afterwards keeps it, and drops a reserved tag the caller sends. A delete of the
-row retires its record of the `hypothesis` schema. Two near-identical hypotheses are never
-consolidation candidates; two near-identical captured decisions are, and stop being
-candidates once one has a typed record. The consolidation is the handler in this process
-with the merge model stubbed. Runs against a real Control Plane + ClickHouse
+the key afterwards keeps it, and drops a reserved tag the caller sends. A `memory.move`
+carries it to the new key, and a row with no state moved onto that key holds none. A
+delete of the row retires its record of the `hypothesis` schema. Two near-identical
+hypotheses are never consolidation candidates; two near-identical captured decisions are,
+and stop being candidates once one has a typed record. The consolidation is the handler in
+this process with the merge model stubbed. Runs against a real Control Plane + ClickHouse
 (LOOM_BASE_URL) of either storage authority; the fake embedder and LLM do.
 """
 
@@ -125,6 +126,28 @@ async def test_every_write_keeps_a_hypothesis_state(
     entry = {"memory_key": KEY, "value": CLAIM, "memory_type": "hypothesis", "tags": SENT}
     await _ok(call, "memory.bulk_set", namespace, entries=[entry])
     _kept(await _ok(call, "memory.get", namespace, memory_key=KEY), "cache")
+
+
+async def test_a_move_carries_the_sources_state_and_no_other(
+    call: Call, stores: Any, org: str, namespace: str
+) -> None:
+    from server.memory.domain.record_kinds import is_reserved
+
+    await _refuted(call, stores, org, namespace)
+    moved = f"{KEY}-moved"
+    await _ok(call, "memory.move", namespace, from_key=KEY, to_key=moved, tags=SENT)
+    _kept(await _ok(call, "memory.get", namespace, memory_key=moved), "cache")
+
+    # A hypothesis with no state moved onto that key: the refuted claim's state is not its.
+    other = f"{KEY}-other"
+    value = "Warming the cache before a deploy changes nothing"
+    await _ok(
+        call, "memory.set", namespace, memory_key=other, value=value, memory_type="hypothesis"
+    )
+    await _ok(call, "memory.move", namespace, from_key=other, to_key=moved)
+    got = await _ok(call, "memory.get", namespace, memory_key=moved)
+    assert got["value"] == value and got["kind_state"]["status"] == "open", got
+    assert not any(map(is_reserved, got["tags"])), got["tags"]
 
 
 async def test_deleting_a_hypothesis_retires_its_record(

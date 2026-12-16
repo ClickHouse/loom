@@ -32,6 +32,7 @@ from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
+from server.memory.domain.record_kinds import KINDS
 from server.memory.store import pg_memory, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
@@ -311,7 +312,13 @@ async def retire_kind_records(
             pg_lease.check_lease_after_durable_read(deadline)
             with pg_lease.leased(deadline):
                 await tombstone_kind_records(
-                    org, namespace, keys, schema=kind, version=version, ch=ch, live=live
+                    org,
+                    namespace,
+                    keys,
+                    schema=KINDS[kind].schema,
+                    version=version,
+                    ch=ch,
+                    live=live,
                 )
             await pg_memory.complete(
                 [o.delivery for o in group],

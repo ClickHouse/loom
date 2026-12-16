@@ -349,7 +349,8 @@ async def tombstone_kind_records(
 ) -> None:
     """Tombstone each key's active record of `schema`, a kind's (`record_kinds.KINDS`),
     unless its writer still has a live row of that kind there, in one statement. Stamps
-    `tombstoned_at` and the closed `valid_to` with the current time.
+    `tombstoned_at` and the closed `valid_to` with the current time. Every record under the
+    schema's name is the kind's, whoever registered the schema and whoever deleted the row.
 
     Under Postgres the live writers are the heads the authority holds (`live` when the
     caller read them), and only records below `version` are copied."""

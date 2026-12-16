@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import OverloadedError
+from server.core.errors import OverloadedError, handler_failure_detail
 from server.core.hashing import sha256_value
 from server.memory.api.models_crud import (
     MemoryAmendInput,
@@ -155,15 +155,27 @@ def _hypothesis(**over: Any) -> MemoryRow:
 
 
 class _Stored:
-    """memory.set as the harness records it, plus the tags it would store at the
-    destination key, where no head exists: `carry_state` under the running writer."""
+    """memory.set as the harness records it, plus the tags of the row memory.set builds
+    over `head`, the writer's live row at the destination key (None: the key is free),
+    inside whatever the move runs it in."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, h: _Harness) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, h: _Harness, head: MemoryRow | None = None
+    ) -> None:
         self.tags: list[list[str]] = []
         record = write_mod.handle_memory_set
 
         async def _set(inp: Any) -> Any:
-            self.tags.append(rk.carry_state(inp.tags, ()))
+            w = _SetWrite(
+                input=inp,
+                version=1,
+                retyped_from="",
+                existing=head,
+                expires_at=None,
+                serialized_value=json.dumps(inp.value),
+            )
+            _set_build_memory_row(w)
+            self.tags.append(w.memory_row["tags"])
             return await record(inp)
 
         monkeypatch.setattr(write_mod, "handle_memory_set", _set)
@@ -205,8 +217,28 @@ def test_move_never_takes_reserved_tags_from_the_caller(monkeypatch: pytest.Monk
     stored = _Stored(monkeypatch, plain)
     asked = _gate(monkeypatch, open=False)
     _move(_inp(tags=SENT))
-    assert plain.set_inputs[0].tags == SENT and stored.tags == [["latency"]]
+    assert plain.set_inputs[0].tags == ["latency"] and stored.tags == [["latency"]]
     assert asked == []
+
+
+def test_move_onto_a_key_with_state_keeps_only_the_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The writer already holds a refuted, set-aside hypothesis at the destination key.
+    held = ["kind-status:refuted", "kind-status-by:exp:B", "set-aside:premise", "held"]
+    there = _hypothesis(memory_key=_TO, tags=held)
+    asked = _gate(monkeypatch, open=False)
+    h = _Harness(monkeypatch, source=_hypothesis(tags=["cache"]))
+    stored = _Stored(monkeypatch, h, head=there)
+    _move(_inp())
+    # A source with no state writes none, and the destination's goes with its claim.
+    assert stored.tags == [["cache"]] and asked == []
+
+    _gate(monkeypatch, open=True)
+    h = _Harness(monkeypatch, source=_hypothesis(tags=["cache", *STATE]))
+    stored = _Stored(monkeypatch, h, head=there)
+    _move(_inp())
+    assert stored.tags == [["cache", *STATE]]
 
 
 def test_move_of_a_kind_row_with_state_refuses_while_the_gate_is_closed(
@@ -217,6 +249,9 @@ def test_move_of_a_kind_row_with_state_refuses_while_the_gate_is_closed(
     with pytest.raises(OverloadedError) as raised:
         asyncio.run(mv.handle_memory_move(_inp()))
     assert raised.value.extra["retry_after_s"] == 30 and asked == [1]
+    # memory.move is not idempotent, but the refusal came before any write: resendable.
+    detail = handler_failure_detail(raised.value.to_detail(), 503, idempotent=False)
+    assert detail["retryable"] is True
     assert h.set_inputs == [] and h.ch.inserts == [] and h.delete_inputs == []
 
     # A kind row with no state moves while the gate is closed.

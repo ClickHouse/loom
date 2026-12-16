@@ -528,6 +528,7 @@ async def handle_decision_record(
         key,
         depends_on,
         "depends_on",
+        op="decision.record",
         explanation=lambda dep: f"the decision {outcome!r} rests on {dep}",
         evidence=evidence,
         **_edge_options(input),

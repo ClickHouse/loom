@@ -65,13 +65,14 @@ async def link_structural(
     keys: Sequence[str],
     relation: str,
     *,
+    op: str,
     explanation: Callable[[str], str],
     evidence: list[str],
     confidence: float,
     run_id: str,
 ) -> dict[str, BaseException]:
     """Write a `relation` edge from `key` to each of `keys`, explained by
-    `explanation(<to key>)`; the failed ones, each with its error."""
+    `explanation(<to key>)`; the failed ones, each with its error, logged under `op`."""
     from server.memory.app.ops import edge_author, edge_row, link_edge
 
     author = edge_author()
@@ -91,6 +92,6 @@ async def link_structural(
         try:
             await link_edge(edge_row(link, key, to_key, relation, author))
         except Exception as e:  # noqa: BLE001 — every key is tried; the call fails after
-            log.warning("record edge %s -%s-> %s failed: %s", key, relation, to_key, e)
+            log.warning("%s: edge %s -%s-> %s failed: %s", op, key, relation, to_key, e)
             failed[to_key] = e
     return failed

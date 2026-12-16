@@ -31,12 +31,15 @@ async def kinds_open() -> bool:
 
 
 async def require_kinds_open() -> None:
-    """Refuse a write of reserved tags, retryably, while the fleet is not open."""
+    """Refuse a write of reserved tags while the fleet is not open. Every caller checks
+    before it writes anything, so the refusal is resendable on an op that is not
+    idempotent too (`retryable`)."""
     if not await kinds_open():
         raise OverloadedError(
             "not every replica keeps the state of requirements, hypotheses, experiments and "
             "decisions yet; retry after the rollout",
             retry_after_s=30,
+            retryable=True,
         )
 
 

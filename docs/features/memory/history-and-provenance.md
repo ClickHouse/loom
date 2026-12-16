@@ -718,6 +718,12 @@ deleted whichever version of the key it was written with, the live head's aside.
 key's other records keep every field; a conflict row that named the deleted record goes
 with it.
 
+A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
+that kind's record here, whether Loom or a caller registered the schema
+(`memory.schema.register`). It is also retired when a row of that kind at its key is
+deleted and its own writer has no live row of that kind left there, whoever deleted the
+row.
+
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call
 names, for the later versions of the key that copy its text and for the profile versions
