@@ -720,12 +720,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   see was written again above its tombstone. A delete of a row stored with no hash is
   told by the hash of its value that its refusal holds; once a redaction replaced that
   value, any such tombstone in a scope with a point refusal is read as a delete. So is
-  one `memory.move` wrote, since the record cannot tell whether the row it moved to still
-  serves the value or was deleted since: the apply then removes the key from a copy that
+  one `memory.move` wrote, since the redacted tombstone cannot tell whether the row it
+  moved to still serves the value or was deleted since: the apply then removes the key from a copy that
   may not hold the moved row, removing more than the store did and never serving what it
   removed. It holds each redaction, the live blacklist patterns, the completed erasures
-  of the ledger's last 89 days and the grant revocations, each with its time. In a copy an earlier apply wrote to, it also holds as
-  a redaction each head that apply kept with what it cleared beside the value (below),
+  of the ledger's last 89 days and the grant revocations, each with its time. In a copy
+  an earlier apply wrote to, it also holds as a redaction each head that apply kept with
+  what it cleared beside the value (below),
   from that apply's `memory.redact` row: its reason reads `restore-carry`, since the row
   holds the caller's as a digest. A session's erasure is read from the audit row of its
   completion once the ledger, which keeps a session saga's rows for 6 days, no longer holds
@@ -752,9 +753,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the erasure ledger's 60-second clock bound and its second: two runs can overlap, and the
   earlier run's receipt, written after the later run's start, names a census that does
   not follow the later run's deletes. A receipt that names no run, an older build's or an
-  apply's, closes a start before its census, or its own time when it names none. Another
-  request's receipt of the session closes it from 7 days after the start on, once the
-  saga deletes no more: one before then may be followed by the saga's resumed deletes. A
+  apply's, closes a start no later than its census, or its own time when it names none.
+  Another request's receipt of the session closes it from 7 days after the start on,
+  once the saga deletes no more: one before then may be followed by the saga's resumed deletes. A
   request for it again also removes the turns written to the session since. It names each,
   with its org's state when the org is suspended and the time from which a receipt closes
   it: start the deployment, resume a suspended org, send `erasure.request` for the session

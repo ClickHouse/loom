@@ -100,9 +100,11 @@ _DELETES = (
 # delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of
 # one replaces the value the refusal's hash names, and keeps the empty hash: it is read
 # as a delete whatever its value. So is one `memory.move` wrote, whose value the row it
-# moved to may serve, or a later delete of that row may have refused: the record cannot
-# tell them apart, and an apply removes more than the store did rather than serve what
-# it removed. An apply's tombstone and a sweep's are read by `_DELETES`.
+# moved to may serve, or a later delete of that row may have refused: the redacted
+# tombstone cannot tell them apart, and its `duplicate_of` is not followed, since a memory
+# id is not unique across namespaces and a destination moved again reads as gone. An
+# apply removes more than the store did rather than serve what it removed. An apply's
+# tombstone and a sweep's are read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
