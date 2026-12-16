@@ -2066,6 +2066,11 @@ said, else to the conversation's time. Every read serves where a decision came
 from in `origin` (`meeting`, `chat`, `document` or `recorded`), and the single-row reads
 and the decision reads its outcome quote in `quote`
 ([where a decision came from](tasks-and-decisions.md#where-a-decision-came-from)).
+A meeting decision's edge also holds its check flags: the numbers, names and glossary
+terms of its text and quotes, and the words close in spelling to a glossary term, for a
+person to check against the recording. The pass reads the namespace's glossary and entity
+types once per document for them, and calls no model
+([check flags](tasks-and-decisions.md#check-flags)).
 
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the

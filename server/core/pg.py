@@ -1240,11 +1240,9 @@ def dedicated(
 
 
 def migration_session() -> AbstractAsyncContextManager[Any]:
-    """A booting process's session for its migrations, its copies of the regression suites
-    (`server/knowledge/app/suites_boot.py`) and of the document sources' sync rows
-    (`server/knowledge/app/source_states_boot.py`), and its carry of the instance
-    transfers (`server/identity/app/transfers_boot.py`): a `long` place it waits for
-    however long it takes, since a booting process serves nothing yet and holds no other
+    """The long session of a process that serves nothing yet (a booting server, `loom
+    migrate`), for its migrations and its copies into Postgres: no statement timeout, on a
+    `long` place it waits for however long it takes, since such a process holds no other
     long place."""
     return _session(statement_timeout_ms=0, marked=True, session_class="long", timeout_s=None)
 
