@@ -33,7 +33,7 @@ def local(tmp_path: Path) -> KeptCH:
 
 def _link(n: int, **over: Any) -> dict[str, Any]:
     """The pending link suggestion `n`, from `k{n}` to `t{n}`, made at NOW."""
-    fp = domain.fingerprint_link("o", "team", f"k{n}", "verifies", f"t{n}")
+    fp = domain.fingerprint_link("o", "team", f"k{n}", "depends_on", f"t{n}")
     ends = {"memory_key": f"k{n}", "from_key": f"k{n}", "to_key": f"t{n}", "target_key": f"t{n}"}
     return suggestion(fingerprint=fp, **({"suggested_at": NOW} | ends | over))
 

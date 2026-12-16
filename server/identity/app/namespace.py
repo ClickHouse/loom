@@ -59,11 +59,10 @@ from server.identity.api.models import (
     _NamespaceEntry,
 )
 from server.identity.app import (
-    link_suggestions_switch,
+    capture_switches,
     namespace_kinds,
     registration,
     retention_stamp,
-    user_corrections_switch,
 )
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
@@ -709,15 +708,6 @@ async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datet
         return None
 
 
-async def _admit_switch_changes(
-    input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
-) -> None:
-    """Refuse a capture switch turned off before every replica keeps it: an older build's
-    rewrite of the row would turn it back on."""
-    await user_corrections_switch.admit_user_corrections_change(input, existing, ch)
-    await link_suggestions_switch.admit_link_suggestions_change(input, existing, ch)
-
-
 def _forget_cached_settings(org: str, namespace: str) -> None:
     """Drop this replica's cached copies of the namespace's settings, so a change a user
     just made applies to its next request here instead of waiting out each cache's 60 s
@@ -737,8 +727,8 @@ def _forget_cached_settings(org: str, namespace: str) -> None:
     from server.memory.app.proposals import invalidate_policy
 
     invalidate_policy(org, namespace)
-    user_corrections_switch.forget(org, namespace)
-    link_suggestions_switch.forget(org, namespace)
+    for switch in capture_switches.SWITCHES:
+        switch.forget(org, namespace)
     budget.forget(org, namespace)
 
 
@@ -794,7 +784,8 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
-        await _admit_switch_changes(input, existing, ch)
+        for switch in capture_switches.SWITCHES:
+            await switch.admit(input, existing, ch)
         rule_was = str((existing or {}).get("review_policy") or "")
         rule_by = (
             await admit_review_policy_change(row["review_policy"], ch)

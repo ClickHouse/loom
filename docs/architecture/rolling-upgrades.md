@@ -6760,7 +6760,7 @@ full stop covers it.
      them, so no row is written to them until every live replica runs the migration
      (`link_suggestions.MIGRATION`). N-1's `namespace.register` rewrites a registry row
      without the `link_suggestions` column, which resets a stored `false` to `NULL`
-     (suggesting), so N refuses turning the switch off with 503 `OVERLOADED` and
+     (on), so N refuses turning the switch off with 503 `OVERLOADED` and
      `retry_after_s` 30 until `fleet_at` says every replica runs the migration, as rule 242
      does for `user_corrections`; a `true` it takes at once. N-1 names `link_suggestions` of
      a register in `ignored_args` and serves none on `namespace.get` or `namespace.list`. A

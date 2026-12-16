@@ -7,11 +7,14 @@ must carry every column forward, so the rewrite paths read the whole row here fi
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from server.core.ch import own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.repo_base import _CHClient, _default_client
+
+# The namespace switches a capture reads: nullable Bool columns, NULL when never set.
+SwitchColumn = Literal["user_corrections", "link_suggestions"]
 
 
 async def fetch_row(
@@ -206,35 +209,18 @@ async def logging_ever_set(org: str, namespace: str, *, ch: _CHClient | None = N
     return row is not None
 
 
-async def user_corrections_switch(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+async def switch(
+    org: str, namespace: str, column: SwitchColumn, *, ch: _CHClient | None = None
 ) -> bool | None:
-    """The namespace's `user_corrections` switch: None when it was never set or the name is
-    not registered."""
+    """The namespace's `column` switch: None when it was never set or the name is not
+    registered."""
     row = await (ch or _default_client()).query_one(
-        """
-        SELECT user_corrections FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
+        f"""
+        SELECT {column} FROM loom.namespaces FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
         LIMIT 1
         """,
         params={"org": org, "ns": namespace},
     )
-    value = row.get("user_corrections") if row else None
-    return None if value is None else bool(value)
-
-
-async def link_suggestions_switch(
-    org: str, namespace: str, *, ch: _CHClient | None = None
-) -> bool | None:
-    """The namespace's `link_suggestions` switch: None when it was never set or the name is
-    not registered."""
-    row = await (ch or _default_client()).query_one(
-        """
-        SELECT link_suggestions FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
-    value = row.get("link_suggestions") if row else None
+    value = row.get(column) if row else None
     return None if value is None else bool(value)

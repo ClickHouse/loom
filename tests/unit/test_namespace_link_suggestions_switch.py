@@ -1,6 +1,6 @@
 """A namespace's `link_suggestions` switch on the registry row: `namespace.register` turns it
 off only once every live replica runs the migration that adds the column and turns it on at
-once, an unread switch suggests nothing, the replica that served the change reads it again
+once, an unread switch reads off, the replica that served the change reads it again
 at once, and `namespace.get` and `namespace.list` serve it."""
 
 from __future__ import annotations
@@ -12,9 +12,10 @@ import pytest
 
 from server.core.errors import OverloadedError
 from server.identity.api.models import NamespaceGetInput, NamespaceListInput
-from server.identity.app import link_suggestions_switch as switch
 from server.identity.app import namespace as h
+from server.identity.app.capture_switches import LINK_SUGGESTIONS
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.domain import link_suggestions as ls
 from tests.unit.test_namespace_curator_mode import _Reads, _stored
@@ -34,9 +35,9 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> _Fleet:
 
 @pytest.fixture(autouse=True)
 def _no_cached_switch() -> Iterator[None]:
-    switch._switch.clear()
+    LINK_SUGGESTIONS.cache.clear()
     yield
-    switch._switch.clear()
+    LINK_SUGGESTIONS.cache.clear()
 
 
 def test_none_keeps_the_stored_value() -> None:
@@ -71,29 +72,30 @@ async def test_true_is_taken_at_once(
 
 
 async def test_unread_switch_counts_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def unread(org: str, namespace: str, **_: Any) -> bool | None:
+    async def unread(org: str, namespace: str, column: str) -> bool | None:
         raise ConnectionError("no route to ClickHouse")
 
-    monkeypatch.setattr(switch.namespaces_repo, "link_suggestions_switch", unread)
-    assert await switch.suggesting("o", "n") is False
+    monkeypatch.setattr(namespaces_repo, "switch", unread)
+    assert await LINK_SUGGESTIONS.on("o", "n") is False
     # Not cached: the next capture reads it again.
-    assert switch._switch.get(("o", "n")) is None
+    assert LINK_SUGGESTIONS.cache.get(("o", "n")) is None
 
 
 async def test_forget_drops_the_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     stored: list[bool | None] = [None]
     reads: list[str] = []
 
-    async def read(org: str, namespace: str, **_: Any) -> bool | None:
-        reads.append(namespace)
+    async def read(org: str, namespace: str, column: str) -> bool | None:
+        reads.append(column)
         return stored[0]
 
-    monkeypatch.setattr(switch.namespaces_repo, "link_suggestions_switch", read)
-    assert await switch.suggesting("o", "n") is True
+    monkeypatch.setattr(namespaces_repo, "switch", read)
+    assert await LINK_SUGGESTIONS.on("o", "n") is True
     stored[0] = False
-    assert await switch.suggesting("o", "n") is True and reads == ["n"]
-    switch.forget("o", "n")
-    assert await switch.suggesting("o", "n") is False and reads == ["n", "n"]
+    assert await LINK_SUGGESTIONS.on("o", "n") is True and reads == ["link_suggestions"]
+    # The register's cache drop reaches every switch of the namespace.
+    h._forget_cached_settings("o", "n")
+    assert await LINK_SUGGESTIONS.on("o", "n") is False and len(reads) == 2
 
 
 async def test_get_and_list_answer_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:

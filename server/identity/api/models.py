@@ -148,8 +148,8 @@ class NamespaceRegisterInput(BaseModel):
     # False records no user correction from this namespace's session captures; None keeps
     # the stored value (a fresh row counts them).
     user_corrections: bool | None = None
-    # False makes no link or kind suggestion from this namespace's coding captures; None keeps
-    # the stored value (a fresh row suggests).
+    # False turns link and kind suggestions off for this namespace's coding captures; None
+    # keeps the stored value.
     link_suggestions: bool | None = None
     consolidation_enabled: bool | None = None  # background memory.consolidate
     # 0.0 inherits the global cap.
@@ -404,8 +404,7 @@ class NamespaceGetOutput(BaseModel):
     # False when an administrator turned user-correction counting off here; None when never
     # set (counted while the server setting is on).
     user_corrections: bool | None = None
-    # False when an administrator turned link and kind suggestions off here; None when never
-    # set (suggested).
+    # False when an administrator turned link and kind suggestions off here; None when never set.
     link_suggestions: bool | None = None
     # True when background `memory.consolidate` runs on this namespace.
     consolidation_enabled: bool | None = None

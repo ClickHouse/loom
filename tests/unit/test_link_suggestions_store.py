@@ -19,7 +19,7 @@ from server.memory.store import link_suggestions as store
 from tests.unit.ch_fake import RecordingCH
 
 NOW = datetime(2026, 12, 1, 10, 0, 0)
-FP = domain.fingerprint_link("o", "team", "auth/login", "verifies", "auth/tokens")
+FP = domain.fingerprint_link("o", "team", "auth/login", "depends_on", "auth/tokens")
 
 
 def suggestion(**over: Any) -> dict[str, Any]:
@@ -42,15 +42,15 @@ def suggestion(**over: Any) -> dict[str, Any]:
         "session_id": "s-1",
         "suggested_kind": "",
         "suggested_status": "",
-        "relation": "verifies",
+        "relation": "depends_on",
         "from_key": "auth/login",
         "to_key": "auth/tokens",
         "target_key": "auth/tokens",
         "target_memory_id": "m-2",
         "target_sha256": "b" * 64,
         "target_user_id": "-",
-        "reason": "the login test checks the token refresh",
-        "quote": "the test covers refresh",
+        "reason": "login reads the stored tokens",
+        "quote": "login needs the token store",
         "said_by": "assistant",
         "owners": ["process:writer@example.test"],
         "capture_id": "c-1",
@@ -118,7 +118,7 @@ def test_suggestion_version_blanks_text_unless_pending(state: domain.SuggestionS
     assert decided["decided_by"] == "human:a"
     assert decided["retain_until"] == NOW + domain.DECIDED_KEEP
     refreshed = store.suggestion_version(suggestion(), state="pending", now=NOW, reason="new")
-    assert (refreshed["reason"], refreshed["quote"]) == ("new", "the test covers refresh")
+    assert (refreshed["reason"], refreshed["quote"]) == ("new", "login needs the token store")
     with pytest.raises(TypeError, match="no such suggestion column: reasons"):
         store.suggestion_version(suggestion(), state="pending", now=NOW, reasons="x")
 

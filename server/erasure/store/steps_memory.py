@@ -1293,7 +1293,7 @@ async def delete_link_suggestions_by_session(
     org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
 ) -> int:
     """Hard-delete one session's suggestion jobs and rejections, and every version of each
-    suggestion one of the session's versions names. Returns rows deleted."""
+    suggestion one of whose versions names the session. Returns rows deleted."""
     match = session_pred("session_id")
     return await _delete_link_suggestions(
         org,

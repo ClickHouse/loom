@@ -109,7 +109,9 @@ REJECTION_COLS: Final = (
 )
 _JOB_SELECT: Final = ", ".join(JOB_COLS)
 _SELECT: Final = ", ".join(COLS)
-# Not a setting: the most suggestions one key read answers, 20 a key.
+# Not a setting: the newest suggestions one key read answers for each key.
+_PER_KEY: Final = 20
+# Not a setting: the most suggestions one key read answers.
 _KEYS_READ_CAP: Final = 2000
 # Not a setting: the most suggestions one read of rows' suggestions answers.
 _ROWS_READ_CAP: Final = 10_000
@@ -448,7 +450,7 @@ async def pending_for_keys(
         params={
             "org": org,
             "ns": namespace,
-            "limit": min(MAX_PER_REPLY * len(keys), _KEYS_READ_CAP),
+            "limit": min(_PER_KEY * len(keys), _KEYS_READ_CAP),
             **params,
         },
     )
