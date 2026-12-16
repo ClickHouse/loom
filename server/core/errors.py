@@ -522,8 +522,8 @@ class DependsOnNotLinkedError(LoomServerError):
     decision and `depends_on_failed` the keys: call `decision.record` again with the same
     fields, which restates the decision and writes them, or add them with `memory.link`.
     `resting_documents` and `resting_documents_total` name the documents resting on the
-    decision when the call changed its claims. The same call sent again, as an SDK resends
-    this 5xx on its own, names none: `memory.backlinks` on the key lists them."""
+    decision when the call changed its claims. The same call sent again, which an SDK sends
+    on its own after this 5xx, names none: `memory.backlinks` on the key lists them."""
 
     code = "DEPENDS_ON_NOT_LINKED"
     status_code = 500
