@@ -326,7 +326,7 @@ Drop the caller's grant on a namespace.
 
 ## `namespace.list`
 
-Enumerate every namespace the caller can see (own + granted + public).
+List the org's namespaces with their settings, but for the collections and the restricted namespaces the caller cannot read.
 
 `POST /v1/namespace.list` · not served over MCP · role `org_admin` · idempotent
 
@@ -340,7 +340,7 @@ Enumerate every namespace the caller can see (own + granted + public).
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_NamespaceEntry]` | The org's registry rows matching the filters, in namespace-name order. |
+| `rows` | `list[_NamespaceEntry]` | The org's registry rows matching the filters, in namespace-name order, but for the collections and the restricted namespaces the caller cannot read. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more rows follow this page (`next_cursor` is set). |
 

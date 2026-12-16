@@ -414,8 +414,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "A person's own namespace takes only `off`."
     ),
     "namespace.list": (
-        "Enumerate every namespace the caller can see (own + granted + "
-        "public). Use this when the user wants the full inventory with "
+        "List the org's namespaces with their settings, but for the "
+        "collections and the restricted namespaces the caller cannot "
+        "read. Use this when the user wants the full inventory with "
         "metadata; prefer namespace.list_mine when they only want what "
         "they're a member of, or namespace.browse when they're looking "
         "for namespaces to join."
