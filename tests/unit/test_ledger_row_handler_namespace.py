@@ -61,7 +61,7 @@ from server.memory.app import verify as memory_verify
 from server.memory.app.id_namespace import namespace_for_id
 from server.memory.store import key_write_lock
 from server.memory.store import past_time as past_time_store
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import MemoryRow, version_time
 from server.observability import budget, event_args, ledger
 from server.observability.event_args import TEXT_KEYS
 from server.operations import registry
@@ -701,7 +701,10 @@ def test_the_mentor_hint_of_a_call_by_id_is_for_the_namespace_its_row_is_filed_i
 
 _GET_BY_ID = OPERATIONS_BY_NAME["memory.get_by_id"]
 _UNHELD = "22222222-2222-2222-2222-222222222222"  # an id no namespace holds
+_ANOTHER = "33333333-3333-3333-3333-333333333333"  # an earlier id of the key `_MID` names
 _THEN = "2024-03-01T00:00:00Z"
+_BEFORE_THEN = 1_700_000_000 * 10**9  # a version stamped (epoch ns) in the year before
+_AFTER_THEN = 1_720_000_000 * 10**9  # and one stamped later in the year of `_THEN`
 
 
 def _held_row(**cols: Any) -> MemoryRow:
@@ -797,37 +800,93 @@ def _a_row_past_its_retention(read: _ReadById, _monkeypatch: pytest.MonkeyPatch)
     return {}
 
 
-def _a_key_dropped_at_a_past_time(
-    _read: _ReadById, monkeypatch: pytest.MonkeyPatch
+def _a_read_at_a_past_time(
+    monkeypatch: pytest.MonkeyPatch,
+    versions: list[MemoryRow],
+    newest: int | None,
+    fence: past_time.Fence,
+    *,
+    dropped: bool,
 ) -> dict[str, Any]:
-    """A read at another time whose key the head check or an erasure's fence drops."""
+    """A read at `_THEN` of the key `_MID` names. The key's history holds `versions` and
+    its head is the live version `newest`, or with None the key has no head and no
+    history; `fence` is what the erasures reach. The read judges the key as the server
+    does and answers with the coverage of the namespace it read; `dropped` is whether it
+    drops the key."""
+    bounds = head = None
+    if newest is not None:
+        written = version_time(newest)
+        bounds = past_time_store.KeyBounds(
+            newest=newest,
+            last_delete=None,
+            next_above=None,
+            anonymized_through=None,
+            high=False,
+            first_write=written,
+            newest_sha256="abc",
+            newest_status="active",
+        )
+        head = past_time_store.Head(
+            version=newest, tombstoned_at=None, expires_at=None, created_at=written
+        )
 
     async def _key(*_a: Any, **_k: Any) -> tuple[str, str, str, str]:
         return ("a", "their-user", "-", "k")
 
-    async def _dropped(
+    async def _judged(
         _org: str, namespace: str, _identity: Any, keys: list[str], instants: Any, **_: Any
     ) -> past_time.PastRead:
         answer = past_time.judge(
             ("a", "their-user", "-", keys[0]),
-            [],
-            None,
-            None,
+            versions,
+            bounds,
+            head,
             instants,
             window=None,
-            fence=past_time.Fence(whole=True),
+            fence=fence,
             stated_dates_only=False,
             now=datetime(2030, 1, 1, tzinfo=UTC),
         )
-        assert answer.dropped
+        assert answer.dropped is dropped
         coverage = past_time._coverage(
             instants, namespace, [answer], history=past_time.HistoryStart(), window=None
         )
         return past_time.PastRead({keys[0]: answer}, coverage)
 
     monkeypatch.setattr(past_time, "key_of_id", _key)
-    monkeypatch.setattr(past_time, "read_keys", _dropped)
+    monkeypatch.setattr(past_time, "read_keys", _judged)
     return {"known_as_of": _THEN}
+
+
+def _a_key_dropped_at_a_past_time(
+    _read: _ReadById, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """A read at another time whose key the head check or an erasure's fence drops."""
+    return _a_read_at_a_past_time(monkeypatch, [], None, past_time.Fence(whole=True), dropped=True)
+
+
+def _a_key_first_written_after_the_time_asked(
+    _read: _ReadById, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """A read at another time of a live key whose one version is stamped after it, under
+    no fence."""
+    version = _held_row(version=_AFTER_THEN, created_at=version_time(_AFTER_THEN))
+    return _a_read_at_a_past_time(
+        monkeypatch, [version], _AFTER_THEN, past_time.Fence(), dropped=False
+    )
+
+
+def _a_key_another_id_held_at_the_time_asked(
+    _read: _ReadById, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """A read at another time whose key held, then, a version of another id, under no
+    fence."""
+    version = _held_row(
+        memory_id=_ANOTHER, version=_BEFORE_THEN, created_at=version_time(_BEFORE_THEN)
+    )
+    return _a_read_at_a_past_time(
+        monkeypatch, [version], _BEFORE_THEN, past_time.Fence(), dropped=False
+    )
 
 
 def _a_key_outside_the_read_scope_at_a_past_time(
@@ -870,6 +929,40 @@ def test_a_read_by_id_answered_as_for_a_missing_row_is_filed_as_an_id_no_namespa
     assert (_tenant(row), hint["org"], hint["namespace"]) == (("o", "-"), "o", "")
     assert _filed_as(row, _MID) == _filed_as(unheld, _UNHELD)
     assert hint == unheld_hint
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize(
+    "nothing_then",
+    [_a_key_first_written_after_the_time_asked, _a_key_another_id_held_at_the_time_asked],
+)
+def test_a_past_time_read_by_id_whose_answer_names_the_namespace_is_filed_in_it(
+    read_by_id: _ReadById,
+    monkeypatch: pytest.MonkeyPatch,
+    nothing_then: Callable[[_ReadById, pytest.MonkeyPatch], dict[str, Any]],
+    transport: str,
+) -> None:
+    """Fails when `memory.get_by_id` at another time, of an id whose key the read judged
+    and did not drop (the key held no version then, or a version of another id), answers
+    `found: false` without the coverage of the namespace it read, or leaves a row outside
+    that namespace: the answer names the namespace, so it is not the answer for an id no
+    namespace holds, and the call's row is filed where the read was."""
+    fields = nothing_then(read_by_id, monkeypatch)
+    answer, row, hint = read_by_id.ask(transport, _MID, **fields)
+    unheld_answer, unheld, _ = read_by_id.ask(transport, _UNHELD, **fields)
+    said, unheld_said = (_body(a, transport) for a in (answer, unheld_answer))
+    assert (said["found"], said["coverage"]["namespace"]) == (False, "n")
+    assert (unheld_said["found"], unheld_said["coverage"]["namespace"]) == (False, "")
+    assert said != unheld_said
+    assert (_tenant(row), hint["namespace"]) == (("o", "n"), "n")
+    assert _tenant(unheld) == ("o", "-")
+
+
+def _body(answer: Any, transport: str) -> dict[str, Any]:
+    """The op's answer in what `transport` returned: the HTTP body, or the structured
+    content of the MCP result."""
+    body = answer if transport == "http" else answer["structuredContent"]
+    return body  # type: ignore[no-any-return]
 
 
 _DECISION = {"memory_type": "decision"}

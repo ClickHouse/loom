@@ -172,7 +172,7 @@ def _matched_sha(row: MemoryRow, if_match_sha256: str) -> str:
 
 def _not_found() -> MemoryVerifyOutput:
     """memory.verify's answer for a row that is not there. By id it is the answer for an
-    id no namespace holds, so the call's ledger row names no namespace either
+    id no namespace holds, so the call's ledger row names no namespace the lookup noted
     (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryVerifyOutput(found=False)

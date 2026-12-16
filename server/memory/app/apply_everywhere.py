@@ -132,7 +132,7 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
 
 def _not_found() -> MemoryApplyEverywhereOutput:
     """The op's answer for a memory that is not there. By id it is the answer for an id
-    no namespace holds, so the call's ledger row names no namespace either
+    no namespace holds, so the call's ledger row names no namespace the lookup noted
     (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryApplyEverywhereOutput(applied=False, reason="not_found")
