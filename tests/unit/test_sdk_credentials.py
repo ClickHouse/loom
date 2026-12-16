@@ -17,9 +17,11 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, credentials
+from loom import cli, cli_output, credentials
+from loom._address import server_shown
 from loom.errors import AuthInvalid, BackendUnavailable, LoomError
 
+from tests.unit.cli_commands import parsed
 from tests.unit.clock_fake import ManualClock
 from tests.unit.sdk_signin_header import FAILED_LINE, Handler, Op, assert_refusal, blocking_get
 
@@ -29,6 +31,8 @@ _META = {
     "token_endpoint": f"{_SERVER}/oauth/token",
     "revocation_endpoint": f"{_SERVER}/oauth/revoke",
 }
+# What a message tells the default profile's session at `_SERVER` to run to sign in again.
+_SIGN_IN_AGAIN = re.escape(f"run `loom login --server {_SERVER} --profile default`")
 
 
 @pytest.fixture(autouse=True)
@@ -193,7 +197,7 @@ def test_a_token_another_process_already_rotated_is_not_refreshed_again(server) 
 def test_an_ended_session_is_forgotten(server) -> None:
     credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
     server.refresh_ok = False
-    with pytest.raises(AuthInvalid, match="run `loom login`"):
+    with pytest.raises(AuthInvalid, match=_SIGN_IN_AGAIN):
         credentials.access_token(refused="a1")
     assert "default" not in _stored()["profiles"]
 
@@ -485,7 +489,7 @@ def test_a_child_forked_mid_refresh_can_still_refresh() -> None:
 def test_signing_in_elsewhere_ends_the_session_it_replaces(server, monkeypatch) -> None:
     ended: list[tuple[str, str]] = []
 
-    def end(entry: dict[str, Any]) -> None:  # the new session is saved by then
+    def end(entry: dict[str, Any], profile: str) -> None:  # the new session is saved by then
         ended.append((entry["server"], credentials._read()["profiles"]["default"]["server"]))
 
     monkeypatch.setattr(credentials, "_end_session", end)
@@ -544,7 +548,7 @@ def test_behind_a_proxy_that_strips_the_mark_a_refusal_is_taken_as_it_is(server)
     server.marks = False
     credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
     server.refresh_ok = False
-    with pytest.raises(AuthInvalid, match="run `loom login`"):
+    with pytest.raises(AuthInvalid, match=_SIGN_IN_AGAIN):
         credentials.access_token(refused=credentials._read()["profiles"]["default"]["access_token"])
     assert credentials.stored_login(_SERVER) is None
     server.queued["/oauth/token"] = [httpx.Response(400, json={"error": "access_denied"})]
@@ -555,7 +559,7 @@ def test_behind_a_proxy_that_strips_the_mark_a_refusal_is_taken_as_it_is(server)
 def test_a_session_that_did_end_is_still_given_up(server) -> None:
     credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
     server.refresh_ok = False
-    with pytest.raises(AuthInvalid, match="run `loom login`"):
+    with pytest.raises(AuthInvalid, match=_SIGN_IN_AGAIN):
         credentials.access_token(refused=credentials._read()["profiles"]["default"]["access_token"])
     assert credentials.stored_login(_SERVER) is None
 
@@ -1233,18 +1237,20 @@ def test_an_org_host_that_hands_sign_in_off_names_the_host_to_sign_in_at() -> No
 
     handed = {"error": "sign_in_elsewhere", "authorization_server": "https://loom.example"}
     with _org_host(handed) as c, pytest.raises(LoomError) as e:
-        credentials._endpoints(c)
+        credentials._endpoints(c, "default", "https://acme.orgs.example")
     assert str(e.value) == (
         "sign in at https://loom.example: https://acme.orgs.example hands sign-in to it"
     )
     # A session signed in there keeps refreshing and logging out at the org host itself.
     with _org_host(handed) as c:
-        assert credentials._endpoints(c, signed_in=True) == {
+        assert credentials._endpoints(
+            c, "default", "https://acme.orgs.example", signed_in=True
+        ) == {
             "token_endpoint": "https://acme.orgs.example/oauth/token",
             "revocation_endpoint": "https://acme.orgs.example/oauth/revoke",
         }
     with _org_host({"detail": "Not Found"}) as c, pytest.raises(LoomError, match="has no sign-in"):
-        credentials._endpoints(c)
+        credentials._endpoints(c, "default", "https://acme.orgs.example")
 
 
 # ---- the server address in a text ----------------------------------------
@@ -1465,7 +1471,7 @@ def test_an_answer_that_is_not_json_names_the_address_asked_alone(
             None,
             False,
             f"{_SHOWN}/ answered from a build without `loom login`; retry "
-            "(if it no longer signs in, run `loom logout`)",
+            "(if it no longer signs in, run `loom logout --profile default`)",
         ),
         (
             httpx.Response(200, json=_META),
@@ -1478,7 +1484,7 @@ def test_an_answer_that_is_not_json_names_the_address_asked_alone(
             _previous_build(400, json={"detail": {"error": "invalid_grant"}}),
             True,
             f"{_SHOWN} answered from a build that predates this session; retry, "
-            "or run `loom login` if it persists",
+            f"or run `loom login --server {_SHOWN} --profile default` if it persists",
         ),
     ],
     ids=["no device endpoint", "a 503", "a previous build's refusal"],
@@ -1572,7 +1578,7 @@ def test_a_sign_in_refusal_names_each_address_alone(answer: httpx.Response, said
     """Fails when a refusal of the sign-in metadata holds the `user:password@` of the
     server's address, or of the address the server named."""
     with _signs_in_at(answer) as client, pytest.raises(LoomError) as refused:
-        credentials._endpoints(client)
+        credentials._endpoints(client, "default", "https://ci:made-up@loom.example/base")
     assert str(refused.value) == said
 
 
@@ -1786,3 +1792,256 @@ def test_one_function_spells_the_printable_ascii_test() -> None:
         if _spells_the_header_test(ast.parse(path.read_text(encoding="utf-8")))
     }
     assert spelled == {"sdk/python/loom/credentials.py"}
+
+
+# ---- a message that tells you to sign in names the whole command ----------
+
+# A second server, signed in to under the profile `work`.
+_WORK = "https://loom.work.example"
+_WORK_AGAIN = f"loom login --server {_WORK} --profile work"
+# The rows the TypeScript `loginCommand` is tested against too.
+_COMMANDS: list[dict[str, Any]] = json.loads(
+    (Path(__file__).resolve().parents[2] / "sdk/testdata/sign_in_commands.json").read_text(
+        encoding="utf-8"
+    )
+)["rows"]
+
+
+def _named(message: object) -> list[tuple[str, str | None, str | None]]:
+    """(command, `--server`, `--profile`) of each `loom` command `message` names between
+    backticks, as a run of the line parses it."""
+    runs = [parsed(line) for line in re.findall(r"`(loom [^`]+)`", str(message))]
+    return [(run.cmd, getattr(run, "server", None), run.profile) for run in runs]
+
+
+@pytest.mark.parametrize("row", _COMMANDS, ids=[row["name"] for row in _COMMANDS])
+def test_login_command_is_the_line_the_command_line_prints(row: dict[str, Any]) -> None:
+    """Fails when `login_command` and the shared table disagree on a row, or when the
+    line is not the one the command line prints for the same words: the library cannot
+    import the printer, so it writes the printer's rule once more. A line with no
+    escape in it is read back by a shell and the parser as the words it was built on."""
+    profile, server = row["profile"], row["server"]
+    assert credentials.login_command(profile, server) == row["login"]
+    at = cli_output.option("--server", server_shown(server)) if server else []
+    words = [*at, *cli_output.option("--profile", profile)]
+    assert cli_output.printed_command(["loom", "login"], words) == row["login"]
+    if row["login"] == cli_output.shell_command(["loom", "login"], words):
+        run = parsed(row["login"])
+        assert (run.cmd, run.server, run.profile) == (
+            "login",
+            server_shown(server) if server else None,
+            profile,
+        )
+
+
+def test_an_ended_session_names_its_server_though_its_entry_is_gone(server) -> None:
+    """Fails when the message of a session whose refresh is refused names a sign-in at
+    another server or under another profile than the session's: the entry is dropped
+    before the error is raised, so only the message says where it signed in."""
+    credentials._save("work", _WORK, _EXPIRED, session="s")
+    server.refresh_ok = False
+    with pytest.raises(AuthInvalid) as ended:
+        credentials.access_token("work")
+    assert (
+        str(ended.value) == f"the session for profile 'work' ended (expired); run `{_WORK_AGAIN}`"
+    )
+    assert _named(ended.value) == [("login", _WORK, "work")]
+    assert "work" not in _stored()["profiles"]
+
+
+def test_a_session_with_no_refresh_token_names_its_server_without_a_credential(server) -> None:
+    """Fails when the sign-in named for a session that cannot refresh holds the stored
+    address's `user:password@`, query or fragment, or names another profile."""
+    credentials._save("work", _ADDRESS, {**_EXPIRED, "refresh_token": ""}, session="s")
+    with pytest.raises(AuthInvalid) as ended:
+        credentials.access_token("work")
+    assert str(ended.value) == (
+        f"the session for profile 'work' ended; run `loom login --server {_SHOWN} --profile work`"
+    )
+    assert _shows_the_address_alone(str(ended.value)) and server.sent == []
+
+
+def test_a_replayed_refresh_names_the_check_and_the_sign_in_of_its_profile(server) -> None:
+    """Fails when the check named after a spent refresh token came back, or the sign-in
+    after it, reads another profile's session than the one that ended."""
+    credentials._save("work", _WORK, _EXPIRED, session="s")
+    replayed = "a spent refresh token was presented again"
+    server.queued["/oauth/token"] = [
+        httpx.Response(400, json={"error": "invalid_grant", "error_description": replayed}),
+    ]
+    with pytest.raises(AuthInvalid) as ended:
+        credentials.access_token("work")
+    assert str(ended.value) == (
+        f"the session for profile 'work' ended ({replayed}; if you did not just lose a "
+        "refresh, check `loom call /v1/me/service_accounts --profile work`); "
+        f"run `{_WORK_AGAIN}`"
+    )
+    assert _named(ended.value) == [("call", None, "work"), ("login", _WORK, "work")]
+
+
+@pytest.mark.parametrize(
+    ("built_for", "named"),
+    [
+        ({}, "loom login --profile staging"),
+        (
+            {"base_url": "https://loom.staging.example"},
+            "loom login --server https://loom.staging.example --profile staging",
+        ),
+        (
+            {"base_url": "https://ci:made-up@loom.staging.example?key=word"},
+            "loom login --server https://loom.staging.example --profile staging",
+        ),
+        (
+            {"base_url": "ci:made-up@loom.staging.example"},
+            "loom login --server '<server-url>' --profile staging",
+        ),
+    ],
+    ids=["a profile alone", "a server", "a server with a credential", "no address"],
+)
+def test_a_client_given_a_profile_that_holds_no_session_names_the_sign_in_whole(
+    server, capsys, built_for: dict[str, str], named: str
+) -> None:
+    """Fails when a client built on a profile that holds no session names a sign-in
+    that leaves out the profile, or the server the client was given, or that holds
+    more of that server's address than a text shows; and when `loom call` prints
+    another line than the client raised."""
+    from loom import Agent
+
+    said = f"not signed in (profile 'staging'); run `{named}`"
+    with pytest.raises(AuthInvalid) as refused:
+        Agent("acme", "team", "a", profile="staging", **built_for)
+    assert str(refused.value) == said
+    given = ["--server", built_for["base_url"]] if built_for else []
+    assert cli.main(["call", "memory.list", "--profile", "staging", *given]) == 1
+    assert capsys.readouterr().err == f"loom call: {said}\n"
+    assert server.sent == []
+
+
+def test_a_session_that_is_gone_names_the_server_its_client_was_built_for(server) -> None:
+    """Fails when a client whose profile was signed out under it, or a read of a
+    profile that never signed in, names a sign-in without the profile, or leaves out
+    the server the client holds."""
+    auth = _signed_in("a0")
+    credentials.forget("work")
+    with pytest.raises(AuthInvalid) as gone:
+        auth._token(httpx.Request("GET", f"{_SERVER}/v1/ping"))
+    assert str(gone.value) == (
+        f"not signed in (profile 'work'); run `loom login --server {_SERVER} --profile work`"
+    )
+    with pytest.raises(AuthInvalid) as never:
+        credentials.whoami("nobody")
+    assert str(never.value) == "not signed in (profile 'nobody'); run `loom login --profile nobody`"
+    assert _named(never.value) == [("login", None, "nobody")]
+
+
+@pytest.mark.parametrize(
+    ("path", "answer", "said"),
+    [
+        (
+            "/oauth/token",
+            httpx.Response(400, json={"error": "expired_token"}),
+            f"the sign-in code expired; run `{_WORK_AGAIN}` again",
+        ),
+        (
+            "/oauth/token",
+            httpx.Response(400, json={"error": "invalid_grant"}),
+            f"sign-in failed: invalid_grant; run `{_WORK_AGAIN}` again",
+        ),
+        (
+            "/oauth/device_authorization",
+            httpx.Response(401),
+            f"starting the sign-in: HTTP 401; run `{_WORK_AGAIN}` again",
+        ),
+        (
+            "/.well-known/oauth-authorization-server",
+            httpx.Response(403),
+            f"reading the server's sign-in endpoints: HTTP 403; run `{_WORK_AGAIN}` again",
+        ),
+        (
+            "/v1/whoami",
+            httpx.Response(401),
+            f"asking the server who you are: HTTP 401; run `{_WORK_AGAIN}` again",
+        ),
+    ],
+    ids=["the code expired", "a spent code", "the start", "the endpoints", "who you are"],
+)
+def test_a_failed_login_names_the_server_and_profile_of_that_sign_in(
+    server, path: str, answer: httpx.Response, said: str
+) -> None:
+    """Fails when a `login()` that failed tells the person to sign in again at another
+    server or under another profile than the ones it was given."""
+    server.pending = 0
+    server.queued[path] = [answer]
+    with pytest.raises(AuthInvalid) as failed:
+        credentials.login(_WORK, profile="work", open_browser=False, echo=lambda _: None)
+    assert str(failed.value) == said
+    assert _named(failed.value) == [("login", _WORK, "work")]
+
+
+def test_a_failed_login_with_an_org_names_the_cell_and_never_the_org(server) -> None:
+    """Fails when a `login()` given an org that failed at the org's cell names the
+    router to sign in again at, or repeats `--org`, which would look the cell up again."""
+    _lookup(
+        server, httpx.Response(200, json={"org": "beta", "cell": "eu-2", "host": "eu-2.example"})
+    )
+    server.pending = 0
+    server.queued["/oauth/token"] = [httpx.Response(400, json={"error": "expired_token"})]
+    with pytest.raises(AuthInvalid) as failed:
+        credentials.login(_SERVER, org="beta", open_browser=False, echo=lambda _: None)
+    assert str(failed.value) == (
+        "the sign-in code expired; "
+        "run `loom login --server https://eu-2.example --profile default` again"
+    )
+    assert "--org" not in str(failed.value)
+
+
+def test_whoami_refused_names_the_session_s_server_and_profile(server, capsys) -> None:
+    """Fails when `whoami()` or `loom whoami`, refused by the server, names a sign-in
+    at another server or under another profile than the session asked."""
+    credentials._save("work", _WORK, _TOKENS, session="s")
+    said = f"asking the server who you are: HTTP 401; run `{_WORK_AGAIN}` again"
+    server.queued["/v1/whoami"] = [httpx.Response(401), httpx.Response(401)]
+    with pytest.raises(AuthInvalid) as refused:
+        credentials.whoami("work")
+    assert str(refused.value) == said
+    assert cli.main(["whoami", "--profile", "work"]) == 1
+    assert capsys.readouterr().err == f"loom whoami: {said}\n"
+
+
+def test_a_previous_build_s_answer_names_the_sign_out_of_its_profile(server) -> None:
+    """Fails when the sign-out named for a session whose server answers from a build
+    without sign-in forgets another profile's session than the one that asked."""
+    credentials._save("work", _WORK, _EXPIRED, session="s")
+    server.queued["/.well-known/oauth-authorization-server"] = [httpx.Response(404)]
+    with pytest.raises(BackendUnavailable) as later:
+        credentials.access_token("work")
+    assert str(later.value) == (
+        f"{_WORK} answered from a build without `loom login`; retry "
+        "(if it no longer signs in, run `loom logout --profile work`)"
+    )
+    # The first command the text holds is the name of the feature, not a line to run.
+    assert _named(later.value)[-1] == ("logout", None, "work")
+    assert "work" in _stored()["profiles"]
+
+
+_BARE_COMMAND = re.compile(
+    r"run `loom (?:login|logout)`|`loom call /v1/me/service_accounts`", re.ASCII
+)
+
+
+def test_no_text_of_the_library_names_a_sign_in_command_without_its_options() -> None:
+    """Fails when a string of `credentials.py` or `agent.py` tells the person to run
+    `loom login` or `loom logout`, or to check with `loom call`, as a text of its own:
+    the command then reads the shell's `LOOM_BASE_URL` and `LOOM_PROFILE`, not the
+    server and profile of the client that raised. The line comes from `login_command`
+    and the builder beside it."""
+    root = Path(__file__).resolve().parents[2] / "sdk/python/loom"
+    bare = [
+        f"{name}:{node.lineno}"
+        for name in ("credentials.py", "agent.py")
+        for node in ast.walk(ast.parse((root / name).read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and _BARE_COMMAND.search(node.value)
+    ]
+    assert bare == []
