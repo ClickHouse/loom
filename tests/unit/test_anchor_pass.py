@@ -145,8 +145,8 @@ async def test_a_repository_row_says_how_many_baselines_were_taken_at_the_head(
 async def test_repository_rows_with_no_callback_list_every_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The host's readers pass no callback and list each org's trunks; a callback keeps
-    the trunks of the orgs it answers."""
+    """With no callback (`workers.status` with auth off) every org's trunks are listed; a
+    callback keeps the trunks of the orgs it answers."""
     stored = PassDetail(outcome="ok", head=NEW, checked=NEW)
 
     async def rows(keys: Any, **_: Any) -> Any:

@@ -393,12 +393,12 @@ removed within a pass or two of the worker, and their open marks close in that p
 name. `code.repos` serves the three in `documents`, and the answer echoes the stored
 values beside the `previous_*` ones.
 
-`loom workers status` lists each repository under the worker with its last pass: the
-commit checked, how far it trails the indexed head, the marks raised and cleared, how
-many anchors were measured from the head because a history rewrite removed the commit
-their section was written against, and an error or the reason it was skipped. A repository
-whose anchors trail the index longer than a pass may take is counted in the
-`document_anchors_behind` health problem. The worker is on by default
+`loom workers status` lists each repository of the orgs that admit the caller under the
+worker with its last pass: the commit checked, how far it trails the indexed head, the
+marks raised and cleared, how many anchors were measured from the head because a history
+rewrite removed the commit their section was written against, and an error or the reason
+it was skipped. A repository whose anchors trail the index longer than a pass may take is
+counted in the `document_anchors_behind` health problem. The worker is on by default
 (`LOOM_CODE_DOC_ANCHORS_ENABLED`); the
 [configuration reference](../../reference/configuration.md) lists its settings, and
 [living documents](../../architecture/living-documents.md#the-anchor-worker) how it works.

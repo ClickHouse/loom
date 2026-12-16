@@ -999,11 +999,11 @@ the retry.
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
 its own, an operator cutoff's, SCIM's and the removals of its org admin role,
 each with the `org` it was removed in (`kind`). Without `subject` it lists
-every unexpired one but those that name an org that refuses the caller (an org
-admin removal there, or a revocation of one of its end users), newest first;
-`loom revoke-token --list` on the host lists them all. `since` (RFC 3339) keeps
-those written since, and `limit` (1 to 10000, default 1000) bounds the listed
-rows. The Python SDK passes them as
+every unexpired one, newest first. Either way it leaves out a row that names an
+org that refuses the caller (an org admin removal there, or a revocation of one
+of its end users); `loom revoke-token --list` on the host lists them all.
+`since` (RFC 3339) keeps those written since, and `limit` (1 to 10000,
+default 1000) bounds the listed rows. The Python SDK passes them as
 `agent.deployment.routes.revocations(params={"subject": ...})`. To let a person
 revoked outright back in, narrow the revocation rather than remove it: with
 `loom revoke-token --subject <it> --issued-before <now>`, tokens made from then

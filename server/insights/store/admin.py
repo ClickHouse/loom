@@ -34,7 +34,7 @@ def _orgs_filter(orgs: Sequence[str] | None, hidden: Hidden = ()) -> tuple[str, 
 
 
 def _orgs_params(orgs: Sequence[str], hidden: Hidden) -> dict[str, Any]:
-    return {"orgs": list(orgs), "ns_hidden": [tuple(pair) for pair in hidden]}
+    return {"orgs": list(orgs), "ns_hidden": list(hidden)}
 
 
 # ----------------------------------------------------------------------
