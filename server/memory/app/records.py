@@ -38,7 +38,12 @@ from server.memory.api.models_records import (
 )
 from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
-from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS, STATED_FIELDS
+from server.memory.domain.record_kinds import (
+    KINDS,
+    NON_DECISION_KINDS,
+    STATED_FIELDS,
+    writer_assessment,
+)
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
 from server.memory.store import (
     ActiveRecord,
@@ -380,10 +385,8 @@ def _keeping_stated(
 ) -> MemoryRecordWriteInput:
     """`input` with the status its writer stated in `prior` when it names none: only
     `hypothesis.record` states one, and a revision through either op keeps it. The stated
-    time is the one a status read takes (`kind_status.writer_assessment`), so keeping it
+    time is the one a status read takes (`record_kinds.writer_assessment`), so keeping it
     never moves it later."""
-    from server.memory.app.kind_status import writer_assessment
-
     if not input.fields.keys().isdisjoint(STATED_FIELDS):
         return input
     told = writer_assessment(prior.record_json, prior.created_at)

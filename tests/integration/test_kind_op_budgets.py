@@ -160,7 +160,8 @@ async def test_hypothesis_record_with_status_meets_its_budget(
             "status": "supported" if n % 2 else "refuted",
         },
     )
-    # The last call stated `supported` after `refuted`: its recompute wrote the status.
+    # The timed run's last call stated `supported`; this one states `refuted`, so its
+    # recompute writes the status.
     last = (await writer.call(op, **fields, rationale="the last run", status="refuted")).json()
     assert [s["status"] for s in last["status_set"]] == ["refuted"]
     _checked(writer, ch_client, op, "status", timing, base)

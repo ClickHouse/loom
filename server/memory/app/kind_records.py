@@ -436,8 +436,8 @@ async def handle_hypothesis_record(input: HypothesisRecordInput) -> HypothesisRe
         {
             "name": input.name,
             "claim": input.claim,
-            "refutation_criterion": input.refutation_criterion.strip(),
-            "rationale": input.rationale.strip(),
+            "refutation_criterion": input.refutation_criterion,
+            "rationale": input.rationale,
         },
         op="hypothesis.record",
         edges={"depends_on": input.depends_on},
@@ -461,9 +461,9 @@ async def handle_requirement_record(input: RequirementRecordInput) -> Requiremen
         {
             "name": input.name,
             "statement": input.statement,
-            "rationale": input.rationale.strip(),
-            "source": input.source.strip(),
-            "exception": input.exception.strip(),
+            "rationale": input.rationale,
+            "source": input.source,
+            "exception": input.exception,
         },
         op="requirement.record",
         edges={"depends_on": input.depends_on, "derived_from": input.derived_from},

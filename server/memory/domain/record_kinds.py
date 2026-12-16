@@ -14,6 +14,7 @@ which drops a caller's reserved tags and keeps the head's, unless the write runs
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Iterator, Mapping
@@ -23,9 +24,11 @@ from dataclasses import asdict, dataclass, is_dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, cast, get_args
 
+from server.core.datetimes import as_aware_utc
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.decision_schema import SCHEMA_FIELDS as DECISION_FIELDS
 from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.upstream import end_of_second
 
 Kind = Literal["requirement", "hypothesis", "experiment", "decision"]
 SetAsideReason = Literal["priority", "constraint", "scope", "premise", "other"]
@@ -309,6 +312,25 @@ def status_from(assessments: Iterable[Assessment]) -> Assessment | None:
         sorted(told, key=lambda a: a.key),
         key=lambda a: (a.at, _RANK.get(a.outcome, 0), a.source == "experiment"),
     )
+
+
+def writer_assessment(record_json: str, created_at: datetime) -> Assessment | None:
+    """The status a hypothesis's writer stated in a record written at `created_at`, if
+    any, at the time stated and no later than the second the record was written: a stored
+    later time would outrank every experiment until then. A time that does not parse reads
+    as that second. A record that keeps the stated status forward stores this time."""
+    try:
+        fields = json.loads(record_json or "{}")
+    except ValueError:  # a record that does not parse states nothing
+        return None
+    if not isinstance(fields, dict) or not (status := str(fields.get("stated_status") or "")):
+        return None
+    written = end_of_second(as_aware_utc(created_at))
+    try:
+        at = min(as_aware_utc(datetime.fromisoformat(str(fields.get("stated_at")))), written)
+    except ValueError:
+        at = written
+    return Assessment("writer", "", "", status, at, str(fields.get("stated_by") or ""))
 
 
 def reaches(evidence: tuple[str, str], target: tuple[str, str]) -> bool:

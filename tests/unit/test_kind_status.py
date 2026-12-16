@@ -2,7 +2,8 @@
 heads and runs `skip` and `update` on them: a row already holding its status is not
 written; a pass that read older evidence never overwrites a newer status; a pass that wrote
 is checked by the next; a status that keeps moving answers 503; an experiment a reader of
-the hypothesis cannot read assesses nothing; and the reads take the whole namespace."""
+the hypothesis cannot read assesses nothing; the reads take the whole namespace; and the
+records read hold the newest of every hypothesis row's writer, however many write a key."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import dataclasses
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,6 +23,8 @@ from server.memory.app import kind_status
 from server.memory.domain.record_kinds import KindHead
 from server.memory.domain.upstream import Edge
 from server.memory.store import KindRecord, operator_edges, pg_memory
+from server.memory.store.records import active_kind_records
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.kinds_rows import head
 
 HYP = "hyp:ledger-latency"
@@ -42,6 +46,8 @@ class _World:
         self.edges: list[Edge] = []
         self.heads: dict[str, KindHead] = {"h1": head("hypothesis", ("perf",), memory_id="h1")}
         self.records: list[KindRecord] = []
+        # The writers each pass read the records of.
+        self.writers: list[list[tuple[str, str, str, str]]] = []
         self.passes = 0
         self.scopes: list[Any] = []
         self.writes: list[dict[str, tuple[str, ...]]] = []
@@ -72,9 +78,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.scopes.append(scope)
         return [h for h in w.heads.values() if h.memory_key in keys]
 
-    async def active_kind_records(org: str, ns: str, schema: str, keys: list[str]) -> Any:
+    async def active_kind_records(
+        org: str, ns: str, schema: str, writers: list[tuple[str, str, str, str]]
+    ) -> Any:
         assert schema == "hypothesis"
-        return [r for r in w.records if r.memory_key in keys]
+        w.writers.append(list(writers))
+        return [r for r in w.records if (r.memory_key, *r.identity) in writers]
 
     async def write_versions_by_ids(
         org: str, ids: list[str], update: Any, *, skip: Any, **kw: Any
@@ -144,6 +153,62 @@ def test_a_writers_stated_status_is_an_assessment(world: _World) -> None:
     # Another writer's record states nothing for this row.
     world.records = [KindRecord(HYP, ("b", "-", "-"), "rec-2", fields, written)]
     assert _recompute()[0].status_by == "exp:a"
+
+
+def test_recompute_reads_the_record_of_every_hypothesis_row_it_read(world: _World) -> None:
+    # Sixty writers at one key: the one that stated a status sorts last and keeps it.
+    agents = [f"agent-{i:02d}" for i in range(60)]
+    world.heads = {a: head("hypothesis", (), memory_id=a, agent=a) for a in agents}
+    world.heads["fact"] = head("semantic", (), memory_id="fact", agent="agent-zz")
+    fields = json.dumps({"stated_status": "refuted", "stated_at": T0.isoformat()})
+    world.records = [KindRecord(HYP, (agents[-1], "-", "-"), "rec-1", fields, T0)]
+    out = _recompute()
+    assert [(s.agent, s.status, s.status_by) for s in out] == [(agents[-1], "refuted", "writer")]
+    # The fact's row at the key is no hypothesis: no record of its writer is read.
+    assert world.writers[0] == [(HYP, a, "-", "-") for a in agents]
+
+
+def test_active_kind_records_reads_the_newest_record_of_each_named_writer(
+    tmp_path: Path,
+) -> None:
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = KeptCH(tmp_path, ddl("memory_records"))
+
+    def record(n: int, agent: str, status: str, key: str = HYP) -> dict[str, Any]:
+        return {
+            "record_id": f"00000000-0000-0000-0000-{n:012d}",
+            "org": "o",
+            "namespace": "n",
+            "schema_id": "00000000-0000-0000-0000-0000000000a1",
+            "schema_name": "hypothesis",
+            "memory_key": key,
+            "identity_agent": agent,
+            "record_json": json.dumps({"stated_status": status}),
+            "version": 100 + n,
+            "created_at": "2026-12-14 09:30:00",
+        }
+
+    agents = [f"agent-{i:02d}" for i in range(60)]
+    rows = [record(i, a, "open") for i, a in enumerate(agents)]
+    # The last writer's two racing records, the newer read; a writer not named; a named
+    # writer's record at another key.
+    rows += [record(60, agents[-1], "refuted"), record(61, "agent-60", "supported")]
+    rows += [record(62, agents[0], "supported", key="hyp:other")]
+    cols = ", ".join(rows[0])
+    data = "\n".join(json.dumps(r) for r in rows)
+    asyncio.run(
+        ch.execute(
+            f"INSERT INTO loom.memory_records ({cols}) "
+            f"SELECT {cols} FROM format(JSONEachRow, $${data}$$)"
+        )
+    )
+    writers = [(HYP, a, "-", "-") for a in agents]
+    got = asyncio.run(active_kind_records("o", "n", "hypothesis", writers, ch=ch))
+    assert sorted((r.memory_key, *r.identity) for r in got) == writers
+    stated = {r.identity[0]: json.loads(r.record_json)["stated_status"] for r in got}
+    assert stated[agents[-1]] == "refuted" and stated[agents[0]] == "open"
+    assert asyncio.run(active_kind_records("o", "n", "hypothesis", [], ch=ch)) == []
 
 
 def test_a_stated_time_reads_no_later_than_the_second_its_record_was_written(

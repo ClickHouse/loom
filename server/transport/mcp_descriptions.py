@@ -2550,9 +2550,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.record.write": (
         "Write one typed record (schema name + fields, optional validity "
-        "window); a newer record for the same key supersedes the old. Under the requirement, "
-        "hypothesis and experiment schemas it supersedes only the same writer's (agent, "
-        "user, session) record."
+        "window); a newer record for the same key supersedes the old. Under the decision, "
+        "requirement, hypothesis and experiment schemas it restates the record from the "
+        "call, so a field left out is cleared, and under the last three it supersedes only "
+        "the same writer's (agent, user, session) record."
     ),
     "memory.record.query": (
         "Typed records of one schema by field filters and predicates, as of a time."

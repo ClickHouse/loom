@@ -236,8 +236,10 @@ stored and found (`server/memory/domain/memory_types.py`):
   `hypothesis.record` write such rows with a record of their fields
   ([recorded requirements and hypotheses](../features/tasks-and-decisions.md#recorded-requirements-and-hypotheses)).
   A hypothesis's status is the latest of its writer's stated status and the `supports`,
-  `validates` or `refutes` links into it from experiment rows that a writer's first record
-  of the key reads; a link written after that leaves the status as it is.
+  `validates` or `refutes` links into it from experiment rows. A link written later is
+  read the next time a record at the key recomputes the status (any writer's first record
+  of the key, a record over a row nothing assessed, or a record with `status`), and each
+  recompute sets every hypothesis row at the key.
 - **Refuted and set-aside rows** stay findable, and every printed line that serves one
   carries its label:
   `(refuted by exp:latency-run, 14 Dec)`,
@@ -1293,7 +1295,7 @@ unattested `external` rows out of its synthesis
 | The resumable state of one line of work                    | **Session briefs**, `session.brief_*`               | A brief is restored by choice, never ranked into another task's answer.                             |
 | A document, spec or runbook; anything over a few kilobytes | **Knowledge**, `knowledge.add` / `knowledge.upsert` | Documents are chunked by heading; a memory is embedded from an excerpt of at most 1,200 characters. |
 | A chat turn log                                            | **Conversations**, `conversation.*`                 | Turns are evidence, not beliefs; `memory.recall` reads the turns an extraction used.                |
-| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field and filter exactly.                                                     |
+| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field (a kind's record is restated whole) and filter exactly.                 |
 | Always-loaded persona or preferences                       | **Profile**, `profile.*`                            | Fetched by label every time; ranking it against questions wastes the slot.                          |
 
 For documents: store the document in knowledge and write one short memory under a

@@ -878,15 +878,17 @@ from and are watched the same way, and rows that rest on the requirement are tol
 changes.
 
 A hypothesis reads `open` until something assesses it. Its writer states `open`,
-`supported` or `refuted` with `status`. A writer's first record of the key, and a record
-over a row nothing has assessed yet, also read the `supports`, `validates` or `refutes`
-links already into the key from experiment rows. The status a read serves in `kind_state`
+`supported` or `refuted` with `status`, and the `supports`, `validates` or `refutes` links
+into the key from experiment rows assess it too. The status a read serves in `kind_state`
 is the latest of these assessments: `status_by` is `writer` for a stated status, or the
-experiment's key. A link written after that record leaves the status as it is: once a
-result supports or refutes the hypothesis, record it again with `status`. Recording an
-assessed row again without `status` keeps its status. The record keeps the writer's stated
-status through that and through a `memory.record.write` under the `hypothesis` schema,
-which refuses `stated_status`, `stated_at` and `stated_by`.
+experiment's key. A link written later is read the next time a record at the key
+recomputes the status: any writer's first record of the key, a record over a row nothing
+has assessed yet, or a record with `status`. Each recompute sets every hypothesis row at
+the key, so another writer's record can change this writer's status. Once a result
+supports or refutes the hypothesis, record it again with `status`. A record without
+`status` over an assessed row recomputes nothing, and the record keeps the writer's stated
+status through it and through a `memory.record.write` under the `hypothesis` schema, which
+refuses `stated_status`, `stated_at` and `stated_by`.
 
 ### Extract decisions from a document
 

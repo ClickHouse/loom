@@ -113,9 +113,13 @@ class StatusSet(BaseModel):
     status_on: str = ""
 
 
-# Text a record op needs, stored stripped: whitespace alone answers 422 before any write.
+# Text a record op takes, stored stripped; whitespace alone in a needed field answers 422
+# before any write.
 _Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 _Sentences = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+_Rationale = Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
+_Line = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+_Condition = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
 
 
 class KindRecordInput(BaseModel):
@@ -146,11 +150,12 @@ class HypothesisRecordInput(KindRecordInput):
     # The claim, as one or two sentences.
     claim: _Sentences
     # What result would show the claim wrong.
-    refutation_criterion: str = Field(default="", max_length=1000)
+    refutation_criterion: _Condition = ""
     # Why the team expects it to hold.
-    rationale: str = Field(default="", max_length=4000)
-    # open, supported or refuted, stated by the hypothesis's writer; unset keeps the status
-    # it has.
+    rationale: _Rationale = ""
+    # open, supported or refuted, stated by the hypothesis's writer; unset keeps a status
+    # already set, and a first record, or one over a row nothing assessed, reads the
+    # evidence at the key.
     status: Literal["open", "supported", "refuted"] | None = None
 
 
@@ -158,11 +163,11 @@ class RequirementRecordInput(KindRecordInput):
     # What is required, as one or two sentences.
     statement: _Sentences
     # Why it is required.
-    rationale: str = Field(default="", max_length=4000)
+    rationale: _Rationale = ""
     # Where it comes from: a customer, a contract, a regulation, a person.
-    source: str = Field(default="", max_length=500)
+    source: _Line = ""
     # When it does not apply.
-    exception: str = Field(default="", max_length=1000)
+    exception: _Condition = ""
     # Keys of memories it is derived from; each becomes a watched derived_from edge.
     derived_from: list[str] = Field(default_factory=list, max_length=20)
 

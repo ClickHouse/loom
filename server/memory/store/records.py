@@ -148,9 +148,9 @@ LIMIT 1"""
 _ACTIVE_RECORD_ROW = _active_record_row()
 _ACTIVE_RECORD_ROW_OF = _active_record_row(_OF_WRITER)
 
-# Each identity's newest active record of one schema at a key list: two writes of one
-# identity that race both close the older record and both insert, and `active_record`
-# reads the newer.
+# The newest active record of one schema of each named writer at its key: two writes of
+# one identity that race both close the older record and both insert, and `active_record`
+# reads the newer. One row a writer, so `lim`, the number of writers bound, never cuts.
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_KIND_RECORDS = f"""
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
@@ -158,11 +158,11 @@ SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS r
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND memory_key IN {{keys:Array(String)}}
+  AND (memory_key, identity_agent, user_id, session_id)
+      IN {{writers:Array(Tuple(String, String, String, String))}}
 ORDER BY memory_key, identity_agent, user_id, session_id, version DESC
 LIMIT 1 BY memory_key, identity_agent, user_id, session_id
 LIMIT {{lim:UInt32}}"""
-# not a setting: the read's cap is this many writers' records a key, times the keys
-KIND_RECORDS_PER_KEY = 50
 
 # The active decision records of several keys, each with its version's id and whether
 # its writer's live row records it as proposed: the stage is on the row, not the record.
@@ -499,22 +499,21 @@ async def active_kind_records(
     org: str,
     namespace: str,
     schema: str,
-    keys: Sequence[str],
+    writers: Sequence[tuple[str, str, str, str]],
     *,
     ch: _CHClient | None = None,
 ) -> list[KindRecord]:
-    """Each writer's newest active record of `schema` at `keys`, the keys bound a slice at
-    a time. Read from ClickHouse under either authority, as every record is."""
-    if not keys:
-        return []
-    params = {
-        "org": org,
-        "ns": namespace,
-        "schema": schema,
-        "keys": list(keys),
-        "lim": KIND_RECORDS_PER_KEY * len(keys),
-    }
-    rows = await query_all_sliced(ch or _default_client(), _ACTIVE_KIND_RECORDS, params, "keys")
+    """The newest active record of `schema` of each of `writers`, as (memory_key, agent,
+    user_id, session_id), the writers bound a slice at a time; a writer with none is
+    absent. Read from ClickHouse under either authority, as every record is."""
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "schema": schema}
+    rows: list[dict[str, Any]] = []
+    for part in chunks(list(writers)):
+        keys = sorted({key for key, *_ in part})
+        rows += await ch.query_all(
+            _ACTIVE_KIND_RECORDS, params | {"keys": keys, "writers": part, "lim": len(part)}
+        )
     return [
         KindRecord(
             str(r["memory_key"]),

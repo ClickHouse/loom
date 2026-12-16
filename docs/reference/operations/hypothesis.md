@@ -30,7 +30,7 @@ Record a hypothesis: a claim the team expects to test, with what would show it w
 | `claim` | `str` | required | The claim, as one or two sentences. |
 | `refutation_criterion` | `str` | `''` | What result would show the claim wrong. |
 | `rationale` | `str` | `''` | Why the team expects it to hold. |
-| `status` | `Literal['open', 'supported', 'refuted'] \| None` | `None` | open, supported or refuted, stated by the hypothesis's writer; unset keeps the status it has. |
+| `status` | `Literal['open', 'supported', 'refuted'] \| None` | `None` | open, supported or refuted, stated by the hypothesis's writer; unset keeps a status already set, and a first record, or one over a row nothing assessed, reads the evidence at the key. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
