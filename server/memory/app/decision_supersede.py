@@ -2,9 +2,10 @@
 decision their successor. Same-key supersession's steps
 (`key_supersession.supersede_same_key_rows`) over other keys, with the caller's authority:
 team rows and the caller's own rows retire; another person's row, a pinned or locked one,
-or one that outranks the new row is reported and stays live. The same call sent again
-answers a key whose rows already left behind its decision as superseded, so a call that
-failed after rows retired closes their records when it is sent again."""
+or one that outranks the new row is reported and stays live, and a new decision stored as
+a proposal retires nothing. The same call sent again answers a key whose rows already
+left behind its decision as superseded, so a call that failed after rows retired closes
+their records when it is sent again."""
 
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ from server.memory.app.auto_resolution import (
 )
 from server.memory.domain import lock
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision_key
-from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.domain.temporal_sql import LIVE_STATUSES, PROPOSED_STATUS
 from server.memory.store import MemoryRow, next_version, tombstone_kind_records
 
 _PINNED_OR_LOCKED = (
@@ -46,6 +47,10 @@ _OUTRANKED = (
     "flagged for review"
 )
 _OTHERS = "a decision of another person or session; its writer supersedes it"
+_AWAITS_REVIEW = (
+    "this decision waits for review; once a person accepts it, record it again with the "
+    "same fields and supersedes"
+)
 _UNKNOWN = "no live decision you can read at this key in {namespace}"
 _SAME = "this is the key this call records"
 
@@ -93,8 +98,13 @@ async def supersede_keys(
     A key whose rows already left behind `new_memory_id` (the same call, sent again after
     it failed) answers as superseded, and its record closes too. A retirement no read
     confirmed raises BackendUnavailableError before any record closes. A key outside the
-    caller's read scope answers as one that holds no live decision."""
+    caller's read scope answers as one that holds no live decision. A new row the
+    namespace's review rule stored as a proposal retires nothing: every key answers
+    `not_permitted`."""
     keys = list(dict.fromkeys(k.strip() for k in input.supersedes))
+    if new_row.get("status") == PROPOSED_STATUS:
+        # Served to no one until a person accepts it, so nothing may leave behind it.
+        return SupersedeResult([], [_not_permitted(k, _AWAITS_REVIEW) for k in keys])
     unknown = _UNKNOWN.format(namespace=input.namespace)
     wanted = [k for k in keys if k != new_key and is_decision_key(k)]
     rows = await _decision_rows(input, wanted, new_memory_id)

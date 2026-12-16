@@ -41,9 +41,9 @@ NONE_RESTING: Final = RestingDocuments([], 0)
 
 
 def _joined(keys: Sequence[str]) -> str:
-    if len(keys) < 2:
-        return "".join(keys)
-    return f"{', '.join(keys[:-1])} and {keys[-1]}"
+    """`a`, `a and b`, `a, b and c`: `sentence` is only called with the keys that changed."""
+    *head, last = keys
+    return f"{', '.join(head)} and {last}" if head else last
 
 
 async def resting_documents(

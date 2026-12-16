@@ -456,11 +456,11 @@ own rows (no user and no session) and their own (their user, in no session or th
 the keys it superseded in `superseded_keys`, and each other key in `supersedes_skipped` with a `reason` and a
 `message`:
 
-| `reason`        | When                                                                                                                                                                                                                                                                                                                         |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unknown`       | No live decision you can read is at the key: none was recorded, every row is deleted or retired other than behind this decision, the key is outside your read scope, or the text is no decision key. One message covers each case, so the answer never says that a decision you cannot read exists.                          |
-| `same_key`      | The key this call records.                                                                                                                                                                                                                                                                                                   |
-| `not_permitted` | A decision of another person, or of another of your sessions, is live at the key (its writer supersedes it); a row is pinned or locked (an admin unpins it with `memory.unpin` or unlocks it with `memory.unlock`); or a row stands above the new decision (attested, or from a more trusted source), and both go to review. |
+| `reason`        | When                                                                                                                                                                                                                                                                                                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unknown`       | No live decision you can read is at the key: none was recorded, every row is deleted or retired other than behind this decision, the key is outside your read scope, or the text is no decision key. One message covers each case, so the answer never says that a decision you cannot read exists.                                                                |
+| `same_key`      | The key this call records.                                                                                                                                                                                                                                                                                                                                         |
+| `not_permitted` | A decision of another person, or of another of your sessions, is live at the key (its writer supersedes it); a row is pinned or locked (an admin unpins it with `memory.unpin` or unlocks it with `memory.unlock`); or a row stands above the new decision (attested, or from a more trusted source), and both go to review; or the new decision waits for review. |
 
 The rows that may retire do even when another writer's row keeps the key live; that key is answered `not_permitted`
 and its record stays active. Each retirement is recorded as `memory.auto_supersede` with reason
@@ -468,6 +468,10 @@ and its record stays active. Each retirement is recorded as `memory.auto_superse
 
 - **A proposal**: with `stage: "proposed"` the call is refused with 422 `VALIDATION_FAILED`, reason
   `supersedes_proposed`, and nothing is written. A proposal supersedes nothing.
+- **A decision waiting for review**: where [the review rule](memory/writing.md#the-review-rule) is on, a decision
+  recorded for the whole namespace by a writer who is not a person is stored as a proposal, which no read serves until
+  a person accepts it. It supersedes nothing: every named key is answered `not_permitted`, and each named decision
+  stays served. Once the decision is accepted, the same call again restates it unchanged and supersedes.
 - **A failure after the write**: the call answers a 5xx naming the recorded key: 503 `BACKEND_UNAVAILABLE` when the
   store did not answer or did not confirm a retirement, otherwise the failure's own server status or 500. The same
   call again re-records the same text, which changes nothing, and supersedes.

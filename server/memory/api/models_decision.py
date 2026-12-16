@@ -109,8 +109,8 @@ class SupersedeSkipped(BaseModel):
 
     key: str
     # `unknown` (no live decision you can read at the key), `same_key` (the key this call
-    # records) or `not_permitted` (a decision of another person or session, or a pinned,
-    # locked or more trusted one).
+    # records) or `not_permitted` (a decision of another person or session, a pinned,
+    # locked or more trusted one, or this decision waits for review).
     reason: Literal["unknown", "same_key", "not_permitted"]
     # The reason in words.
     message: str

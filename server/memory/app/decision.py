@@ -49,7 +49,6 @@ from server.memory.api.models_decision import (
     DecisionRecordInput,
     DecisionRecordOutput,
     DecisionRow,
-    SupersedeSkipped,
 )
 from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.api.models_search import MemorySearchInput
@@ -57,7 +56,7 @@ from server.memory.app import decisions as svc
 from server.memory.app import upstream_settle
 from server.memory.app.answer_provenance import record_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
-from server.memory.app.decision_supersede import supersede_keys
+from server.memory.app.decision_supersede import SupersedeResult, supersede_keys
 from server.memory.app.kind_edges import edge_input, edge_keys, link_structural
 from server.memory.app.kind_records import ensure_kind_schema, writer_heads
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
@@ -562,9 +561,9 @@ async def handle_decision_record(
     edges = await _link_causes(input, key, payload["outcome"], evidence)
     if failed:
         raise _not_linked(failed, key, written.record_id)
-    superseded, skipped = await _supersede(input, key, written)
+    supersede = await _supersede(input, key, written)
     revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
-    changed = [*superseded, *revised]
+    changed = [*supersede.superseded_keys, *revised]
     resting = await _resting(input.org, input.namespace, changed)
     return DecisionRecordOutput(
         memory_key=key,
@@ -579,8 +578,8 @@ async def handle_decision_record(
         notes_settled=check.settled(),
         answered_via=provenance.answered_via,
         addressed_to=provenance.addressed_to,
-        superseded_keys=superseded,
-        supersedes_skipped=skipped,
+        superseded_keys=supersede.superseded_keys,
+        supersedes_skipped=supersede.skipped,
         resting_documents=resting.listed,
         resting_documents_total=resting.total,
         ignored_args=not_applied,
@@ -604,14 +603,14 @@ _SUPERSEDES_PROPOSED = (
 
 async def _supersede(
     input: DecisionRecordInput, key: str, written: WrittenDecision
-) -> tuple[list[str], list[SupersedeSkipped]]:
+) -> SupersedeResult:
     """The keys of `input.supersedes` the decision `key` superseded, and why each other
     was not. The rows it retired are followed beside the response."""
     if not input.supersedes:
-        return [], []
+        return SupersedeResult([], [])
     follows: list[Follow] = []
     try:
-        result = await supersede_keys(
+        return await supersede_keys(
             input,
             new_key=key,
             new_memory_id=written.memory_id,
@@ -630,7 +629,6 @@ async def _supersede(
             agent=input.agent,
             user_id=input.user_id,
         )
-    return result.superseded_keys, result.skipped
 
 
 def _supersede_failed(e: BaseException, key: str, keys: list[str]) -> LoomServerError:
