@@ -600,7 +600,7 @@ async def mark_uncovered(
             )
         if uncovered := await uncovered_of(repo, org, ns, commit, page):
             with own_write_reads():
-                to_mark = await repo.scip_covered_paths(org, ns, sorted(uncovered))
+                to_mark = await repo.scip_rowed_paths(org, ns, sorted(uncovered))
                 if to_mark:
                     to_mark -= await repo.scip_stale_marks(org, ns, tier, paths=sorted(to_mark))
             if to_mark:
@@ -729,7 +729,7 @@ async def _mark_stale(
         # a file the commit lacks keeps its mark while its compiler rows stand: a late
         # batch of an older commit, before the file was added, tombstones none of them
         with own_write_reads():
-            gone -= await repo.scip_covered_paths(org, ns, sorted(gone))
+            gone -= await repo.scip_rowed_paths(org, ns, sorted(gone))
     rows = {prefix + p: commit for p in sorted(skipped)}
     rows.update({prefix + p: REVISION_MARK + commit for p in sorted(uncovered)})
     rows.update({prefix + p: "" for p in sorted((marked & refreshed) | gone)})

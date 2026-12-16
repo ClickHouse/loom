@@ -335,7 +335,7 @@ async def _mark_unlisted(
                 repo, org, ns, delta.commit, [p for p in page if p in held]
             )
             asked = [p for p in page if p not in listed or p in uncovered]
-            to_mark = await repo.scip_covered_paths(org, ns, asked)
+            to_mark = await repo.scip_rowed_paths(org, ns, asked)
             if to_mark:
                 to_mark -= await repo.scip_stale_marks(org, ns, "go", paths=sorted(to_mark))
         if to_mark:

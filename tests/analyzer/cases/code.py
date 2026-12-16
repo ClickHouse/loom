@@ -422,6 +422,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.outline_for_path(ORG, NS, "src/a.py")
     await repo.class_skeleton_chunk(ORG, NS, "src/a.py", "Klass")
     await repo.scip_covered_paths(ORG, NS, ["src/a.py"])
+    # a revision mark's rows: the symbols, then the edges of the paths they lack
+    await repo.scip_rowed_paths(ORG, NS, ["src/a.py"])
     # Code.verify_citations file rows + chunk spans per cited path
     await repo.file_rows_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
     await repo.chunk_spans_for_paths(ORG, NS, ["src/a.py", "src/b.py"])

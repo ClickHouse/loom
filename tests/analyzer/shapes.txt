@@ -3328,6 +3328,7 @@ cc6780610523	DELETE FROM loom.documents WHERE ((org = {org:String} AND user_id =
 cc6fb21a8392	SELECT namespace, name, seq, act, revision, content_sha256, description, listed, actor, source_class, at, op_names FROM loom.skills WHERE org = {org:String} AND namespace = {ns:String} ORDER BY name,
 cc8b705f6161	SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} ORDER BY version DESC LIMIT {lim:UInt
 cc90e7a5a7d1	INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, actor, written_at) SELECT {org:String}, {ns:String}, ?, {value:String}, JSONMergePatch(toJSONString(mapFilter((k, v) -> v != ?
+cc91547a73dc	SELECT DISTINCT path FROM ( SELECT path FROM loom.code_edges WHERE org = {org:String} AND namespace = {ns:String} AND tier = ? AND path IN {paths:Array(String)} GROUP BY edge_kind, to_symbol_id, from_
 cca5aae3c65b	SELECT count() AS n FROM loom.code_answers WHERE org = {org:String} AND hasAny(memory_keys, {keys:Array(String)})
 cca77084f041	SELECT session_id AS sid, argMax(client_v, ts_v) AS session_client, argMax(actor_v, ts_v) AS session_actor, min(ts_v) AS first_seen, max(ts_v) AS last_seen, arraySlice(arraySort(groupUniqArray(namespa
 ccb7e2e443b4	SELECT toUInt64(count()) AS n, sumForEach( arrayMap(t -> toUInt64(position(concat(?, lexemes, ?), concat(?, t, ?)) > ?), {tokens:Array(String)}) ) AS dfs FROM loom.code_pr_history FINAL WHERE org = {o

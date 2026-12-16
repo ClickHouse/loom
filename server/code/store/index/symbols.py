@@ -623,6 +623,32 @@ class SymbolsMixin(CodeRepoBase):
             covered |= {str(r["path"]) for r in rows}
         return covered
 
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        """Paths the compiler tier holds a live row for, a symbol or an edge from the file:
+        the rows a revision mark keeps from reading as current (`scip_stale_paths`). A
+        file can hold edges and no symbol (one of only `#include` lines), so the paths
+        `scip_covered_paths` lacks are read again from the edges, the live version of
+        each edge's key as `live_edges_for_paths` reads it, in lists that each fit one
+        HTTP form field (`chunks`)."""
+        rowed = await self.scip_covered_paths(org, ns, paths)
+        for part in chunks([p for p in dict.fromkeys(paths) if p not in rowed]):
+            rows = await self._ch.query_all(
+                """
+                SELECT DISTINCT path
+                FROM (
+                    SELECT path
+                    FROM loom.code_edges
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND tier = 'scip' AND path IN {paths:Array(String)}
+                    GROUP BY edge_kind, to_symbol_id, from_symbol_id, path, line
+                    HAVING argMax(tombstoned_at IS NULL, version) = 1
+                )
+                """,
+                {"org": org, "ns": ns, "paths": part},
+            )
+            rowed |= {str(r["path"]) for r in rows}
+        return rowed
+
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
         wrote the file's row after the time the watermark of the tier that owns the file

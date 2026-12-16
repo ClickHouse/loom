@@ -58,7 +58,7 @@ class _Uploads:
         self.late: list[str] = []  # rows that landed after the first read
         self.pages: list[tuple[str, datetime | None]] = []  # each read's `after`, `since`
         self.mark_reads: list[list[str] | None] = []  # the paths each marks read asked for
-        self.covered_reads: list[tuple[list[str], bool]] = []  # paths asked, in a fence
+        self.rowed_reads: list[tuple[list[str], bool]] = []  # paths asked, in a fence
         self.producers: list[str] = []  # each batch's, when they differ
         self.fences: list[list[tuple[str, str]]] = []  # each file-rows fence taken
         self.fenced = False  # one is held now
@@ -143,8 +143,8 @@ class _Uploads:
             if k.startswith(prefix) and v.startswith("revision:")
         }
 
-    async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
-        self.covered_reads.append((list(paths), self.fenced))
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        self.rowed_reads.append((list(paths), self.fenced))
         return set(paths) & self.rows
 
     async def scip_stale_marks(
@@ -282,7 +282,7 @@ async def test_a_go_batch_marks_in_its_fence_a_later_row_of_a_file_it_holds(
         ("marks", {"scip_stale:go:b/y.go": f"revision:{C}"}),
         ("scip_commit_go", C),
     ]
-    assert repo.covered_reads[-1] == (["b/y.go"], True)
+    assert repo.rowed_reads[-1] == (["b/y.go"], True)
 
 
 @pytest.mark.asyncio
@@ -429,7 +429,7 @@ async def test_a_go_batch_marks_in_its_fence_a_row_that_landed_after_its_first_r
     repo = _Uploads([_module_b()], rows={"a/x.go", "a/late.go"}, written=["a/x.go"])
     repo.late = ["a/late.go"]
     assert not (await _run(monkeypatch, repo)).errors
-    assert repo.covered_reads == [(["a/x.go"], False), (["a/late.go"], True)]
+    assert repo.rowed_reads == [(["a/x.go"], False), (["a/late.go"], True)]
     assert repo.writes == [
         ("marks", {"scip_stale:go:a/x.go": C}),
         ("marks", {"scip_stale:go:a/late.go": C}),

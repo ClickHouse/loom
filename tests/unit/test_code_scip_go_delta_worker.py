@@ -895,7 +895,7 @@ async def _marking_pass(
     monkeypatch.setattr(w, "_tracked_files", tracked)
     repo = _stateful_repo(state)
     repo.consistent = []
-    repo.scip_covered_paths.side_effect = covered
+    repo.scip_rowed_paths.side_effect = covered
     repo.live_scip_paths.side_effect = live
     repo.scip_stale_marks.side_effect = marks
     repo.scip_revision_marks.side_effect = revision_marks
@@ -1185,7 +1185,7 @@ async def test_a_retry_ends_the_marks_and_the_retry_only_of_the_modules_whose_ou
     )
     monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
     repo = _marked_repo(state)
-    repo.scip_covered_paths.return_value = ["a/b/main.go"]
+    repo.scip_rowed_paths.return_value = ["a/b/main.go"]
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         res = await w.run_pass()
@@ -2277,7 +2277,7 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
         return entry and {**entry, "version": versions.get(key, 0)}
 
     repo.get_state_entry.side_effect = get_state_entry
-    repo.scip_covered_paths.return_value = ["a/x.go"]
+    repo.scip_rowed_paths.return_value = ["a/x.go"]
     built = case in ("module built", "superseded in build")
 
     async def stale_marks(org, ns, tier, *, value=None, **_):

@@ -216,13 +216,15 @@ async def test_a_gitlink_at_a_marked_path_is_gone(
     assert await _marks(repo) == set()
 
 
+@pytest.mark.parametrize("symbols", [True, False], ids=["symbols", "edges-only"])
 async def test_a_late_batch_of_a_commit_before_the_file_keeps_its_revision_mark(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symbols: bool
 ) -> None:
     """The second commit adds `LATE`, and its apply marked the file against it, as a move
     marks a fast-tier row of a later commit whose bytes the build lacks. A late, empty
     batch of the first commit, before the file was added, tombstones none of the second's
-    rows: the mark stands while they do, and the deletion that retires them ends it."""
+    rows: the mark stands while they do, an edge alone included (a file of only
+    `#include` lines holds no symbol), and the deletion that retires them ends it."""
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
 
     work = _mirror(tmp_path)
@@ -231,7 +233,10 @@ async def test_a_late_batch_of_a_commit_before_the_file_keeps_its_revision_mark(
     (work / LATE).write_text("int z;\n")
     second = _commit(work, "add late")
     repo = _world(tmp_path, monkeypatch, work)
-    delta = ScipDelta(commit=second, files=[_file(second, LATE)])
+    late = _file(second, LATE)
+    if not symbols:
+        late = late.model_copy(update={"symbols": []})
+    delta = ScipDelta(commit=second, files=[late])
     await apply_delta(repo, ORG, NS, delta, tier="clang")
     await repo.set_states(ORG, NS, {f"{SCIP_STALE_PREFIX}clang:{LATE}": REVISION_MARK + second})
     assert await _marks(repo) == {LATE}

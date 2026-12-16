@@ -858,7 +858,7 @@ async def _mark_unbuilt(
         paths = module_files(changed, dirs, modules)
         if whole := {m for m in modules if _module_file_changed(m, changed)}:
             paths += module_files(await _tracked_files(checkout, whole), dirs, whole)
-        to_mark = set(await repo.scip_covered_paths(cfg.org, cfg.namespace, sorted(set(paths))))
+        to_mark = set(await repo.scip_rowed_paths(cfg.org, cfg.namespace, sorted(set(paths))))
     else:
         live = await repo.live_scip_paths(cfg.org, cfg.namespace)
         to_mark = set(module_files(live, dirs, modules))
