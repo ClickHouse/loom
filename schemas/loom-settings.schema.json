@@ -1802,11 +1802,23 @@
           "type": "number",
           "description": "Score at or above which a candidate is `related`."
         },
+        "code_pr_decisions_interval_seconds": {
+          "default": 300,
+          "minimum": 30,
+          "type": "integer",
+          "description": "Seconds between passes of the code_pr_decisions worker, which reads the merged PR descriptions the PR history pass queued; it runs while PR history is on."
+        },
+        "code_pr_decisions_max_per_day": {
+          "default": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Merged PRs whose descriptions read-back reads per repository per UTC day; the rest wait for a later day, for at most 7 days after they were queued."
+        },
         "code_pr_decisions_min_chars": {
           "default": 280,
           "minimum": 0,
           "type": "integer",
-          "description": "Characters of a merged PR's title and description, stripped of the Loom block, HTML comments, checkbox lines and CI blocks, below which read-back calls no model."
+          "description": "Characters of a merged PR's title and description, stripped of the Loom block, HTML comments, checkbox lines and CI blocks, below which read-back calls no model, unless it read an earlier text of the PR."
         },
         "code_pr_history_enabled": {
           "default": false,
@@ -7102,7 +7114,7 @@
           "default": 30,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
+          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also the lease of a content send's delivery row (evidence, chunks, user corrections), which an erasure waits out when its sender stopped; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
         },
         "pg_delivery_max_attempts": {
           "default": 10,

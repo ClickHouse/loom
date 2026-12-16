@@ -2576,10 +2576,12 @@ export interface CodeRepoSetPrDecisionsInput {
   org: string;
   namespace: string;
   offers?: boolean | null;
+  read_back?: boolean | null;
 }
 
 export interface CodeRepoPrDecisionsEffects {
   offers?: string;
+  read_back?: string;
 }
 
 export interface CodeRepoSetPrDecisionsOutput {
@@ -2587,7 +2589,12 @@ export interface CodeRepoSetPrDecisionsOutput {
   namespace: string;
   offers: boolean;
   previous_offers: boolean;
+  read_back: boolean;
+  previous_read_back: boolean;
+  read_back_since?: string;
   effects: CodeRepoPrDecisionsEffects;
+  inactive_because?: Array<"forge_unsupported" | "pr_history_off" | "awaiting_first_index" | "no_model">;
+  inactive_lines?: string[];
   set_at?: string;
 }
 
@@ -2730,7 +2737,11 @@ export interface CodeRepoDocuments {
 export interface CodeRepoPrDecisions {
   namespace: string;
   offers?: boolean;
+  read_back?: boolean;
+  read_back_since?: string;
   effects?: CodeRepoPrDecisionsEffects;
+  inactive_because?: Array<"forge_unsupported" | "pr_history_off" | "awaiting_first_index" | "no_model">;
+  inactive_lines?: string[];
   undecided?: number | null;
   set_at?: string;
 }
@@ -21377,7 +21388,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.remove_all", group: "code", method: "repoRemoveAll", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 120000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "code.repo.set_access", group: "code", method: "repoSetAccess", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""} },
-  { name: "code.repo.set_pr_decisions", group: "code", method: "repoSetPrDecisions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "code.repo.set_pr_decisions", group: "code", method: "repoSetPrDecisions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"read_back": "read_back"} },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "code.repo_group.delete", group: "code", method: "repoGroupDelete", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },

@@ -7717,6 +7717,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "audit.list": {"document": "", "document_day": "", "document_source": ""},
     "code.review_brief": {"order": ""},
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    "code.repo.set_pr_decisions": {"read_back": "read_back"},
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
     "namespace.register": {
@@ -11258,19 +11259,21 @@ class CodeRepoSetDocumentsOutput(TypedDict, total=False):
 
 
 class CodeRepoSetPrDecisionsInput(TypedDict, total=False):
-    "A maintainer turns decision offers on or off for one repository. `namespace` is the"
+    "A maintainer turns decision offers or read-back on or off for one repository."
 
     org: Required[str]
     namespace: Required[str]
     offers: NotRequired[Optional[bool]]
+    read_back: NotRequired[Optional[bool]]
 
 
 class CodeRepoSetPrDecisionsBody(TypedDict, total=False):
-    "A maintainer turns decision offers on or off for one repository. `namespace` is the"
+    "A maintainer turns decision offers or read-back on or off for one repository."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     offers: NotRequired[Optional[bool]]
+    read_back: NotRequired[Optional[bool]]
 
 
 class CodeRepoSetPrDecisionsOutput(TypedDict, total=False):
@@ -11278,12 +11281,20 @@ class CodeRepoSetPrDecisionsOutput(TypedDict, total=False):
     namespace: Required[str]
     offers: Required[bool]
     previous_offers: Required[bool]
+    read_back: Required[bool]
+    previous_read_back: Required[bool]
+    read_back_since: NotRequired[str]
     effects: Required["CodeRepoPrDecisionsEffects"]
+    inactive_because: NotRequired[
+        list[Literal["forge_unsupported", "pr_history_off", "awaiting_first_index", "no_model"]]
+    ]
+    inactive_lines: NotRequired[list[str]]
     set_at: NotRequired[str]
 
 
 class CodeRepoPrDecisionsEffects(TypedDict, total=False):
     offers: NotRequired[str]
+    read_back: NotRequired[str]
 
 
 class CodeRepoSetSourceInput(TypedDict, total=False):
@@ -11489,7 +11500,13 @@ class CodeRepoPrDecisions(TypedDict, total=False):
 
     namespace: Required[str]
     offers: NotRequired[bool]
+    read_back: NotRequired[bool]
+    read_back_since: NotRequired[str]
     effects: NotRequired["CodeRepoPrDecisionsEffects"]
+    inactive_because: NotRequired[
+        list[Literal["forge_unsupported", "pr_history_off", "awaiting_first_index", "no_model"]]
+    ]
+    inactive_lines: NotRequired[list[str]]
     undecided: NotRequired[Optional[int]]
     set_at: NotRequired[str]
 

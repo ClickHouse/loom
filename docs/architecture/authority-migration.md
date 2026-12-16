@@ -75,6 +75,10 @@ pre-copy only makes its scopes copy again.
 - No unfinished mutation on a copied table.
 - No erasure that is queued, in progress or failed. If one is, `--apply` lifts the fence
   and says to start the deployment and let it finish.
+- No document ingestion job that is pending or processing
+  (`authority_mover.check_ingestions_drained`): under the Postgres authority no worker runs
+  a job only ClickHouse holds, and its status reads as not found. If one is, `--apply`
+  refuses as for an erasure; `--precopy` warns while one is.
 
 ## Table classification
 
@@ -90,6 +94,7 @@ Every table the Postgres migrations create has a class, and a unit test
 | `memory_revisions`                                                                       | copied, scope unit             | `loom.memory_versions FINAL`, `seq` 1..n per namespace in `(version, memory_id, agent, user_id, session_id, memory_key)` order; `committed_at` from the version's time; `audit` `{"migrated": true}`; the payload kept only where `CLEARABLE` excludes the row; the typed metadata columns always set |
 | `memory_deliveries`                                                                      | empty by design                | a delivered revision has no row                                                                                                                                                                                                                                                                       |
 | `memory_unconfirmed`                                                                     | empty by design                | a marker is written by a clear or a direct write under the Postgres authority only                                                                                                                                                                                                                    |
+| `content_deliveries`                                                                     | empty by design                | a row is written by a content send under the Postgres authority only and lives for that send                                                                                                                                                                                                          |
 | `memory_journal`, `memory_journal_floor`, `memory_vector_stage`, `memory_redactions`     | empty by design                | a migrated revision is delivered and its vectors are in ClickHouse, no journal partition was dropped, and a redaction under the ClickHouse authority scrubbed its history there                                                                                                                       |
 | `memory_usage_counters`                                                                  | empty by design                | the usage fold writes it under the Postgres authority only; each copied head carries its counts                                                                                                                                                                                                       |
 | `content_keys`                                                                           | empty by design                | the copy stores its rows plain, and a plain row has no key                                                                                                                                                                                                                                            |
