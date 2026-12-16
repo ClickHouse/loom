@@ -109,6 +109,23 @@ async def test_a_request_model_refusal_is_a_known_no_action(
     verify.assert_not_awaited()
 
 
+async def test_a_body_of_more_unknown_keys_than_it_names_is_a_known_no_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a body refused for its count of keys, whose context parses, answers
+    anything but the before-business envelope."""
+    _authenticated(monkeypatch)
+    verify = AsyncMock(side_effect=AssertionError("verification reached"))
+    monkeypatch.setattr(routes, "verify_automation", verify)
+    body, state = _sent("settings_list", {})
+    unknown = {f"k{index}": 0 for index in range(30)}
+    response = await _post(_app(), "settings_list", {**body, **unknown})
+    assert response.status_code == 422
+    answer = response.json()
+    assert cell_each_http._no_action(answer, _TARGET, state) == "INVALID_ARGUMENTS"
+    verify.assert_not_awaited()
+
+
 async def test_a_deadline_inside_finish_after_record_is_not_a_refusal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

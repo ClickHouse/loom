@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   deletedForGoodCount,
+  deleteForGoodBody,
+  heldDeleteBody,
   letBackInRuleConfirm,
+  restorableChoiceBody,
+  seriesBody,
+  type WouldDelete,
   ruleCountLine,
   ruleLabel,
   stopDeletionBody,
@@ -10,6 +15,10 @@ import {
   type RulePreview,
 } from "./knowledgeSources";
 import {
+  documentRule,
+  documentRulesNewestFirst,
+  documentRuleWhen,
+  NOTE_CHARS,
   occurrenceWindow,
   previewLines,
   removeRuleLine,
@@ -181,5 +190,103 @@ describe("the Exclusion rules section's words", () => {
     expect(occurrenceWindow("2026-12-20", "UTC")).toBe("2026-12-20 00:00 to 2026-12-21 00:00 UTC");
     expect(occurrenceWindow("2026-02-30", "UTC")).toBe("");
     expect(occurrenceWindow("2026-12-20", "Mars/Olympus")).toBe("");
+  });
+});
+
+describe("Exclude from its source…'s words", () => {
+  const WOULD = (over: Partial<WouldDelete> = {}): WouldDelete => ({
+    documents: 12,
+    by_type: { meeting_transcript: 12 },
+    decisions_deleted: 30,
+    restorable: false,
+    decisions_kept: 2,
+    decisions_exact: true,
+    documents_on_hold: 0,
+    unknown_time: 0,
+    as_of: "2026-12-13T13:00:00Z",
+    expires_at: "2026-12-13T13:10:00Z",
+    preview_sha256: "a".repeat(64),
+    ...over,
+  });
+
+  // Fails when the restorable choice claims decisions it was not told of, or loses the
+  // ones a person kept.
+  it("the restorable choice names the decisions only once they are counted", () => {
+    const lead = "It leaves search now, and you can let it back in from the source's details (Excluded).";
+    expect(restorableChoiceBody(null)).toBe(lead);
+    expect(restorableChoiceBody({ unfrozen: 0, frozen: 0 })).toBe(lead);
+    expect(restorableChoiceBody({ unfrozen: 1, frozen: 2 })).toBe(
+      `${lead} 1 decision mined from it will be retired. Restoring it within 14 days also brings it back; after that, only the document comes back. 2 decisions a person kept stay, marked 'Source gone'.`,
+    );
+  });
+
+  // Fails when a document that is no transcript is said to be a meeting, or a lower bound
+  // reads as an exact count.
+  it("Delete for good now words a transcript and a document apart", () => {
+    expect(deleteForGoodBody(WOULD({ documents: 1, decisions_deleted: 0, decisions_kept: 0 }), false)).toBe(
+      "Loom deletes this document now, and never reads it again. This cannot be undone.",
+    );
+    expect(deleteForGoodBody(WOULD({ documents: 1, decisions_deleted: 1, decisions_exact: false }), true)).toBe(
+      "Loom deletes this transcript and at least 1 decision mined only from it now, and never reads this meeting again. This cannot be undone. At least 2 decisions a person kept stay, marked 'Source gone'.",
+    );
+    expect(heldDeleteBody("drive-docs", false, null)).toBe(
+      "This document is under a legal hold. Loom keeps it until no hold covers it, then deletes it. drive-docs never reads it again from now.",
+    );
+  });
+
+  // Fails when the series' counts include or leave out the transcript the dialog opened on
+  // wrongly, or held transcripts are counted as deleted within the hour.
+  it("the series choice counts the transcript it opened on with the group it is in", () => {
+    const stops = "Loom stops reading meeting 845 now: none of its meetings is downloaded again.";
+    expect(seriesBody("845", null, false)).toEqual([stops]);
+    expect(seriesBody("845", WOULD({ documents_on_hold: 3 }), false)).toEqual([
+      stops,
+      "Its 12 stored transcripts, this one included, and 30 decisions mined only from them will be deleted for good 1 hour after you confirm.",
+      "2 decisions a person kept stay, marked 'Source gone'.",
+      "3 other stored transcripts are on legal hold and will be deleted when the hold is released.",
+    ]);
+    expect(seriesBody("845", WOULD({ documents: 1, decisions_deleted: 0, decisions_kept: 0 }), false)).toEqual([
+      stops,
+      "This transcript will be deleted for good 1 hour after you confirm.",
+    ]);
+    expect(
+      seriesBody("845", WOULD({ documents: 2, decisions_deleted: 0, decisions_kept: 0, documents_on_hold: 1 }), true),
+    ).toEqual([
+      stops,
+      "2 other stored transcripts will be deleted for good 1 hour after you confirm.",
+      "This transcript is on legal hold and will be deleted when the hold is released.",
+    ]);
+  });
+
+  // Fails when a document rule's row in Excluded leaves its order after the other rules,
+  // its date says it was deleted while a hold keeps it, or a held copy's words stop being
+  // true once the hold is released and the copy deleted (the release adds nothing to
+  // `removed`).
+  it("document rules list newest first, dated as deleted or added", () => {
+    const rules = [
+      RULE({ rule_id: "r_2", kind: "document", created_at: "2026-12-01T00:00:00Z" }),
+      RULE({ rule_id: "r_1" }),
+      RULE({ rule_id: "r_3", kind: "document", created_at: "2026-12-04T00:00:00Z" }),
+    ];
+    expect(documentRulesNewestFirst(rules).map((r) => r.rule_id)).toEqual(["r_3", "r_2"]);
+    expect(documentRuleWhen(RULE({ removed: 1 }))).toBe("on Dec 3, 2026");
+    expect(documentRuleWhen(RULE({ removed: 0 }))).toBe("once no legal hold covers it · added on Dec 3, 2026");
+    expect(documentRuleWhen(RULE({ removed: 1, created_at: null }))).toBe("");
+    expect(documentRuleWhen(RULE({ removed: 0, created_at: null }))).toBe("once no legal hold covers it");
+  });
+
+  // Fails when a long title's note is cut by UTF-16 unit: an emoji across the bound leaves
+  // a lone surrogate, which the server can neither parse nor store, and the server counts
+  // the bound in code points.
+  it("cuts a document rule's note at the server's bound by code point", () => {
+    const title = `${"a".repeat(NOTE_CHARS - 1)}😀 and more`;
+    const { note } = documentRule({ source_uri: "zoom/board", title });
+    expect(note).toBe(`${"a".repeat(NOTE_CHARS - 1)}😀`);
+    expect(Array.from(note!)).toHaveLength(NOTE_CHARS);
+    expect(documentRule({ source_uri: "zoom/board", title: "Board prep" })).toEqual({
+      kind: "document",
+      value: { address: "zoom/board" },
+      note: "Board prep",
+    });
   });
 });

@@ -1,4 +1,4 @@
-"""What a watched edge write settles: `memory.link` and `decision.record`.
+"""What a watched edge write settles: `memory.link` and the record ops.
 
 Before such a write, one read takes the stored `depends_on` and `derived_from` edges out
 of the dependent key and, beside it, one the versions of the dependent key and of the
@@ -416,16 +416,17 @@ async def _upstream_state(
         plan.upstream_not_live = [gone]
 
 
-# --- decision.record -------------------------------------------------------------------
+# --- the record ops ---------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class DependsOnCheck:
-    """What `decision.record` reads before it writes: the notes its `depends_on` edges
-    settle when written again (every row at the decision's key), the notes on the
-    writer's own row that new decision text settles, whether the text is new, the
-    depends_on keys with no history or no live row, and the live watched edges out of the
-    decision by `(to_key, relation)`, whose declaration an edge written again keeps."""
+    """What a record op (`decision.record`, `requirement.record`, `hypothesis.record`) reads
+    before it writes: the notes its watched edges settle when written again (every row at
+    the record's key), the notes on the writer's own row that new text settles, whether the
+    text is new, the keys it rests on with no history or no live row, and the live watched
+    edges out of the record's key by `(to_key, relation)`, whose declaration an edge
+    written again keeps."""
 
     edge_notes: tuple[Note, ...] = ()
     row_notes: tuple[Note, ...] = ()
@@ -440,26 +441,32 @@ class DependsOnCheck:
         return settled_notes([*self.edge_notes, *(() if self.restated else self.row_notes)])
 
 
-async def check_depends_on(
-    org: str, writer: upstream.RowRef, depends_on: Collection[str], statement: str
+async def check_edges(
+    org: str,
+    writer: upstream.RowRef,
+    wanted: Collection[EdgeKey],
+    statement: str,
+    *,
+    op: str,
 ) -> DependsOnCheck:
-    """The reads behind `DependsOnCheck` for a decision written by `writer` (its namespace,
-    identity and key) with `statement` as its text. One edge read; with no depends_on key
-    and no watched edge out of the decision, nothing more."""
+    """The reads behind `DependsOnCheck` for a record written by `writer` (its namespace,
+    identity and key) with `statement` as its text, and its watched edges `wanted`. One
+    edge read; with no edge wanted and no watched edge out of the key, nothing more."""
     namespace, key = writer.namespace, writer.memory_key
     stored = await operator_edges.watched_edge_rows(org, namespace, key)
     live = [r for r in stored if r["tombstoned_at"] is None]
-    if not depends_on and not live:
+    if not wanted and not live:
         return DependsOnCheck()
+    to_keys = list(dict.fromkeys(k for k, _ in wanted))
     scope = request_scope()
     read = await upstream.read_keys(
-        org, namespace, [key, *depends_on, *(str(r["to_key"]) for r in live)], scope=scope
+        org, namespace, [key, *to_keys, *(str(r["to_key"]) for r in live)], scope=scope
     )
-    notes = await _open_notes(org, namespace, key, live, read, scope=scope, op="decision.record")
-    again = {(k, "depends_on") for k in depends_on}
+    notes = await _open_notes(org, namespace, key, live, read, scope=scope, op=op)
+    again = set(wanted)
     mine = notes.get(writer)
     now = datetime.now(UTC)
-    rows = {k: key_rows(read, k, now) for k in depends_on}
+    rows = {k: key_rows(read, k, now) for k in to_keys}
     replaced = [i for r in rows.values() if r.written and not r.live for i in r.replaced]
     chains = await upstream.successor_chains(org, namespace, replaced, scope=scope, now=now)
     gone = (

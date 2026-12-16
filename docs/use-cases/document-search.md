@@ -2,7 +2,7 @@
 title: "ClickHouse Loom: internal docs search linked to code"
 description: ClickHouse Loom searches a team's internal documents and returns cited passages, including documents kept beside the repository they describe.
 seo:
-  title: "ClickHouse Loom: internal docs search linked to code"
+  title: "ClickHouse Loom: document search MCP server for coding agents, with cited passages"
 ---
 
 # ClickHouse Loom: internal docs search linked to code
