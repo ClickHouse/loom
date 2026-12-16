@@ -56,7 +56,7 @@ SITES = {
     "server/auth/self_signup.py::email_in_use": "ch_only: the head's writer or reader under Postgres",
     "server/auth/self_signup.py::provision_account": "ch_only: the head's writer or reader under Postgres",
     "server/auth/self_signup.py::refuse_empowered": "orgs: 503",
-    "server/auth/sso_links.py::attest_domain": "ch_only: the head's writer or reader under Postgres",
+    "server/auth/sso_links.py::_passwordless": "ch_only: the head's writer or reader under Postgres",
     "server/auth/sso_links.py::link_live": "ch_only: the head's writer or reader under Postgres",
     "server/auth/sso_links.py::reached_by_sso": "patch: 503",
     "server/auth/sso_links.py::reaching": "patch: 503",
@@ -85,6 +85,7 @@ SITES = {
     "server/core/pg_registry.py::_upsert_sql": "pg: the head's own statements",
     "server/core/pg_registry.py::autoregister": "pg: the head's own statements",
     "server/core/pg_registry.py::count": "pg: the head's own statements",
+    "server/core/pg_registry.py::count_first": "pg: the head's own statements",
     "server/core/pg_registry.py::exists": "pg: the head's own statements",
     "server/core/pg_registry.py::fetch": "pg: the head's own statements",
     "server/core/pg_registry.py::matches": "pg: the head's own statements",
@@ -130,7 +131,7 @@ SITES = {
     "server/identity/app/namespace.py::delete_namespace": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::handle_namespace_browse": "orgs: 503",
     "server/identity/app/namespace.py::handle_namespace_get": "orgs: 503",
-    "server/identity/app/namespace.py::handle_namespace_list": "ch_only: the head's writer or reader under Postgres",
+    "server/identity/app/namespace.py::_listed_in_clickhouse": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::_write_registered": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace_autoregister.py::ensure_registered": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace_classification.py::restricted_set": "pg: the head, by name (_restricted_in_head)",
@@ -233,6 +234,9 @@ SKIP_SITES = {
 # A `ch_only` function that does not branch itself, and the caller that does.
 BRANCHED_BY = {
     "server/cli/cell_scim.py::_page_sql": "server/cli/cell_scim.py::_page",
+    "server/identity/app/namespace.py::_listed_in_clickhouse": (
+        "server/identity/app/namespace.py::handle_namespace_list"
+    ),
     "server/identity/store/namespaces.py::unclaimed_rows": (
         "server/identity/app/agent_claim.py::_proven"
     ),

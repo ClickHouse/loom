@@ -176,9 +176,10 @@ async def warn_collection_named_namespaces() -> list[str]:
             # The prefix holds no LIKE wildcard, and the name index serves it.
             rows = await pg_registry.select(
                 ("namespace",),
-                "namespace LIKE $1 AND kind NOT IN ('collection', 'personal') AND active "
-                "ORDER BY namespace LIMIT 20",
+                "namespace LIKE $1 AND kind NOT IN ('collection', 'personal') AND active",
                 COLLECTION_PREFIX + "%",
+                order=("namespace",),
+                limit=20,
             )
         else:
             rows = await get_client().query_all(

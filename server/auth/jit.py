@@ -44,7 +44,7 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     from server.core.ch import own_write_reads
 
     if pg.enabled():
-        head = await pg_registry.row(org, namespace)
+        head = await pg_registry.row(org, namespace, ("active", "contact_email", "password_hash"))
         if head is None:
             return None
         return {

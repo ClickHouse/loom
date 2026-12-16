@@ -155,7 +155,11 @@ async def _join(
 
     ch = get_client()
     if pg.enabled():
-        row = await pg_registry.row(input.org, input.namespace)
+        row = await pg_registry.row(
+            input.org,
+            input.namespace,
+            ("visibility", "active", "requires_approval", "kind", "join_policy", "classification"),
+        )
     else:
         row = await ch.query_one(
             """

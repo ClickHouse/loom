@@ -12,10 +12,11 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import asyncpg
 import pytest
+from fastapi import HTTPException, Request
 
 from server import boot
 from server.auth import (
@@ -30,19 +31,23 @@ from server.auth import (
     self_signup,
     sso_links,
 )
-from server.core import grant_cache, pg, pg_generations, pg_listen, pg_mirrors, pg_registry
-from server.core.errors import ValidationError
+from server.cli import hygiene
+from server.core import ch, grant_cache, pg, pg_generations, pg_listen, pg_mirrors, pg_registry
+from server.core.errors import NotFoundError, ValidationError
 from server.core.grant_cache import NAMESPACES
-from server.identity.api.models import NamespaceListInput
+from server.identity.api.models import NamespaceJoinInput, NamespaceListInput
 from server.identity.app import (
     account_admin,
     grants,
+    me_callers,
+    me_routes,
     namespace,
     namespace_kinds,
     namespace_membership,
     namespace_visibility,
 )
 from server.identity.store import namespaces
+from server.memory.app import served_reads
 from server.settings import settings
 from tests.integration._pg_database import own_database
 
@@ -63,6 +68,7 @@ ROWS: list[dict[str, Any]] = [
         "classification": "restricted",
         "title": "Alice's",
         "user_corrections": True,
+        "link_suggestions": False,
     },
     {
         "org": ORG,
@@ -79,9 +85,28 @@ ROWS: list[dict[str, Any]] = [
         "password_hash": "stored-hash",
         "active": False,
     },
-    {"org": ORG, "namespace": "col-stray", "owner_email": "carol"},
-    {"org": ORG, "namespace": "personal-dan", "owner_email": "dan"},
+    # Addresses the router keys after NFKC and lower-casing: fullwidth, and not ASCII.
+    {
+        "org": ORG,
+        "namespace": "col-stray",
+        "owner_email": "carol",
+        "contact_email": "ＣＡＲＯＬ@example.com",
+    },
+    {
+        "org": ORG,
+        "namespace": "personal-dan",
+        "owner_email": "dan",
+        "contact_email": "Dän@example.com",
+    },
     {"org": OTHER, "namespace": "erin", "contact_email": "erin@example.com"},
+    # A trust's agent namespace, released.
+    {
+        "org": ORG,
+        "namespace": agents.namespace("trust", "bot"),
+        "owner_email": "",
+        "tags": [agents.tag("trust")],
+        "active": False,
+    },
 ]
 
 
@@ -121,10 +146,14 @@ async def test_each_read_answers_from_the_head(dsn: str) -> None:
     assert await namespaces.labels(ORG, ["alice", "bob"]) == {
         "alice": {"title": "Alice's", "description": ""}
     }
-    assert await namespaces.user_corrections_switch(ORG, "alice") is True
-    assert await namespaces.user_corrections_switch(ORG, "bob") is None
+    assert await namespaces.switch(ORG, "alice", "user_corrections") is True
+    assert await namespaces.switch(ORG, "alice", "link_suggestions") is False
+    assert await namespaces.switch(ORG, "bob", "user_corrections") is None
 
     assert await identity_index.named(ORG, " Alice@Example.com ")
+    assert await identity_index.named(ORG, "carol@example.com")
+    assert await identity_index.named(ORG, "DÄN@example.com")
+    assert not await identity_index.named(ORG, "alice@example.co")
     assert not await identity_index.named(ORG, "erin@example.com")
     assert await identity_index.holds_registry_rows(ORG)
     assert not await identity_index.holds_registry_rows("registry-reads-empty")
@@ -163,10 +192,104 @@ async def test_each_read_answers_from_the_head(dsn: str) -> None:
         "gone": "memory",
         "col-stray": "memory",
         "personal-dan": "memory",
+        "trust-bot": "memory",
     }
-    assert await namespace_kinds.deleted(ORG) == frozenset({"gone"})
+    assert await namespace_kinds.deleted(ORG) == frozenset({"gone", "trust-bot"})
     meta = await namespace_membership._namespace_meta(None, ORG, ["bob", "nobody"])
     assert meta["bob"]["kind"] == "code" and list(meta) == ["bob"]
+
+
+@pytest.fixture
+def clickhouse_beside(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ClickHouse as the reads beside the head see it: the caller holds a grant on alice
+    and bob, and no other row is stored."""
+
+    async def query_all(client: Any, sql: str, *args: Any, **kwargs: Any) -> list[Any]:
+        if "SELECT namespace, role, granted_at" in sql:
+            return [
+                {"namespace": n, "role": "viewer", "granted_at": None} for n in ("alice", "bob")
+            ]
+        return []
+
+    async def query_one(client: Any, sql: str, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def caller(request: Any) -> tuple[str, str]:
+        return "ann", ORG
+
+    async def spellings(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    async def none_served(org: str, names: list[str]) -> dict[str, int]:
+        return {}
+
+    @contextlib.asynccontextmanager
+    async def held(*args: Any, **kwargs: Any) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(ch.CHClient, "query_all", query_all)
+    monkeypatch.setattr(ch.CHClient, "query_one", query_one)
+    monkeypatch.setattr(ch.get_client(), "_client", object())  # connected
+    monkeypatch.setattr(me_callers, "caller_identity", caller)
+    monkeypatch.setattr(me_callers, "lowered_aliases", spellings)
+    monkeypatch.setattr(served_reads, "served_7d_by_namespace", none_served)
+    monkeypatch.setattr(agents, "account_change", held)
+
+
+async def test_the_reads_beside_other_stores_answer_from_the_head(
+    dsn: str, clickhouse_beside: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    summary = await me_routes.me_sharing_summary(cast(Request, None))
+    shown = cast(list[dict[str, Any]], summary["namespaces"])
+    assert {r["namespace"]: r["visibility"] for r in shown} == {
+        "alice": "public",
+        "bob": "private",
+    }
+    with pytest.raises(NotFoundError):
+        await namespace_membership._join(
+            NamespaceJoinInput(org=ORG, namespace="gone", role="viewer"), "ann", []
+        )
+    with pytest.raises(ValidationError):  # a code namespace takes no writer
+        await namespace_membership._join(
+            NamespaceJoinInput(org=ORG, namespace="bob", role="writer"), "ann", []
+        )
+    with pytest.raises(machines.Refused, match="released"):
+        await agents.ensure_namespace({"org": ORG, "name": "trust"}, "bot")
+    signup = self_signup.SelfSignupInput(email="b@x.io", password="p" * 16, namespace="alice")
+    with pytest.raises(HTTPException) as refused:
+        await self_signup._claim_checked(signup, ORG, "alice", "alice", ch.get_client())
+    assert refused.value.status_code == 409
+    agent = self_signup.AgentSignupInput(name="bob")
+    with pytest.raises(HTTPException) as refused:
+        await self_signup._provision_agent(agent, cast(Request, None), ORG, "bob")
+    assert refused.value.status_code == 409
+    left = await hygiene._gc_memoryless_explicit(
+        ch.get_client(),
+        org=ORG,
+        names=("alice", "gone", "nobody"),
+        include_registered=False,
+        exclude_prefixes=(),
+    )
+    assert left == ["nobody"]
+
+
+async def test_the_auth_off_bootstrap_provisions_only_a_missing_or_inactive_row(
+    dsn: str, clickhouse_beside: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provisioned: list[str] = []
+
+    async def provision(**row: Any) -> pg_registry.Written:
+        provisioned.append(row["namespace"])
+        return pg_registry.Written()
+
+    monkeypatch.setattr(self_signup, "provision_account", provision)
+    monkeypatch.setattr(settings, "self_signup_org", ORG)
+    for name in ("alice", "gone"):
+        monkeypatch.setattr(settings, "default_namespace", name)
+        monkeypatch.setattr(default_namespace, "_bootstrapped", False)
+        await default_namespace.ensure_default_namespace_cached()
+        assert default_namespace._bootstrapped
+    assert provisioned == ["gone"]
 
 
 async def test_sign_in_reads_a_password_account_by_email_then_by_name(dsn: str) -> None:
@@ -199,6 +322,7 @@ async def test_the_namespace_list_pages_filters_and_hides_unread_collections(
     )
     assert [r.namespace for r in tagged.rows] == ["alice"]
     assert tagged.rows[0].visibility == "public" and tagged.rows[0].user_corrections is True
+    assert tagged.rows[0].link_suggestions is False
 
 
 async def test_sso_links_name_only_the_accounts_the_head_holds(

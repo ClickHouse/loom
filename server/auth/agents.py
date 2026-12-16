@@ -204,7 +204,7 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
     made = False
     async with account_change(org, ns):
         if pg.enabled():
-            row = await pg_registry.row(org, ns)
+            row = await pg_registry.row(org, ns, ("active", "tags", "owner_email"))
         else:
             row = await get_client().query_one(
                 "SELECT active, tags, owner_email FROM loom.namespaces FINAL "

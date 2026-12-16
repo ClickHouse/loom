@@ -91,13 +91,14 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
     from server.observability.otel import traced
 
     heard = _heard_of.get(org, 0)
+    store = "pg" if pg.enabled() else "ch"
     try:
         with traced(
-            "ch.query.namespace_visibility",
+            f"{store}.query.namespace_visibility",
             namespaces=len(missing),
             cached=len(out),
         ):
-            if pg.enabled():
+            if store == "pg":
                 rows = await pg_registry.select(
                     ("namespace", "visibility"),
                     "org = $1 AND namespace = ANY($2::text[])",

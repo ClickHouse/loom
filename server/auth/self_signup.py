@@ -255,7 +255,7 @@ async def _claim_checked(
     input: SelfSignupInput, org: str, namespace: str, subject: str, ch: Any
 ) -> SelfSignupOutput:
     if pg.enabled():
-        existing = await pg_registry.row(org, namespace)
+        taken = await pg_registry.exists(org, namespace)
     else:
         existing = await ch.query_one(
             """
@@ -266,7 +266,8 @@ async def _claim_checked(
             """,
             params={"org": org, "ns": namespace},
         )
-    if existing is not None or await directory().in_use(org, namespace, ch=ch):
+        taken = existing is not None
+    if taken or await directory().in_use(org, namespace, ch=ch):
         raise _name_claimed(namespace)
     await refuse_empowered(ch, org, namespace)
 
@@ -699,7 +700,7 @@ async def _provision_agent(
 
     ch = get_client()
     if pg.enabled():
-        existing = await pg_registry.row(org, namespace)
+        taken = await pg_registry.exists(org, namespace)
     else:
         existing = await ch.query_one(
             """
@@ -710,7 +711,8 @@ async def _provision_agent(
             """,
             params={"org": org, "ns": namespace},
         )
-    if existing is not None or await directory().in_use(org, namespace, ch=ch):
+        taken = existing is not None
+    if taken or await directory().in_use(org, namespace, ch=ch):
         raise _name_claimed(namespace)
     # A person claims the account later under the name, as its subject.
     await refuse_empowered(ch, org, namespace)

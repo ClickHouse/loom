@@ -227,10 +227,32 @@ def hosted_domain(claim: object) -> str:
     return domain
 
 
-# The head's active passwordless accounts of an owner under an email.
-_PASSWORDLESS = (
-    "org = $1 AND owner_email = $2 AND contact_email = $3 AND active AND password_hash = ''"
-)
+async def _passwordless(
+    org: str, owner: str, email: str, names: list[str] | None = None
+) -> list[str]:
+    """The active passwordless accounts of `org` that `owner` holds under `email`, of
+    `names` alone when given."""
+    if pg.enabled():
+        where = (
+            "org = $1 AND owner_email = $2 AND contact_email = $3 AND active AND password_hash = ''"
+        )
+        args: list[Any] = [org, owner, email]
+        if names is not None:
+            where += " AND namespace = ANY($4::text[])"
+            args.append(names)
+        rows = await pg_registry.select(("namespace",), where, *args)
+    else:
+        query = (
+            "SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String} "
+            "AND owner_email = {owner:String} AND contact_email = {email:String} "
+            "AND active = 1 AND password_hash = ''"
+        )
+        params: dict[str, Any] = {"org": org, "owner": owner, "email": email}
+        if names is not None:
+            query += " AND namespace IN {names:Array(String)}"
+            params["names"] = names
+        rows = await get_client().query_all(query, params=params)
+    return sorted({str(r["namespace"]) for r in rows})
 
 
 async def attest_domain(email: str, org: str, owner: str, claims: dict[str, Any]) -> None:
@@ -238,44 +260,26 @@ async def attest_domain(email: str, org: str, owner: str, claims: dict[str, Any]
     from server.auth.grant_claims import account_change
     from server.core.ch import own_write_reads
 
-    ch = get_client()
-    where = (
-        "org = {org:String} AND owner_email = {owner:String} "
-        "AND contact_email = {email:String} AND active = 1 AND password_hash = ''"
-    )
-    params = {"org": org, "owner": owner, "email": email.strip().lower()}
-    query = "SELECT namespace FROM loom.namespaces FINAL WHERE " + where
-    head = (org, owner, params["email"])
+    address = email.strip().lower()
     with own_write_reads():
-        if pg.enabled():
-            candidates = await pg_registry.select(("namespace",), _PASSWORDLESS, *head)
-        else:
-            candidates = await ch.query_all(query, params=params)
-        if not candidates:
+        names = await _passwordless(org, owner, address)
+        if not names:
             return
-        names = sorted({r["namespace"] for r in candidates})
         async with AsyncExitStack() as held:
             for namespace in names:
                 await held.enter_async_context(account_change(org, namespace))
-            if pg.enabled():
-                where_named = _PASSWORDLESS + " AND namespace = ANY($4::text[])"
-                rows = await pg_registry.select(("namespace",), where_named, *head, names)
-            else:
-                rows = await ch.query_all(
-                    query + " AND namespace IN {names:Array(String)}",
-                    params={**params, "names": names},
-                )
-            if not rows:
+            held_names = await _passwordless(org, owner, address, names)
+            if not held_names:
                 return
             issuer = claims.get("iss")
             await _write(
                 email,
-                [(org, r["namespace"]) for r in rows],
+                [(org, namespace) for namespace in held_names],
                 owner,
                 linked=1,
                 hosted_domain=hosted_domain(claims.get("hd")),
                 issuer=issuer if isinstance(issuer, str) else "",
-                ch=ch,
+                ch=get_client(),
             )
 
 
