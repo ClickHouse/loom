@@ -280,8 +280,7 @@ async def test_a_failed_tracker_leg_is_left_out_and_named_in_degraded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Fails when a tracker search that raised adds a `tracker` section or an `error` under
-    # any section, or is not named in `degraded`: a caller could not tell it from no match
-    # (the page that says so: test_loom_search_leg_error.py).
+    # any section, or is not named in `degraded`: a caller could not tell it from no match.
     _install(monkeypatch, [])
 
     async def down(_input: Any) -> TrackerSimilarOutput:

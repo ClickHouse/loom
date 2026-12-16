@@ -30,8 +30,7 @@ def test_a_store_error_names_its_kind_and_logs_the_text(caplog: pytest.LogCaptur
 
 def test_the_unified_search_page_says_how_a_failed_leg_answers():
     # Fails when the page does not name the `<leg>_leg_dropped` and `tracker_dropped`
-    # entries a failed leg adds to `degraded`, or the `Degraded:` line that lists them
-    # (a failed tracker leg: test_loom_search_issue_once.py).
+    # entries a failed leg adds to `degraded`, or the `Degraded:` line that lists them.
     text = " ".join((ROOT / "docs/features/unified-search.md").read_text().split())
     assert "`loom_search: <leg>_leg_dropped`" in text
     assert "`loom_search: tracker_dropped`" in text
