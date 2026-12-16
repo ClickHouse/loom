@@ -34,6 +34,7 @@ from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
     SERVED_STATUSES,
+    VALUE_STATUSES,
     served_status_sql,
     served_statuses,
 )
@@ -1001,12 +1002,22 @@ FROM loom.memory FINAL
 WHERE org = {org:String} AND namespace = {ns:String}
   AND memory_key IN {keys:Array(String)}
   AND tombstoned_at IS NULL
-  AND status IN {served:Array(String)}
-  AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
-  AND (valid_to IS NULL OR valid_to > now())/*scope*/
+  AND status IN {statuses:Array(String)}/*current*//*scope*/
 ORDER BY memory_key, agent, user_id, session_id
 LIMIT {per:UInt32} BY memory_key
 LIMIT {lim:UInt32}"""
+# A served row has neither expired (a demoted one still serves) nor passed its validity.
+_CURRENT_SQL = """
+  AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
+  AND (valid_to IS NULL OR valid_to > now())"""
+
+
+def _current(r: dict[str, Any], now: datetime) -> bool:
+    """The Python twin of `_CURRENT_SQL`, over a Postgres head; `now` is naive UTC."""
+    end, until = r.get("expires_at"), r.get("valid_to")
+    return (end is None or end > now or r.get("on_expire") == "demote") and (
+        until is None or until > now
+    )
 
 
 def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
@@ -1034,48 +1045,48 @@ async def kind_heads(
     keys: Sequence[str],
     *,
     scope: ReadFilters,
+    held: bool = False,
     ch: _CHClient | None = None,
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
-    tags, writer, creation time and the first 400 characters of their value. Under the
-    Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered the same
-    way. A caller that writes after reading wraps it in `sequential_reads()`."""
+    tags, writer, creation time and the first 400 characters of their value. With `held`,
+    every row there that holds its value instead (`VALUE_STATUSES`: a duplicate or a
+    proposal too), expired or past its validity or not, as a worklist ranking lists them.
+    Under the Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered
+    the same way. A caller that writes after reading wraps it in `sequential_reads()`."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return []
+    statuses = VALUE_STATUSES if held else SERVED_STATUSES
     chars = KIND_HEAD_TEXT_CHARS * 3
     if pg.enabled():
         now = naive_utc_now()
-        served = sorted(
+        kept = sorted(
             (
                 {**r, "head_value": str(r["value"])[:chars]}
                 for r in await pg_memory.live_key_heads(org, namespace, wanted, scope=scope)
-                if r.get("status") in SERVED_STATUSES
-                and (
-                    (end := r.get("expires_at")) is None
-                    or end > now
-                    or r.get("on_expire") == "demote"
-                )
-                and ((until := r.get("valid_to")) is None or until > now)
+                if r.get("status") in statuses and (held or _current(r, now))
             ),
             key=itemgetter("memory_key", "agent", "user_id", "session_id"),
         )
         rows = [
             r
-            for _, held in groupby(served, key=itemgetter("memory_key"))
-            for r in islice(held, KIND_HEADS_PER_KEY)
+            for _, at_key in groupby(kept, key=itemgetter("memory_key"))
+            for r in islice(at_key, KIND_HEADS_PER_KEY)
         ]
     else:
         params: dict[str, Any] = {
             "org": org,
             "ns": namespace,
             "keys": wanted,
-            "served": sorted(SERVED_STATUSES),
+            "statuses": sorted(statuses),
             "chars": chars,
             "per": KIND_HEADS_PER_KEY,
             "lim": KIND_HEADS_PER_KEY * len(wanted),
         }
-        sql = _KIND_HEADS_SQL.replace("/*scope*/", scope_and(scope, params))
+        sql = _KIND_HEADS_SQL.replace("/*current*/", "" if held else _CURRENT_SQL).replace(
+            "/*scope*/", scope_and(scope, params)
+        )
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return [_kind_head(namespace, r) for r in rows]
 

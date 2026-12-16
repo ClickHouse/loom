@@ -2,11 +2,12 @@
 
 A namespace without requirement, hypothesis or experiment rows reads no `kind_state` on
 any read, a captured proposed decision included. A hypothesis row reads its kind and
-status on `memory.get`, `memory.get_by_id`, `memory.list`, `memory.search` and
-`context.pack`; `memory.search` filters by each of the three types. Two such rows under
-two keys are never judged against each other on the write, however close their texts:
-both stay active, unmerged and unflagged. Only a `memory.link contradicts` between two
-hypotheses opens a conflict, and `namespace.worklist` lists both rows with their kind.
+status on `memory.get`, `memory.get_by_id`, `memory.list`, `memory.search`,
+`context.pack`, `memory.stack` and `memory.for_file`; `memory.search` filters by each of
+the three types. Two such rows under two keys are never judged against each other on the
+write, however close their texts: both stay active, unmerged and unflagged. Only a
+`memory.link contradicts` between two hypotheses opens a conflict, and
+`namespace.worklist` lists both rows with their kind.
 
 The refuted status is written through the store in the test process, where the
 hypothesis writer will write it. Runs against a real Control Plane + ClickHouse
@@ -15,7 +16,6 @@ hypothesis writer will write it. Runs against a real Control Plane + ClickHouse
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -33,6 +33,7 @@ CLAIM = "Warming the cache before a deploy halves the first-minute latency"
 CLOSE = "Warming the cache before a deploy doubles the first-minute latency"
 QUERY = "warming the cache before a deploy latency"
 REFUTED = ["kind-status:refuted", "kind-status-by:exp:cache-run", "kind-status-on:2026-12-14"]
+PATH = "src/cache/warm.py"
 # Pairs a `semantic` row is judged on: a restatement under another key, two runs whose
 # results differ, and two opposed claims.
 RESTATED = {"hyp:warm-cache": CLAIM, "hyp:warm-cache-again": f"{CLAIM}."}
@@ -159,7 +160,8 @@ async def test_a_namespace_without_kinds_reads_no_kind_state(ns: _Namespace) -> 
 
 
 async def test_a_hypothesis_row_reads_its_kind_on_every_read(ns: _Namespace) -> None:
-    written = await ns.set("hyp:warm-cache", CLAIM, "hypothesis")
+    # Pinned for memory.stack's pinned section, and about a file for memory.for_file.
+    written = await ns.set("hyp:warm-cache", CLAIM, "hypothesis", pinned=True, files=[PATH])
     await _add_tags(ns.org, ns.namespace, written["memory_id"], REFUTED)
     want = {
         "kind": "hypothesis",
@@ -181,6 +183,13 @@ async def test_a_hypothesis_row_reads_its_kind_on_every_read(ns: _Namespace) -> 
     assert hits[0]["kind_state"] == want
     pack = await ns.call("context.pack", mode="task", query=QUERY)
     assert _guidance(pack, ns, "hyp:warm-cache")["kind_state"] == want
+    stack = await ns.call("memory.stack")
+    pinned = [e for e in stack["entries"] if e["section"] == "pinned"]
+    assert [(e["memory_key"], e["kind_state"]) for e in pinned] == [("hyp:warm-cache", want)]
+    for_file = await ns.call("memory.for_file", path=PATH)
+    assert [(h["memory_key"], h["kind_state"]) for h in for_file["hits"]] == [
+        ("hyp:warm-cache", want)
+    ]
 
 
 async def test_search_filters_by_each_new_type(ns: _Namespace) -> None:
@@ -219,8 +228,6 @@ async def _written_alone(ns: _Namespace, memory_type: str, rows: dict[str, str])
         assert not out["duplicate_of"] and not out["merged_into_key"], out
         assert out["conflict_verdict"] in ("", "clear") and out["peers"] == [], out
     await ns.searched(set(rows))
-    # Settled reads: no resolver or later pass flagged or retired either row.
-    await asyncio.sleep(1.0)
     served = await ns.rows()
     assert set(served) == set(rows)
     for key, row in served.items():

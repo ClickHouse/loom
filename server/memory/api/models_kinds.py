@@ -23,7 +23,7 @@ class SetAside(BaseModel):
     reason: SetAsideReason
     # The note given when it was set aside, one line of at most 300 characters; '' for none.
     note: str = ""
-    # The UTC day it was set aside, YYYY-MM-DD.
+    # The UTC day it was set aside, YYYY-MM-DD; '' when none was recorded.
     on: str
 
 

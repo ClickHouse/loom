@@ -228,9 +228,11 @@ stored and found (`server/memory/domain/memory_types.py`):
 - **Reflections are hidden** from unfiltered search and `memory.ask`: a lesson about a
   process is not a claim about the world.
 - **Development knowledge.** A `requirement`, `hypothesis` or `experiment` row, and a
-  `decision` while it is set aside, is served with `kind_state` on every read: its kind,
-  its status (a hypothesis `open`, `supported` or `refuted`, an experiment `planned` or
-  `done`) and, while it is set aside, the reason. A decision's stage stays in `stage`.
+  `decision` while it is set aside, is served with `kind_state` on `memory.get`,
+  `memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.stack`,
+  `context.pack` and `namespace.worklist`: its kind, its status (a hypothesis `open`,
+  `supported` or `refuted`, an experiment `planned` or `done`) and, while it is set aside,
+  the reason. A decision's stage stays in `stage`.
 - **A `procedural` write** whose value is not a procedure body (a non-empty `situation`
   and at least two `steps`) is stored as `semantic`, tagged `retyped_from:procedural`,
   and the response says so in `retyped_from`.

@@ -629,16 +629,17 @@ async def apply_kind_states(
     org: str, namespace: str, items: Sequence[Any], scope: ReadFilters
 ) -> None:
     """Set `kind_state` on each item of a requirement, hypothesis or experiment row, from
-    one read of their keys' heads. A decision item serves its stage as `stage`, and the
-    ranking statement reads no tags, so a page without those items reads nothing more. An
-    item whose row the read did not return keeps none; a failed read leaves every one
-    without it."""
+    one read of their keys' rows. A decision item serves its stage as `stage`, and the
+    ranking statement reads no tags, so a page without those items reads nothing more. The
+    read takes every row that holds its value, as the ranking lists a proposal or an expired
+    row too. An item whose row the read did not return keeps none; a failed read leaves
+    every one without it."""
     kinds = [i for i in items if i.memory_type in NON_DECISION_KINDS]
     if not kinds:
         return
     keys = sorted({i.memory_key for i in kinds})
     try:
-        heads = await kind_heads(org, namespace, keys, scope=scope)
+        heads = await kind_heads(org, namespace, keys, scope=scope, held=True)
     except Exception as e:  # noqa: BLE001 — kind state never fails the worklist
         log.warning("worklist kind state could not be read: %s", type(e).__name__)
         degradations.partial("namespace.worklist", "kind_state_unread")

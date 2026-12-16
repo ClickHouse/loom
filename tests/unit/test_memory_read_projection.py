@@ -26,6 +26,7 @@ from server.memory.api.models_crud import (
     MemoryListOutput,
     _MemoryListEntry,
 )
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.api.models_trust import DECISION_ROW_EXTRAS, DECISION_TRUST_FIELDS
 from server.memory.domain.event_refs import EventRef
@@ -219,13 +220,15 @@ def test_list_entry_projection_always_keeps_memory_key_sensitivity_and_stage() -
 
 
 def test_a_projected_list_entry_keeps_kind_state() -> None:
+    tags = ["kind-status:refuted", "kind-status-by:exp:ledger-run", "kind-status-on:2026-09-02"]
     e = _MemoryListEntry(
         memory_key="hyp:ledger-latency",
         memory_type="hypothesis",
         confidence=1.0,
         version=1,
         created_at=datetime(2026, 9, 1),
-        tags=["kind-status:refuted", "kind-status-by:exp:ledger-run", "kind-status-on:2026-09-02"],
+        tags=tags,
+        kind_state=kind_state("hypothesis", tags),
         value="Ledger writes are slow because of the row lock",
     )
     e._projection = read_projection.resolve(

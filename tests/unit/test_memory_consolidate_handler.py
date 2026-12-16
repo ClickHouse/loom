@@ -358,17 +358,18 @@ def _two_row_cluster() -> list[dict[str, Any]]:
 
 
 @pytest.mark.asyncio
-async def test_the_candidate_read_binds_the_definition_type(
+async def test_the_candidate_read_binds_the_types_judged_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A definition under another key is another term: the read leaves every one out.
-    from server.memory.domain.memory_types import DEFINITION
+    # A row judged alone under another key is another row: the read leaves every one out.
+    from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 
     ch = _CH([])
     _wire(monkeypatch, ch, _LLM("{}"))
     await handle_memory_consolidate(_input())
     sql, params = ch.reads[0]
-    assert "m.memory_type != {definition:String}" in sql and params["definition"] == DEFINITION
+    assert "m.memory_type NOT IN {unmerged:Array(String)}" in sql
+    assert params["unmerged"] == sorted(JUDGED_ALONE_TYPES)
     # every parameter the statement names is bound: ClickHouse refuses the read otherwise
     assert set(re.findall(r"\{(\w+):", sql)) == set(params)
     assert params["sent"] == ["_none_", "_parse_failed_"]  # the entity extractor's marks

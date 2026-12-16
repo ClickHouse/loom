@@ -73,8 +73,8 @@ into.
 A `requirement`, `hypothesis` or `experiment` row is judged against no row under another
 key either: no write-time verdict, no supersession by the value-update pass, the
 `newest_wins` named-fact path or a templated pair inside one batch, no conflict mark, and
-no judgement by the conflict resolver; a `memory.bulk_set` entry of one never folds into
-another row, nor another entry into it. Templated experiment runs and competing
+no judgement by the conflict resolver; `memory.consolidate` never takes one, and a
+`memory.bulk_set` entry of one never folds into another row, nor another entry into it. Templated experiment runs and competing
 hypotheses read alike, and an automatic verdict on them would flag or retire rows nobody
 asked to change. Two of them conflict only through a `memory.link` with the relation
 `contradicts`.
@@ -201,10 +201,11 @@ Replacements that are judged so:
 None is judged when the write is a dry run, a proposal, a `definition`, `requirement`,
 `hypothesis` or `experiment`, an undecided write, an unchanged value, a write the verdict
 made a merge or a duplicate, a pipeline's revision, or under `append_only`, nor when the
-new row or the replaced one has no vector (`high`, or of type `episodic` or `profile`). A pinned row and an undecided row are
-never flagged, nor a row the write's own verdict already flagged, nor one whose pair is
-allowed against the new text ([what an exception binds](#what-an-exception-binds)). A row
-whose pair was allowed against the old text is flagged: the allow was about that text.
+new row or the replaced one has no vector (`high`, or of type `episodic` or `profile`).
+A pinned row and an undecided row are never flagged, nor a row the write's own verdict
+already flagged, nor one whose pair is allowed against the new text
+([what an exception binds](#what-an-exception-binds)). A row whose pair was allowed
+against the old text is flagged: the allow was about that text.
 
 The probe reads once the write is in, before the response, and never changes the
 verdict. The flags are written after the response, each row under its key's write lock,

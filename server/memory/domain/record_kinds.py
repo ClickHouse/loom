@@ -79,7 +79,8 @@ class State:
 
 @dataclass(frozen=True, slots=True)
 class KindHead:
-    """One live, served row at a key, as `store.reads.kind_heads` returns it."""
+    """One row at a key, as `store.reads.kind_heads` returns it: live and served, or one
+    that holds its value when read with `held`."""
 
     namespace: str
     agent: str

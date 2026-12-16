@@ -729,7 +729,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             # `updated_at`, never this
             code_first_written=r.created_at.isoformat() if r.created_at else "",
             use_guidance=use_guidance,
-            kind_state=_row_kind_state(r),
+            kind_state=kind_state(r.memory_type, r.tags),
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
         )
         for h, use_guidance, flag, changed, label in zip(
@@ -887,7 +887,7 @@ def _other_pins(
             conflict=(r.status == "conflicted"),
             author=author_label([getattr(r, "actor", "")]),
             use_guidance=use_guidance,
-            kind_state=_row_kind_state(r),
+            kind_state=kind_state(r.memory_type, r.tags),
         )
         for r, (use_guidance, flag, changed) in zip(pins, listed, strict=True)
     ]
@@ -1352,12 +1352,6 @@ def _hit_citation(h: Any, home: str) -> str:
     cite = f"memory:{h.namespace or home}/{h.memory_key}"
     resource = getattr(h, "source_resource_id", "") or ""
     return f"{cite}#{resource}" if resource else cite
-
-
-def _row_kind_state(r: Any) -> KindState | None:
-    """The kind state of a stored row a section prints; a row read without its tags reads
-    by its type alone."""
-    return kind_state(str(getattr(r, "memory_type", "") or ""), getattr(r, "tags", None) or ())
 
 
 def _hit_evidence(

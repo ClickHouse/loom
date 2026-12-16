@@ -1,7 +1,9 @@
 """A site that skips a definition for being judged against no row under another key reads
 `memory_types.judged_alone` (or `JUDGED_ALONE_TYPES`), so a requirement, hypothesis or
-experiment row is skipped there too. Every definition test left under server/ is one about
-definitions alone, listed here with why: a new cross-key site must choose."""
+experiment row is skipped there too. Every definition test left under server/, in Python
+or in SQL (`DEFINITION` bound as a parameter, or a `memory_type` compared with the literal
+'definition'), is one about definitions alone, listed here with why: a new cross-key site
+must choose."""
 
 from __future__ import annotations
 
@@ -10,7 +12,9 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-_DEFINITION_TEST = re.compile(r"(?<!def )\bis_definition\(|[!=]= DEFINITION\b")
+_DEFINITION_TEST = re.compile(
+    r"""(?<!def )\bis_definition\(|[!=]= DEFINITION\b|": DEFINITION\b|memory_type !?= 'definition'"""
+)
 
 # path -> (count, why each test there is about definitions alone)
 DEFINITION_ONLY: dict[str, tuple[int, str]] = {
@@ -58,6 +62,22 @@ DEFINITION_ONLY: dict[str, tuple[int, str]] = {
         2,
         "applying a correction of the namespace-wide definition row",
     ),
+    "server/memory/store/shared.py": (
+        2,
+        "the promoted definitions of the shared layer, read by their term and aliases",
+    ),
+    "server/memory/store/past_time.py": (
+        1,
+        "the shared definitions a read at a record bound serves",
+    ),
+    "server/memory/store/definition_claims.py": (
+        1,
+        "the namespace-wide definition heads a dispute check reads",
+    ),
+    "server/memory/store/curator.py": (
+        2,
+        "a definition that names a document as its source, for the citing scan",
+    ),
 }
 
 
@@ -84,4 +104,7 @@ def test_the_pattern_finds_a_definition_test_and_not_its_declaration() -> None:
         "is_definition(",
         "== DEFINITION",
     ]
+    assert _DEFINITION_TEST.findall(
+        """params={"type": DEFINITION} AND memory_type != 'definition'"""
+    ) == ['": DEFINITION', "memory_type != 'definition'"]
     assert not _DEFINITION_TEST.findall("def is_definition(row):\n    x != DEFINITION_KEY_PREFIX")

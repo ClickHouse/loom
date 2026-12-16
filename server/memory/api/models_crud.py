@@ -37,7 +37,7 @@ from server.memory.api.models_common import (
     without_unscoped_fields,
 )
 from server.memory.api.models_instructions import InstructionRef
-from server.memory.api.models_kinds import KindStateOptional, kind_state
+from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import (
     DecisionTrustOptional,
     QuoteOut,
@@ -1159,7 +1159,6 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSt
             person_attested=self.verification == "human",
             pinned=self.pinned,
         )
-        self.kind_state = kind_state(self.memory_type, self.tags)
         self.fact_scope, self.fact_branch = wire_of(self.tags)
         return self
 

@@ -1769,8 +1769,8 @@ digest to answer `stale` without a model call ([structured
 profiles](../features/memory/working-memory-and-profiles.md#structured-profiles)).
 
 `memory.consolidate` is an op, not a worker. It clusters similar active memories by
-cosine and entity overlap (never a redacted one) and asks the LLM to merge each cluster
-into one summary. A row joins a cluster when its cosine to the cluster's first row
+cosine and entity overlap (never a redacted one, nor a row judged alone:
+`JUDGED_ALONE_TYPES`) and asks the LLM to merge each cluster into one summary. A row joins a cluster when its cosine to the cluster's first row
 reaches `similarity_threshold` and either the two share an entity, read from the rows'
 vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0.92. The
 summary carries the union of its sources' entities. A mark the entity extractor leaves on
