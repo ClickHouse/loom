@@ -3,7 +3,9 @@ its tier, an existing one another tier or no tier marked is refused with its mod
 contents as they were (an empty one, which a killed worker leaves, is taken), and no
 operation follows a link a job planted: a mode changes through an O_PATH descriptor
 (lchmod where os.O_PATH is missing), a removal unlinks a link and opens up a read-only
-tree before it removes it again, naming the full path of what it still cannot remove."""
+tree before it removes it again, naming the full path of what it still cannot remove, an
+entry is removed with its marker, and make_private closes a directory to group and
+others, never through a link."""
 
 from __future__ import annotations
 
@@ -295,6 +297,42 @@ def test_empty_entry_keeps_the_marker(tmp_path: Path, outside: Path) -> None:
     (entry / "l").symlink_to(outside)
     tier_caches.empty_entry(entry)
     assert os.listdir(entry) == [MARKER]
+
+
+def test_remove_entry_removes_what_a_job_closed(tmp_path: Path) -> None:
+    """An entry a job closed, with a closed directory and a read-only file in it, is
+    removed whole, marker included."""
+    entry = tier_caches.ensure_entry(str(tmp_path), CFG, "jvm")
+    (entry / "none").mkdir()
+    (entry / "none" / "f").write_text("f")
+    (entry / "none").chmod(0o000)
+    (entry / "ro").write_text("ro")
+    (entry / "ro").chmod(0o444)
+    entry.chmod(0o000)
+    tier_caches.remove_entry(entry)
+    assert not os.path.lexists(entry)
+
+
+def test_make_private(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o2770)
+    assert tier_caches.make_private(shared) == 0o2770
+    assert _mode(shared) == 0o700
+    assert tier_caches.make_private(shared) is None
+    assert _mode(shared) == 0o700
+
+
+def test_make_private_leaves_a_link_alone(tmp_path: Path, outside: Path) -> None:
+    link = tmp_path / "link"
+    link.symlink_to(outside)
+    assert tier_caches.make_private(link) is None
+    assert _mode(outside) == 0o555
+
+
+def test_make_private_missing(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        tier_caches.make_private(tmp_path / "missing")
 
 
 def test_remove_tree_unlinks_a_top_level_link(tmp_path: Path, outside: Path) -> None:

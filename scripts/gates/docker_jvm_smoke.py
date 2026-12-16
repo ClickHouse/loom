@@ -13,10 +13,10 @@ and the checkout's time apart, and on the first failed check prints
 The line's fields: `wall_s` around the harness call alone; `cpu_s` the container's CPU
 time over the pass and `cgroup_peak_mb` its memory peak so far, both from cgroup v2 (-1
 without it); `cache_mb` what the entry directory holds after the pass, its kept
-dependency caches; `documents` the
-delta's files; `roots` the directories the harness names as built. CPU and memory are
-read from the container's cgroup because `getrusage(RUSAGE_CHILDREN)` does not count a
-sandboxed job's processes, which the smoke's process never reaps.
+dependency caches; `documents` the delta's files; `roots` the directories the harness
+names as built. CPU and memory are read from the container's cgroup because
+`getrusage(RUSAGE_CHILDREN)` does not count a sandboxed job's processes, which the
+smoke's process never reaps.
 """
 
 from __future__ import annotations
