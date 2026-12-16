@@ -241,12 +241,6 @@ run_build() {
     --m2 "$M2" --timeout "${JVM_BUILD_TIMEOUT:-7200}" -- "$@")
 }
 
-# shown <dir>: a root's or module's directory as every line prints it, ./ for the
-# repository root, as jvm_roots.py prints it.
-shown() {
-  if [[ "$1" == "." ]]; then printf './'; else printf '%s' "$1"; fi
-}
-
 # a window's base must be a commit here, or the window reads empty
 if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
   require_base "$BASE" "$CHECKOUT"
@@ -378,6 +372,11 @@ jvm_files=$(path_count "$WORK/jvm_files.txt")
 "$PYTHON" "$HARNESS_DIR/jvm_roots.py" modules --roots "$WORK/roots.bin" \
   --paths "$WORK/tracked_all.txt" "${KEPT_ARGS[@]}" --out "$WORK/modules.txt"
 mapfile -d '' -t DIRS <"$WORK/modules.txt"
+# each module's directory as its lines print it, in DIRS order: ./ for the root, and
+# each character that is not printable escaped, as the roots step prints a name, so
+# no name breaks its line or forges a note line
+"$PYTHON" "$HARNESS_DIR/jvm_roots.py" shown --list "$WORK/modules.txt" >"$WORK/modules_shown.txt"
+mapfile -t SHOWN <"$WORK/modules_shown.txt"
 
 # The root build: sibling artifacts into the local repository (a module's
 # scip-java build resolves them from there, not from the reactor), and the
@@ -432,7 +431,7 @@ module_sources() {
 # pass (nothing uploads; the next pass retries the whole window) — a partial
 # upload would advance the watermark past an un-indexed module.
 build_module() {
-  local dir=$1 work prefix coord pkg ver packaging
+  local dir=$1 shown=$2 work prefix coord pkg ver packaging
   # the module's maven coordinate (the Scala symbols carry it) and packaging; no
   # single quote inside: the snippet is shell-single-quoted
   coord=$("$PYTHON" -c '
@@ -452,7 +451,7 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   # module has no sources of its own, so one a deleted child pom left in its
   # tree is built by no module and the retirement rule retires it.
   if [[ "$packaging" == "pom" ]]; then
-    echo "skip $(shown "$dir") (pom packaging)"
+    echo "skip $shown (pom packaging)"
     return 0
   fi
   work=$(mktemp -d)
@@ -467,14 +466,14 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   n_java=$(grep -zc '\.java$' "$WORK/module_sources.txt" || true)
   n_scala=$(grep -zc '\.scala$' "$WORK/module_sources.txt" || true)
   if ((n_java == 0 && n_scala == 0)); then
-    echo "skip $(shown "$dir") (no JVM sources)"
+    echo "skip $shown (no JVM sources)"
     return 0
   fi
   if [[ -n "$KEPT_FILE" ]]; then
     local n_kept
     n_kept=$(LC_ALL=C comm -z -12 "$KEPT_FILE" "$WORK/module_sources.txt" | tr -cd '\0' | wc -c)
     if ((n_kept == 0)); then
-      echo "skip $(shown "$dir") (the entry keeps none of its sources)"
+      echo "skip $shown (the entry keeps none of its sources)"
       return 0
     fi
   fi
@@ -493,12 +492,12 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       if ! "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
         --sourceroot "$TREE" --out "$PART" --merge-from "$work/mod.scip" \
         --prefix "$prefix" >"$work/merge.log" 2>&1; then
-        echo "fail $(shown "$dir"): index merge failed: $(tail -1 "$work/merge.log")" >&2
+        echo "fail $shown: index merge failed: $(tail -1 "$work/merge.log")" >&2
         FAIL=1
         return 0
       fi
     else
-      echo "fail $(shown "$dir"): scip-java failed: $(tail -1 "$work/scip-java.log" 2>&1)" >&2
+      echo "fail $shown: scip-java failed: $(tail -1 "$work/scip-java.log" 2>&1)" >&2
       FAIL=1
       return 0
     fi
@@ -507,7 +506,7 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     # the root build is this module's only payload producer, and it failed:
     # the payloads it left, if any, cover part of the module. Failing holds
     # the watermark; the next pass retries the window.
-    echo "fail $(shown "$dir"): the root build failed and this Scala-only module's payloads cannot be refreshed" >&2
+    echo "fail $shown: the root build failed and this Scala-only module's payloads cannot be refreshed" >&2
     FAIL=1
     return 0
   fi
@@ -560,19 +559,19 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       --package-name "$pkg" --package-version "$ver" \
       --out "$PART" --prefix "$prefix" "${excludes[@]}" \
       >"$work/converter.log" 2>&1); then
-      echo "fail $(shown "$dir"): semanticdb conversion failed: $(tail -1 "$work/converter.log")" >&2
+      echo "fail $shown: semanticdb conversion failed: $(tail -1 "$work/converter.log")" >&2
       FAIL=1
       return 0
     fi
   done
 
   if ((n_scala > 0 && ${#semdirs[@]} == 0)); then
-    echo "skip $(shown "$dir"): no semanticdb payloads (is the plugin declared? Java-only)"
+    echo "skip $shown: no semanticdb payloads (is the plugin declared? Java-only)"
   fi
 }
 
-for dir in "${DIRS[@]}"; do
-  build_module "$dir"
+for i in "${!DIRS[@]}"; do
+  build_module "${DIRS[i]}" "${SHOWN[i]}"
 done
 if [[ -n "$FAIL" ]]; then
   echo "jvm harness: a module's producer failed — nothing uploaded, the window retries" >&2

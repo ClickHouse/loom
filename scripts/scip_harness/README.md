@@ -536,28 +536,34 @@ tool's file gets a line such as
 builds; a Gradle or sbt root is skipped, each skipped root on a line of its own,
 `>> jvm root skipped: <dir> (<tool>: not built by this Loom version)`, with `./`
 for the repository root. A source belongs to the deepest root above it, or to
-none, and a build nested under a root (a Gradle build inside a Maven root) is not
-built. Only the sources the entry keeps count (`JVM_KEPT`, or an upload's list):
+none, and nothing nested under a root builds on its own: a `pom.xml` below a Maven
+root is one of its modules, and a build below a skipped Gradle or sbt root, Maven
+poms included, is skipped with it. Only the sources the entry keeps count (`JVM_KEPT`, or an upload's list):
 a source the list lacks belongs to no root, re-reads none and counts in no note
 line, so a root whose sources the entry's prefixes or denylist refuse is not
 built and is named in no note line. Build files count whether kept or not, so a
 refused `pom.xml` still decides which directory is the root.
 
 A window re-reads by root. A changed or deleted build file of a Maven root (any
-`pom.xml` under it, a file under its `.mvn/`, its `mvnw`) puts every source of
-that root in the change list, so each document is re-emitted and the retirement
-rule retires a source no build documents any more. So does a changed or deleted root
+`pom.xml`, `mvnw` or file under a `.mvn/` directory below it: a module builds in its
+own directory, where Maven finds that directory's `.mvn/` and scip-java its `mvnw`)
+puts every source of that root in the change list, so each document is re-emitted
+and the retirement rule retires a source no build documents any more. So does a changed or deleted root
 file of any tool in the root's own directory, which can change the root's tool (a
 `pom.xml` deleted beside a `build.gradle`) or make it the root of sources another
 root built (a `settings.gradle` added above a Maven root): the sources of a root
 that is now skipped retire. A deleted root file that no
 root at the head holds took its build away: every source under its directory is
 re-read, so a root below it builds its own sources from the new top, and a source
-no building root owns is retired. A changed source under a skipped root or under no
-root moves to the deletions. A change to a parent pom outside a module's root (a
-sibling directory the module names by `<relativePath>`, with no aggregator pom above
-both) re-reads only the parent's own root: the module's sources are re-read when its
-own root's build files or the sources themselves change.
+no building root owns is retired. A Maven file outside every root that owns a
+source puts every source of every Maven root that builds in the change list: a
+parent pom in a directory of its own, which a module names by `<relativePath>`, or a
+`.mvn/` directory above the roots, which the launcher finds by walking up from the
+directory it builds in. Which builds read such a file shows only in their poms, and
+the roots step reads none. A change to a parent pom inside a root that owns sources
+re-reads only that root: a module of another root that names it by `<relativePath>`
+is re-read when its own root's build files or its sources change. A changed source
+under a skipped root or under no root moves to the deletions.
 
 After its skip lines the roots step prints at most one note line, naming what no
 build covers:
@@ -567,9 +573,9 @@ other sources are left out. The entries are each skipped root that owns a source
 `<dir> (<tool>: <reason>)` in directory order (the first five, then
 `and <N> more roots`), then the sources under no root as one entry:
 `<N> sources in no build root (no pom.xml, Gradle or sbt build file above them; first: <path>)`.
-Those sources are retired. A directory or path on the roots step's lines prints
-each character that is not printable as its escape (`\n`), so no name breaks its
-line. A tree with no Java or Scala source prints neither note line, and neither
+Those sources are retired. A directory or path on the roots step's lines, and a
+module's directory on its skip and fail lines, prints each character that is not
+printable as its escape (`\n`), so no name breaks its line. A tree with no Java or Scala source prints neither note line, and neither
 does one whose every source a root that builds owns. In the `DELTA_OUT` modes a
 tree no root builds converts its retirements and exits 0, and the worker records
 the nothing-built line as the entry's `jvm_not_built` note. An upload exits 1 on

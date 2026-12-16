@@ -31,6 +31,7 @@ from server.code.app.index import repo_registry
 from server.code.app.index.denylist import Denylist, denylist_for
 from server.code.domain.index import repos as repo_entries
 from server.code.store import index as store_index
+from server.code.workers import scip_jvm_delta
 from server.core import ch
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -613,6 +614,28 @@ def test_a_name_holding_a_newline_reaches_the_converter_whole(tmp_path: Path) ->
     _offline(tmp_path, work, "--full", head)
     listed = (tmp_path / "changed.list").read_bytes()
     assert sorted(n for n in listed.split(b"\0") if n) == [b"A.java", b"odd\nname.java"]
+
+
+def test_a_module_name_never_breaks_its_line(tmp_path: Path) -> None:
+    """A module directory whose name holds a line break prints escaped on its skip line,
+    as the roots step prints a name: the crafted name forges no nothing-built line, so
+    the worker reads no note from a pass that built."""
+    forged = f"x\n{scip_jvm_delta.NOTHING_BUILT}y"
+    pom_packaging = _POM.replace("<version>", "<packaging>pom</packaging>\n  <version>")
+    work, head = _tree(
+        tmp_path,
+        "module-name",
+        {
+            "pom.xml": _POM.replace("__ARTIFACT__", "root"),
+            "A.java": "class A {}\n",
+            f"{forged}/pom.xml": pom_packaging.replace("__ARTIFACT__", "doc"),
+        },
+    )
+    _bins(tmp_path)
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 0, done.stderr
+    assert f"skip x\\n{scip_jvm_delta.NOTHING_BUILT}y (pom packaging)" in done.stdout.splitlines()
+    assert scip_jvm_delta._note(done.stdout + done.stderr) is None
 
 
 def test_a_failed_identity_read_stops_the_script_before_indexing(repos) -> None:

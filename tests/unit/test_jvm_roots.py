@@ -247,12 +247,58 @@ def test_build_file_change_expands(tmp_path: Path) -> None:
     )
 
 
-def test_mvn_dir_change_expands(tmp_path: Path) -> None:
+@pytest.mark.parametrize("changed", [".mvn/maven.config", "a/.mvn/maven.config", "a/mvnw"])
+def test_mvn_dir_change_expands(tmp_path: Path, changed: str) -> None:
+    """A module builds in its own directory, where Maven finds that directory's `.mvn/`
+    and scip-java its `mvnw`: each is a build file of the root, at any depth."""
     tree = _Tree(tmp_path, _A_ROOT)
-    assert tree.window({".mvn/maven.config": "-T2\n"}) == (
+    assert tree.window({changed: "-T2\n"}) == (
         ["a/src/main/java/A.java", "b/src/main/scala/B.scala"],
         [],
     )
+
+
+_SIBLINGS: dict[str, str | bytes] = {
+    "parent/pom.xml": _pom("parent"),
+    "app/pom.xml": _pom("app"),
+    "app/src/main/java/A.java": "class A {}\n",
+    "lib/pom.xml": _pom("lib"),
+    "lib/src/main/scala/L.scala": "object L\n",
+    "g/build.gradle": "x\n",
+    "g/src/main/java/G.java": "class G {}\n",
+}
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_a_parent_pom_in_a_directory_of_its_own_re_reads_every_maven_root(
+    tmp_path: Path, deleted: bool
+) -> None:
+    """`app` can name `parent/pom.xml` by `<relativePath>`, with no pom above both, so
+    `parent` is a root that owns no source: a change to its pom re-reads every Maven root
+    that builds, since only their poms tell which of them read it. The skipped Gradle
+    root is not re-read."""
+    tree = _Tree(tmp_path, _SIBLINGS)
+    window = (
+        tree.window({}, gone=("parent/pom.xml",))
+        if deleted
+        else tree.window({"parent/pom.xml": _pom("parent2")})
+    )
+    assert window == (["app/src/main/java/A.java", "lib/src/main/scala/L.scala"], [])
+
+
+def test_a_mvn_dir_above_the_roots_re_reads_every_maven_root(tmp_path: Path) -> None:
+    """The launcher finds `.mvn/` by walking up from the directory it builds in, so a
+    `.mvn/` that no root holds reaches every Maven root."""
+    tree = _Tree(tmp_path, {**_SIBLINGS, ".mvn/maven.config": "-T2\n"})
+    assert tree.window({".mvn/maven.config": "-T4\n"}) == (
+        ["app/src/main/java/A.java", "lib/src/main/scala/L.scala"],
+        [],
+    )
+
+
+def test_a_pom_of_a_root_that_owns_a_source_re_reads_that_root_alone(tmp_path: Path) -> None:
+    tree = _Tree(tmp_path, _SIBLINGS)
+    assert tree.window({"lib/pom.xml": _pom("lib2")}) == (["lib/src/main/scala/L.scala"], [])
 
 
 def test_a_change_outside_the_build_files_expands_nothing(tmp_path: Path) -> None:
@@ -403,6 +449,21 @@ def test_a_name_never_breaks_its_line(tmp_path: Path) -> None:
         f"pom.xml, Gradle or sbt build file above it; first: !/x\\n{forged}.java)",
     ]
     assert scip_jvm_delta._note(done.stdout) is None
+
+
+def test_shown_prints_a_directory_as_the_roots_lines_do(tmp_path: Path) -> None:
+    """The harness prints a module's directory through `shown`: one line a directory,
+    in the list's order, escaped as the roots step escapes a name."""
+    forged = f"x\n{jvm_roots.NOTHING_BUILT}y"
+    listed = tmp_path / "modules.txt"
+    listed.write_bytes(b"".join(d + b"\0" for d in (b".", forged.encode(), b"\x80", b"a/b")))
+    done = subprocess.run(
+        [sys.executable, str(_SCRIPT), "shown", "--list", str(listed)],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["./", f"x\\n{jvm_roots.NOTHING_BUILT}y", "\\udc80", "a/b"]
 
 
 def test_reads_the_commit_not_the_worktree(tmp_path: Path) -> None:
@@ -583,24 +644,26 @@ def test_kept_leaves_deletions_alone(tmp_path: Path) -> None:
 
 
 def test_lists_are_in_byte_order(tmp_path: Path) -> None:
-    names = ["a/B.java", "a/a.java", "a-b/C.java", "é/E.java"]
-    tree = _Tree(tmp_path, dict.fromkeys(names, "class X {}\n"))
-    tree.listed("sources")
-    written = (tmp_path / "sources.txt").read_bytes()
-    sorted_by_c = subprocess.run(
-        ["sort", "-z"],
-        input=b"".join(n.encode() + b"\0" for n in names),
+    """`sources` writes byte order whatever order it reads: `\\x80/A.java`, a name that
+    is not UTF-8, sorts before `é/E.java` by its bytes and after it as text."""
+    names = [b"\x80/A.java", "é/E.java".encode(), b"a/B.java", b"a/a.java", b"a-b/C.java"]
+    paths = tmp_path / "paths.txt"
+    paths.write_bytes(b"".join(name + b"\0" for name in sorted(names, reverse=True)))
+    out = tmp_path / "sources.txt"
+    done = subprocess.run(
+        [sys.executable, str(_SCRIPT), "sources", "--paths", str(paths), "--out", str(out)],
         capture_output=True,
-        check=True,
-        env={**os.environ, "LC_ALL": "C"},
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    c_locale = {**os.environ, "LC_ALL": "C"}
+    sorted_by_c = subprocess.run(
+        ["sort", "-z"], input=paths.read_bytes(), capture_output=True, check=True, env=c_locale
     ).stdout
-    assert written == sorted_by_c
+    assert out.read_bytes() == sorted_by_c
     kept = tmp_path / "sorted-kept.txt"
     kept.write_bytes(sorted_by_c)
     common = subprocess.run(
-        ["comm", "-z", "-12", str(tmp_path / "sources.txt"), str(kept)],
-        capture_output=True,
-        check=True,
-        env={**os.environ, "LC_ALL": "C"},
+        ["comm", "-z", "-12", str(out), str(kept)], capture_output=True, check=True, env=c_locale
     ).stdout
     assert common == sorted_by_c

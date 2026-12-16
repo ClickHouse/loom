@@ -22,6 +22,7 @@ git, never a worktree, so roots and the window are known before any tree exists.
     jvm_roots.py expand --roots FILE --paths FILE [--kept FILE] --changed FILE --deleted FILE
     jvm_roots.py sources --paths FILE [--kept FILE] --out FILE
     jvm_roots.py modules --roots FILE --paths FILE [--kept FILE] --out FILE
+    jvm_roots.py shown --list FILE
 
 Exit 0, or 2 for a usage error or an unreadable list (`jvm_roots: <message>` on stderr).
 Standard library only.
@@ -190,12 +191,18 @@ def by_dir(roots: Iterable[Root]) -> dict[str, Root]:
     return {root.dir: root for root in roots}
 
 
+def is_maven_file(path: str) -> bool:
+    """Whether Maven reads `path` from where it lies: a pom, which a module outside its
+    directory can name as its parent by `<relativePath>`; a wrapper, which scip-java runs
+    in the directory it builds; a file under a `.mvn/` directory, which the launcher finds
+    by walking up from that directory."""
+    d, _, base = path.rpartition("/")
+    return base in ("pom.xml", "mvnw") or ".mvn" in d.split("/")
+
+
 def is_build_file(root: Root, path: str) -> bool:
     """Whether a change to `path` can change what `root`'s build compiles."""
-    rel = path if root.dir == "." else path.removeprefix(root.dir + "/")
-    if root.tool == "maven":
-        return rel.rpartition("/")[2] == "pom.xml" or rel.startswith(".mvn/") or rel == "mvnw"
-    return False
+    return root.tool == "maven" and is_maven_file(path)
 
 
 def expand(
@@ -206,29 +213,38 @@ def expand(
     of its root, and so does a root file of any tool in the root's own directory: it can
     change the root's tool (a pom.xml deleted beside a build.gradle) or make the root the
     owner of sources another root built (a build.gradle added above a Maven root). A
-    deleted root file that no root at the head holds took its build away: every source
-    under its directory is re-read, so a root below it now builds its own sources from the
-    new top, and a source no building root owns retires."""
+    Maven file outside every root that owns a source (a parent pom in a directory of its
+    own, which a module names by `<relativePath>`, or a `.mvn/` above the roots) re-reads
+    every Maven root that builds: only their poms tell which of them read it. A deleted
+    root file that no root at the head holds took its build away: every source under its
+    directory is re-read, so a root below it now builds its own sources from the new top,
+    and a source no building root owns retires."""
     gone_files = set(deleted)
     out_changed = {p for p in changed if is_source(p)}
     out_deleted = {p for p in deleted if is_source(p)}
     rebuilt: set[str] = set()  # the dirs of the roots a build file re-reads
     gone: set[str] = set()  # the dirs whose build went away
+    maven_at: set[str] = set()  # the dirs of the roots holding a changed Maven file, "" none
     for path in (*changed, *deleted):
         d, _, base = path.rpartition("/")
         root = owner(roots, path)
+        if is_maven_file(path):
+            maven_at.add("" if root is None else root.dir)
         if root is not None and (
             is_build_file(root, path) or (base in ROOT_FILE_TOOL and (d or ".") == root.dir)
         ):
             rebuilt.add(root.dir)
         elif root is None and path in gone_files and base in ROOT_FILE_TOOL:
             gone.add(d or ".")
-    if rebuilt or gone:
-        for path in paths:
-            if is_source(path):
-                root = owner(roots, path)
-                if (root is not None and root.dir in rebuilt) or _under(path, gone):
-                    out_changed.add(path)
+    if rebuilt or gone or maven_at:
+        owned = [(path, owner(roots, path)) for path in paths if is_source(path)]
+        if not maven_at <= {root.dir for _, root in owned if root is not None}:
+            rebuilt.update(r.dir for r in roots.values() if r.tool == "maven" and not r.skip)
+        out_changed.update(
+            path
+            for path, root in owned
+            if (root is not None and root.dir in rebuilt) or _under(path, gone)
+        )
     for path in out_changed:
         root = owner(roots, path)
         if root is None or root.skip:
@@ -376,6 +392,12 @@ def _modules(args: argparse.Namespace) -> None:
     _write_list(args.out, modules(_read_roots(args.roots), _tracked(args)))
 
 
+def _shown(args: argparse.Namespace) -> None:
+    """Each directory of the list as a line prints it, one a line, in the list's order."""
+    for d in _read_list(args.list):
+        print(shown(d))
+
+
 def _parser() -> argparse.ArgumentParser:
     tracked = argparse.ArgumentParser(add_help=False)
     tracked.add_argument("--paths", required=True, help="every tracked path at the commit")
@@ -399,6 +421,9 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument("--roots", required=True)
     command.add_argument("--out", required=True)
     command.set_defaults(run=_modules)
+    command = commands.add_parser("shown")
+    command.add_argument("--list", required=True, help="directories, as modules writes them")
+    command.set_defaults(run=_shown)
     return parser
 
 
