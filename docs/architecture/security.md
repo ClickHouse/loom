@@ -213,6 +213,10 @@ either: neither comes from a grant.
   `acl_watermark_max_stale_seconds` (10 s) serves no cached grant and reads per request. The
   TTL bounds a change whose watermark row was never written, and a change made by a build
   that predates the table.
+- Under the Postgres authority each web process hears the watermark,
+  `loom.cache_generations`, on a listen session of its own, and reads it every
+  `acl_watermark_poll_seconds` while that session is not verified, with the same stale bound
+  ([storage layout](storage-layout.md#cache-generations)).
 - A failed re-read serves the cached entry while it is younger than
   `jwt_revocation_max_stale_seconds`, the bound a token check already lives with, and
   answers a retryable 503 past it.
