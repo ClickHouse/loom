@@ -342,9 +342,14 @@ not take an identity field the call sent, holds no `memory_key` and no argument 
 
 A caller-API route (`/v1/me/*`) files one row for a request it answers, named by the route:
 `operation` is `me.` and the route's path after `/v1/me/`
-(`POST /v1/me/service_accounts.create` is `me.service_accounts.create`), under the verified
-caller's org and subject, `-` without one. A request under `/v1/me/` that no route answers
-files no row.
+(`POST /v1/me/service_accounts.create` is `me.service_accounts.create`). The row is under
+the org the route acted in for the verified caller, with that caller's subject, and under
+`-` without one. An org-wide token that acted in no single org is filed under org `-`, as
+its op call that names no org is. A method the route does not take is a row under the route
+(`HTTP_405`). A route that raises an error the server has no answer for is one too
+(`HTTP_500`): the server answers it 500, and that answer carries no `X-Request-Id`. A
+request refused before its route runs files no row, and neither does a request under
+`/v1/me/` that no route answers.
 
 What counts against the server:
 

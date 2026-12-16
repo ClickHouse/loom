@@ -1128,12 +1128,14 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
     the query tag `me <request_id>`, which the matched route's `tag_route`
     dependency replaces with `<operation> <request_id>` for its handler. A
     request a route answers, whatever its status, files one ledger row
-    (`operation` from the route's path template, `route_operation`;
-    `kind = request`; the verified subject the handler recorded on
-    `request.state.loom_caller`), the same as every registered operation. A
-    request no route answers (no template matches, or a layer inside this one
+    (`_file_me_row`), the same as every registered operation. So does a request
+    whose route raises an error no handler of the app turns into an answer: the
+    row is `HTTP_500` and the error is raised unchanged, so the server's
+    outermost layer answers it 500, with no request id and no `Server-Timing`.
+    A request no route answers (no template matches, or a layer inside this one
     answered before routing) files none. Other paths pass straight through."""
-    if not request.url.path.startswith("/v1/me/"):
+    # The scope's path is the one the router and the layers inside this one match on.
+    if not request.scope["path"].startswith("/v1/me/"):
         passthrough: Response = await call_next(request)
         return passthrough
     from server.transport._common import begin_request
@@ -1144,21 +1146,37 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
     set_current_consumer("")
     set_current_traffic_class("")
     began = request_work.request_began()
-    response: Response = await call_next(request)
+    try:
+        response: Response = await call_next(request)
+    except Exception:  # re-raised: a route's failure still files the route's own row
+        _file_me_row(request, request_id, request_work.ms_since(began), 500)
+        raise
     elapsed_ms = request_work.ms_since(began)
     response.headers["X-Request-Id"] = request_id
     _stamp_timing(response, elapsed_ms)
+    _file_me_row(request, request_id, elapsed_ms, response.status_code)
+    return response
+
+
+def _file_me_row(request: Request, request_id: str, elapsed_ms: int, status: int) -> None:
+    """The ledger row of a request the router matched to a caller-API route:
+    `operation` from the route's path template (`route_operation`),
+    `kind = request`, the outcome from `status`, and the verified caller the
+    handler recorded on `request.state.loom_caller`. The row is under the org
+    the route acted in for that caller: an org-wide token acted in no single
+    org, so its row is under `-`, as the row of its op call that names no org
+    is. A scope that holds no caller-API route files nothing."""
     # The router leaves the route it matched in the scope: its template names the row.
     template = getattr(request.scope.get("route"), "path", "")
     if not template.startswith("/v1/me/"):
-        return response
+        return
     op_name = route_operation(template)
     subject, org = getattr(request.state, "loom_caller", ("", "")) or ("", "")
     try:
         emit_agent_event(
             op_name=op_name,
             identity={
-                "org": org or "-",
+                "org": org if org and org != "*" else "-",
                 "namespace": "-",
                 "agent": "-",
                 "user_id": subject or "-",
@@ -1166,10 +1184,9 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
             },
             request_id=request_id,
             latency_ms=elapsed_ms,
-            success=response.status_code < 400,
-            error_code="" if response.status_code < 400 else f"HTTP_{response.status_code}",
+            success=status < 400,
+            error_code="" if status < 400 else f"HTTP_{status}",
             subject=subject or None,
         )
     except Exception as e:  # noqa: BLE001 — telemetry never fails a caller-API answer
         log.debug("me route %s: ledger row not written: %s", op_name, e)
-    return response

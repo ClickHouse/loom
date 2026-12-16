@@ -23,6 +23,8 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from server.auth import bearer
+from server.auth.jwt import AuthInfo
 from server.core import ch
 from server.identity.app import me_callers
 from server.observability import ledger
@@ -90,13 +92,23 @@ def _me_router() -> APIRouter:
     async def thing(thing_id: str) -> dict[str, str]:
         return {"tag": ch.current_query_tag()}
 
+    @router.get("/v1/me/crash")
+    async def crash(request: Request) -> dict[str, str]:
+        request.state.loom_caller = ("sa:claude-abc", "acme")
+        raise RuntimeError("no handler of the app answers this")
+
+    @router.get("/v1/me/token")
+    async def token(request: Request) -> dict[str, str]:
+        subject, org = await me_callers.require_authed_caller(request)
+        return {"subject": subject, "org": org}
+
     return router
 
 
 @pytest.fixture
 def app(events: list, tags: list[str]) -> FastAPI:
-    """Three caller-API routes included the way `me_routes.attach` includes the
-    real ones, one route outside `/v1/me/`, and a layer inside the transport's
+    """Caller-API routes included the way `me_routes.attach` includes the real
+    ones, one route outside `/v1/me/`, and a layer inside the transport's
     middleware that answers before routing."""
     app = FastAPI()
     app.include_router(_me_router(), dependencies=[Depends(me_callers.tag_route)])
@@ -143,6 +155,58 @@ def test_a_refused_me_route_is_a_failed_row_and_other_paths_pass_through(
     r2 = client.get("/v1/other")
     assert r2.status_code == 200 and "Server-Timing" not in r2.headers
     assert len(events) == 1
+
+
+def test_a_route_whose_handler_raises_files_one_failed_row_under_the_route(
+    app: FastAPI, events: list, tags: list[str]
+) -> None:
+    """An error no handler of the app turns into an answer is answered 500 by the
+    server, and the route's row records it under the caller the handler recorded."""
+    client = TestClient(app, raise_server_exceptions=False)
+    r = client.get("/v1/me/crash", headers={"X-Request-Id": "rid-1"})
+    assert r.status_code == 500
+    (ev,) = events
+    assert ev.operation == "me.crash" and ev.request_id == "rid-1"
+    assert ev.success is False and ev.error_code == "HTTP_500"
+    assert ev.org == "acme" and ev.user_id == "sa:claude-abc" and ev.subject == "sa:claude-abc"
+    assert tags == ["me rid-1", "me.crash rid-1"]
+    # An error the app's handlers answer is one row too.
+    events.clear()
+    assert client.get("/v1/me/boom").status_code == 401
+    (ev,) = events
+    assert ev.operation == "me.boom" and ev.error_code == "HTTP_401"
+
+
+@pytest.mark.parametrize(
+    ("token_org", "row_org"),
+    [
+        pytest.param("*", "-", id="org-wide-token"),
+        pytest.param("acme", "acme", id="token-of-one-org"),
+    ],
+)
+def test_a_token_route_files_its_row_under_the_org_the_caller_acted_in(
+    app: FastAPI, events: list, monkeypatch: pytest.MonkeyPatch, token_org: str, row_org: str
+) -> None:
+    """An org-wide token acts in no single org, so its row is under `-` with the
+    token's subject, as the row of its op call that names no org is. A token of
+    one org files under that org."""
+
+    async def verified(authorization: str | None, **_: Any) -> AuthInfo:
+        return AuthInfo(
+            subject="sa:claude-abc",
+            org=token_org,
+            namespaces=(),
+            roles=(),
+            is_service_account=True,
+        )
+
+    monkeypatch.setattr(bearer, "verify_bearer_header", verified)
+    r = TestClient(app).get("/v1/me/token", headers={"Authorization": "Bearer t"})
+    assert r.status_code == 200 and r.json() == {"subject": "sa:claude-abc", "org": token_org}
+    (ev,) = events
+    assert ev.operation == "me.token" and ev.success is True
+    assert ev.org == row_org
+    assert ev.user_id == "sa:claude-abc" and ev.subject == "sa:claude-abc"
 
 
 def test_a_method_the_route_does_not_take_is_a_failed_row_under_the_route(
@@ -216,6 +280,40 @@ def test_a_request_answered_before_its_route_runs_files_no_row(
     assert tags == ["me rid-1"]
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        pytest.param("loom.example?x", id="question-mark"),
+        pytest.param("loom.example#x", id="hash"),
+        pytest.param("loom.example/x", id="slash"),
+    ],
+)
+def test_a_route_files_its_row_whatever_the_host_header_holds(
+    app: FastAPI, events: list, tags: list[str], host: str
+) -> None:
+    """The middleware selects a request by the path the router matches, which no
+    header is part of."""
+    r = TestClient(app).get("/v1/me/ping", headers={"X-Request-Id": "rid-1", "Host": host})
+    assert r.status_code == 200
+    assert r.headers["X-Request-Id"] == "rid-1"
+    assert r.headers["Server-Timing"].startswith("app;dur=")
+    (ev,) = events
+    assert ev.operation == "me.ping" and ev.request_id == "rid-1"
+    assert tags == ["me rid-1", "me.ping rid-1"]
+
+
+def test_a_path_the_router_reads_outside_the_caller_api_passes_through(
+    app: FastAPI, events: list, tags: list[str]
+) -> None:
+    """The prefix is tested on the path the router matches, character for
+    character: a path that differs from it by one character is no caller-API
+    request, so it gets no request id, no timing header, no tag and no row."""
+    r = TestClient(app).get("/v1/m%09e/ping", headers={"X-Request-Id": "rid-1"})
+    assert r.status_code == 404
+    assert "X-Request-Id" not in r.headers and "Server-Timing" not in r.headers
+    assert events == [] and tags == []
+
+
 def test_a_route_reached_with_no_request_id_is_tagged_with_its_operation_alone(
     tags: list[str],
 ) -> None:
@@ -269,3 +367,42 @@ def test_every_caller_api_route_of_the_server_files_its_own_operation(
         assert ev.operation == operation and ev.error_code == "HTTP_401" and ev.org == "-"
         assert tags[0] == "me rid-9", operation
         assert f"{operation} rid-9" in tags[1:], operation
+
+
+@pytest.mark.skipif(os.environ.get("LOOM_SKIP_APP_IMPORT") == "1", reason="app import disabled")
+def test_the_server_files_no_row_for_a_refusal_before_routing_and_one_for_a_method_not_taken(
+    events: list, tags: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the server's own layers: a request its web gate refuses is answered
+    before a route runs, so it files no row and no tag names a route; a method a
+    route does not take is the router's answer for that route, so it is the
+    route's row."""
+    from server.main import app
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "gateway")
+    client = TestClient(app, base_url="http://localhost:7777")
+
+    r = client.post(
+        "/v1/me/set-default-namespace",
+        headers={
+            "X-Request-Id": "rid-9",
+            "Origin": "https://other.example",
+            "Sec-Fetch-Site": "cross-site",
+        },
+        json={},
+    )
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "CROSS_SITE_REQUEST"
+    assert r.headers["X-Request-Id"] == "rid-9" and "Server-Timing" in r.headers
+    assert events == []
+    assert tags[0] == "me rid-9" and not any(tag.startswith("me.") for tag in tags)
+
+    tags.clear()
+    r = client.head("/v1/me/service_accounts", headers={"X-Request-Id": "rid-9"})
+    assert r.status_code == 405
+    assert r.headers["X-Request-Id"] == "rid-9" and "Server-Timing" in r.headers
+    (ev,) = events
+    assert ev.operation == "me.service_accounts" and ev.error_code == "HTTP_405"
+    assert ev.org == "-" and ev.user_id == "-"
+    assert tags[0] == "me rid-9" and not any(tag.startswith("me.") for tag in tags)
