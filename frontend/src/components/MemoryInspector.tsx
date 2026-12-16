@@ -72,7 +72,14 @@ import { MemoryDraftStart } from "../views/skills/StartDraft";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
 import { DecisionReviewActions } from "./DecisionReviewActions";
-import { ConfirmationLabel, OriginBadge, ReviewHistory, reviewNotice, SaidBy, SourceGoneBanner } from "./DecisionTrust";
+import {
+  ConfirmationLabel,
+  DecisionQuoteView,
+  OriginBadge,
+  ReviewHistory,
+  reviewNotice,
+  SourceGoneBanner,
+} from "./DecisionTrust";
 import { RevisionCompare } from "./RevisionCompare";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
@@ -1916,7 +1923,12 @@ export function MemoryInspector({
                     <EncodedAwareValue raw={formatValue(detail.value)} />
                   )}
                   {!editing && detail.memory_type === "decision" && detail.quote && detail.origin && (
-                    <SaidBy quote={detail.quote} origin={detail.origin} />
+                    <DecisionQuoteView
+                      memoryId={detail.memory_id ?? memoryKey}
+                      quote={detail.quote}
+                      origin={detail.origin}
+                      flags={detail.check_flags ?? []}
+                    />
                   )}
                   {!editing && reviewed && detail.memory_id && (
                     <DecisionReviewActions

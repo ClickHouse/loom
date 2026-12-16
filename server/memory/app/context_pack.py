@@ -72,6 +72,7 @@ from server.memory.domain import (
     served_label,
     session_change,
 )
+from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
     _DEFAULT_SECTION_TOKENS,
@@ -1291,7 +1292,10 @@ async def _pack_decisions_from_hits(
         quiet = event or label.startswith(served_label.UPSTREAM_MARK)
         line += (f" {made}" if made else "") + ("" if quiet else code_change.hit_note(h))
         line += f" {served_label.lead(label)}{scenario}{_record_tail(rec, stage)}"
-        lines.append(one_item(line))
+        # A cut of the section or the pack never leaves the line without its check lines
+        # (`context_layout.item_safe_cut`).
+        checks = check_lines(t.check_flags) if t is not None else []
+        lines.append("\n".join([one_item(line), *checks]))
         citations.append(f"decision:{ns}/{h.memory_key}")
     # Every decision line names its writer (`by=`), so the said part says whose that is.
     opening = [
@@ -1438,6 +1442,8 @@ def _hit_evidence(
         changed_in=changed_in,
         rest_call=rest_call(h),
         discussion_labels=_gone_label(getattr(h, "use_guidance", None)),
+        # A meeting decision's words to check, which the item drops with rather than lose.
+        after=tuple(check_lines(getattr(h, "check_flags", None) or ())),
     )
 
 

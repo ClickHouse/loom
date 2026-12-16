@@ -555,7 +555,7 @@ A decision record whose writer's row is gone, as `decision.chain` can serve one,
 else `document`. A read whose edge or document read fails serves the row without the fields it could not work out and
 names `decision_trust` in `degraded`.
 
-`check_flags`, the words of a meeting decision to check against its recording, is served empty.
+`check_flags` lists the words of a meeting decision to check against its recording ([check flags](#check-flags)).
 
 `memory.get` and `memory.get_by_id` also answer `quote` and `source_gone` for a decision, and leave both out for a row
 that is no decision. Each decision `decision.precedents`, `decision.chain` and `run.get` serve, and each decision of a
@@ -603,6 +603,57 @@ meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC t
 An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
 second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
+
+### Check flags
+
+Speech recognition mishears names and numbers more often than other words. When the extractor mines a decision from a
+meeting transcript, it marks the words of the decision to check against the recording, by fixed rules and with no
+model call. A flag changes no word: the decision's text, its ranking and its state stay as they are, and a person
+checks the marked words. Each flag has one `category`:
+
+| `category`  | What it marks                                                                                                                                                                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `number`    | a number with its currency, unit or range, a date, a time, or number words: `18%`, `$1.5bn`, `10 to 15`, `3 May`, `14:30`, `twenty five`                                                                                                                        |
+| `name`      | a speaker's or participant's name or one of its words; a capitalised word or run that the namespace's entity graph types as a person, organisation, location or place; a run of two or more capitalised words that does not start a sentence                    |
+| `term`      | a term or alias the namespace's glossary defines                                                                                                                                                                                                                |
+| `term_near` | a word close in spelling to a glossary term of four or more letters that is neither the term nor an inflection of it (`caching` is the term `cache`); `suggestion` holds the term as the glossary writes it, so `Russia` beside the term `Rusk` suggests `Rusk` |
+
+A generic speaker label such as `Speaker 2` or `Unknown speaker` names nobody, so no flag marks its words or its number.
+A decision carries at most 10 flags: numbers first, then names, near terms and terms, each text once per category.
+A flag names its `field` (`outcome`, `scenario`, `reasoning`, `alternatives`, or `quote` with its `quote_index`) and
+the characters it marks there (`char_start`, `char_end`). `offset_ms` and `said_at` are the time of its quote's turn;
+a flag in another field takes the outcome quote's. `recording_file` and `offset_text` say where to listen, as a
+quote's do: `0:05 into recording 2 of 2`, or empty when no turn holds the words.
+
+A confirm or an edit of the decision at its current content reviews every flag: each reads `reviewed: true`, the
+`decision.review` answer counts them in `check_flags_reviewed`, and `use_guidance` no longer names
+`check_flags_open`. A new version of the decision opens them again. A Slack decision has none, since its words were
+typed, and neither does a document or a recorded decision. A meeting decision an older build mined gets its flags the
+next time its transcript is mined. When the glossary or the entity graph cannot be read, the run names
+`decisions.extract: glossary_unread` or `entity_names_unread` in `degraded` and keeps the flags a stored edge holds;
+a new edge, or one the run rewrites for its quotes or section, gets the flags found without those words. A decision
+the run leaves as it is, such as a pinned one, is flagged in the words it keeps.
+
+Agent text prints one line for each flagged text that no person reviewed, under the decision's line: the decisions
+section and evidence lists of `context.pack`, the hit lines and reader block of `loom_search`, the reader block of
+`memory.search` with `render="reader"`, and the `memory.for_file` block. A name and the near term on the same words make
+one line:
+
+```text
+Check the number 18% at 12:34 into the recording
+Check the name Russia at 12:34 into the recording, it may be Rusk
+```
+
+A cut of a section or of the whole pack never prints a decision's line without its check lines: it leaves out both.
+
+In the dashboard, a meeting decision's quote marks each flagged text: a quote flag's own characters, and for a flag on
+the outcome or another field the first place past the speaker's label where the quote holds the same words. Under it,
+the **Check flags** row holds one button per flagged text, as in the Review queue's rows and the memory drawer: "18 ·
+number", "Russia · name · may be 'Rusk'", with where to listen ("0:05 into recording 2 of 2"). A button brings the
+marked words into view. A reviewed flag reads "checked". **Confirm** on a decision with open flags first asks: "Confirming marks 2 check flags as
+checked: 18 · number, Russia · name · may be 'Rusk'. Check them against the quote and the recording first."
+`loom review show` prints the same `Check …` lines as agent text, and `loom review list` sums them up as
+`check flags: 18(number) Russia(name, may be Rusk)`.
 
 ### Reviewing a decision
 

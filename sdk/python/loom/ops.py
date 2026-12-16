@@ -9153,6 +9153,8 @@ class CheckFlagOut(TypedDict, total=False):
     said_at: NotRequired[Optional[str]]
     suggestion: NotRequired[str]
     reviewed: NotRequired[bool]
+    recording_file: NotRequired[int]
+    offset_text: NotRequired[str]
 
 
 class QuoteOut(TypedDict, total=False):
