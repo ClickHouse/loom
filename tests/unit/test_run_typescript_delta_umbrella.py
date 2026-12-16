@@ -1746,3 +1746,193 @@ def test_a_member_directory_holding_a_tab_is_indexed_whole(tmp_path: Path) -> No
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, "--full", head)
     assert _plan_targets(log) == ["packages/app", member]
+
+
+# Indexes like scip-typescript 0.4.0 at the level of files: each target, after the
+# projects it references, writes one document for each of its project's root files, the
+# `files` list and each `include` directory's TypeScript files (the project's directory
+# when it names neither), as `indexSingleProject` indexes `config.fileNames` alone. A
+# config's `extends` is read beneath it, without its references.
+_FILES_WRITER = """
+import json, os, sys
+sys.path.insert(0, os.environ["SCIP_VENDOR"])
+import scip_pb2
+
+SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+args = sys.argv[2:]
+out = args[args.index("--output") + 1]
+targets = [a for a in args[: args.index("--output")] if not a.startswith("-")] or ["."]
+index = scip_pb2.Index()
+seen = set()
+
+def load(config):
+    data = json.load(open(config))
+    if "extends" in data:
+        base = load(os.path.join(os.path.dirname(config), data["extends"]))
+        base.pop("references", None)
+        data = {**base, **{k: v for k, v in data.items() if k != "extends"}}
+    return data
+
+def roots(config, data):
+    base = os.path.dirname(config)
+    for name in data.get("files", []):
+        yield os.path.join(base, name)
+    for entry in data.get("include", [] if "files" in data else ["."]):
+        for top, dirs, names in os.walk(os.path.join(base, entry)):
+            dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
+            yield from (os.path.join(top, n) for n in sorted(names) if n.endswith(SUFFIXES))
+
+def walk(root):
+    path = os.path.abspath(root)
+    config = os.path.join(path, "tsconfig.json") if os.path.isdir(path) else path
+    if config in seen:
+        return
+    seen.add(config)
+    data = load(config)
+    for ref in data.get("references", []):
+        walk(os.path.join(os.path.dirname(config), ref["path"]))
+    for file in roots(config, data):
+        index.documents.add().relative_path = os.path.relpath(file)
+
+for target in targets:
+    walk(target)
+if not index.documents:
+    print("error: no files got indexed.")
+    sys.exit(1)
+open(out, "wb").write(index.SerializeToString())
+"""
+
+
+def _layout(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
+    """A repository holding `files`, and its first commit."""
+    repo = tmp_path / "repo"
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    return repo, _commit(repo, "init")
+
+
+def _compiled_delta(
+    tmp_path: Path, repo: Path, base: str, head: str, extra_env: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """The delta the real converter writes for the window, over an index of each
+    project's root files (`_FILES_WRITER`)."""
+    writer = tmp_path / "files_writer.py"
+    writer.write_text(_FILES_WRITER)
+    env = {
+        "REAL_CONVERT": "1",
+        "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+        "SCIP_WRITER": str(writer),
+        **(extra_env or {}),
+    }
+    (tmp_path / "delta.json").unlink(missing_ok=True)
+    _run(tmp_path, repo, base, head, env, scip=_FAKE_SCIP_INDEXING)
+    return json.loads((tmp_path / "delta.json").read_text())
+
+
+def test_a_config_rebuild_retires_a_file_its_project_no_longer_compiles(tmp_path: Path) -> None:
+    """The root project's `files` lists consumer.ts and keep.ts, and the window drops the
+    unimported consumer.ts from it, leaving the file tracked: tsc 5.9.3 `--showConfig`
+    then lists keep.ts alone. The window holds no deletion, and only a first run retires
+    what an index does not emit, so the delta lists consumer.ts as deleted itself: its
+    rows describe a build that no longer compiles it."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": ["consumer.ts", "keep.ts"]}),
+            "consumer.ts": 'import { k } from "./keep";\nexport function consume() { k(); }\n',
+            "keep.ts": "export function k() {}\n",
+        },
+    )
+    (repo / "tsconfig.json").write_text(json.dumps({"files": ["keep.ts"]}))
+    head = _commit(repo, "drop the consumer from the project")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == ["keep.ts"]
+    assert delta["deleted_files"] == ["consumer.ts"]
+    assert delta["skipped_files"] == []
+
+
+def _umbrella_with_a_nested_member(tmp_path: Path) -> tuple[Path, str]:
+    """`app` compiles `consumer.ts`, `keep.ts` and the nested member `worker`'s `w.ts`,
+    whose document the merge takes from `worker` alone; `lib` stands beside them."""
+    return _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {
+                    "files": [],
+                    "references": [
+                        {"path": "packages/app"},
+                        {"path": "packages/app/worker"},
+                        {"path": "packages/lib"},
+                    ],
+                }
+            ),
+            "packages/app/tsconfig.json": json.dumps(
+                {"files": ["src/consumer.ts", "src/keep.ts", "worker/w.ts"]}
+            ),
+            "packages/app/src/consumer.ts": "export function consume() {}\n",
+            "packages/app/src/keep.ts": "export function k() {}\n",
+            "packages/app/worker/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/app/worker/w.ts": "export function w() {}\n",
+            "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/lib/src/b.ts": "export function b() {}\n",
+        },
+    )
+
+
+def test_a_member_rebuild_retires_only_the_files_no_member_left_out_compiles(
+    tmp_path: Path,
+) -> None:
+    """`app`'s tsconfig drops consumer.ts and the nested member's w.ts. The window
+    rebuilds `app` alone: consumer.ts, which only `app` can give the merge, is retired.
+    w.ts is `worker`'s, which did not run, and b.ts is `lib`'s: their rows stay."""
+    repo, base = _umbrella_with_a_nested_member(tmp_path)
+    (repo / "packages/app/tsconfig.json").write_text(json.dumps({"files": ["src/keep.ts"]}))
+    head = _commit(repo, "app drops two files")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == ["packages/app/src/keep.ts"]
+    assert delta["deleted_files"] == ["packages/app/src/consumer.ts"]
+
+
+def test_a_rebuild_keeps_a_failed_members_files_and_retires_another_members(
+    tmp_path: Path,
+) -> None:
+    """A root manifest rebuilds every member, and `lib`'s indexer fails: its file is
+    skipped, so its rows stay, marked stale. `app` drops consumer.ts in the same window,
+    and consumer.ts is retired."""
+    repo, base = _umbrella_with_a_nested_member(tmp_path)
+    (repo / "package.json").write_text('{"name": "root"}\n')
+    (repo / "packages/app/tsconfig.json").write_text(
+        json.dumps({"files": ["src/keep.ts", "worker/w.ts"]})
+    )
+    head = _commit(repo, "a manifest, and app drops the consumer")
+    delta = _compiled_delta(tmp_path, repo, base, head, {"BROKEN_PROJECT": "packages/lib"})
+    assert [f["path"] for f in delta["files"]] == [
+        "packages/app/src/keep.ts",
+        "packages/app/worker/w.ts",
+    ]
+    assert delta["skipped_files"] == ["packages/lib/src/b.ts"]
+    assert delta["deleted_files"] == ["packages/app/src/consumer.ts"]
+
+
+def test_a_member_the_umbrella_drops_has_its_files_retired(tmp_path: Path) -> None:
+    """The root tsconfig stops naming `lib`, so the window rebuilds every member left. No
+    member owns b.ts now and no member's index can hold it: its rows describe a build the
+    umbrella no longer runs, and the delta retires them."""
+    repo, base = _umbrella_with_a_nested_member(tmp_path)
+    (repo / "tsconfig.json").write_text(
+        json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/app/worker"}]}
+        )
+    )
+    head = _commit(repo, "the umbrella drops lib")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == [
+        "packages/app/src/consumer.ts",
+        "packages/app/src/keep.ts",
+        "packages/app/worker/w.ts",
+    ]
+    assert delta["deleted_files"] == ["packages/lib/src/b.ts"]

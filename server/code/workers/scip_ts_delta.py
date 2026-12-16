@@ -183,7 +183,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
         if not scip_commit:
             # A full run sees the whole tree, so a document with
             # live compiler rows that the new index does not emit is gone
-            # (moved or deleted since the last full run); retire it
+            # (moved or deleted since the last full run); retire it. A window
+            # whose config change rebuilt a project lists the files it no longer
+            # compiles as deleted itself (`run_typescript_delta.sh`).
             delta.deleted_files = gone_documents(
                 await repo.live_scip_paths(cfg.org, cfg.namespace),
                 delta,

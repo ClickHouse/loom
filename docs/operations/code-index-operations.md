@@ -874,7 +874,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   a `package.json` an `extends` entry that is no file path
   looks for, such as the nearest one to its config, a created or deleted one included),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
-  not change. An `imports` target that names a package rather than a `./`
+  not change. Such a rebuild lists as deleted each tracked file it no longer compiles (one
+  a tsconfig's `files` or `include` stopped naming), so its compiler rows are retired
+  before the watermark moves: with no member list any such file, and under an umbrella
+  root one whose owning members (the most specific ones whose directory holds it) all ran
+  and none failed, or one no member owns. A file a member that did not run owns keeps its
+  rows. An `imports` target that names a package rather than a `./`
   path can resolve to any file, and the harness does not follow it: while a config
   extends an entry that can reach one, every window that changes a path other than a
   TypeScript source converts those whole indexes. A window that deletes a config a

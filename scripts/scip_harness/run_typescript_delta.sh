@@ -19,8 +19,11 @@
 # unless a shared config or lockfile changed. A window that changes a manifest,
 # lockfile, tsconfig or jsconfig of one project, or of a selected member, or a
 # config a reference or a named project reads a project through, or one any of them
-# extends, converts the whole index instead; one that deletes a config a tsconfig
-# still extends runs the indexer, which cannot load that tsconfig.
+# extends, converts the whole index instead, and lists as deleted each tracked file
+# only the rebuilt projects could give the index that it no longer holds (one a
+# tsconfig's `files` stopped naming), as a full run's apply retires one; a window
+# that deletes a config a tsconfig still extends runs the indexer, which cannot load
+# that tsconfig.
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_TYPESCRIPT (bin; `npm i -g
 #      @sourcegraph/scip-typescript@0.4.0`, node 22 or 24), PYTHON (venv python),
@@ -243,6 +246,12 @@ JSONEOF
         NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
           "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
       )
+      # A config change rebuilt the whole tree: a tracked file the index holds no
+      # document for is compiled by no build now, and the delta retires its rows.
+      if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+        git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/rebuilt.txt"
+        CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+      fi
     else
       : >"$WORK/index.scip"
     fi
@@ -363,15 +372,18 @@ JSONEOF
     merge_args+=(--project "${pair_member[i]}")
     parts+=("$WORK/index.part.${pair_run[i]}.scip")
   done
+  # The tracked files the merge sorts by owner, for a failed run or a config rebuild.
+  # `-z`: a name holding a tab or a newline is C-quoted on a line list, and a quoted
+  # line names no path, so the file would lose its record. NUL-separated, the raw bytes
+  # reach the merge, which writes its lists back NUL-separated for the converter.
+  if [[ ${#failed_runs[@]} -gt 0 || "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+    git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
+    merge_args+=(--paths "$WORK/candidates.txt")
+  fi
   if [[ ${#failed_runs[@]} -gt 0 ]]; then
     # Every file a failed run's members own: the converter lists only the delta's
     # own as skipped (`DeltaStream.tail`) and needs the rest to know which
     # references lost their definition.
-    # `-z`: a name holding a tab or a newline is C-quoted on a line list, and a
-    # quoted line names no path, so the file would lose its skip record. NUL-separated,
-    # the raw bytes reach the merge, which writes the failed list back NUL-separated
-    # for the converter.
-    git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
     # Keyed by the whole member: a newline-separated string cannot tell a member from
     # a line of another member's name.
     local -A failed_members=()
@@ -384,8 +396,19 @@ JSONEOF
       failed_members["${pair_member[i]}"]=1
       merge_args+=(--failed-project "${pair_member[i]}")
     done
-    merge_args+=(--paths "$WORK/candidates.txt" --failed-paths "$WORK/failed.txt")
+    merge_args+=(--failed-paths "$WORK/failed.txt")
     CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")
+  fi
+  if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+    # A config change rebuilt the selected members whole: a file only those that did
+    # not fail can give the merge (`rebuilt_by`), and whose document the merged index
+    # lacks, is compiled by no build now, and the delta retires its rows. A file a
+    # member that did not run owns keeps them.
+    for t in "${targets[@]}"; do
+      merge_args+=(--rebuilt-project "$t")
+    done
+    merge_args+=(--rebuilt-paths "$WORK/rebuilt.txt")
+    CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
   fi
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.

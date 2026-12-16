@@ -1245,6 +1245,17 @@ SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 NO_SOURCE_WARNING = "scip_to_delta: warning: JVM documents without call edges"
 
 
+def _document_names(data, skips: _Skips) -> set[str]:
+    """The paths the index holds a document under, each read from its own records as
+    `_indexed_documents` reads it, without parsing the document; a name that is not UTF-8
+    is dropped (`_Skips.name`)."""
+    names: set[str] = set()
+    for field, payload in _top_level_records(data):
+        if field == 2 and (name := skips.name(_document_path_bytes(payload))) is not None:
+            names.add(name)
+    return names
+
+
 def _stream_documents(
     data, scip_pb2, *, skips: _Skips, paths: set[str] | None = None, ordered: bool = False
 ):
@@ -1863,7 +1874,11 @@ class DeltaStream:
     `files` (a one-shot iterator, sorted by path), then `tail()` — the
     deleted paths, the skipped ones, the stats, the features and the version,
     complete once `files` is exhausted. A document that fails to parse or convert is skipped
-    (`_Skips`), or fails the run with `stop_on_failed_document`."""
+    (`_Skips`), or fails the run with `stop_on_failed_document`. `rebuilt` names the files
+    of the projects the index rebuilt whole: one it holds no document for, that no failed
+    run owns and that the run did not skip, is no longer compiled by any build, and the
+    delta lists it as deleted, as a full run's apply retires a document its index does not
+    emit (`gone_documents`)."""
 
     def __init__(
         self,
@@ -1881,6 +1896,7 @@ class DeltaStream:
         failed: list[str] | None = None,
         delta_version: int = 1,
         indexed_at: int = 0,
+        rebuilt: list[str] | None = None,
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
@@ -1899,6 +1915,8 @@ class DeltaStream:
         )
         self._deleted = sorted(set(deleted))
         self._prefix = path_prefix.strip("/")
+        self._rebuilt = set(rebuilt or ())
+        self._held = _document_names(data, self._skips) if self._rebuilt else set()
         # A FULL index converted with its source claims the feature: the
         # server records that this namespace's compiler tier carries
         # constructor calls through factories, and code.callers stops
@@ -1937,6 +1955,16 @@ class DeltaStream:
                 entry["path"] = f"{self._prefix}/{entry['path']}"
             yield entry
 
+    def _no_longer_compiled(self) -> set[str]:
+        """The rebuilt files the index holds no document for, that no failed run owns and
+        that the run did not skip, repository-relative."""
+        if not self._rebuilt:
+            return set()
+        present = self._held | self._skips.paths | self._failed
+        if self._prefix:
+            present = {f"{self._prefix}/{p}" for p in present}
+        return self._rebuilt - present
+
     def tail(self) -> dict:
         if self._run.jvm_without_source:
             # a root that exists but is not the one the document paths are relative to
@@ -1954,7 +1982,7 @@ class DeltaStream:
             if self._changed is None or p in self._changed
         )
         out: dict = {
-            "deleted_files": self._deleted,
+            "deleted_files": sorted({*self._deleted, *self._no_longer_compiled()}),
             "skipped_files": skipped,
             "stats": {
                 "factory_ctor_edges": self._run.factory_edges,
@@ -1994,6 +2022,7 @@ def convert(
     stop_on_failed_document: bool = False,
     failed: list[str] | None = None,
     delta_version: int = 1,
+    rebuilt: list[str] | None = None,
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
@@ -2004,7 +2033,8 @@ def convert(
     the root does not hold carries no call edges, which one warning counts. `full`:
     this delta covers the whole namespace (the harness's --full run lists every
     tracked file as changed, so `changed is None` alone cannot tell).
-    `path_prefix`: the module's directory, prefixed onto every emitted path."""
+    `path_prefix`: the module's directory, prefixed onto every emitted path. `rebuilt`:
+    the files of the projects the index rebuilt whole (`DeltaStream`)."""
     stream = DeltaStream(
         index_path,
         changed,
@@ -2018,6 +2048,7 @@ def convert(
         stop_on_failed_document=stop_on_failed_document,
         failed=failed,
         delta_version=delta_version,
+        rebuilt=rebuilt,
     )
     files = list(stream.files)
     return {**stream.head, "files": files, **stream.tail()}
@@ -2217,6 +2248,13 @@ def main() -> int:
         "say): listed as skipped, so the server keeps their rows and marks them stale",
     )
     ap.add_argument(
+        "--rebuilt-files",
+        help="NUL-separated list of the files of the projects the index rebuilt whole (a "
+        "TypeScript config change): one the index holds no document for, and that is "
+        "neither skipped nor failed, is listed as deleted, so the rows an older build wrote "
+        "for it are retired",
+    )
+    ap.add_argument(
         "--source-root",
         default=None,
         help="directory at --commit that the index's document paths are relative to, "
@@ -2252,12 +2290,14 @@ def main() -> int:
         names = _path_list(args.changed_files)
         changed = {_strip_prefix(name, prefix) if prefix else name for name in names}
     deleted = _path_list(args.deleted_files)
+    rebuilt = _path_list(args.rebuilt_files)
     if prefix:
         deleted = [f"{prefix}/{_strip_prefix(d, prefix)}" for d in deleted]
+        rebuilt = [f"{prefix}/{_strip_prefix(r, prefix)}" for r in rebuilt]
     if next(_utf8_names([os.fsencode(prefix)]), None) is None:
         # argv holds a directory that is not UTF-8 surrogate-escaped. No name under it is
         # UTF-8 either, so the delta converts none of the module's files and lists none.
-        changed, deleted = set(), []
+        changed, deleted, rebuilt = set(), [], []
     stream = DeltaStream(
         args.index,
         changed,
@@ -2272,6 +2312,7 @@ def main() -> int:
         failed=_path_list(args.failed_files),
         delta_version=delta_version,
         indexed_at=args.indexed_at,
+        rebuilt=rebuilt,
     )
 
     if args.dry_run:
