@@ -10306,3 +10306,14 @@ behind does not check:
      file row. `tests/integration/test_code_branch_diff.py` pauses a slower writer
      before its symbols and file row with and without a mirror. The mixed-version
      gate does not run this scenario.
+
+307. **A first index an N-1 ingest worker finishes** (`backfill_edges_owed:index` and
+     `backfill_head:index` in `loom.code_index_state`, no migration): once every file is
+     indexed, N resolves their edges again in slices before it writes `git_head`. N-1 knows
+     neither the pass nor the pinned commit: it takes the cursor at the end as done and
+     writes `git_head` at the branch tip. Such an entry keeps the edges every N-1 first
+     index has, and N does not run the pass after the watermark. The owed row stays, so a
+     full `loom code backfill` of either build runs the pass. An N-1 `loom code backfill`
+     reads N's position as an owed pass and runs it whole. One that declines it with
+     `--no-edges-second-pass` clears the row, also where N recorded `workers` with a
+     position.

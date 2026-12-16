@@ -417,20 +417,27 @@ async def _run_leg(
 
 
 async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
-    """The first index is built a slice per pass with a cursor; the slice's
-    rounds stop starting at the budget."""
-    from server.code.app.index.bootstrap import CURSOR_KEY, index_slice
+    """The first index is built a slice per pass with a cursor, every slice at one commit
+    (`first_index_head`); the slice's rounds stop starting at the budget."""
+    from server.code.app.index.bootstrap import CURSOR_KEY, first_index_head, index_slice
 
     cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
     before = int(cursor) if str(cursor).isdigit() else 0
-    with git_text_source(plan.cfg.git_dir, plan.head):
-        progress = await index_slice(plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after)
+    head = await first_index_head(plan.cfg, plan.repo, plan.head)
+    with git_text_source(plan.cfg.git_dir, head):
+        progress = await index_slice(plan.cfg, plan.repo, head, stop_after=budget.stop_after)
     done = int(progress.get("done") or 0)
     total = int(progress.get("total") or 0)
     planned = min(int(settings.code_bootstrap_files_per_pass), max(0, total - before))
-    result.files_planned += planned
-    result.files_done += max(0, done - before)
+    resolved = int(progress.get("edges_resolved") or 0)  # by the edge pass
+    result.files_planned += planned + resolved
+    result.files_done += max(0, done - before) + resolved
     result.bootstrap_files += max(0, done - before)
+    if failed := progress.get("edge_errors"):
+        result.errors.append(
+            f"{plan.cfg.label}: edge pass: {failed} files failed twice and keep the edges "
+            "they were indexed with"
+        )
     if progress.get("partial"):
         result.cut(f"{plan.cfg.namespace}:bootstrap@{done}/{progress.get('total')}", cfg=plan.cfg)
     result.note = f"bootstrap {progress['stage']}: {progress['done']}/{progress['total']}"

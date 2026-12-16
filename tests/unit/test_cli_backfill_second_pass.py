@@ -302,6 +302,25 @@ def test_a_pass_recorded_by_a_sized_run_cannot_be_declined_by_the_next(
     assert store.state["backfill_edges_owed:index"] == ""
 
 
+def test_a_pass_the_ingest_worker_took_on_still_cannot_be_declined(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The worker keeps the recorded reason beside its position; the run starts the pass
+    over, so it drops the position before its first batch."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state |= {
+        "backfill_cursor:index": "113",
+        "backfill_edges_owed:index": "workers:9:5:0:0:",
+    }
+    plan["fail_batch"] = _PATHS[226]  # the second batch of the resumed run
+    with pytest.raises(_Interrupted):
+        _backfill(workers=1, no_edges_second_pass=True)
+    assert store.state["backfill_edges_owed:index"] == "workers"
+    plan["fail_batch"] = None
+    assert _backfill(workers=1, no_edges_second_pass=True) == 0
+    assert plan["edges"] == 1 and store.state["backfill_edges_owed:index"] == ""
+
+
 def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
