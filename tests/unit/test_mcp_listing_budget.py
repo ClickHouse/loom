@@ -688,7 +688,7 @@ def test_roster_sizes_derive_from_the_registry():
 # and the 118 of the sentence on unconfirmed meeting and chat decisions.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_366
+CODING_CEILING = 10_384
 COMPACT_CEILING = 4_034
 
 
@@ -749,7 +749,8 @@ def test_listing_budget_chars_over_four():
     # included, and the coding impact text's pointer to it 10.
     # `loom_decision_record` costs 458 tokens with its coding text: a coding session
     # records its choices without asking. It took the place of the duplicate check (714),
-    # which `tracker` lists and `loom_op` reaches.
+    # which `tracker` lists and `loom_op` reaches. Its `supersedes` field (18 tokens): a
+    # session that replaces a decision names it, so the old one stops being served.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     # run.complete's `summary` (53 tokens): the agent that closes a run says what it did and
     # dropped; run.begin's `requirements` and live-state fields are a caller's and stay
@@ -1097,9 +1098,10 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # tokens.
     # memory.set's `pinned` field description (12 tokens).
     # `loom_decision_record` with its coding text (458 tokens): on coding, it took the
-    # place of the duplicate check, which this union lists from `tracker`.
+    # place of the duplicate check, which this union lists from `tracker`; its
+    # `supersedes` field 18 more.
     # The sentence on unconfirmed meeting and chat decisions (118 tokens).
-    assert _tok({"tools": union}) <= 13_146
+    assert _tok({"tools": union}) <= 13_164
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

@@ -1050,6 +1050,11 @@ module ClickHouse
       CODE = "ROLE_CEILING"
     end
 
+    # `RULE_UNCHECKABLE`: HTTP 422. 422 — a `participant` exclusion rule on a source whose credential cannot read participants: the message names the missing read scope (`missing_scope`).
+    class RuleUncheckable < Error
+      CODE = "RULE_UNCHECKABLE"
+    end
+
     # `RUN_CHECKS_LIMIT`: HTTP 409. 409 — `run.progress` or `run.complete` reported checks whose new ids would take the run past the distinct check ids it may hold (`limit`); `held` is how many it holds.
     class RunChecksLimit < Error
       CODE = "RUN_CHECKS_LIMIT"
@@ -1556,6 +1561,7 @@ module ClickHouse
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
       "ROLE_CEILING" => RoleCeiling,
+      "RULE_UNCHECKABLE" => RuleUncheckable,
       "RUN_CHECKS_LIMIT" => RunChecksLimit,
       "RUN_NOT_ACTIVE" => RunNotActive,
       "RUN_NOT_YOURS" => RunNotYours,

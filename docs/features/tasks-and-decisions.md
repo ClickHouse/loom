@@ -375,6 +375,9 @@ superseded in the record plane and does not keep the record.
   tombstones; `blacklist.add` with `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and
   `decision.outcome` stop serving it, and `memory.record.history` shows the last version with `status="tombstoned"`.
   Two retirements that race can each write a tombstoned version, so history may list the tombstone twice.
+- **Supersedes the record**: a `decision.record` that names the key in `supersedes` and retires every row of it that
+  still stands ([superseding a decision](#superseding-a-decision)). `memory.record.history` shows the last version with
+  `status="superseded"`, and the record is not deleted.
 - **After a retirement**: a reversible automatic retirement can be restored, but this revives the row without the
   record; call `decision.record` again. A row moved with `keep_redirect=false` is no longer a decision: its new key
   has no record, and `decision.record` with the same category and scenario records it again under its derived key.
@@ -398,7 +401,7 @@ superseded in the record plane and does not keep the record.
 
 | Operation             | Role   | Does                                                                                                                                                           |
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on.                                                                                               |
+| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on; supersede up to 5 decisions it replaces.                                                      |
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`, in the call's namespace and up to 10 readable `namespaces`. |
 | `decision.chain`      | viewer | Walk causal and dependency edges `upstream`, `downstream` or `both`, up to 4 hops.                                                                             |
 | `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on.                                                             |
@@ -430,6 +433,68 @@ by similarity and `top_k` counts them all. Each row names its `namespace` and th
 reads: a later decision on the same key supersedes that version, which stays readable by its id. A server a release
 behind searches `namespace` alone and names `namespaces` in `ignored_args`, and the Python SDK raises
 `NotAppliedError` for it.
+
+### Superseding a decision
+
+Recording the same category and scenario again supersedes that key's decision. A decision that replaces decisions
+under other keys names them in `supersedes`: up to 5 decision keys of the call's namespace.
+
+```python
+rec = await agent.decision.record(
+    category="storage",
+    scenario="retention for raw transcripts in every namespace",
+    reasoning="One retention rule replaces the per-namespace ones.",
+    outcome="keep transcripts 30 days everywhere",
+    supersedes=[rec["memory_key"]],
+)
+rec["superseded_keys"], rec["supersedes_skipped"]
+```
+
+Each named decision's rows that the caller may retire leave `superseded`, with the new decision's row as their
+successor, and the key's record closes `superseded` once no row of it stands. The caller may retire the namespace's
+own rows (no user and no session) and their own (their user, in no session or the call's session). The answer lists
+the keys it superseded in `superseded_keys`, and each other key in `supersedes_skipped` with a `reason` and a
+`message`:
+
+| `reason`        | When                                                                                                                                                                                                                                                                                                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unknown`       | No live decision you can read is at the key: none was recorded, every row is deleted or retired other than behind this decision, the key is outside your read scope, or the text is no decision key. One message covers each case, so the answer never says that a decision you cannot read exists.                                                                |
+| `same_key`      | The key this call records.                                                                                                                                                                                                                                                                                                                                         |
+| `not_permitted` | A decision of another person, or of another of your sessions, is live at the key (its writer supersedes it); a row is pinned or locked (an admin unpins it with `memory.unpin` or unlocks it with `memory.unlock`); or a row stands above the new decision (attested, or from a more trusted source), and both go to review; or the new decision waits for review. |
+
+The rows that may retire do even when another writer's row keeps the key live; that key is answered `not_permitted`
+and its record stays active. Each retirement is recorded as `memory.auto_supersede` with reason
+`decision_supersedes`, and `memory.restore` brings a row back without its record.
+
+- **A proposal**: with `stage: "proposed"` the call is refused with 422 `VALIDATION_FAILED`, reason
+  `supersedes_proposed`, and nothing is written. A proposal supersedes nothing.
+- **A decision waiting for review**: where [the review rule](memory/writing.md#the-review-rule) is on, a decision
+  recorded for the whole namespace by a writer who is not a person is stored as a proposal, which no read serves until
+  a person accepts it. It supersedes nothing: every named decision key other than its own is answered
+  `not_permitted`, and each named decision stays served. Once the decision is accepted, the same call again restates
+  it unchanged and supersedes.
+- **A failure after the write**: the call answers a 5xx naming the recorded key, with `operation` `decision.record`:
+  503 `BACKEND_UNAVAILABLE` when the store did not answer or did not confirm a retirement, a server error's own code
+  and detail (its `retry_after_s`, a timeout's bound), otherwise 500. The same call again re-records the same text,
+  which changes nothing, and supersedes. When the call changed its own decision's claims, the failure's detail carries
+  `resting_documents` and `resting_documents_total` and its message names the documents resting on it: the same call
+  again changes nothing, so it names none. A failed `depends_on` edge (`DEPENDS_ON_NOT_LINKED`) carries them too. A
+  client that resends the failed call on its own (the Python, TypeScript, Go, Rust and Ruby SDKs do by default for a
+  5xx of an idempotent op such as `decision.record`) gets the resend's answer, which names none of them:
+  `memory.backlinks` on the key lists them.
+- **The same call again**: a key whose rows already left behind this decision is answered in `superseded_keys` again,
+  so a call that failed after some rows retired still closes the key's record and names its resting documents.
+- **A server a release behind** names `supersedes` in `ignored_args` and supersedes nothing; the Python SDK raises
+  `NotAppliedError` for it.
+
+When a call changes a decision that documents rest on ([resting on decisions](living-documents.md#resting-on-decisions)),
+the answer names them: a key it superseded, or its own key when the scenario, outcome, reasoning or alternatives
+changed. `resting_documents` lists up to 20 of those documents you can read (`namespace`, `source_uri` and `title`),
+`resting_documents_total` counts those you can read among the first 1,000 in (namespace, source_uri) order, and `next`
+ends with a sentence that names them: tell the user, and update the documents you wrote. `decision.outcome` answers
+the same two fields and the sentence when the realized outcome or `success` changes. Before a change,
+`memory.backlinks` on a decision key lists the documents that rest on it, up to its `limit`. A document counts only
+when you can read its namespace.
 
 ### How a decision was answered
 
@@ -490,7 +555,7 @@ A decision record whose writer's row is gone, as `decision.chain` can serve one,
 else `document`. A read whose edge or document read fails serves the row without the fields it could not work out and
 names `decision_trust` in `degraded`.
 
-`check_flags`, the words of a meeting decision to check against its recording, is served empty.
+`check_flags` lists the words of a meeting decision to check against its recording ([check flags](#check-flags)).
 
 `memory.get` and `memory.get_by_id` also answer `quote` and `source_gone` for a decision, and leave both out for a row
 that is no decision. Each decision `decision.precedents`, `decision.chain` and `run.get` serve, and each decision of a
@@ -538,6 +603,57 @@ meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC t
 An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
 second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
+
+### Check flags
+
+Speech recognition mishears names and numbers more often than other words. When the extractor mines a decision from a
+meeting transcript, it marks the words of the decision to check against the recording, by fixed rules and with no
+model call. A flag changes no word: the decision's text, its ranking and its state stay as they are, and a person
+checks the marked words. Each flag has one `category`:
+
+| `category`  | What it marks                                                                                                                                                                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `number`    | a number with its currency, unit or range, a date, a time, or number words: `18%`, `$1.5bn`, `10 to 15`, `3 May`, `14:30`, `twenty five`                                                                                                                        |
+| `name`      | a speaker's or participant's name or one of its words; a capitalised word or run that the namespace's entity graph types as a person, organisation, location or place; a run of two or more capitalised words that does not start a sentence                    |
+| `term`      | a term or alias the namespace's glossary defines                                                                                                                                                                                                                |
+| `term_near` | a word close in spelling to a glossary term of four or more letters that is neither the term nor an inflection of it (`caching` is the term `cache`); `suggestion` holds the term as the glossary writes it, so `Russia` beside the term `Rusk` suggests `Rusk` |
+
+A generic speaker label such as `Speaker 2` or `Unknown speaker` names nobody, so no flag marks its words or its number.
+A decision carries at most 10 flags: numbers first, then names, near terms and terms, each text once per category.
+A flag names its `field` (`outcome`, `scenario`, `reasoning`, `alternatives`, or `quote` with its `quote_index`) and
+the characters it marks there (`char_start`, `char_end`). `offset_ms` and `said_at` are the time of its quote's turn;
+a flag in another field takes the outcome quote's. `recording_file` and `offset_text` say where to listen, as a
+quote's do: `0:05 into recording 2 of 2`, or empty when no turn holds the words.
+
+A confirm or an edit of the decision at its current content reviews every flag: each reads `reviewed: true`, the
+`decision.review` answer counts them in `check_flags_reviewed`, and `use_guidance` no longer names
+`check_flags_open`. A new version of the decision opens them again. A Slack decision has none, since its words were
+typed, and neither does a document or a recorded decision. A meeting decision an older build mined gets its flags the
+next time its transcript is mined. When the glossary or the entity graph cannot be read, the run names
+`decisions.extract: glossary_unread` or `entity_names_unread` in `degraded` and keeps the flags a stored edge holds;
+a new edge, or one the run rewrites for its quotes or section, gets the flags found without those words. A decision
+the run leaves as it is, such as a pinned one, is flagged in the words it keeps.
+
+Agent text prints one line for each flagged text that no person reviewed, under the decision's line: the decisions
+section and evidence lists of `context.pack`, the hit lines and reader block of `loom_search`, the reader block of
+`memory.search` with `render="reader"`, and the `memory.for_file` block. A name and the near term on the same words make
+one line:
+
+```text
+Check the number 18% at 12:34 into the recording
+Check the name Russia at 12:34 into the recording, it may be Rusk
+```
+
+A cut of a section or of the whole pack never prints a decision's line without its check lines: it leaves out both.
+
+In the dashboard, a meeting decision's quote marks each flagged text: a quote flag's own characters, and for a flag on
+the outcome or another field the first place past the speaker's label where the quote holds the same words. Under it,
+the **Check flags** row holds one button per flagged text, as in the Review queue's rows and the memory drawer: "18 ·
+number", "Russia · name · may be 'Rusk'", with where to listen ("0:05 into recording 2 of 2"). A button brings the
+marked words into view. A reviewed flag reads "checked". **Confirm** on a decision with open flags first asks: "Confirming marks 2 check flags as
+checked: 18 · number, Russia · name · may be 'Rusk'. Check them against the quote and the recording first."
+`loom review show` prints the same `Check …` lines as agent text, and `loom review list` sums them up as
+`check flags: 18(number) Russia(name, may be Rusk)`.
 
 ### Reviewing a decision
 
@@ -1095,6 +1211,16 @@ them with `undecided_only` and the tag `source-kind:pr_description`, beside any 
 by hand, which the count leaves out.
 
 Read-back records the decisions a merged pull request's description states.
+In a repository whose read-back is on, the `code_pr_history` worker queues each PR
+merged into the trunk since read-back was turned on, as it reads the PR on GitHub or a
+Forgejo host: its title and description stripped as `loom decisions extract-pr` reads
+them, the outcome and Why lines of its Loom block when nobody edited the block, its changed files and
+GitHub's author association. The queue holds one row per PR and stripped text, so a PR
+read again with the same text (the next sync, a backfill or a re-index) queues nothing
+and counts in the worker's `prs_unchanged`, and a description edited after the merge is
+queued again, also when it returns to an earlier text (`pr_reads_queued`).
+`code.repo.set_pr_decisions` stores read-back off, and no call turns it on.
+
 `loom decisions extract-pr` reads one PR, whether or not anything else reads PRs, with
 the same extractor as `loom decisions extract` and the same exit codes:
 

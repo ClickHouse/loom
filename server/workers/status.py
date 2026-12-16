@@ -155,7 +155,14 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
         {"expired_seen", "batches_deleted", "batches_voided", "reads", "stopped_short"}
     ),
     "code_pr_history": frozenset(
-        {"links_resolved", "links_pending", "trailer_markers", "trailers_ambiguous"}
+        {
+            "links_resolved",
+            "links_pending",
+            "trailer_markers",
+            "trailers_ambiguous",
+            "pr_reads_queued",
+            "prs_unchanged",
+        }
     ),
 }
 

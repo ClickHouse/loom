@@ -794,6 +794,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # The commit check of this pass reads the rule no second time.
     with review_policy.known(rules):
         out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+    if not out.noop:
+        out._row = w.memory_row
     if review and _waits_for_review(out):
         out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
     return out

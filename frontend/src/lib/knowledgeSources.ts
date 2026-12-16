@@ -5,7 +5,7 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
-import { listTimeTitle, momentAhead, relativeTime } from "./format";
+import { listTimeTitle, momentAhead, relativeTime, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
@@ -176,6 +176,59 @@ export interface PendingChange {
   confirmed_by?: string | null;
 }
 
+/** One active exclusion rule, as list and inspect answer a namespace admin. */
+export interface RuleOut {
+  rule_id: string;
+  /** title_contains, participant, meeting, occurrence, thread or document; "unreadable" for
+   *  a rule the server could not read; a later server may send another. */
+  kind: string;
+  /** The kind's typed value; {} when unreadable. */
+  value: Record<string, string>;
+  /** Why the rule exists; a document rule's note is the excluded document's title. */
+  note: string;
+  created_by: string;
+  created_at: string | null;
+  /** Stored items the rule deleted for good. */
+  removed: number;
+  /** Items it kept out of the store's current listing window. */
+  excluded: number;
+  unchecked: number;
+  /** The id of its pending change; "" when none. */
+  pending_change: string;
+}
+
+/** A stored item an exclusion rule matches, as a rule preview samples it. */
+export interface RuleSample {
+  title: string;
+  /** A recording's topic, or a Slack message's first line; "" otherwise. */
+  first_line: string;
+  item_time: string | null;
+  matched_field: string;
+  matched_text: string;
+}
+
+/** What one added or removed exclusion rule matches among the stored items. */
+export interface RulePreview {
+  /** The rule's position in `add`; null for a removal. */
+  index: number | null;
+  /** A removed rule, the stored rule an added one repeats, or on a call that wrote, the id
+   *  an added rule was written under. */
+  rule_id: string;
+  kind: string;
+  /** Stored items the rule deletes whole. */
+  matches: number;
+  /** Stored items some, not all, of whose messages it matches. */
+  partial: number;
+  /** The first 20 matches. */
+  sample: RuleSample[];
+  /** Stored items the rule cannot be decided on, and why; they stay. */
+  unchecked: { count: number; reason: string };
+  /** name_only, over_half; a later server may send another. */
+  warnings: string[];
+  /** A document rule on a recording transcript: its series' meeting id; "" otherwise. */
+  meeting_id: string;
+}
+
 /** The retention that deletes a source's documents first. */
 export interface EffectiveRetention {
   days: number;
@@ -214,6 +267,13 @@ export interface KnowledgeSource {
    *  "unavailable", the scope it lacks; "" for any other source. */
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** Active exclusion rules by kind, and the items they kept out of the store's current
+   *  listing window by rule kind: served to every reader, absent from an older server. */
+  rule_counts?: Record<string, number>;
+  excluded_items?: Record<string, number>;
+  /** The active exclusion rules with their values and notes: a namespace admin alone; null
+   *  or absent to anyone else. */
+  rules?: RuleOut[] | null;
   name: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
@@ -904,9 +964,16 @@ export function typedCounts(byType: RetentionByType | null | undefined, document
 /** What stopping a pending change keeps, as the dialog's body says it. */
 export function stopDeletionBody(change: Pick<PendingChange, "cause" | "previous">): string {
   if (change.cause === "store_check") return "Deleting what Zoom deleted stays off, and nothing is deleted.";
+  if (isRuleChange(change)) return "The rule is removed, and nothing is deleted.";
   const days = change.previous?.retention_days;
   const back = typeof days === "number" && days > 0 ? `${days} ${days === 1 ? "day" : "days"}` : "none";
   return `Retention goes back to ${back}, and nothing is deleted.`;
+}
+
+/** Whether a pending change is an exclusion rule's: `knowledge.source.set_rules` stops it,
+ *  removing the rule. */
+export function isRuleChange(change: Pick<PendingChange, "cause">): boolean {
+  return change.cause === "rule" || change.cause.startsWith("rule:");
 }
 
 /** The kinds whose sync checks every listed item against retention before it is fetched,
@@ -2644,6 +2711,71 @@ export function excludedToast(title: string): string {
 /** The toast after the server let a document back in. */
 export function letInToast(source: string, title: string): string {
   return `${title} is let back in. A full sync of ${source} was requested.`;
+}
+
+/** The badge of an excluded document that Let back in restores. */
+export const RESTORABLE_CHIP = "Restorable";
+/** The badge of a document an exclusion rule deleted for good. */
+export const DELETED_FOR_GOOD_CHIP = "Deleted for good";
+/** An exclusion rule's badge in Excluded: "2 deleted for good", "nothing deleted yet". */
+export function deletedForGoodCount(n: number): string {
+  return n > 0 ? `${n} deleted for good` : "nothing deleted yet";
+}
+/** The button on an exclusion rule's row in Excluded: it opens the rule where it is removed. */
+export const OPEN_THE_RULE = "Open the rule";
+/** What a reader who is not an admin is told of a source's rules: "3 exclusion rules". */
+export function ruleCountLine(n: number): string {
+  return n === 1 ? "1 exclusion rule" : `${n} exclusion rules`;
+}
+/** A rule the server could not read, in its row. */
+export const UNREADABLE_RULE = "A rule Loom couldn't read";
+
+/** An exclusion rule in words, as the SDK's `loom sources rules list` says it
+ *  (`cli_source_rules.rule_label`): "Title contains '[privileged]'", "Attended by
+ *  ana@acme.com", "Meeting 84512345678 on Dec 20, 2026 (Europe/Berlin)"; a document rule's
+ *  note, else its address. */
+export function ruleLabel(rule: { kind: string; value: Record<string, string>; note?: string }): string {
+  const v = rule.value ?? {};
+  switch (rule.kind) {
+    case "title_contains":
+      return `Title contains '${v.text ?? ""}'`;
+    case "participant":
+      return `Attended by ${v.email ?? v.slack_user_id ?? v.speaker_name ?? ""}`;
+    case "meeting":
+      return `Meeting ${v.meeting_id ?? ""}`;
+    case "occurrence":
+      return `Meeting ${v.meeting_id ?? ""} on ${utcDate(v.date) || v.date || ""} (${v.timezone ?? ""})`;
+    case "thread":
+      return v.permalink ? `Thread ${v.permalink}` : `Thread ${v.channel_id ?? ""} ${v.thread_ts ?? ""}`;
+    case "document":
+      return rule.note || v.address || "One document";
+  }
+  return UNREADABLE_RULE;
+}
+
+const STORE_STILL: Record<string, { it: string; that: string }> = {
+  recording: { it: "Zoom still lists it (last 30 days)", that: "that Zoom still lists (last 30 days)" },
+  gdrive: { it: "Drive still has it", that: "that Drive still has" },
+  notion: { it: "Notion still has it", that: "that Notion still has" },
+  linear: { it: "Linear still has it", that: "that Linear still has" },
+  slack: { it: "Slack still has it", that: "that Slack still has" },
+};
+
+/** The store in a let-back-in or rule-removal sentence, as the SDK's CLI words it
+ *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", "2 that Drive
+ *  still has". */
+export function storeStill(kind: string): { it: string; that: string } {
+  return STORE_STILL[kind] ?? { it: "the store still has it", that: "that the store still has" };
+}
+
+/** The confirm before a document rule is removed: the document it deleted for good is read
+ *  again if the store still has it. */
+export function letBackInRuleConfirm(title: string, source: string, kind: string) {
+  return {
+    title: `Let '${title}' back in?`,
+    message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind).it}, and mines its decisions again if mining is on.`,
+    confirmLabel: LET_BACK_IN,
+  };
 }
 
 /** What a refused change of an exclusion list says, by what the server refused. */

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import logging
 import platform
 import re
 import sys
@@ -819,6 +820,27 @@ class Transport:
             return {"timeout": httpx.Timeout(self._timeout_s, read=declared)}
         return {}
 
+    def _log_attempt(
+        self,
+        op_path: str,
+        attempt: int,
+        policy: RetryPolicy,
+        request_kwargs: dict[str, Any],
+        sent: dict[str, str],
+    ) -> None:
+        """The debug line of one attempt. Its copy of the headers is built only when the
+        line is written."""
+        if not logger.isEnabledFor(logging.DEBUG):
+            return
+        logger.debug(
+            "%s attempt %d/%d timeout %s headers %s",
+            op_path,
+            attempt,
+            policy.max_attempts,
+            request_kwargs["timeout"].read if request_kwargs else self._timeout_s,
+            redact_headers({**dict(self._client.headers), **sent}),
+        )
+
     async def _post_once(
         self,
         op_path: str,
@@ -841,14 +863,7 @@ class Transport:
             attempt += 1
             call.sent += 1
             sent = {**self._ident_headers, **headers, "X-Loom-Retry-Count": str(call.sent - 1)}
-            logger.debug(
-                "%s attempt %d/%d timeout %s headers %s",
-                op_path,
-                attempt,
-                policy.max_attempts,
-                request_kwargs["timeout"].read if request_kwargs else self._timeout_s,
-                redact_headers({**dict(self._client.headers), **sent}),
-            )
+            self._log_attempt(op_path, attempt, policy, request_kwargs, sent)
             t0 = time.monotonic()
             try:
                 resp = await self._client.post(

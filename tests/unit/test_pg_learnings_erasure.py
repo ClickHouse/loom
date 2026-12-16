@@ -74,7 +74,7 @@ class _Conn:
         if self.in_tx:
             self.transactions[-1].append((sql, args))
 
-    async def fetch(self, sql: str, *args: Any) -> list[Any]:
+    async def fetch(self, sql: str, *args: Any, **_: Any) -> list[Any]:
         self._record(sql, args)
         for start, pages in self.pages.items():
             if sql.startswith(start):
@@ -85,7 +85,7 @@ class _Conn:
         self._record(sql, args)
         return 1 if "DELETE" in sql else 0
 
-    async def execute(self, sql: str, *args: Any) -> str:
+    async def execute(self, sql: str, *args: Any, **_: Any) -> str:
         self._record(sql, args)
         return "OK"
 
@@ -372,7 +372,8 @@ def test_a_namespaces_residue_counts_both_tables_and_jobs_once(
 ) -> None:
     """A namespace scope counts both tables by namespace, reads no curator draft, and
     counts the jobs through their own statement alone."""
-    conn = _Conn({})
+    # The thread heads' count takes the namespace's thread lock first (`pg.lock_threads`).
+    conn = _Conn({"SELECT DISTINCT hashtextextended": [[{"k": 1}]]})
     _run(monkeypatch, conn, set())
     monkeypatch.setattr(pg, "enabled", lambda: True)
     asyncio.run(steps_pg.pg_residue("o", "namespace", ["a"]))

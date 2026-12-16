@@ -265,6 +265,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.summary_deliveries", (("namespace", "text"), ("user_id", "text"), ("token", "uuid"))
     ),
     Batch("loom.chunk_vector_state", (("namespace", "text"), ("slot", "text"))),
+    Batch("loom.conversation_threads", (("namespace", "text"), ("thread_id", "text"))),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )

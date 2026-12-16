@@ -55,6 +55,7 @@ INSPECT_SECTIONS = (
     ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),
     ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
+    ("rules", "", ("rule_id", "kind", "note", "removed", "pending_change")),
 )
 CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status")))
 # The transport's keys of an answer, never a line of the source: `_call` words them on

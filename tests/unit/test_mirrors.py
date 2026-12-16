@@ -654,6 +654,28 @@ async def test_an_unreadable_registry_sweeps_nothing(monkeypatch, tmp_path) -> N
     assert await mirrors.sweep() == [] and (root / "o__r.git").is_dir()
 
 
+@pytest.mark.asyncio
+async def test_host_round_sweeps_caches_after_checkouts(monkeypatch, tmp_path) -> None:
+    """Each round sweeps the mirrors and checkouts, then the tiers' cache directories, so a
+    removed repository's caches go on every host that runs the loop."""
+    calls: list[str] = []
+
+    async def record(name: str) -> list[str]:
+        calls.append(name)
+        return []
+
+    async def nothing(*_a: Any) -> list[Any]:
+        return []
+
+    _repos(monkeypatch, [])
+    monkeypatch.setattr(mirrors, "_clone_candidates", nothing)
+    monkeypatch.setattr(mirrors, "sweep", lambda: record("sweep"))
+    monkeypatch.setattr(mirrors, "sweep_caches", lambda: record("sweep_caches"))
+    monkeypatch.setattr(mirrors, "_publish_mirror_bytes", nothing)
+    await mirrors.host_round()
+    assert calls == ["sweep", "sweep_caches"]
+
+
 def test_the_doctor_names_an_operator_git_dir_that_is_missing(monkeypatch, tmp_path) -> None:
     _repos(
         monkeypatch,
