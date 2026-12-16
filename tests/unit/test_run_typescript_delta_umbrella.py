@@ -1484,6 +1484,48 @@ def test_delta_member_config_rebuild_is_not_a_full_pass(tmp_path: Path) -> None:
     assert "--full" not in _convert_args(log)
 
 
+def test_delta_collapsed_top_level_hub_reindexes_every_member(tmp_path: Path) -> None:
+    """The root references a hub directly; the window collapses the hub into
+    a leaf, so discovery's members swap from `[a, b, other]` to `[hub, other]`
+    by that one file. The filter reads the hub's config at BASE, sees an
+    umbrella there, and keeps every member HEAD finds — a full pass retires
+    `a`'s and `b`'s rows. Without the BASE read the pass would index `hub`
+    alone and leave them live."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "hub"}, {"path": "other"}]}
+        ),
+        "hub/tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "../a"}, {"path": "../b"}]}
+        ),
+        "hub/src/h.ts": "export const h = 1;\n",
+        "a/tsconfig.json": json.dumps({"include": ["src"]}),
+        "a/src/a.ts": "export const a = 1;\n",
+        "b/tsconfig.json": json.dumps({"include": ["src"]}),
+        "b/src/b.ts": "export const b = 1;\n",
+        "other/tsconfig.json": json.dumps({"include": ["src"]}),
+        "other/src/c.ts": "export const c = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "hub/tsconfig.json").write_text(json.dumps({"include": ["src"]}))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "hub collapses")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["hub", "other"]
+    convert_args = _convert_args(log)
+    assert "--full" in convert_args
+    assert "--changed-files" not in convert_args
+
+
 def _hub_repo(tmp_path: Path) -> Path:
     """A root referencing a member, a hub inside that member, and a sibling:
     `packages/app/hub` is an umbrella whose references name members outside

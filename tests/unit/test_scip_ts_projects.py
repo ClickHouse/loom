@@ -616,6 +616,61 @@ def test_a_member_directory_named_like_a_config_stays_conservative() -> None:
     ]
 
 
+def test_a_collapsed_hub_selects_every_member_by_its_base_config() -> None:
+    """A root may reference a hub directly: when the hub collapses into a
+    leaf, its own config becomes a member's stop config, and the head tree
+    cannot tell it from a leaf that always was one. With the changed config's
+    content at BASE, the selector sees it was an umbrella there — the change
+    retired the members it expanded — and keeps the full set. A stop config
+    that was a leaf at BASE adds and removes no member: it selects only its
+    member."""
+    projects = ["hub", "other"]
+    hub_umbrella = {"files": [], "references": [{"path": "../a"}, {"path": "../b"}]}
+    hub_leaf = {"include": ["src"]}
+    # without the base content the selector keeps its conservative fallback
+    assert select_projects_for_delta(projects, ["hub/tsconfig.json"]) == ["hub"]
+    assert (
+        select_projects_for_delta(
+            projects, ["hub/tsconfig.json"], {"hub/tsconfig.json": hub_umbrella}
+        )
+        == projects
+    )
+    # a leaf at BASE was a member there too: its change retires no member
+    assert select_projects_for_delta(
+        projects, ["hub/tsconfig.json"], {"hub/tsconfig.json": hub_leaf}
+    ) == ["hub"]
+    # the same collapse through an explicit-file member
+    assert select_projects_for_delta(
+        ["app/tsconfig.build.json", "libs/core"],
+        ["app/tsconfig.build.json"],
+        {"app/tsconfig.build.json": hub_umbrella},
+    ) == ["app/tsconfig.build.json", "libs/core"]
+    # a nested hub's collapse reads the same way
+    assert select_projects_for_delta(
+        ["app", "app/hub", "other"],
+        ["app/hub/tsconfig.json"],
+        {"app/hub/tsconfig.json": {"files": [], "references": [{"path": "../../a"}]}},
+    ) == ["app", "app/hub", "other"]
+    # an unrelated config's base content selects nothing extra
+    assert select_projects_for_delta(
+        projects, ["hub/tsconfig.json"], {"other/tsconfig.json": hub_umbrella}
+    ) == ["hub"]
+
+
+def test_an_explicit_member_named_by_a_non_tsconfig_json_selects_itself() -> None:
+    """Discovery accepts any explicit `.json` reference, so `app/build.json`
+    is a member. Changing that member's own config is its own change: it
+    selects that member even though the resolution-change name guard only
+    knows tsconfig names."""
+    assert select_projects_for_delta(["app/build.json", "libs/core"], ["app/build.json"]) == [
+        "app/build.json"
+    ]
+    # a jsconfig member's own config is its own change too
+    assert select_projects_for_delta(["web/jsconfig.json", "lib"], ["web/jsconfig.json"]) == [
+        "web/jsconfig.json"
+    ]
+
+
 def test_a_hub_that_collapsed_to_a_member_change_selects_every_member(tmp_path: Path) -> None:
     """A hub inside a member that collapsed into a leaf since the last pass
     retired the members it used to expand (discovery walked `[app, a, other]`,
