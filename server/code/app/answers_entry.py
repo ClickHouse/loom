@@ -196,9 +196,9 @@ _SCOPE_ARGS = ("path_prefix", "path_globs", "exclude_globs", "langs", "pattern",
 # `search_kwargs` next to the scope args (see `_ask_search_kwargs`). Unlike a
 # scope arg, an absent threshold is a key of its own, not an omission: an ask
 # that resolved no calibration row must not be served an entry a calibrated
-# row wrote. Cosines live in [0, 1], so the negative sentinel cannot collide.
+# row wrote.
 _THRESHOLD_ARGS = ("abstain_threshold", "noise_floor", "confident_similarity")
-_UNRESOLVED_THRESHOLD = -1.0  # not a setting: a cache sentinel outside the cosine range
+_UNRESOLVED_THRESHOLD = -1.0  # not a setting: a cache marker for an absent threshold
 
 
 def _threshold_arg(search_kwargs: dict[str, Any], name: str) -> float:
