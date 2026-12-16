@@ -7102,7 +7102,7 @@
           "default": 30,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
+          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
         },
         "pg_delivery_max_attempts": {
           "default": 10,

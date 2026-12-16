@@ -6755,8 +6755,9 @@ class StorageSettings(BaseModel):
     # each send, before another may take them.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
     # Seconds the knowledge delivery worker holds a knowledge document's delivery before
-    # another may take it; also how long the conflict resolver sets aside a row whose
-    # flagged peer is not yet in ClickHouse.
+    # another may take it; also the lease of each publish job the delivery worker's publish
+    # loop claims, and half of it bounds that loop's pass; also how long the conflict
+    # resolver sets aside a row whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Publication of committed memory revisions (the publication lanes, which every
     # serving process runs) and knowledge documents a request did not publish (the
