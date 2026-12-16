@@ -1119,3 +1119,71 @@ async def test_pg_delete_if_reads_back_only_when_no_row_comes_back(
     monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
     assert await PgControlState().delete_if("f:k", 1, "g1") is False
     assert calls == [pg_control_state.TOMBSTONE_UPDATE, f"{pg_control_state.READ} WHERE key = $1"]
+
+
+async def test_pg_revive_past_the_write_deadline_is_refused_before_its_update(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.core import pg, write_deadline
+    from server.core.errors import RequestDeadlineError
+    from server.core.pg_control_state import PgControlState
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(write_deadline, "DEADLINE_S", 600.0)
+    sent: list[str] = []
+
+    class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            sent.append(sql)
+            if sql.startswith("INSERT"):
+                return []
+            clock.advance(600.0)  # the deadline passes before the revive
+            return [
+                {
+                    "key": "f:k",
+                    "rev": 4,
+                    "gen": "old-gen",
+                    "by": "x",
+                    "body": dict(cs.TOMBSTONE_BODY),
+                }
+            ]
+
+    @asynccontextmanager
+    async def connection() -> Any:
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "connection", connection)
+    write_deadline.start()
+    with pytest.raises(RequestDeadlineError):
+        await PgControlState().create("f:k", {"n": 1})
+    assert sent[0].startswith("INSERT")
+    assert sent[1].startswith("SELECT key, rev, by, gen, body")
+    assert all(not sql.startswith("UPDATE") for sql in sent), "no revive UPDATE after the deadline"
+
+
+async def test_pg_control_state_cas_and_delete_are_refused_past_the_write_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg_control_state, write_deadline
+    from server.core.errors import RequestDeadlineError
+    from server.core.pg_control_state import PgControlState
+
+    calls: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> Any:
+        calls.append(sql)
+        return None
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
+    state = PgControlState()
+    with pytest.raises(RequestDeadlineError):
+        await state.cas("f:k", 1, "g1", {"n": 1})
+    with pytest.raises(RequestDeadlineError):
+        await state.delete_if("f:k", 1, "g1")
+    assert calls == []
