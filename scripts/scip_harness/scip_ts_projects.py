@@ -797,13 +797,19 @@ def _write_without_references(config: Path) -> Path:
 
 
 def _effective_exclude(config: Path, seen: set[Path] | None = None) -> list[str] | None:
-    """The `exclude` a run over `config` gets: TypeScript overwrites `exclude`
-    through `extends` rather than merging it, so the nearest config in the
-    chain that names one wins — an empty one included — and a chain that
-    names none gets TypeScript's own default (`None` marks a chain that
-    names none while the walk descends). A generated config that sets
-    `exclude` replaces that default too, so it must carry it when the chain
-    names none of its own."""
+    """The `exclude` a run over `config` gets, as entries relative to
+    `config`'s own directory: TypeScript overwrites `exclude` through
+    `extends` rather than merging it, so the LAST base of an `extends`
+    list that names one wins — an empty one included — and only a chain
+    that names none anywhere gets TypeScript's own default (`None` marks
+    a chain that names none while the walk descends; the default applies
+    at the top, after every base was consulted). A base declares its
+    paths against its own directory, so an inherited entry is rewritten
+    against `config`'s directory here — the generated root member sits
+    beside the root, not beside the base that named the entry. A
+    generated config that sets `exclude` replaces the default too, so it
+    must carry it when the chain names none of its own."""
+    top = seen is None
     seen = set() if seen is None else seen
     if config in seen:
         return None
@@ -811,21 +817,35 @@ def _effective_exclude(config: Path, seen: set[Path] | None = None) -> list[str]
     try:
         data = load_tsconfig(config)
     except (OSError, ValueError):
-        return list(DEFAULT_EXCLUDE)
+        # A base that cannot be read names no exclude: the chain falls
+        # through to the next base, and the default applies at the top,
+        # relative to the config that runs — not to this unreadable base.
+        return None
     # A present `exclude` — even an empty one — is the chain's answer:
     # TypeScript overwrites `exclude` through `extends`, so a root that
-    # sets `exclude: []` clears what it would inherit. `None` says this
-    # chain names no exclude at all, which is what lets the default apply.
+    # sets `exclude: []` clears what it would inherit.
     exclude = data.get("exclude")
     if isinstance(exclude, list):
         return [e for e in exclude if isinstance(e, str)]
+    # The last base that names a list wins; a base that names none — or
+    # cannot be read as naming one — must not stop the search.
+    inherited: list[str] | None = None
     extends = data.get("extends") or []
     for spec in [extends] if isinstance(extends, str) else extends:
         base = _extended_config(config, spec) if isinstance(spec, str) else None
-        if base is not None:
-            inherited = _effective_exclude(base, seen)
-            if inherited is not None:
-                return inherited
+        if base is None:
+            continue
+        entries = _effective_exclude(base, seen)
+        if entries is None:
+            continue
+        inherited = [
+            posix_path(
+                os.path.normpath(os.path.relpath(os.path.join(str(base.parent), e), config.parent))
+            )
+            for e in entries
+        ]
+    if inherited is not None or not top:
+        return inherited
     return list(DEFAULT_EXCLUDE)
 
 
@@ -838,6 +858,10 @@ def _write_root_member(config: Path, members: list[str]) -> Path:
     generated `exclude` replaces TypeScript's default, so it starts from the
     exclude the root actually runs with, default included."""
     exclude = _effective_exclude(config)
+    if exclude is None:
+        # The whole chain names no exclude: the generated exclude replaces
+        # TypeScript's default, so it must carry the default itself.
+        exclude = list(DEFAULT_EXCLUDE)
     for member in members:
         scope = project_scope(member)
         if scope not in (".", ""):

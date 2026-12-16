@@ -780,6 +780,53 @@ def test_a_present_empty_exclude_clears_the_inherited_exclusions(
     assert json.loads(configs[0].read_text())["exclude"] == ["./packages/app"]
 
 
+def test_the_last_base_of_an_extends_list_names_the_exclude(
+    tmp_path: Path,
+) -> None:
+    """TypeScript overwrites `exclude` through `extends`, so the LAST base
+    of `extends: ["./a.json", "./b.json"]` that names a list wins — a
+    first base that names none must not stop the search with
+    TypeScript's default, or the generated root member would index what
+    the second base excludes."""
+    _write(tmp_path, "tsconfig.a.json", json.dumps({}))
+    _write(tmp_path, "tsconfig.b.json", json.dumps({"exclude": ["generated"]}))
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps(
+            {
+                "extends": ["./tsconfig.a.json", "./tsconfig.b.json"],
+                "include": ["packages/**/*"],
+            }
+        ),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert json.loads(configs[0].read_text())["exclude"] == ["generated", "./packages/app"]
+
+
+def test_an_inherited_exclude_is_written_relative_to_the_root(
+    tmp_path: Path,
+) -> None:
+    """A base in `configs/` excludes `../generated`, which TypeScript reads
+    against `configs/` — the tree's `generated` directory. The generated
+    root member sits beside the root, so the entry must be rewritten
+    against the root's own directory, or it excludes a different tree."""
+    _write(tmp_path, "configs/base.json", json.dumps({"exclude": ["../generated"]}))
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"extends": "./configs/base.json", "include": ["packages/**/*"]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert json.loads(configs[0].read_text())["exclude"] == ["generated", "./packages/app"]
+
+
 def test_a_present_empty_exclude_clears_a_two_level_extends_chain(
     tmp_path: Path,
 ) -> None:
