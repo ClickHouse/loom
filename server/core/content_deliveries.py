@@ -1,6 +1,6 @@
 """loom.content_deliveries — the ClickHouse sends of memory content that no memory delivery
-publishes (evidence, chunks, user corrections), under the Postgres authority, while they
-may still land.
+publishes (evidence, chunks, user corrections, search documents and their retirements),
+under the Postgres authority, while they may still land.
 
 A send commits one row per (org, namespace) of its rows before its checked transaction
 (`open_rows`, one autocommitted statement), and that transaction, which holds the refusal
@@ -119,7 +119,8 @@ class Send:
     def __call__(self, may_land: bool) -> None:
         if may_land and time.monotonic() >= self.deadline:
             raise BackendUnavailableError(
-                "the content send's checks outlasted its lease; nothing was sent",
+                "the content send outlasted its lease: no statement starts past it, and "
+                "nothing it sent is still running",
                 operation="content_send",
             )
         self.may_land = may_land

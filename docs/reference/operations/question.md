@@ -36,7 +36,7 @@ Answer a question as a writer of the namespace its inbox belongs to; send that n
 
 Ask, or with `question_id` read a question asked before and wait for its answer.
 
-`POST /v1/question.ask` · MCP `loom_question_ask` · role `writer` · idempotent · not listed under the MCP `all` toolset
+`POST /v1/question.ask` · MCP `loom_question_ask` · role `writer` · idempotent, no replay · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
