@@ -440,9 +440,21 @@ async def _give_up(
     await _drop_carried(repo, cfg)
     # The document ends with the seed, the copy's mark and the carried marker gone: the
     # rows they named are, and the next copy writes its own mark before the edge pass reads
-    # one.
+    # one. The drop was an await past the last recheck: a second pass may have settled this
+    # reservation and started a full build during it, and this settlement is not its to
+    # write — the ownership recheck runs again, and the settlement keeps the generation the
+    # recheck read, so a build that published between the two loses the write.
+    await _hold()
     id_seed.remember(cfg.org, cfg.namespace, "")
-    await seed_state.settle(cfg.org, cfg.namespace, full=why)
+    ending = await seed_state.read(cfg.org, cfg.namespace)
+    if ending is None:
+        raise seed_state.SeedMoved(f"{cfg.namespace}: the give-up's document is gone")
+    if not await seed_state.settle(
+        cfg.org, cfg.namespace, expect_generation=seed_state.generation(ending), full=why
+    ):
+        raise seed_state.SeedMoved(
+            f"{cfg.namespace}: the give-up's settlement lost the document it reserved"
+        )
 
 
 async def _clear_watermark(repo: Any, org: str, ns: str, *, hold_ownership: Any = None) -> None:

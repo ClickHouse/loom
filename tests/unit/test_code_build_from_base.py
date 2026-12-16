@@ -541,6 +541,37 @@ async def test_a_rewind_paused_at_its_clear_keeps_a_finished_builds_head(
     id_seed.reset()
 
 
+async def test_a_give_up_paused_at_its_drop_does_not_end_a_new_build() -> None:
+    """Pause the old give-up inside `_drop_carried`, its last await before the
+    settlement. A second pass settles this reservation and starts a full build during
+    the pause; the resumed give-up must not settle that build's document to `done` —
+    the settlement rechecks the reservation and keeps the generation the recheck read."""
+    head1 = "c" * 40
+    _hold(seed.HEAL, base="code-main", carried_from="code-main")
+    repo = _Repo({"code-feat": {"git_head": {"value": head1, "detail": "seeded"}}})
+    state = {"second": False}
+    original = seed._drop_carried
+
+    async def dropping_drop(repo_arg: Any, cfg_arg: Any) -> None:
+        if not state["second"]:
+            state["second"] = True
+            # the second pass settles this reservation and starts a full build
+            await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+            await seed_state.advance(
+                _ORG, "code-feat", seed.HEAL, expect=("done",), head="e" * 40, base="code-main"
+            )
+        await original(repo_arg, cfg_arg)
+
+    seed._drop_carried = dropping_drop  # type: ignore[assignment]
+    try:
+        with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
+            await seed._give_up(repo, _cfg(), "a full build is under way")
+    finally:
+        seed._drop_carried = original  # type: ignore[assignment]
+    assert _doc()["phase"] == seed.HEAL, "the new build's document is not the old give-up's to end"
+    assert _doc().get("phase") != "done", "the new build is not settled by the old give-up"
+
+
 async def test_a_restart_with_mixed_chunk_versions_retires_only_the_empty_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
