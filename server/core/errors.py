@@ -52,7 +52,9 @@ class ValidationError(LoomServerError):
     than `correct`, `reason` for a `reason` sent with an action other than `reject`, and
     `review_history_full` for a decision past the review record limit.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
-    decision extractor mined, which `decision.review` marks wrong."""
+    decision extractor mined, which `decision.review` marks wrong. `decision.record`
+    answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
+    `proposed`."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

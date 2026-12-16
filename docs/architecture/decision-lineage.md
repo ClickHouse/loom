@@ -655,6 +655,42 @@ of its keys a caller follows:
   when a stated end or an invalidation passes, so no version marks it. An expiry that
   demotes the row is no lapse, since the row stays served.
 
+## Superseding across keys
+
+`decision.record`'s `supersedes` (`server/memory/app/decision_supersede.py`) retires the
+rows of the decisions it names behind the decision the call wrote, as same-key
+supersession retires a key's older rows (`key_supersession.supersede_same_key_rows`):
+the retirement intent, `supersede_duplicates` read-your-writes with the retirement
+tracker's `skip`, the `memory.auto_supersede` record of what retired, with reason
+`decision_supersedes`, and the review of a row that stands above its successor
+(`refuse_outranked`). Two things differ: the caller names the keys, and the caller's
+authority bounds what retires.
+
+- **The read**: the live decision rows of the keys inside the caller's read scope
+  (`key_supersession.live_rows`). A key outside it, with no live row, or not shaped as a
+  decision key answers `unknown`, worded as one, so the answer never says that a decision
+  the caller cannot read exists.
+- **The permission**: the writer role on the namespace, the role of every Revise. A row
+  retires when it is the namespace's (no user and no session) or the caller's (their
+  user, in no session or the call's). Another person's row, or the caller's from another
+  session, is answered `not_permitted` and stays live; its writer or an admin supersedes
+  it. A pin or a lock holds as it does against every automatic
+  retirement, and a row that outranks the new decision goes to review beside it. The
+  rows that may retire do even when another writer's row keeps the key live; the key
+  is then answered `not_permitted`.
+- **The record**: once no row of a key stands, its record closes `superseded`
+  (`tombstone_kind_records(status="superseded")`), not deleted. That close counts
+  only rows in a live status as writers; a delete's close counts a superseded row as
+  one, so the record of a row a conflict resolution retired stays active. `key_states`
+  then reads the key's departure as `superseded`, with the new decision as successor.
+
+When a call changes a decision (a key it superseded, its own key when the claims digest
+moved, or the outcome digest on `decision.outcome`), the answer names the documents that
+rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
+`loom.document_link_targets` for the keys, then the documents `link_targets.readable`
+lets the caller know of with a live head, at most 20 listed with their titles and the
+count up to 1,000. `memory.backlinks` answers the same list for a decision key.
+
 ## Storage and rolling upgrades
 
 The table is in ClickHouse under both memory authorities. The extractor's edge writes and
@@ -663,4 +699,5 @@ nor writes the table, and the worker backfills the rows N-1 mined
 ([rolling upgrades](rolling-upgrades.md), rule 296). `loom.document_removals` is in
 ClickHouse under both authorities; the removal records, the document purge and the purge
 window are N's (rule 311). The cascade, the deleted list and the decisions a restore
-brings back are N's (rule 320).
+brings back are N's (rule 320). `supersedes` and the resting documents of an answer are N's
+(rule 340).

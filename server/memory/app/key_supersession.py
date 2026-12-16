@@ -18,7 +18,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.naming import is_anonymous_user, session_spellings
-from server.identity.domain.read_scope import scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.app import conflicts
 from server.memory.app import standing as row_standing
 from server.memory.app.auto_resolution import (
@@ -124,11 +124,13 @@ def same_key_victims(
         tags = m.get("tags")
         if tags is None or fact_scope.scope_key(tags, str(m.get("session_id") or "")) != scope:
             continue
-        out.append(_victim(m, newest))
+        out.append(victim(m, newest))
     return out
 
 
-def _victim(row: Mapping[str, Any], superseded_by: str) -> dict[str, Any]:
+def victim(row: Mapping[str, Any], superseded_by: str) -> dict[str, Any]:
+    """What `supersede_duplicates` retires of a live row: its id, identity, key and value,
+    behind the row `superseded_by`."""
     return {
         "memory_id": str(row.get("memory_id") or ""),
         "namespace": str(row.get("namespace") or ""),
@@ -216,6 +218,14 @@ async def _live_same_key_rows(
     scope = conflicts._writer_scope(user_id)
     if scope is None:
         return []
+    return await live_rows(org, namespace, keys, ch=ch, scope=scope)
+
+
+async def live_rows(
+    org: str, namespace: str, keys: list[str], *, ch: Any, scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """The live rows of `keys` inside `scope` that a supersession may retire, each with its
+    identity, type, value, `pinned` and `tags`; under Postgres the authority's heads."""
     if pg.enabled():
         heads = await pg_memory.live_key_heads(org, namespace, keys, scope=scope)
         return [

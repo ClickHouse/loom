@@ -375,6 +375,9 @@ superseded in the record plane and does not keep the record.
   tombstones; `blacklist.add` with `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and
   `decision.outcome` stop serving it, and `memory.record.history` shows the last version with `status="tombstoned"`.
   Two retirements that race can each write a tombstoned version, so history may list the tombstone twice.
+- **Supersedes the record**: a `decision.record` that names the key in `supersedes` and retires every row of it that
+  still stands ([superseding a decision](#superseding-a-decision)). `memory.record.history` shows the last version with
+  `status="superseded"`, and the record is not deleted.
 - **After a retirement**: a reversible automatic retirement can be restored, but this revives the row without the
   record; call `decision.record` again. A row moved with `keep_redirect=false` is no longer a decision: its new key
   has no record, and `decision.record` with the same category and scenario records it again under its derived key.
@@ -398,7 +401,7 @@ superseded in the record plane and does not keep the record.
 
 | Operation             | Role   | Does                                                                                                                                                           |
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on.                                                                                               |
+| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on; supersede up to 5 decisions it replaces.                                                      |
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`, in the call's namespace and up to 10 readable `namespaces`. |
 | `decision.chain`      | viewer | Walk causal and dependency edges `upstream`, `downstream` or `both`, up to 4 hops.                                                                             |
 | `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on.                                                             |
@@ -430,6 +433,55 @@ by similarity and `top_k` counts them all. Each row names its `namespace` and th
 reads: a later decision on the same key supersedes that version, which stays readable by its id. A server a release
 behind searches `namespace` alone and names `namespaces` in `ignored_args`, and the Python SDK raises
 `NotAppliedError` for it.
+
+### Superseding a decision
+
+Recording the same category and scenario again supersedes that key's decision. A decision that replaces decisions
+under other keys names them in `supersedes`: up to 5 decision keys of the call's namespace.
+
+```python
+rec = await agent.decision.record(
+    category="storage",
+    scenario="retention for raw transcripts in every namespace",
+    reasoning="One retention rule replaces the per-namespace ones.",
+    outcome="keep transcripts 30 days everywhere",
+    supersedes=[support_retention["memory_key"]],
+)
+rec["superseded_keys"], rec["supersedes_skipped"]
+```
+
+Each named decision's rows that the caller may retire leave `superseded`, with the new decision's row as their
+successor, and the key's record closes `superseded` once no row of it stands. The caller may retire the namespace's
+own rows (no user and no session) and their own (their user, in no session or the call's session). The answer lists
+the keys it superseded in `superseded_keys`, and each other key in `supersedes_skipped` with a `reason` and a
+`message`:
+
+| `reason`        | When                                                                                                                                                                                                                                                                                                  |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unknown`       | No live decision you can read is at the key: none was recorded, every row is retired or deleted, the key is outside your read scope, or the text is no decision key. One message covers each case, so the answer never says that a decision you cannot read exists.                                   |
+| `same_key`      | The key this call records.                                                                                                                                                                                                                                                                            |
+| `not_permitted` | A decision of another person, or of another of your sessions, is live at the key (its writer or an admin supersedes it); a row is pinned or locked (an admin unpins it with `memory.unpin`); or a row stands above the new decision (attested, or from a more trusted source), and both go to review. |
+
+The rows that may retire do even when another writer's row keeps the key live; that key is answered `not_permitted`
+and its record stays active. Each retirement is recorded as `memory.auto_supersede` with reason
+`decision_supersedes`, and `memory.restore` brings a row back without its record.
+
+- **A proposal**: with `stage: "proposed"` the call is refused with 422 `VALIDATION_FAILED`, reason
+  `supersedes_proposed`, and nothing is written. A proposal supersedes nothing.
+- **A failure after the write**: the call answers 503 `BACKEND_UNAVAILABLE` naming the recorded key. The same call
+  again re-records the same text, which changes nothing, and supersedes.
+- **A retry after a success**: the keys the first call superseded hold no live row, so the retry answers them
+  `unknown`.
+- **A server a release behind** names `supersedes` in `ignored_args` and supersedes nothing; the Python SDK raises
+  `NotAppliedError` for it.
+
+When a call changes a decision that documents rest on ([resting on decisions](living-documents.md#resting-on-decisions)),
+the answer names them: a key it superseded, or its own key when the scenario, outcome, reasoning or alternatives
+changed. `resting_documents` lists up to 20 of those documents you can read (`namespace`, `source_uri` and `title`),
+`resting_documents_total` counts them up to 1,000, and `next` ends with a sentence that names them: tell the user, and
+update the documents you wrote. `decision.outcome` answers the same two fields and the sentence when the realized
+outcome or `success` changes. Before a change, `memory.backlinks` on a decision key lists the documents that rest on
+it, up to its `limit`. A document counts only when you can read its namespace.
 
 ### How a decision was answered
 

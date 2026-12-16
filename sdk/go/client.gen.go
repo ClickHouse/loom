@@ -4529,6 +4529,9 @@ type RequirementView = wire.RequirementView
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
 
+// RestingDocumentOut is a model used by Loom operations.
+type RestingDocumentOut = wire.RestingDocumentOut
+
 // RestsOnOut is a model used by Loom operations.
 type RestsOnOut = wire.RestsOnOut
 
@@ -5089,6 +5092,9 @@ type SuiteHead = wire.SuiteHead
 
 // SuiteOrigin is a model used by Loom operations.
 type SuiteOrigin = wire.SuiteOrigin
+
+// SupersedeSkipped is a model used by Loom operations.
+type SupersedeSkipped = wire.SupersedeSkipped
 
 // SyncedFrom is a model used by Loom operations.
 type SyncedFrom = wire.SyncedFrom

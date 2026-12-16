@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from server.core.past_time import Coverage
 from server.memory.api.models_common import IdentityName, MemoryType, _Identity
+from server.memory.api.models_decision import RestingDocumentOut
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.domain.past_time import ChangeKind, StartBasis
@@ -159,6 +160,10 @@ class MemoryBacklinksOutput(BaseModel):
     # Other memories sharing an entity with this key, most shared first
     # (up to four shared entities listed per memory).
     related: list[_BacklinkRelated] = Field(default_factory=list)
+    # For a decision key: the documents you can read that rest on it, at most `limit`.
+    resting_documents: list[RestingDocumentOut] = Field(default_factory=list)
+    # How many such documents you can read, counted up to 1000.
+    resting_documents_total: int = 0
 
 
 class MemoryHistoryInput(_Identity):

@@ -824,8 +824,9 @@ class MemoryAutoRetirement(BaseModel):
     # When the retirement was recorded.
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
-    # `newest_wins_contradiction`, `value_update`, or `kept_in_review` (its writer kept a
-    # session memory that replaces it).
+    # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
+    # session memory that replaces it) or `decision_supersedes` (a decision.record named it
+    # in `supersedes`).
     reason: str
     memory_id: str
     memory_key: str

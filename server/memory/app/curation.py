@@ -39,6 +39,7 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
+from server.knowledge.app.resting_documents import NONE_RESTING, resting_documents
 from server.memory.api.models_bulk import (
     MemoryImportCuratedInput,
     MemoryImportCuratedOutput,
@@ -74,7 +75,7 @@ from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream_worklist import dependents_total
-from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision
+from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
@@ -88,6 +89,7 @@ from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 _CURATED_KEY_SLUG = re.compile(r"[^a-z0-9]+")
@@ -363,6 +365,15 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         ),
         {"org": input.org, "ns": input.namespace, "k": input.memory_key, "lim": lim},
     )
+    resting = NONE_RESTING
+    if is_decision_key(input.memory_key):
+        try:
+            resting = await resting_documents(
+                input.org, input.namespace, [input.memory_key], cap=lim
+            )
+        except Exception as e:  # noqa: BLE001 — backlinks are best effort per part
+            log.warning("memory.backlinks: resting documents not read: %s", e)
+            degradations.partial("memory.backlinks", "resting_documents_unread", e)
     return MemoryBacklinksOutput(
         memory_key=input.memory_key,
         found=bool(versions),
@@ -405,6 +416,8 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
             )
             for r in related
         ],
+        resting_documents=resting.listed,
+        resting_documents_total=resting.total,
     )
 
 

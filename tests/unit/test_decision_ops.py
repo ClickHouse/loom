@@ -151,6 +151,10 @@ class _CH:
         self.deleted: set[str] = set()
         # when each key's decision took effect, as its record's valid_at; absent = unset
         self.valid_at: dict[str, datetime] = {}
+        # what resting_documents answers for any keys
+        from server.knowledge.app.resting_documents import NONE_RESTING
+
+        self.resting = NONE_RESTING
 
     async def query_all(self, sql, params=None):
         self.queries.append(sql)
@@ -222,6 +226,7 @@ def env(monkeypatch):
         "search": [],
         "outcome_run": [],
         "schema": [],
+        "resting": [],
     }
 
     async def fake_schema_by_name(org, ns, name):
@@ -252,7 +257,7 @@ def env(monkeypatch):
             ch.proposed.add(inp.memory_key)
         else:
             ch.proposed.discard(inp.memory_key)
-        return SimpleNamespace(version=1)
+        return SimpleNamespace(version=1, memory_id=f"mem-{inp.memory_key}")
 
     async def fake_link(inp):
         calls["link"].append(inp)
@@ -351,7 +356,14 @@ def env(monkeypatch):
 
     monkeypatch.setattr(blacklist, "find_match", fake_find_match)
     monkeypatch.setattr(blacklist, "note_hit", fake_note_hit)
+
+    async def fake_resting(org, ns, keys, *, cap=20):
+        # The documents resting on the keys a call changed: none unless a test sets them.
+        calls["resting"].append(list(keys))
+        return ch.resting
+
     monkeypatch.setattr(h, "tombstone_kind_records", fake_tombstone)
+    monkeypatch.setattr(h, "resting_documents", fake_resting)
     monkeypatch.setattr(h, "get_by_key", fake_get_by_key)
     monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", fake_rows_by_identity)
     from server.memory.store import operator_edges
@@ -544,6 +556,79 @@ def test_outcome_revises_the_record_and_credits_the_run(env) -> None:
         "runbook:rollback",
     ]
     assert run_call.run_id == "r1"
+
+
+def _resting_one() -> Any:
+    from server.knowledge.app.resting_documents import RestingDocuments
+    from server.memory.api.models_decision import RestingDocumentOut
+
+    doc = RestingDocumentOut(namespace="docs", source_uri="runbook.md", title="Rollback runbook")
+    return RestingDocuments([doc], 1)
+
+
+def test_record_answers_resting_documents_for_superseded_and_revised_keys(env, monkeypatch) -> None:
+    from server.memory.app.decision_supersede import SupersedeResult
+
+    ch, calls, h = env
+    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+    named: list[list[str]] = []
+
+    async def supersede(input, *, new_key, new_memory_id, follows):
+        named.append(list(input.supersedes))
+        assert new_memory_id == f"mem-{new_key}"
+        return SupersedeResult([old], [])
+
+    monkeypatch.setattr(h, "supersede_keys", supersede)
+    first = asyncio.run(h.handle_decision_record(record_input()))
+    assert calls["resting"] == [] and first.resting_documents == []
+    ch.resting = _resting_one()
+    out = asyncio.run(
+        h.handle_decision_record(record_input(reasoning="The fix failed review.", supersedes=[old]))
+    )
+    # The key it superseded, then its own key, whose claims the second call revised.
+    assert named == [[old]] and calls["resting"] == [[old, first.memory_key]]
+    assert out.superseded_keys == [old] and out.resting_documents_total == 1
+    assert [d.title for d in out.resting_documents] == ["Rollback runbook"]
+    assert out.next.endswith(
+        f"1 document rests on {old} and {first.memory_key} and will be marked possibly "
+        "stale: Rollback runbook. Tell the user; update the ones you wrote with "
+        "knowledge.upsert."
+    )
+    # The same text again, superseding nothing: no key changed, so no document is named.
+    again = asyncio.run(h.handle_decision_record(record_input(reasoning="The fix failed review.")))
+    assert calls["resting"] == [[old, first.memory_key]]
+    assert again.resting_documents == [] and "rests on" not in again.next
+
+
+def test_outcome_answers_resting_documents_when_the_outcome_digest_moves(env) -> None:
+    from server.memory.api.models_decision import DecisionOutcomeInput
+
+    ch, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    ch.resting = _resting_one()
+
+    def outcome() -> Any:
+        return asyncio.run(
+            h.handle_decision_outcome(
+                DecisionOutcomeInput(
+                    org="o",
+                    namespace="n",
+                    memory_key=d.memory_key,
+                    realized_outcome="rollback took 90s",
+                    success=True,
+                )
+            )
+        )
+
+    out = outcome()
+    assert calls["resting"] == [[d.memory_key]]
+    assert out.resting_documents_total == 1 and out.next.startswith(
+        f"1 document rests on {d.memory_key}"
+    )
+    # The same outcome sent again changes nothing a document rests on.
+    again = outcome()
+    assert calls["resting"] == [[d.memory_key]]
+    assert again.resting_documents == [] and again.next == ""
 
 
 def test_the_writer_read_and_the_tombstone_are_sequential() -> None:

@@ -4769,10 +4769,19 @@ export interface DecisionOutcomeInput {
   agent?: string;
 }
 
+export interface RestingDocumentOut {
+  namespace: string;
+  source_uri: string;
+  title: string;
+}
+
 export interface DecisionOutcomeOutput {
   memory_key: string;
   updated: boolean;
   memories_credited?: number;
+  resting_documents?: RestingDocumentOut[];
+  resting_documents_total?: number;
+  next?: string;
 }
 
 export interface DecisionPrBlockInput {
@@ -4889,6 +4898,7 @@ export interface DecisionRecordInput {
   source_class?: "derived" | "external" | "imported" | null;
   source_resource_id?: string;
   answered_via?: string;
+  supersedes?: string[];
 }
 
 export interface NotLive {
@@ -4911,6 +4921,12 @@ export interface SettledRow {
   session_id: string;
 }
 
+export interface SupersedeSkipped {
+  key: string;
+  reason: "unknown" | "same_key" | "not_permitted";
+  message: string;
+}
+
 export interface DecisionRecordOutput {
   memory_key: string;
   record_id: string;
@@ -4923,6 +4939,10 @@ export interface DecisionRecordOutput {
   notes_settled?: SettledNote[];
   answered_via?: string;
   addressed_to?: string;
+  superseded_keys?: string[];
+  supersedes_skipped?: SupersedeSkipped[];
+  resting_documents?: RestingDocumentOut[];
+  resting_documents_total?: number;
   ignored_args?: string[];
   next?: string;
 }
@@ -11587,6 +11607,8 @@ export interface MemoryBacklinksOutput {
   dependents_total?: number;
   evidence_count?: number;
   related?: BacklinkRelated[];
+  resting_documents?: RestingDocumentOut[];
+  resting_documents_total?: number;
 }
 
 export interface MemoryBriefInput {
@@ -21201,7 +21223,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"namespaces": ""} },
-  { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": ""} },
+  { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "supersedes": ""} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },

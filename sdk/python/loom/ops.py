@@ -7676,7 +7676,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.review_brief": {"order": ""},
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
     "decision.precedents": {"namespaces": ""},
-    "decision.record": {"depends_on": ""},
+    "decision.record": {"depends_on": "", "supersedes": ""},
     "namespace.register": {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
@@ -14448,6 +14448,17 @@ class DecisionOutcomeOutput(TypedDict, total=False):
     memory_key: Required[str]
     updated: Required[bool]
     memories_credited: NotRequired[int]
+    resting_documents: NotRequired[list["RestingDocumentOut"]]
+    resting_documents_total: NotRequired[int]
+    next: NotRequired[str]
+
+
+class RestingDocumentOut(TypedDict, total=False):
+    "A document resting on a decision, as you may read it."
+
+    namespace: Required[str]
+    source_uri: Required[str]
+    title: Required[str]
 
 
 class DecisionPrBlockInput(TypedDict, total=False):
@@ -14592,6 +14603,7 @@ class DecisionRecordInput(TypedDict, total=False):
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     source_resource_id: NotRequired[str]
     answered_via: NotRequired[str]
+    supersedes: NotRequired[list[str]]
 
 
 class DecisionRecordBody(TypedDict, total=False):
@@ -14618,6 +14630,7 @@ class DecisionRecordBody(TypedDict, total=False):
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     source_resource_id: NotRequired[str]
     answered_via: NotRequired[str]
+    supersedes: NotRequired[list[str]]
 
 
 class DecisionRecordOutput(TypedDict, total=False):
@@ -14632,6 +14645,10 @@ class DecisionRecordOutput(TypedDict, total=False):
     notes_settled: NotRequired[list["SettledNote"]]
     answered_via: NotRequired[str]
     addressed_to: NotRequired[str]
+    superseded_keys: NotRequired[list[str]]
+    supersedes_skipped: NotRequired[list["SupersedeSkipped"]]
+    resting_documents: NotRequired[list["RestingDocumentOut"]]
+    resting_documents_total: NotRequired[int]
     ignored_args: NotRequired[list[str]]
     next: NotRequired[str]
 
@@ -14660,6 +14677,14 @@ class SettledRow(TypedDict, total=False):
     agent: Required[str]
     user_id: Required[str]
     session_id: Required[str]
+
+
+class SupersedeSkipped(TypedDict, total=False):
+    "A `supersedes` key left as it was."
+
+    key: Required[str]
+    reason: Required[Literal["unknown", "same_key", "not_permitted"]]
+    message: Required[str]
 
 
 class DecisionReviewInput(TypedDict, total=False):
@@ -23250,6 +23275,8 @@ class MemoryBacklinksOutput(TypedDict, total=False):
     dependents_total: NotRequired[int]
     evidence_count: NotRequired[int]
     related: NotRequired[list["BacklinkRelated"]]
+    resting_documents: NotRequired[list["RestingDocumentOut"]]
+    resting_documents_total: NotRequired[int]
 
 
 class BacklinkVersion(TypedDict, total=False):

@@ -101,7 +101,7 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
             tags=list(inp.tags),
         )
         await ch.insert("loom.memory", [row])
-        return SimpleNamespace(version=row["version"], noop=False)
+        return SimpleNamespace(version=row["version"], noop=False, memory_id=row["memory_id"])
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _set)
     return seen
@@ -406,6 +406,40 @@ async def test_a_decision_row_written_above_the_tombstone_keeps_the_record(
 
 
 @pytest.mark.asyncio
+async def test_a_supersede_closes_the_record_once_its_writers_row_stands_no_more(
+    local: KeptCH,
+) -> None:
+    # decision.record `supersedes` retired the writer's row behind another decision. A
+    # superseded row keeps its record for a delete (conflicts.resolve's loser), never for
+    # a supersede, which closes it `superseded` and not deleted.
+    from server.memory import store as memory_repo
+
+    version = await _write_decision_rows(local, "claude")
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY], schema="decision", version=version + 1, status="superseded"
+    )
+    assert await _history() == ["active"]
+    retired = _memory_row("claude", "decision", version + 1)
+    retired["status"] = "superseded"
+    await local.insert("loom.memory", [retired])
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY], schema="decision", version=version + 2
+    )
+    assert await _history() == ["active"]
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY], schema="decision", version=version + 2, status="superseded"
+    )
+    assert await _history() == ["superseded", "active"]
+    (record,) = await local.query_all(
+        "SELECT status, tombstoned_at, valid_to FROM loom.memory_records FINAL"
+        " WHERE record_id = {rid:UUID}",
+        {"rid": _RECORD_ID},
+    )
+    assert record["status"] == "superseded" and record["tombstoned_at"] is None
+    assert record["valid_to"] is not None
+
+
+@pytest.mark.asyncio
 async def test_a_refused_memory_row_leaves_no_active_record(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -574,7 +608,7 @@ async def test_a_delete_between_the_row_and_the_record_leaves_the_new_record_tom
     async def _set_then_delete(inp: Any) -> Any:
         await local.insert("loom.memory", [_memory_row(inp.agent, inp.memory_type, time.time_ns())])
         await _delete(inp.agent)
-        return SimpleNamespace(version=0)
+        return SimpleNamespace(version=0, memory_id="")
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _set_then_delete)
     out = await h.handle_decision_record(
@@ -1139,7 +1173,7 @@ def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
         row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
         row.update(pinned=inp.pinned, value=json.dumps(inp.value), memory_key=inp.memory_key)
         await ch.insert("loom.memory", [row])
-        return SimpleNamespace(version=row["version"])
+        return SimpleNamespace(version=row["version"], memory_id=row["memory_id"])
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _set)
 

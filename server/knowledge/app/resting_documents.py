@@ -1,0 +1,72 @@
+"""The documents that rest on a decision (a live `rests_on` edge to its key), as the caller
+may know of them: what decision.record and decision.outcome name when they change a
+decision, and what memory.backlinks lists for a decision key."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Final
+
+from server.knowledge.app import link_targets
+from server.knowledge.store import document_links, documents
+from server.memory.api.models_decision import RestingDocumentOut
+
+RESTING_LISTED: Final = 20  # not a setting: the documents an answer lists
+RESTING_COUNTED: Final = 1000  # not a setting: the documents an answer counts
+
+
+@dataclass(frozen=True)
+class RestingDocuments:
+    listed: list[RestingDocumentOut]
+    total: int
+
+    def sentence(self, keys: Sequence[str]) -> str:
+        """`3 documents rest on decision:<hex> and will be marked possibly stale: <titles>.
+        Tell the user; update the ones you wrote with knowledge.upsert.`; one document
+        `1 document rests on`, several keys `decision:a and decision:b`, the titles joined
+        by `; ` with `and n more` past those listed."""
+        rest = "1 document rests" if self.total == 1 else f"{self.total} documents rest"
+        titles = "; ".join(d.title for d in self.listed)
+        more = self.total - len(self.listed)
+        if more > 0:
+            titles += f" and {more} more"
+        return (
+            f"{rest} on {_joined(keys)} and will be marked possibly stale: {titles}. "
+            "Tell the user; update the ones you wrote with knowledge.upsert."
+        )
+
+
+NONE_RESTING: Final = RestingDocuments([], 0)
+
+
+def _joined(keys: Sequence[str]) -> str:
+    if len(keys) < 2:
+        return "".join(keys)
+    return f"{', '.join(keys[:-1])} and {keys[-1]}"
+
+
+async def resting_documents(
+    org: str, namespace: str, keys: Sequence[str], *, cap: int = RESTING_LISTED
+) -> RestingDocuments:
+    """The live documents the caller may know of (`link_targets.readable`) that rest on
+    any of the decisions `keys` of `namespace`: at most `cap` listed in (namespace,
+    source_uri) order, and their count up to RESTING_COUNTED. A document is its
+    namespace's under any read scope, as `knowledge.*` reads it."""
+    pages = await document_links.resting_pages(org, namespace, keys, limit=RESTING_COUNTED)
+    if not pages:
+        return NONE_RESTING
+    known = await link_targets.readable(org, pages)
+    heads = await link_targets.document_heads(org, [p for p in pages if p in known])
+    kept = [p for p in pages if p in heads]
+    if not kept:
+        return NONE_RESTING
+    rows = {
+        (r["namespace"], r["source_uri"]): r for r in await documents.list_rows_at(org, kept[:cap])
+    }
+    listed = [
+        RestingDocumentOut(namespace=ns, source_uri=uri, title=rows[ns, uri]["title"] or uri)
+        for ns, uri in kept[:cap]
+        if (ns, uri) in rows
+    ]
+    return RestingDocuments(listed, len(kept))

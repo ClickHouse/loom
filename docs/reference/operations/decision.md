@@ -48,6 +48,9 @@ Close the loop on a decision once reality has answered: record what actually hap
 | `memory_key` | `str` | The decision's key, echoed. |
 | `updated` | `bool` | Always true: a missing decision answers 404 instead. |
 | `memories_credited` | `int` | memories credited through the run ledger (run.complete memories_used). |
+| `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on this decision, when the recorded outcome changed; they will be marked possibly stale. |
+| `resting_documents_total` | `int` | How many such documents you can read, counted up to 1000. |
+| `next` | `str` | Plain-text hint: which documents will be marked, '' when none. |
 
 ## `decision.pr_block`
 
@@ -146,6 +149,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `source_class` | `Literal['derived', 'external', 'imported'] \| None` | `None` | Declare that this decision was derived from other content (`derived`) or came from outside (`external`, `imported`). |
 | `source_resource_id` | `str` | `''` | The file path, document id or URL this decision was taken from, cited on its hits. |
 | `answered_via` | `str` | `''` | How the person answered, `in_session` for a question your person answered in this session (needs your own run in `run_id`); any other value is not stored as given. |
+| `supersedes` | `list[str]` | *(computed)* | Keys of decisions in this namespace that this one replaces, at most 5: each leaves `superseded` with this decision as its successor, unless `supersedes_skipped` names it; refused with stage `proposed` (422 `supersedes_proposed`). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -160,6 +164,10 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `notes_settled` | `list[SettledNote]` | Each upstream change this call cleared, with every row it cleared it on: a depends_on edge written again clears its note on every row at the decision's key, and new decision text clears every note on the decision's own row. |
 | `answered_via` | `str` | How the answer came, as stored: `in_session` when the call's run is the caller's own, `mcp` over MCP, `agent_http` for a call whose consumer is `loom-cli-agent`; '' otherwise. |
 | `addressed_to` | `str` | The person the decision is for, set by the server (the run's person for an `in_session` decision); '' for anyone. |
+| `superseded_keys` | `list[str]` | The `supersedes` keys this call superseded, in the order sent; a retry finds them superseded already and answers them `unknown`. |
+| `supersedes_skipped` | `list[SupersedeSkipped]` | The `supersedes` keys left as they were, each with why. |
+| `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on a decision this call changed (one it superseded, or this key when its claims changed); they will be marked possibly stale. |
+| `resting_documents_total` | `int` | How many such documents you can read, counted up to 1000. |
 | `ignored_args` | `list[str]` | Request fields not applied: `answered_via` when it was not stored as sent. |
 | `next` | `str` | Plain-text hint naming the follow-up operations. |
 

@@ -98,6 +98,31 @@ class DecisionRecordInput(BaseModel):
     # How the person answered, `in_session` for a question your person answered in this
     # session (needs your own run in `run_id`); any other value is not stored as given.
     answered_via: str = Field(default="", max_length=32, json_schema_extra=MCP_HIDDEN)
+    # Keys of decisions in this namespace that this one replaces, at most 5: each leaves
+    # `superseded` with this decision as its successor, unless `supersedes_skipped` names
+    # it; refused with stage `proposed` (422 `supersedes_proposed`).
+    supersedes: list[str] = Field(default_factory=list, max_length=5)
+
+
+class SupersedeSkipped(BaseModel):
+    """A `supersedes` key left as it was."""
+
+    key: str
+    # `unknown` (no live decision you can read at the key), `same_key` (the key this call
+    # records) or `not_permitted` (a decision of another person or session, or a pinned,
+    # locked or more trusted one).
+    reason: Literal["unknown", "same_key", "not_permitted"]
+    # The reason in words.
+    message: str
+
+
+class RestingDocumentOut(BaseModel):
+    """A document resting on a decision, as you may read it."""
+
+    namespace: str
+    source_uri: str
+    # Its title, else its source_uri.
+    title: str
 
 
 class DecisionRecordOutput(BaseModel):
@@ -134,6 +159,16 @@ class DecisionRecordOutput(BaseModel):
     # The person the decision is for, set by the server (the run's person for an
     # `in_session` decision); '' for anyone.
     addressed_to: str = ""
+    # The `supersedes` keys this call superseded, in the order sent; a retry finds them
+    # superseded already and answers them `unknown`.
+    superseded_keys: list[str] = Field(default_factory=list)
+    # The `supersedes` keys left as they were, each with why.
+    supersedes_skipped: list[SupersedeSkipped] = Field(default_factory=list)
+    # Documents you can read that rest on a decision this call changed (one it superseded,
+    # or this key when its claims changed); they will be marked possibly stale. At most 20.
+    resting_documents: list[RestingDocumentOut] = Field(default_factory=list)
+    # How many such documents you can read, counted up to 1000.
+    resting_documents_total: int = 0
     # Request fields not applied: `answered_via` when it was not stored as sent.
     ignored_args: list[str] = Field(default_factory=list)
     # Plain-text hint naming the follow-up operations.
@@ -260,6 +295,13 @@ class DecisionOutcomeOutput(BaseModel):
     updated: bool
     # memories credited through the run ledger (run.complete memories_used).
     memories_credited: int = 0
+    # Documents you can read that rest on this decision, when the recorded outcome changed;
+    # they will be marked possibly stale. At most 20.
+    resting_documents: list[RestingDocumentOut] = Field(default_factory=list)
+    # How many such documents you can read, counted up to 1000.
+    resting_documents_total: int = 0
+    # Plain-text hint: which documents will be marked, '' when none.
+    next: str = ""
 
 
 class CorrectFields(BaseModel):
