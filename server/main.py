@@ -46,6 +46,7 @@ from server.operations.registry import retains_no_payload
 from server.settings import settings
 from server.transport import http as http_transport
 from server.transport import mcp as mcp_transport
+from server.transport import mcp_server_card
 from server.transport.request_scope import HTTPApplication
 from server.wiring import wire
 
@@ -587,6 +588,7 @@ attach_browser_middleware(app)
 
 http_transport.attach(app)
 mcp_transport.attach(app)
+mcp_server_card.attach(app)
 
 from server.transport.retirement import RetirementMiddleware  # noqa: E402
 

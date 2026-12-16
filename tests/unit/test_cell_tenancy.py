@@ -1264,6 +1264,7 @@ ROUTES: dict[str, str] = {
     "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "named",
     "/mcp DELETE": "ends an MCP session: no org's data",
     "/mcp POST": "op transport: the op gate checks each call's org",
+    "/mcp/server-card GET": "discovery document: no data",
     "/oauth/agent-claim GET": "the claim page: no data",
     "/oauth/agent-claim POST": "named",
     "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds (`jit._provision_jit`)",
