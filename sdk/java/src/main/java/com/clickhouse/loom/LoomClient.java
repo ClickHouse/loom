@@ -81,6 +81,9 @@ public final class LoomClient {
           Map.entry("facts.traverse", List.of("as_of")),
           Map.entry("facts.path", List.of("as_of")));
 
+  /** The longest op name the op-name refusal repeats: a line of a log holds it whole. */
+  private static final int MAX_OP_NAME_SHOWN = 64;
+
   private final URI baseUrl;
   private final String token;
   private final String org;
@@ -287,7 +290,8 @@ public final class LoomClient {
    *
    * @throws IllegalArgumentException when {@code op} cannot be part of a request address, such as
    *     a name with a space; its message names the op and holds no part of the server's address,
-   *     and nothing is sent
+   *     and nothing is sent. An op name that is longer than 64 characters or holds a character
+   *     outside printable ASCII is not repeated in the message
    */
   public JsonNode call(String op, Map<String, ?> input) {
     return call(Objects.requireNonNull(op, "op"), body(Objects.requireNonNull(input, "input")));
@@ -435,8 +439,11 @@ public final class LoomClient {
       req = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/" + op));
     } catch (IllegalArgumentException e) {
       // The address passed both calls when the client was built: the op name is what is refused.
-      // The error names the op and has no cause, so it holds no part of the address.
-      throw new IllegalArgumentException(op + ": not an op name a request can carry");
+      // The error names the op and has no cause, so it holds no part of the address. It repeats
+      // the op name only when that is short printable ASCII.
+      boolean shown = op.length() <= MAX_OP_NAME_SHOWN && printableAscii(op);
+      throw new IllegalArgumentException(
+          (shown ? op : "the op name given") + ": not an op name a request can carry");
     }
     // HTTP/1.1: the default HTTP/2 sends an h2c upgrade on http:// URLs, which
     // uvicorn answers with 400 "Invalid HTTP request received".
@@ -684,8 +691,10 @@ public final class LoomClient {
 
     /**
      * The server, an http(s) URL with a host, for example {@code http://localhost:7777}; else
-     * {@code LOOM_BASE_URL}. Any other address is refused: {@link #build()} throws {@link
-     * IllegalArgumentException}, whose message names the option and holds no part of the address.
+     * {@code LOOM_BASE_URL}. A host is an IP address or a name of ASCII letters, digits, hyphens
+     * and dots; a name with an underscore or a non-ASCII letter is not read as one. Any other
+     * address is refused: {@link #build()} throws {@link IllegalArgumentException}, whose message
+     * names the option and holds no part of the address.
      */
     public Builder baseUrl(String baseUrl) {
       this.baseUrl = baseUrl;

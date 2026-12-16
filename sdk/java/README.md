@@ -39,9 +39,10 @@ loom.delete("seat_pref");
 For a team server, pass `.token(...)` and your org and namespace, or build with
 `LoomClient.fromEnv(org, namespace, agent)` to read `LOOM_BASE_URL` and `LOOM_API_KEY`.
 
-The server's address is an http(s) URL with a host. Any other address is refused: `build()`
-throws `IllegalArgumentException`, whose message names the option and holds no part of the
-address.
+The server's address is an http(s) URL with a host: an IP address, or a name of ASCII
+letters, digits, hyphens and dots; a name with an underscore or a non-ASCII letter is not
+read as a host. Any other address is refused: `build()` throws `IllegalArgumentException`,
+whose message names the option and holds no part of the address.
 
 The token is trimmed with `String.strip()`. A token that then holds a character outside
 printable ASCII, such as a line break inside it, is refused: `build()` throws
@@ -60,7 +61,9 @@ rolling upgrade.
 `call(op, input)` reaches any op by name, for the ops this client has no typed method
 for: `input` is a `Map` of the op's input fields and the answer is its JSON object. An op
 name that cannot be part of a request address, such as one with a space, is refused with an
-`IllegalArgumentException` that names the op, and nothing is sent.
+`IllegalArgumentException` that names the op, and nothing is sent; an op name that is longer
+than 64 characters or holds a character outside printable ASCII is not repeated in the
+message.
 
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference
