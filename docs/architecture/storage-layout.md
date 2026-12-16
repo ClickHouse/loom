@@ -329,21 +329,22 @@ bound, today's bound with a poll replaced by a notification.
 machine (`ready`, `running`, `done`, `failed`, `cancelled`), a lease and a fencing token,
 the kind's arguments in an opaque `jsonb` payload, the identity tuple of its request
 (`agent`, `user_id` and `session_id`, `'-'` for a job of none) and a `summary` `jsonb` of
-what a status read shows or filters on, never content. A status read, a count or a session's
-erasure reads the columns and the summary and never the payload, which may hold a whole
-transcript that any `payload->>` read would decompress. Knowledge ingestion is not a `jobs`
-kind: it keeps its own `knowledge_jobs`, a named exception: it already holds its jobs in
-Postgres with a fencing token and a cancel column, `knowledge_ingestions` is its ClickHouse
-projection for reports, and folding it into `jobs` would be a Postgres-to-Postgres move this
-page does not need. `server/core/jobs.py` holds its statements; each queue moves onto it in
-a change of its own, and a ClickHouse-only deployment has no such table and keeps its own
-queues. Under the Postgres authority a memory.delete_version check is a job of kind
-`delete_version_check` that the tombstone's commit inserts
-(`server/memory/store/pg_delete_checks.py`): neither the delete nor the worker writes or
-reads `delete_version_checks`, the first boot under that authority carries the checks it
-still owes as jobs before the process serves, erasure still deletes rows an earlier build
-left there until their TTL, and ClickHouse-only keeps the table. Requirements, as the
-module meets them:
+what a status read shows or filters on, never content. A status read, a count or an
+extraction session's erasure reads the columns and the summary and never the payload, which
+may hold a whole transcript that any `payload->>` read would decompress; a conversation
+thread's erasure matches the `thread_id` that its publish jobs' small payload names
+(_Session erasure._ below). Knowledge ingestion is not a `jobs` kind: it keeps its own
+`knowledge_jobs`, a named exception: it already holds its jobs in Postgres with a fencing
+token and a cancel column, `knowledge_ingestions` is its ClickHouse projection for reports,
+and folding it into `jobs` would be a Postgres-to-Postgres move this page does not need.
+`server/core/jobs.py` holds its statements; each queue moves onto it in a change of its own,
+and a ClickHouse-only deployment has no such table and keeps its own queues. Under the
+Postgres authority a memory.delete_version check is a job of kind `delete_version_check`
+that the tombstone's commit inserts (`server/memory/store/pg_delete_checks.py`): neither the
+delete nor the worker writes or reads `delete_version_checks`, the first boot under that
+authority carries the checks it still owes as jobs before the process serves, erasure still
+deletes rows an earlier build left there until their TTL, and ClickHouse-only keeps the
+table. Requirements, as the module meets them:
 
 - **Claim.** `FOR UPDATE SKIP LOCKED` on due rows of a kind, one org per statement, orgs
   taken in turn so one backlog does not starve the rest, and inside an org the kind's

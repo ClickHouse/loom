@@ -7401,10 +7401,12 @@ full stop covers it.
      it, and `jobs_by_namespace_kind` replaces `jobs_by_namespace`. N's `claim` finds the
      next org by a skip scan, and N adds `enqueue_many`, `copy`, `claim_keys`, `claim_ids`,
      `withdraw` and an erasure's batched first phase over finished jobs (`erase_finished`),
-     which no kind calls yet but the erasure step. N-1 writes and claims instance transfers,
-     the one kind it has, with the statements it runs today, which the new columns' defaults
-     serve: a row N-1 writes reads as a job of no identity and an empty summary. N is the
-     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N
+     which no kind calls yet but the erasure step. N-1 writes and claims every kind it has
+     (`instance_transfer`, `delete_version_check` and `conversation_threads.publish`) with
+     the statements it runs today, among them `enqueue_all`, `claim_spread` and
+     `fence_thread`. None of them names a new column, so the columns' defaults serve them: a
+     row N-1 writes reads as a job of no identity and an empty summary. N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N
      anyway. Under the ClickHouse authority there is no such table. A rollback is the full
      stop's restore; N-1 ignores the new columns and indexes.
      `tests/integration/test_jobs_kinds_pg.py` checks the statements and the plans; the
