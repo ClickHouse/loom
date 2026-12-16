@@ -64,10 +64,14 @@ async def _pass_begun_before(recorded: datetime) -> str:
     """A code worker whose newest pass row finished an interval (none after a failure) before
     the erasure, so its next pass may have begun by then, and whose deadline is not past. An
     enabled one with no finished row (its first pass, while a supervisor reports) counts the
-    same way. `recorded` is the second the erasure was recorded in, so a pass due anywhere in
+    same way, and so does an enabled one whose newest row is older than the bound below: its
+    supervisor may have restarted and be mid the first pass that will replace that row.
+    `recorded` is the second the erasure was recorded in, so a pass due anywhere in
     that second counts as begun before it. A worker whose newest row is older than the
     longest wait before its next pass, that pass's deadline and one more interval has
-    stopped and holds nothing. A status store
+    stopped and holds nothing — unless it is enabled again now, when that row may just be
+    the one an old process left and a first pass after the restart may still be running.
+    A status store
     that cannot be read refuses, retryably, since nothing is then known."""
     from server.workers import registry, status_store
 
@@ -87,6 +91,7 @@ async def _pass_begun_before(recorded: datetime) -> str:
         running = set(registry.enabled_worker_names())
         newest = {name: row for name, row in newest.items() if name in running}
     now, by = _now(), recorded + timedelta(seconds=1)  # recorded before `by`
+    stale: set[str] = set()
     for name, row in sorted(newest.items()):
         if not name.startswith("code_") or name in _ENTRY_LOCKED or not row["pass_finished"]:
             continue
@@ -101,11 +106,16 @@ async def _pass_begun_before(recorded: datetime) -> str:
         wait = _longest_wait(str(name), row)
         slack = timedelta(seconds=row.get("interval_s") or 0)
         stopped = by >= datetime.fromisoformat(row["pass_finished"]) + wait + deadline + slack
-        if began_by < by and now < by + deadline and not stopped:
+        if stopped:
+            stale.add(str(name))
+        elif began_by < by and now < by + deadline:
             return str(name)
     if not rows:  # no supervisor reports here, so no worker can be in its first pass
         return ""
-    finished = {n for n, r in newest.items() if r.get("pass_finished")}
+    # A row past the stopped bound only proves the process that wrote it is gone. If the
+    # worker is enabled again now, its supervisor may have restarted and be mid the first
+    # pass that will replace that row, so it counts like an enabled worker with no row.
+    finished = {n for n, r in newest.items() if r.get("pass_finished") and n not in stale}
     for spec in registry.enabled_workers():
         if spec.name.startswith("code_") and spec.name not in _ENTRY_LOCKED | finished:
             if now < by + timedelta(seconds=spec.deadline_seconds()):

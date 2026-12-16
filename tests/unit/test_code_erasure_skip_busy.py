@@ -427,3 +427,34 @@ async def test_lite_still_waits_on_a_code_worker_it_runs(
     _py_delta_row(world, world.recorded - timedelta(seconds=700))
     with pytest.raises(OverloadedError, match="code_scip_py_delta pass that began before"):
         await _purge(world)
+
+
+async def test_a_restart_with_an_old_row_holds_the_purge_to_its_deadline(
+    world: _World,
+) -> None:
+    """The reported restart: the supervisor restarted seconds ago and its first pass is
+    active; the row that pass will replace is three days old. That row is past the stopped
+    bound — it only proves the process that wrote it is gone — so a worker enabled again
+    now reads as a possible first start, and the purge waits its deadline as for a first
+    start with no row at all."""
+    world.enabled = ["code_ingest", "code_embed_recovery"]
+    world.ingest_row(world.recorded + timedelta(seconds=20))  # a supervisor reports
+    _recovery_row(world, world.recorded - timedelta(days=3))  # the row the restart left
+    with pytest.raises(OverloadedError, match="code_embed_recovery pass that began before"):
+        await _purge(world)
+    world.recorded = datetime.now(UTC) - timedelta(seconds=920)  # that pass's deadline is past
+    assert await _purge(world) == 7
+
+
+async def test_a_first_start_with_no_row_holds_the_purge_as_before(
+    world: _World,
+) -> None:
+    """The first start with no row is unchanged by the restart case: an enabled worker a
+    supervisor reports on, with no row yet, holds the purge for its deadline and releases
+    once that deadline is past."""
+    world.enabled = ["code_ingest", "code_summary"]  # code_summary: no row yet
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    with pytest.raises(OverloadedError, match="code_summary pass that began before"):
+        await _purge(world)
+    world.recorded = datetime.now(UTC) - timedelta(seconds=920)  # its deadline is past
+    assert await _purge(world) == 7
