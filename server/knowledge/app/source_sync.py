@@ -159,9 +159,10 @@ from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap
 from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
-from server.knowledge.domain.source_controls import merge_blocked
+from server.knowledge.domain.source_controls import RULES_UNREADABLE, merge_blocked
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
+from server.knowledge.domain.source_rules import RulesUnreadable
 from server.knowledge.domain.sources import (
     CHECKS_HELD_RECORDED,
     CUT_DOCUMENTS,
@@ -1682,8 +1683,11 @@ async def sync_item(
     one retired. With `refetch`, a stored copy at this revision is fetched again all
     the same (a kind's own conversion changed, a page read too soon after its edit).
     In a gated turn, right after the address check, an item the gate keeps out (past the
-    source's retention) is recorded in `kept_out` and never fetched or written; `meta` is
-    the listing's own description of it, else `source_gate.meta_of`."""
+    source's retention, or matched by an exclusion rule) is recorded in `kept_out` and
+    never fetched or written; `meta` is the listing's own description of it, else
+    `source_gate.meta_of`. Just before the fetch the gate rereads the rules when their
+    version moved, so a rule saved during the turn keeps the item out (rules that cannot
+    be read fail the turn)."""
     file_id = str(f["id"])
     revision = str(f.get("modifiedTime") or "")
     turn.checks_seen.add(file_id)
@@ -1747,6 +1751,8 @@ async def sync_item(
     if bound := run.cut_by():
         turn.mark(TurnMark.PASS_BOUND, bound=bound)
         return False
+    if (kept := await _rechecked(src, f, uri, turn, meta)) is not None:
+        return kept
     run.left -= 1
     outcome = await fetch_and_write()
     if outcome == "stop":
@@ -1761,6 +1767,27 @@ async def sync_item(
         turn.room -= 1
     if outcome == "written" and prior and prior["source_uri"] != uri:
         await _retire_moved(src, prior["source_uri"], run, turn)
+    return True
+
+
+async def _rechecked(
+    src: KnowledgeSource, f: dict[str, Any], uri: str, turn: TurnResult, meta: ItemMeta | None
+) -> bool | None:
+    """The gate's check just before the fetch, its rules reread when their version moved:
+    None to fetch; True when a rule keeps the item out (recorded, skipped); False when
+    the rules cannot be read (the turn fails, and the next turn's gate blocks)."""
+    try:
+        reason = await source_gate.recheck(src, f, uri, meta)
+    except RulesUnreadable:
+        turn.fail("failed", RULES_UNREADABLE)
+        return False
+    if not reason or (gate := source_gate.current()) is None:
+        return None
+    gate.kept(reason, meta or source_gate.meta_of(src, f, uri))
+    file_id = str(f["id"])
+    turn.waits.pop(file_id, None)
+    turn.skipped += 1
+    _forget_held(turn, file_id)
     return True
 
 
@@ -1934,9 +1961,9 @@ async def _fetch_and_write(
         extra["text_sha256"] = sha256_text(f"{f.get('name') or ''}\n{fetched.content}")
     if fetched.ingested_format == "transcript" and (gate := source_gate.current()) is not None:
         # Under `discussions` a Drive file is known to be a meeting only once its export is
-        # read: one past retention is not written, and remembered so the next listing at
-        # this modified time skips it with no fetch.
-        seen = dataclasses.replace(source_gate.meta_of(src, f, uri), item_type="meeting_transcript")
+        # read: one past retention, or attended by a person a rule names, is not written,
+        # and remembered so the next listing at this modified time skips it with no fetch.
+        seen = _export_meta(src, gate, f, uri, fetched.content)
         if reason := gate.check(seen):
             gate.remember(reason, seen)
             turn.skipped += 1
@@ -1975,6 +2002,24 @@ async def _fetch_and_write(
             log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return wait(f, turn, f"write_failed:{type(e).__name__}", type(e).__name__)
     return counted(turn, written)
+
+
+def _export_meta(
+    src: KnowledgeSource, gate: source_gate.Gate, f: dict[str, Any], uri: str, content: str
+) -> ItemMeta:
+    """A recognized Meet export as the gate judges it: dated as its listing, and with a
+    participant rule in force the attendees its text names, read here and kept nowhere."""
+    seen = dataclasses.replace(source_gate.meta_of(src, f, uri), item_type="meeting_transcript")
+    if gate.rules is None or not any(r.kind == "participant" for r in gate.rules.rules):
+        return seen
+    found = transcripts.drive_export_turn_map(content)
+    keys = found.speaker_keys() if found is not None else ()
+    return dataclasses.replace(
+        seen,
+        participant_names=tuple(k.removeprefix("name:") for k in keys if k.startswith("name:")),
+        participant_emails=found.emails() if found is not None else (),
+        participants_known=bool(keys),
+    )
 
 
 def _meet_export(
@@ -2256,6 +2301,7 @@ async def write_document(
     turn_map: TurnMap | None = None,
     source_date: str | None = None,
     description: str | None = None,
+    item_meta: ItemMeta | None = None,
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime` and, with an original,
     its `mimeType`) at `uri` in the source's home (`domain.home`) with
@@ -2273,8 +2319,11 @@ async def write_document(
     the text without them. `turn_map`: a meeting or chat item's, stored after its row
     (`discussion_writes.write_item`). `source_date`: the item's time, stored as the source
     date instead of `modifiedTime`. `description`: stored as given instead of one taken
-    from the text (a chat's would hold its first message and author).
-    ExclusionsUnreadable as `_may_write`."""
+    from the text (a chat's would hold its first message and author). In a gated turn an
+    exclusion rule saved during the fetch refuses the write (False): `item_meta` is what
+    the item said of itself (a described meeting, a parsed export, a chat item), else
+    `source_gate.meta_of`. ExclusionsUnreadable as `_may_write`; RulesUnreadable when the
+    rules cannot be read."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
@@ -2293,7 +2342,7 @@ async def write_document(
     }
     with sequential_reads():  # a replica behind the person's write would say free
         free = await _may_write(src, uri)
-    if not free:
+    if not free or await source_gate.recheck(src, f, uri, item_meta):
         return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     request = KnowledgeUpsertInput(

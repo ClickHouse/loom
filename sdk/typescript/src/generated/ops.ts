@@ -8153,6 +8153,7 @@ export interface WaitingErasure {
 
 export interface HoldConflicts {
   past_retention?: number;
+  rule_matched?: number;
 }
 
 export interface HeldDocument {
@@ -9165,6 +9166,15 @@ export interface SourceRetentionInput {
   retention_scope?: "discussions" | "all" | null;
 }
 
+export interface RuleInput {
+  /** What the rule matches; each source kind takes some kinds. */
+  kind: "title_contains" | "participant" | "meeting" | "occurrence" | "thread" | "document";
+  /** The kind's typed value: {text}, {email} | {slack_user_id} | {speaker_name}, {meeting_id}, {meeting_id, date, timezone}, {permalink} | {channel_id, thread_ts}, o */
+  value: Record<string, string>;
+  /** Why the rule exists, for namespace admins; default none. */
+  note?: string;
+}
+
 export interface KnowledgeSourceAddInput {
   /** The org. */
   org: string;
@@ -9198,6 +9208,8 @@ export interface KnowledgeSourceAddInput {
   backfill_days?: number | null;
   /** Shared credential only: retention in force before the source's first sync pass; default none. */
   retention?: SourceRetentionInput | null;
+  /** Shared credential only: exclusion rules in force before the source's first sync pass, at most 20; a document rule is refused (a new source holds no document yet */
+  rules?: RuleInput[] | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; default false. The dashboard's form sends true */
   recording_links?: boolean;
   /** Probe and write nothing. */
@@ -9446,6 +9458,29 @@ export interface RetentionByType {
   other_document?: number;
 }
 
+export interface RuleOut {
+  /** The rule's id, as `remove` names it. */
+  rule_id: string;
+  /** The rule's kind; unreadable for a rule this server cannot read. */
+  kind: string;
+  /** The rule's typed value; {} when unreadable. */
+  value: Record<string, string>;
+  /** Why the rule exists; a document rule's note is its title. */
+  note?: string;
+  /** Who added it. */
+  created_by?: string;
+  /** When it was added, UTC. */
+  created_at?: string | null;
+  /** Stored items the rule deleted. */
+  removed?: number;
+  /** Items it kept out of the store's current listing window. */
+  excluded?: number;
+  /** Items the last listing could not check against it. */
+  unchecked?: number;
+  /** The id of its pending change; '' when none. */
+  pending_change?: string;
+}
+
 export interface SourceDecisions {
   unfrozen?: number;
   frozen?: number;
@@ -9508,6 +9543,12 @@ export interface KnowledgeSourceInspectOutput {
   missing_scope?: string;
   /** Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's tra */
   time_precision_counts?: Record<string, number>;
+  /** Active exclusion rules by kind; served to every reader. */
+  rule_counts?: Record<string, number>;
+  /** Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. */
+  excluded_items?: Record<string, number>;
+  /** The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. */
+  rules?: RuleOut[] | null;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
 }
@@ -9571,6 +9612,12 @@ export interface KnowledgeSourceEntry {
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
   missing_scope?: string;
+  /** Active exclusion rules by kind; served to every reader. */
+  rule_counts?: Record<string, number>;
+  /** Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. */
+  excluded_items?: Record<string, number>;
+  /** The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. */
+  rules?: RuleOut[] | null;
   /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be rea */
   cascade?: CascadeCounts | null;
 }
@@ -9819,6 +9866,89 @@ export interface KnowledgeSourceSetRetentionOutput {
   restored?: string;
   /** True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source st */
   retention_unreadable?: boolean;
+}
+
+export interface KnowledgeSourceSetRulesInput {
+  /** The org. */
+  org: string;
+  /** The namespace the source's documents live in. */
+  namespace: string;
+  /** The source name. */
+  name: string;
+  /** Rules to add, at most 20; default none. */
+  add?: RuleInput[];
+  /** Ids of rules to remove, at most 20; default none. */
+  remove?: string[];
+  /** Answer previews, would_delete, returns_now and a preview_sha256, and write nothing. */
+  dry_run?: boolean;
+  /** The source's name; needed to remove a rule or to add one that deletes stored items. */
+  confirm?: string;
+  /** The hash of an unexpired dry run of the same call. */
+  preview_sha256?: string;
+  /** The id of a rule's pending change: removes that rule and deletes nothing; send it alone. */
+  cancel_pending?: string;
+}
+
+export interface RulePreview {
+  /** The rule's position in `add`; null for a removal. */
+  index?: number | null;
+  /** An existing rule: one removed, or the stored rule an added one repeats; on a call that wrote, the id an added rule was written under. */
+  rule_id?: string;
+  /** The rule's kind; '' for a rule this server cannot read. */
+  kind?: string;
+  /** Stored items the rule deletes whole. */
+  matches: number;
+  /** Stored items some, not all, of whose messages the rule matches: the sync removes those messages from each an hour after the confirm and keeps the rest (Slack ch */
+  partial?: number;
+  /** The first 20 matches, in address order. */
+  sample?: RuleSample[];
+  /** Stored items the rule cannot be decided on; they stay. */
+  unchecked?: RuleUnchecked;
+  /** name_only: a participant rule by a speaker's name, which matches anyone shown with it; over_half: the rule matches more than half the stored items. */
+  warnings?: Array<"name_only" | "over_half">;
+  /** For a document rule on a recording source's transcript: the meeting id of its series (from the transcript's metadata or title), so a client can offer a meeting  */
+  meeting_id?: string;
+}
+
+export interface RuleSample {
+  /** The stored item's title. */
+  title: string;
+  /** A recording's topic, or a Slack message's first line; '' otherwise. */
+  first_line?: string;
+  /** The item's own time, UTC. */
+  item_time?: string | null;
+  /** What matched: topic, title, first_line, participant, meeting_id, starts_at, thread or address. */
+  matched_field: string;
+  /** The matched field's value, at most 200 characters. */
+  matched_text: string;
+}
+
+export interface RuleUnchecked {
+  /** Stored items the rule cannot be decided on. */
+  count?: number;
+  /** Why: no_participant_data, no_participant_emails, no_slack_ids, no_topic or text_not_read; '' with count 0. */
+  reason?: string;
+}
+
+export interface KnowledgeSourceSetRulesOutput {
+  /** The source name. */
+  name: string;
+  /** The source's active rules after the call. */
+  rules?: RuleOut[];
+  /** One entry per added rule, then one per removed rule: a dry run's counts and samples; on a call that wrote, each added rule's id. */
+  previews?: RulePreview[];
+  /** A dry run's counts over every added rule; on a call that added a document rule, what it deleted at once, without a hash; null otherwise. */
+  would_delete?: WouldDelete | null;
+  /** Items a removed rule excluded that the store still lists inside retention, read again at the next sync pass. */
+  returns_now?: number;
+  /** False when a removed rule excluded more items than Loom records per rule (500): returns_now is then a lower bound. */
+  returns_now_exact?: boolean;
+  /** The changes this call opened. */
+  pending_changes?: PendingChange[];
+  /** What a removal or a cancel did, as a sentence. */
+  removed?: string;
+  /** Whether the call wrote anything. */
+  changed: boolean;
 }
 
 export interface KnowledgeSourceSyncNowInput {
@@ -20253,6 +20383,7 @@ export type OpName =
   | "knowledge.source.remove"
   | "knowledge.source.rotate"
   | "knowledge.source.set_retention"
+  | "knowledge.source.set_rules"
   | "knowledge.source.sync_now"
   | "knowledge.source.update"
   | "knowledge.source.worker.claim"
@@ -20793,6 +20924,7 @@ export interface OpMap {
   "knowledge.source.remove": { input: KnowledgeSourceRemoveInput; output: KnowledgeSourceRemoveOutput };
   "knowledge.source.rotate": { input: KnowledgeSourceRotateInput; output: KnowledgeSourceRotateOutput };
   "knowledge.source.set_retention": { input: KnowledgeSourceSetRetentionInput; output: KnowledgeSourceSetRetentionOutput };
+  "knowledge.source.set_rules": { input: KnowledgeSourceSetRulesInput; output: KnowledgeSourceSetRulesOutput };
   "knowledge.source.sync_now": { input: KnowledgeSourceSyncNowInput; output: KnowledgeSourceSyncNowOutput };
   "knowledge.source.update": { input: KnowledgeSourceUpdateInput; output: KnowledgeSourceUpdateOutput };
   "knowledge.source.worker.claim": { input: KnowledgeSourceWorkerClaimInput; output: KnowledgeSourceWorkerClaimOutput };
@@ -21333,6 +21465,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.remove", group: "knowledge", method: "sourceRemove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.rotate", group: "knowledge", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
+  { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },

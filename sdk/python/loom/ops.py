@@ -280,6 +280,7 @@ OpName = Literal[
     "knowledge.source.remove",
     "knowledge.source.rotate",
     "knowledge.source.set_retention",
+    "knowledge.source.set_rules",
     "knowledge.source.sync_now",
     "knowledge.source.update",
     "knowledge.source.worker.claim",
@@ -820,6 +821,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.remove",
     "knowledge.source.rotate",
     "knowledge.source.set_retention",
+    "knowledge.source.set_rules",
     "knowledge.source.sync_now",
     "knowledge.source.update",
     "knowledge.source.worker.claim",
@@ -3958,6 +3960,18 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeSourceSetRetentionInput",
         "KnowledgeSourceSetRetentionBody",
         "KnowledgeSourceSetRetentionOutput",
+        False,
+        "admin",
+        "experimental",
+        5000,
+        True,
+        False,
+    ),
+    "knowledge.source.set_rules": OpSpec(
+        "knowledge.source.set_rules",
+        "KnowledgeSourceSetRulesInput",
+        "KnowledgeSourceSetRulesBody",
+        "KnowledgeSourceSetRulesOutput",
         False,
         "admin",
         "experimental",
@@ -18881,6 +18895,7 @@ class WaitingErasure(TypedDict, total=False):
 
 class HoldConflicts(TypedDict, total=False):
     past_retention: NotRequired[int]
+    rule_matched: NotRequired[int]
 
 
 class HeldDocument(TypedDict, total=False):
@@ -20292,6 +20307,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     members_notified: NotRequired[bool]
     backfill_days: NotRequired[Optional[int]]
     retention: NotRequired[Optional["SourceRetentionInput"]]
+    rules: NotRequired[Optional[list["RuleInput"]]]
     recording_links: NotRequired[bool]
     dry_run: NotRequired[bool]
 
@@ -20317,6 +20333,16 @@ class SourceRetentionInput(TypedDict, total=False):
     retention_scope: NotRequired[Optional[Literal["discussions", "all"]]]
 
 
+class RuleInput(TypedDict, total=False):
+    "One exclusion rule to add."
+
+    kind: Required[
+        Literal["title_contains", "participant", "meeting", "occurrence", "thread", "document"]
+    ]
+    value: Required[dict[str, str]]
+    note: NotRequired[str]
+
+
 class KnowledgeSourceAddBody(TypedDict, total=False):
     "Register a document source on a namespace, read with a shared credential, the"
 
@@ -20336,6 +20362,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     members_notified: NotRequired[bool]
     backfill_days: NotRequired[Optional[int]]
     retention: NotRequired[Optional["SourceRetentionInput"]]
+    rules: NotRequired[Optional[list["RuleInput"]]]
     recording_links: NotRequired[bool]
     dry_run: NotRequired[bool]
 
@@ -20518,6 +20545,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     time_precision_counts: NotRequired[dict[str, int]]
+    rule_counts: NotRequired[dict[str, int]]
+    excluded_items: NotRequired[dict[str, int]]
+    rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
 
@@ -20642,6 +20672,21 @@ class RetentionByType(TypedDict, total=False):
     other_document: NotRequired[int]
 
 
+class RuleOut(TypedDict, total=False):
+    "One active exclusion rule; served to namespace admins only."
+
+    rule_id: Required[str]
+    kind: Required[str]
+    value: Required[dict[str, str]]
+    note: NotRequired[str]
+    created_by: NotRequired[str]
+    created_at: NotRequired[Optional[str]]
+    removed: NotRequired[int]
+    excluded: NotRequired[int]
+    unchecked: NotRequired[int]
+    pending_change: NotRequired[str]
+
+
 class SourceDecisions(TypedDict, total=False):
     "Decisions mined from a source's live documents, by what a removal would do."
 
@@ -20713,6 +20758,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     recording_links: NotRequired[bool]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    rule_counts: NotRequired[dict[str, int]]
+    excluded_items: NotRequired[dict[str, int]]
+    rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired[Optional["CascadeCounts"]]
 
 
@@ -20979,6 +21027,75 @@ class WouldDelete(TypedDict, total=False):
 class RetentionValues(TypedDict, total=False):
     retention_days: Required[int]
     retention_scope: Required[str]
+
+
+class KnowledgeSourceSetRulesInput(TypedDict, total=False):
+    "Add, preview, remove or cancel one source's exclusion rules. A rule stops matching"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    add: NotRequired[list["RuleInput"]]
+    remove: NotRequired[list[str]]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+    cancel_pending: NotRequired[str]
+
+
+class KnowledgeSourceSetRulesBody(TypedDict, total=False):
+    "Add, preview, remove or cancel one source's exclusion rules. A rule stops matching"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    add: NotRequired[list["RuleInput"]]
+    remove: NotRequired[list[str]]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+    cancel_pending: NotRequired[str]
+
+
+class KnowledgeSourceSetRulesOutput(TypedDict, total=False):
+    name: Required[str]
+    rules: NotRequired[list["RuleOut"]]
+    previews: NotRequired[list["RulePreview"]]
+    would_delete: NotRequired[Optional["WouldDelete"]]
+    returns_now: NotRequired[int]
+    returns_now_exact: NotRequired[bool]
+    pending_changes: NotRequired[list["PendingChange"]]
+    removed: NotRequired[str]
+    changed: Required[bool]
+
+
+class RulePreview(TypedDict, total=False):
+    "What one added or removed rule matches among the stored items."
+
+    index: NotRequired[Optional[int]]
+    rule_id: NotRequired[str]
+    kind: NotRequired[str]
+    matches: Required[int]
+    partial: NotRequired[int]
+    sample: NotRequired[list["RuleSample"]]
+    unchecked: NotRequired["RuleUnchecked"]
+    warnings: NotRequired[list[Literal["name_only", "over_half"]]]
+    meeting_id: NotRequired[str]
+
+
+class RuleSample(TypedDict, total=False):
+    "A stored item a rule matches."
+
+    title: Required[str]
+    first_line: NotRequired[str]
+    item_time: NotRequired[Optional[str]]
+    matched_field: Required[str]
+    matched_text: Required[str]
+
+
+class RuleUnchecked(TypedDict, total=False):
+    count: NotRequired[int]
+    reason: NotRequired[str]
 
 
 class KnowledgeSourceSyncNowInput(TypedDict, total=False):

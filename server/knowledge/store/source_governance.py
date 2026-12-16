@@ -32,6 +32,7 @@ from server.knowledge.domain.source_controls import (
     apply_state_delta,
     utc_instant,
 )
+from server.knowledge.domain.source_rules import TurnHeader
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 
 STATE_TABLE = "loom.code_index_state"
@@ -186,6 +187,143 @@ async def retention_page(
         ),
     )
     return _items(rows)
+
+
+class StoredItem(NamedTuple):
+    uri: str
+    title: str
+    revision: int
+    metadata: dict[str, Any]  # {} when it does not decode
+    content: str  # the first characters read (a part type's row: more), '' when not read
+    content_cut: bool  # the content is longer than what was read
+
+
+async def stored_items(
+    org: str,
+    namespace: str,
+    tag: str,
+    *,
+    after: str,
+    page: int,
+    content_head: int = 0,
+    part_types: Sequence[str] = (),
+    part_head: int = 0,
+    ch: _CHClient | None = None,
+) -> list[StoredItem]:
+    """One keyset page of the source's live copies by address: the document's own columns,
+    with the first `content_head` characters of its content when asked (`part_head` for
+    a row of one of `part_types`)."""
+    head = ""
+    if part_types:
+        width = (
+            "if(JSONExtractString(metadata, 'source_item_type') IN {part_types:Array(String)}, "
+            "{part_head:UInt32}, {head:UInt32})"
+        )
+        head = (
+            f", substringUTF8(content, 1, {width}) AS content_head, "
+            f"lengthUTF8(content) > {width} AS content_cut"
+        )
+    elif content_head > 0:
+        head = (
+            ", substringUTF8(content, 1, {head:UInt32}) AS content_head, "
+            "lengthUTF8(content) > {head:UInt32} AS content_cut"
+        )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri, title, revision, metadata{head} {_OWN} "
+        "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
+        params=_params(
+            org,
+            namespace,
+            tag,
+            after=after,
+            page=max(0, int(page)),
+            head=max(0, int(content_head)),
+            part_types=list(part_types),
+            part_head=max(0, int(part_head)),
+        ),
+    )
+    return [
+        StoredItem(
+            str(r["source_uri"]),
+            str(r.get("title") or ""),
+            int(r.get("revision") or 0),
+            json_object(str(r.get("metadata") or "")),
+            str(r.get("content_head") or ""),
+            bool(r.get("content_cut")),
+        )
+        for r in rows
+    ]
+
+
+async def stored_copies(
+    org: str, namespace: str, tag: str, uris: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, StoredItem]:
+    """{address: its live copy} of those among `uris` that are the source's own: one
+    keyed statement for each list of addresses a parameter carries."""
+    client = ch or _default_client()
+    out: dict[str, StoredItem] = {}
+    for part in ch_params.chunks(sorted(set(uris))):
+        rows = await client.query_all(
+            f"SELECT source_uri, title, revision, metadata {_OWN} "
+            "AND source_uri IN {uris:Array(String)} LIMIT {cap:UInt32}",
+            params=_params(org, namespace, tag, uris=part, cap=len(part)),
+        )
+        for r in rows:
+            out[str(r["source_uri"])] = StoredItem(
+                str(r["source_uri"]),
+                str(r.get("title") or ""),
+                int(r.get("revision") or 0),
+                json_object(str(r.get("metadata") or "")),
+                "",
+                False,
+            )
+    return out
+
+
+async def turn_headers(
+    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, TurnHeader]:
+    """{address: the header of its newest turn-map row}, absent when it has none. The
+    newest row, not the live revision's: a speaker erasure writes a new row without the
+    person, and the topic is never in document metadata."""
+    client = ch or _default_client()
+    out: dict[str, TurnHeader] = {}
+    for part in ch_params.chunks(sorted(set(uris))):
+        rows = await client.query_all(
+            "SELECT source_uri, topic, participant_emails, speaker_keys "
+            "FROM loom.discussion_turns FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri IN {uris:Array(String)} "
+            "ORDER BY source_uri, revision DESC LIMIT 1 BY source_uri LIMIT {cap:UInt32}",
+            params={"org": org, "ns": namespace, "uris": part, "cap": len(part)},
+        )
+        for r in rows:
+            out[str(r["source_uri"])] = TurnHeader(
+                str(r.get("topic") or ""),
+                tuple(str(e) for e in r.get("participant_emails") or ()),
+                tuple(str(k) for k in r.get("speaker_keys") or ()),
+            )
+    return out
+
+
+_DEFERRED_READ = 100_000  # not a setting: a bound on one statement
+
+
+async def deferred_rule_removals(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[tuple[str, str]]]:
+    """(address, source name) of the namespace's removals a rule deferred on a hold."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_uri, source_name FROM loom.document_removals FINAL "
+        "WHERE org = {org:String} AND namespace IN {namespaces:Array(String)} "
+        f"AND state = 'deferred' AND cause = 'rule' LIMIT {_DEFERRED_READ}",
+        params={"org": org, "namespaces": sorted(set(namespaces))},
+    )
+    out: dict[str, list[tuple[str, str]]] = {}
+    for r in rows:
+        pair = (str(r["source_uri"]), str(r.get("source_name") or ""))
+        out.setdefault(str(r["namespace"]), []).append(pair)
+    return out
 
 
 class StoredState(NamedTuple):

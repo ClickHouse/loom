@@ -89,6 +89,9 @@ class WaitingErasure(BaseModel):
 class HoldConflicts(BaseModel):
     # Documents the hold keeps that their source's retention would delete now.
     past_retention: int = 0
+    # Documents the hold keeps whose deletion an exclusion rule asked for, deferred until
+    # no hold covers them.
+    rule_matched: int = 0
 
 
 class Hold(BaseModel):

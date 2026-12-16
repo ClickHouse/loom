@@ -1,6 +1,7 @@
 """In-memory stores for the per-source governance legs (`source_governance.run_once`):
-sources, controls and change rows by version, governance rows, sync states, the
-documents of each source with their heads, legal holds, leases and the removal funnel.
+sources, controls, change and exclusion rule rows by version, governance rows, sync
+states, the documents of each source with their heads and turn-map headers, legal holds,
+leases and the removal funnel.
 Every statement a fake answers is logged in `GovWorld.sent`, with the source or
 namespace it read, so a test can count what a pass sends. Used by
 `tests/unit/test_source_governance.py` and `tests/unit/test_purge_throughput.py`."""
@@ -30,9 +31,11 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import source_controls as domain
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_controls import Change, Controls, Item, StateDelta
+from server.knowledge.domain.source_rules import Rule, TurnHeader, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource, source_tag
 from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
+from server.knowledge.store import source_rules as store_rules
 from server.knowledge.store import sources as sources_store
 from server.observability import metrics
 
@@ -57,6 +60,9 @@ class Doc:
     deleted: bool = False
     tags: tuple[str, ...] = ()
     page_time: datetime | None = None
+    title: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+    revision: int = 1
 
     def seen_at(self) -> datetime | None:
         return self.page_time or self.item_time
@@ -68,6 +74,9 @@ class GovWorld:
     sources: list[KnowledgeSource] = field(default_factory=list)
     inactive: set[tuple[str, str]] = field(default_factory=set)
     controls: list[dict[str, Any]] = field(default_factory=list)  # every version written
+    rules: list[dict[str, Any]] = field(default_factory=list)  # every rule version written
+    rules_fail: bool = False  # the rule rows' read raises
+    headers: dict[str, TurnHeader] = field(default_factory=dict)  # turn-map header per address
     changes: list[dict[str, Any]] = field(default_factory=list)
     states: dict[tuple[str, str, str], tuple[str, dict[str, Any]]] = field(default_factory=dict)
     sync: dict[tuple[str, str, str], dict[str, Any]] = field(default_factory=dict)  # details
@@ -135,6 +144,40 @@ class GovWorld:
         version = max((r["version"] for r in self.changes), default=0) + 1
         self.changes.append(store_controls.change_row(src, change, version=version))
 
+    def rule(
+        self,
+        src: KnowledgeSource,
+        kind: str,
+        value: dict[str, str],
+        *,
+        rule_id: str = "",
+        note: str = "",
+        created_ago: timedelta = timedelta(hours=1),
+    ) -> str:
+        """An active rule row of the live source id, as `set_rules` writes it."""
+        rule_kind, stored, keys = parse_rule(src.kind, kind, value, note)
+        numbers = [int(r["rule_id"][2:]) for r in self.rules if r["source_name"] == src.name]
+        rule_id = rule_id or f"r_{max(numbers, default=0) + 1}"
+        rule = Rule(rule_id, rule_kind, stored, keys, note, "", self.now - created_ago)
+        self.rules.append(
+            store_rules.rule_row(src, rule, actor="human:ana@acme.com", version=self.version())
+        )
+        return rule_id
+
+    def version(self) -> int:
+        rows = [*self.controls, *self.changes, *self.rules]
+        return max((int(r["version"]) for r in rows), default=0) + 1
+
+    def active_rules(self, org: str, ns: str, name: str) -> list[dict[str, Any]]:
+        return sorted(
+            (
+                r
+                for (o, n, _), r in self.newest(self.rules, "rule_id").items()
+                if (o, n) == (org, ns) and r["source_name"] == name and r["state"] == "active"
+            ),
+            key=lambda r: r["rule_id"],
+        )
+
     def doc(
         self,
         src: KnowledgeSource,
@@ -143,6 +186,8 @@ class GovWorld:
         *,
         item_type: str = "meeting_transcript",
         page_days_old: float | None = None,
+        title: str = "",
+        metadata: dict[str, Any] | None = None,
     ) -> Doc:
         at = None if days_old is None else self.now - timedelta(days=days_old)
         page = None if page_days_old is None else self.now - timedelta(days=page_days_old)
@@ -154,6 +199,8 @@ class GovWorld:
             item_type,
             tags=(source_tag(src.name),),
             page_time=page,
+            title=title,
+            metadata=dict(metadata or {}),
         )
         self.docs[uri] = doc
         return doc
@@ -410,6 +457,99 @@ class GovWorld:
         def record(**kw: Any) -> None:
             w.recorded.append(kw)
 
+        async def read_active(org: str, ns: str, names: Any, **_: Any) -> list[dict[str, Any]]:
+            w._log("read rules", ns)
+            if w.rules_fail:
+                raise RuntimeError("the rules table did not answer")
+            return [dict(r) for n in sorted(set(names)) for r in w.active_rules(org, ns, n)]
+
+        async def rules_version(org: str, ns: str, name: str, **_: Any) -> int:
+            w._log("rules version", name)
+            if w.rules_fail:
+                raise RuntimeError("the rules table did not answer")
+            own = [
+                int(r["version"])
+                for r in w.rules
+                if (r["org"], r["namespace"], r["source_name"]) == (org, ns, name)
+            ]
+            return max(own, default=0)
+
+        async def ruled_sources(**_: Any) -> set[tuple[str, str, str, str]]:
+            w._log("ruled sources")
+            return {
+                (o, n, r["source_name"], str(r["source_id"]))
+                for (o, n, _), r in w.newest(w.rules, "rule_id").items()
+                if r["state"] == "active"
+            }
+
+        async def next_rule_no(org: str, ns: str, name: str, **_: Any) -> int:
+            w._log("next rule number", name)
+            own = [
+                int(r["rule_id"][2:])
+                for r in w.rules
+                if (r["org"], r["namespace"], r["source_name"]) == (org, ns, name)
+            ]
+            return max(own, default=0) + 1
+
+        async def rules_next_version(*_: Any, **__: Any) -> int:
+            w._log("rules version next")
+            return w.version()
+
+        async def insert_rules(rows: Any, **_: Any) -> None:
+            w._log("insert rules")
+            w.rules += list(rows)
+
+        async def stored_items(org: str, ns: str, tag: str, **kw: Any) -> list[Any]:
+            w._log("stored items", tag)
+            found = sorted(
+                (
+                    d
+                    for d in w.docs.values()
+                    if d.namespace == ns and tag in d.tags and not d.deleted
+                    if d.uri > kw["after"]
+                ),
+                key=lambda d: d.uri,
+            )
+            return [stored(d) for d in found[: kw["page"]]]
+
+        def stored(d: Doc) -> gov_store.StoredItem:
+            md = {"source_item_type": d.item_type, **d.metadata}
+            return gov_store.StoredItem(d.uri, d.title, d.revision, md, "", False)
+
+        async def stored_copies(org: str, ns: str, tag: str, uris: Any, **_: Any) -> dict[str, Any]:
+            w._log("stored copies", tag)
+            return {
+                u: stored(d)
+                for u in uris
+                if (d := w.docs.get(u)) is not None
+                and d.namespace == ns
+                and tag in d.tags
+                and not d.deleted
+            }
+
+        async def next_change_no(org: str, ns: str, **_: Any) -> int:
+            w._log("change number")
+            numbers = [int(r["change_id"][3:]) for r in w.changes if r["change_id"][3:].isdigit()]
+            return max(numbers, default=0) + 1
+
+        async def turn_headers(org: str, ns: str, uris: Any, **_: Any) -> dict[str, TurnHeader]:
+            w._log("turn headers", ns)
+            return {u: w.headers[u] for u in uris if u in w.headers}
+
+        async def deferred_rule_removals(
+            org: str, namespaces: Any, **_: Any
+        ) -> dict[str, list[tuple[str, str]]]:
+            w._log("deferred rule removals")
+            out: dict[str, list[tuple[str, str]]] = {}
+            for call in w.removals:
+                ns = call["source"].namespace
+                if call.get("cause") != "rule" or ns not in namespaces:
+                    continue
+                out.setdefault(ns, []).extend(
+                    (u, call["source"].name) for u in call["deferred"] if u in w.deferred
+                )
+            return out
+
         for target, name, fn in [
             (sources_store, "all_active_sources", all_active_sources),
             (sources_store, "inactive_namespaces", inactive_namespaces),
@@ -437,6 +577,17 @@ class GovWorld:
             (source_ops, "_read_state", read_sync),
             (source_ops, "_update_state", write_sync),
             (metrics, "record_governance_removals", record),
+            (store_rules, "read_active", read_active),
+            (store_rules, "rules_version", rules_version),
+            (store_rules, "ruled_sources", ruled_sources),
+            (store_rules, "next_rule_no", next_rule_no),
+            (store_rules, "rules_next_version", rules_next_version),
+            (store_rules, "insert", insert_rules),
+            (gov_store, "stored_items", stored_items),
+            (gov_store, "stored_copies", stored_copies),
+            (store_controls, "next_change_no", next_change_no),
+            (gov_store, "turn_headers", turn_headers),
+            (gov_store, "deferred_rule_removals", deferred_rule_removals),
             (source_governance, "utc_now", lambda: w.now),
             (source_controls, "utc_now", lambda: w.now),
         ]:

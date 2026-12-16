@@ -56,6 +56,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "heads": {},
         "retention": {"calls": 30, "drive": 0},
         "pending": {"calls": 214},
+        "rule_deferred": {},  # namespace -> [(address, source name)] deferred for a rule
         "sent": [],
     }
 
@@ -98,6 +99,12 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(sources_store, "active_sources_in", active_sources_in)
     monkeypatch.setattr(store_controls, "read_controls_across", read_controls_across)
     monkeypatch.setattr(gov_store, "read_states_across", read_states_across)
+
+    async def deferred_rule_removals(org: str, namespaces: Any) -> dict[str, Any]:
+        state["sent"].append("deferred")
+        return {ns: state["rule_deferred"][ns] for ns in namespaces if ns in state["rule_deferred"]}
+
+    monkeypatch.setattr(gov_store, "deferred_rule_removals", deferred_rule_removals)
     monkeypatch.setattr(source_governance, "utc_now", lambda: NOW)
     return state
 
@@ -142,20 +149,41 @@ def test_each_hold_is_counted_over_its_own_targets(reads: dict[str, Any]) -> Non
     }
 
 
-def test_an_org_wide_page_counts_every_namespace_in_three_reads(reads: dict[str, Any]) -> None:
+def test_an_org_wide_page_counts_every_namespace_in_four_reads(reads: dict[str, Any]) -> None:
     """Fails when a page of holds over many namespaces reads a namespace at a time: a
     list of 200 holds would send hundreds of statements in turn."""
     targets = {(f"ns-{i:03}", f"H-{i}"): [("source", "calls")] for i in range(200)}
     found = asyncio.run(source_governance.hold_conflicts(ORG, targets))
-    assert reads["sent"] == ["sources", "controls", "states"]
+    assert reads["sent"] == ["deferred", "sources", "controls", "states"]
     assert all(c == HoldConflicts(past_retention=214) for c in found.values()) and len(found) == 200
     # A document target adds its namespace's head read, and only that.
     reads["sent"].clear()
     reads["heads"] = {"zoom://old": _head(31)}
     targets[("ns-007", "H-7")] = [("document", "zoom://old")]
     found = asyncio.run(source_governance.hold_conflicts(ORG, targets))
-    assert reads["sent"] == ["heads", "sources", "controls", "states"]
+    assert reads["sent"] == ["deferred", "heads", "sources", "controls", "states"]
     assert found[("ns-007", "H-7")] == HoldConflicts(past_retention=1)
+
+
+def test_rule_matched_counts_the_rule_removals_deferred_under_a_holds_targets(
+    reads: dict[str, Any],
+) -> None:
+    """A rule removal deferred on a hold is what the hold keeps that a rule would delete:
+    counted by source target and by document target, each record once."""
+    reads["rule_deferred"] = {NS: [("zoom://a", "calls"), ("zoom://b", "calls")]}
+    found = asyncio.run(
+        source_governance.hold_conflicts(
+            ORG,
+            {
+                (NS, "H-1"): [("source", "calls")],
+                (NS, "H-2"): [("document", "zoom://a")],
+                (NS, "H-3"): [("source", "calls"), ("document", "zoom://a")],
+                (NS, "H-4"): [("source", "drive")],
+            },
+        )
+    )
+    assert [found[(NS, h)].rule_matched for h in ("H-1", "H-2", "H-3", "H-4")] == [2, 1, 2, 0]
+    assert found[(NS, "H-1")].past_retention == 214
 
 
 # ---- through the place handler ----

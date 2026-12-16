@@ -593,6 +593,8 @@ NARROW_REFUSED_OPS = frozenset(
         # A source's retention deletes every reader's copies: only a namespace-scoped
         # token sets it.
         "knowledge.source.set_retention",
+        # A source's exclusion rules delete every reader's copies: the same.
+        "knowledge.source.set_rules",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.put",

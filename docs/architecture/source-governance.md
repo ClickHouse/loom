@@ -7,10 +7,14 @@ pending change anyone with the admin role can cancel. Once it applies, the docum
 retention are deleted for good with the decisions mined only from them, and the source
 never fetches them again.
 
-This page covers the controls and change tables, the preview and its hash, the pending
-change, the sync gate that keeps items out before a fetch, the governance pass, the
-blocked sync state, the rolling-upgrade gate, both memory authorities and what removing a
-source does. The documents a removal leaves and how they are purged is
+A namespace admin also adds exclusion rules: a typed rule (a title, an attendee, a
+meeting series, one occurrence, one document) keeps matching items out before they are
+fetched and deletes the stored items it matches for good.
+
+This page covers the controls, change and rule tables, the preview and its hash, the
+pending change, exclusion rules, the sync gate that keeps items out before a fetch, the
+governance pass, the blocked sync state, the rolling-upgrade gate, both memory
+authorities and what removing a source does. The documents a removal leaves and how they are purged is
 [decision lineage](decision-lineage.md#purge); legal holds are
 [legal holds](legal-holds.md).
 
@@ -21,11 +25,12 @@ source does. The documents a removal leaves and how they are purged is
 | `knowledge_source_controls`   | `(org, namespace, source_name)`, RMT(version)                       | a served source's retention, its scope, the explicit scope the person sent, a recording source's `recording_links` switch, and the source id it was written for       |
 | `knowledge_source_changes`    | `(org, namespace, source_name, change_id)`, RMT(version)            | each confirmed change: its cause, state (`pending`, `cancelled`, `applied`), when it applies, the values it sets and keeps, its counts by item type, who confirmed it |
 | `knowledge_source_kept_items` | `(org, namespace, source_name, item_id)`, RMT(version), TTL 90 days | items a gdrive source fetched once, recognized as past retention and kept out, with their item time, so the next full listing does not fetch them again               |
+| `knowledge_source_rules`      | `(org, namespace, source_name, rule_id)`, RMT(version)              | each exclusion rule: its kind, typed value, normalized match keys, note, state (`active`, `removed`), who added and removed it, and the source id it was written for  |
 
 The controls are their own tables and not fields of the source's `options_json`. Every
 writer of a source row rewrites `options_json` whole, and a build a release behind would
 write back a row without fields it does not know, dropping a retention the newer build
-set. A table no older build reads cannot lose a value that way. All three tables are
+set. A table no older build reads cannot lose a value that way. All four tables are
 retired with the source's other rows by the erasure step `knowledge_sources.retire`.
 
 The governance pass keeps one row per governed source in `loom.code_index_state` under
@@ -69,6 +74,68 @@ live recording source of that name has a controls row of its own source id with 
 switch on. No row, a row of another source id, a row that does not decode or a failed
 read serves none. The source's sync turn then makes storage follow
 ([knowledge](../features/knowledge.md)).
+
+## Exclusion rules
+
+`knowledge.source.set_rules` adds, previews, removes and cancels a served source's rules
+(namespace admin; not on MCP). Each source kind takes these kinds, once its turn feeds
+every listed item to the gate:
+
+| Kind             | Value                                                                | Match key                         | Sources                           |
+| ---------------- | -------------------------------------------------------------------- | --------------------------------- | --------------------------------- |
+| `title_contains` | `text`, 3 to 64 characters                                           | `t:` and the normalized text      | recording, gdrive, notion, linear |
+| `participant`    | one of `email`, `slack_user_id`, `speaker_name`                      | the turn map's speaker key        | recording, gdrive                 |
+| `meeting`        | `meeting_id`, 9 to 12 digits                                         | `m:<id>`                          | recording                         |
+| `occurrence`     | `meeting_id`, `date` and `timezone`                                  | `o:<id>:<from>:<to>`, the UTC day | recording                         |
+| `thread`         | `permalink`, or `channel_id` and `thread_ts`                         | `c:<channel>:<ts>`                | none yet                          |
+| `document`       | `address`: a stored address, or a Drive or Slack link resolved to it | `a:<address>`                     | recording, gdrive, notion, linear |
+
+A participant key is the turn map's own `speaker_keys` value, built by the same
+normalizer, so a rule and a stored transcript agree on who attended. A recording's title
+rule reads the meeting topic only: the listing's title is Loom's `Meeting <id> <time>`,
+which a short text would match by its id or time, so an instance without a topic is
+decided after `describe`, and a stored transcript without one is counted `no_topic` and
+never matched. Drive attendees are read for the check and never stored. Slack takes no
+rule in this build (`kind_not_ready`). A source holds at most 100 active rules, a call
+adds or removes at most 20, and a note holds at most 200 characters.
+
+A dry run answers one preview per added rule (stored matches, up to 20 samples, items the
+rule cannot be decided on and why, and the `name_only` and `over_half` warnings) and, when
+an added rule matches a stored item, `would_delete` with a `preview_sha256`; a removal's
+answers `returns_now`, the items it excluded that the store still lists inside retention.
+Adding a rule that deletes needs the name in `confirm` and the hash, as a retention change
+does; removing a rule needs the name. The confirm writes the rule under the sources lease,
+from a fresh read of the rules and changes, and opens one pending change per matching
+rule (cause `rule:<rule id>`), which waits the hour; `cancel_pending` with its id removes
+that rule and deletes nothing. A `document` rule deletes its copy at once, or defers it
+when a legal hold covers the copy, and its note is the document's title, the only place
+an admin later reads which document it names.
+
+From the moment a rule is saved the sync never fetches what it matches:
+
+- each listed item is checked before its fetch, and again after `describe` and after an
+  export is parsed when only those say who attended or what the topic is; an item a rule
+  excludes is recorded in the sync state's `kept_out` under the rule id (at most 500 per
+  rule), which is what `returns_now` counts;
+- a turn notes the rules version when it opens and reads it again before each fetch and
+  each write, so a rule saved during a turn applies to the rest of that turn;
+- an excluded item whose stored copy is at another revision is noted for governance
+  (`rule_stale`), which removes that copy.
+
+The governance pass's rule leg deletes the stored matches of each rule whose change has
+applied, decided on the document's head, through the document funnel; a held match is
+deferred, and the `("*", "rule")` evaluator removes it when the hold is released if the
+rule still matches. The table is deleted with the namespace and never by a user erasure:
+a rule that names a person is what keeps that person's meetings out. A speaker erasure
+rewrites a document rule's note that names the person (`retitle_document_notes`), since
+the copy that carried the title is usually purged before it runs. A rule row this build
+cannot decode blocks the source (`exclusion_rules_unreadable`) until a removal names it
+with `confirm`.
+
+Source details' **Excluded** is the one list of what a source excludes: the restorable
+exclusions with **Let back in**, then each rule by number with what it deleted and
+**Open the rule**, which opens **Privacy and retention…** at that rule's **Remove…**. A
+reader who is not an admin is told how many rules there are, never their values or notes.
 
 ## Preview, confirm and the pending hour
 
@@ -225,7 +292,7 @@ reads again.
 | ---------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------- |
 | `retention_unreadable`       | the controls row, or an acting change row, does not decode | set the retention again, on or off, or cancel each unreadable change |
 | `holds_unreadable`           | the namespace's legal holds could not be read              | check again (a sync request)                                         |
-| `exclusion_rules_unreadable` | reserved for exclusion rules                               | —                                                                    |
+| `exclusion_rules_unreadable` | a rule row does not decode, or the rules could not be read | remove the unreadable rules, named with `confirm`; check again       |
 | `suppression_unreadable`     | reserved for the words kept out after erasures             | —                                                                    |
 
 A sync turn and a pass both write the reasons they checked and found, so a reason clears
@@ -250,6 +317,13 @@ as it opens and names it by its name. Its Retention section moves through these 
 | turning off | what keeps the documents without retention, by kind                                                                                                                                                                            | `retention_days: 0`, with no dry run                                                                                                                  |
 | waiting     | a retention change already pending, when it applies, **Stop the deletion** and **Keep it**                                                                                                                                     | `cancel_pending`, or nothing                                                                                                                          |
 
+Its **Exclusion rules** section lists every rule with who added it, what it deleted and
+**Remove…**, which counts what comes back before the typed confirm (a `document` rule's
+asks to let its document back in). **Add a rule** offers the kinds the source takes,
+previews the matches and asks for the source's name when the rule deletes stored items;
+the row's **Cancel** of a rule's pending change removes the rule through `set_rules`, and
+a source blocked on unreadable rules offers **Save the exclusion rules again**.
+
 A recording source's dialog adds a Links section: turning **Recording links** on asks for
 the source's name under the number of transcripts the server counted; turning them off
 sends at once. The row of a served source with no retention and no pending deletion says
@@ -270,7 +344,8 @@ source controls (`set_retention` that writes, an add with `retention` or
 `recording_links`, an update of `recording_links`) answers `OVERLOADED` with
 `retry_after_s` 30 until every live replica runs migration 254; a dry run is answered.
 The governance worker runs on the leader only. The rule is
-[rolling upgrades](rolling-upgrades.md) rule 334.
+[rolling upgrades](rolling-upgrades.md) rule 334. Migration 259 adds the rules table,
+and every rule write waits for it the same way (rule 363).
 
 ## Memory authorities
 
@@ -298,12 +373,14 @@ turn and governance visit of its sources has ended.
 | --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`        | the source's row; Source details' **Privacy and retention**                |
 | Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                            | **Privacy and retention…**; the row's **Cancel**                           |
+| Add, preview, remove an exclusion rule        | `knowledge.source.set_rules`                              | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules`; `loom knowledge source add --rule-json`       | **Privacy and retention…** → Exclusion rules; Source details' **Excluded** |
 | Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`   | the add form's **Delete automatically**                                    |
 | Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | yes | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links` | the Zoom add form's **Recording links** switch; **Privacy and retention…** |
 | Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                        | the hold dialog and the hold page                                          |
 | Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                 | Recently deleted (Restore unavailable)                                     |
 | Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                               | Audit log, **Check a document**                                            |
 
-`set_retention` is not served on MCP: it deletes documents for good, and only a person
-decides that, at a surface that shows the counts and asks for the source's name. An agent
-reads the retention through `knowledge.source.inspect`.
+`set_retention` and `set_rules` are not served on MCP: they delete documents for good, and
+only a person decides that, at a surface that shows the counts and asks for the source's
+name. An agent reads the retention and the rule counts through
+`knowledge.source.inspect`.

@@ -6,6 +6,7 @@ it by the source's kind without importing governance at load time."""
 from __future__ import annotations
 
 import ast
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -148,3 +149,59 @@ def _module_imports(path: Path) -> set[str]:
 def test_hold_release_does_not_import_governance_at_load() -> None:
     names = _module_imports(ROOT / "server/knowledge/app/hold_release.py")
     assert not any("source_governance" in n for n in names)
+
+
+# ---- cause `rule` ----
+
+
+def _rule_removal(rule_id: str = "r_14") -> Removal:
+    return dataclasses.replace(_removal(), cause="rule", rule_id=rule_id)
+
+
+@pytest.fixture
+def ruled(monkeypatch: pytest.MonkeyPatch, world: dict[str, Any]) -> dict[str, Any]:
+    from server.knowledge.app import source_rules
+    from server.knowledge.domain.source_rules import Rule, RuleSet, RulesUnreadable, parse_rule
+
+    kind, value, keys = parse_rule("recording", "title_contains", {"text": "salary"}, "")
+    world["rules"] = RuleSet((Rule("r_14", kind, value, keys, "", "", NOW),))
+
+    async def rules_of(src: KnowledgeSource) -> RuleSet:
+        r = world["rules"]
+        if r is None:
+            raise RulesUnreadable("down")
+        return r
+
+    monkeypatch.setattr(source_rules, "rules_of", rules_of)
+    return world
+
+
+async def _rule_verdict(src: KnowledgeSource | None, rule_id: str = "r_14") -> str:
+    return (await source_governance.rule_verdicts(src, [_rule_removal(rule_id)]))["r1"]
+
+
+async def test_a_rule_still_active_removes_its_deferred_record(ruled: dict[str, Any]) -> None:
+    assert await _rule_verdict(_src()) == "remove"
+
+
+async def test_a_removed_rule_cancels_its_deferred_record(ruled: dict[str, Any]) -> None:
+    assert await _rule_verdict(_src(), "r_9") == "cancel"
+
+
+async def test_unreadable_rules_keep_the_record(ruled: dict[str, Any]) -> None:
+    ruled["rules"] = None
+    assert await _rule_verdict(_src()) == "keep"
+
+
+async def test_an_inactive_source_cancels_a_rule_record(ruled: dict[str, Any]) -> None:
+    assert await _rule_verdict(None) == "cancel"
+
+
+async def test_a_deleted_head_marks_a_rule_record_removed(ruled: dict[str, Any]) -> None:
+    ruled["head"] = _head(deleted=True)
+    assert await _rule_verdict(_src()) == "remove"
+
+
+def test_the_release_leg_finds_the_rule_evaluator() -> None:
+    hold_release.load_evaluators()
+    assert hold_release.evaluator_for(_src(), "rule") is source_governance.rule_verdicts

@@ -2268,6 +2268,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.set_retention", body, **options),
         )
 
+    async def source_set_rules(
+        self, body: _ops.KnowledgeSourceSetRulesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceSetRulesOutput:
+        """`knowledge.source.set_rules`."""
+        return cast(
+            "_ops.KnowledgeSourceSetRulesOutput",
+            await self._agent.call("knowledge.source.set_rules", body, **options),
+        )
+
     async def source_sync_now(
         self, body: _ops.KnowledgeSourceSyncNowBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceSyncNowOutput:

@@ -231,7 +231,7 @@ def test_confirm_required_prints_the_counts(
     assert "Preview with --dry-run" in err
 
 
-def test_a_pending_rule_change_prints_no_retention_command(
+def test_a_pending_rule_change_prints_the_rules_cancel_command(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pending = {"id": "pc_32", "cause": "rule", "by_type": {}, "deletes_at": "2026-12-13T15:05:00Z"}
@@ -245,7 +245,8 @@ def test_a_pending_rule_change_prints_no_retention_command(
         )
     )
     code, _, err = _run(capsys, "retention", "--retention-days", "30")
-    assert code == 1 and "--cancel-pending" not in err
+    assert code == 1 and "loom sources retention" not in err
+    assert "loom sources rules cancel" in err and "--cancel-pending pc_32" in err
 
 
 def test_unreadable_changes_print_one_cancel_command_each_naming_the_tokens_namespace(
@@ -633,3 +634,324 @@ def test_show_prints_a_recording_source_s_links(
     at = lines.index(line)
     assert lines[at - 1].strip().startswith("To stop the deletion: ")
     assert lines[at + 1] == "On legal holds: H-3."
+
+
+# ---- rules ----
+
+RULES = "knowledge.source.set_rules"
+
+
+def _rules_sent(server: ScriptedServer) -> list[dict[str, Any]]:
+    keep = {"name", "add", "remove", "dry_run", "confirm", "preview_sha256", "cancel_pending"}
+    return [{k: v for k, v in b.items() if k in keep} for b in server.sent(RULES)]
+
+
+def _rules_answer(**over: Any) -> dict[str, Any]:
+    return {"name": NAME, "rules": [], "previews": [], "changed": False, **over}
+
+
+def _sample(title: str) -> dict[str, Any]:
+    return {"title": title, "matched_field": "topic", "matched_text": title}
+
+
+def _rule_body(line: str) -> dict[str, Any]:
+    """The body the printed command sends, read back through the real parser."""
+    from loom import cli_source_rules
+
+    args = parsed(line)
+    body: dict[str, Any] = {"name": args.name, "add": [cli_source_rules.asked_rule(args)]}
+    return body | {"confirm": args.confirm, "preview_sha256": args.preview_sha256}
+
+
+def test_rules_add_dry_run_prints_the_full_hash_and_a_command_that_reads_back(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    preview = {
+        "index": 0,
+        "kind": "title_contains",
+        "matches": 2,
+        "sample": [_sample("Board prep [privileged]"), _sample("Legal sync [privileged]")],
+        "unchecked": {"count": 3, "reason": "no_topic"},
+    }
+    server = wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect()],
+            knowledge_source_set_rules=[_rules_answer(previews=[preview], would_delete=_would(2))],
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "add", "--title-contains", "[privileged]", "--dry-run")
+    assert code == 0
+    assert _rules_sent(server) == [
+        {
+            "name": NAME,
+            "add": [{"kind": "title_contains", "value": {"text": "[privileged]"}}],
+            "dry_run": True,
+        }
+    ]
+    assert "Exclusion rule for board-calls: Title contains '[privileged]'" in out
+    assert "Matches 2 stored transcripts:" in out and "Board prep [privileged]" in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert apply.startswith("loom sources rules add --namespace legal --name board-calls ")
+    assert HASH in apply
+    assert _rule_body(apply) == {
+        "name": NAME,
+        "add": [{"kind": "title_contains", "value": {"text": "[privileged]"}}],
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--title-contains", "abc", "--email", "ana@acme.com"],
+        ["--title-contains", "abc", "--on", "2026-12-20"],
+        ["--occurrence", "84512345678", "--on", "2026-12-20"],
+        ["--title-contains", "abc", "--cancel-pending", "pc_31"],
+        [],
+    ],
+)
+def test_rules_add_flags_that_do_not_go_together_exit_2_before_any_request(
+    wired: Wire, capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    server = wired(ScriptedServer())
+    with pytest.raises(SystemExit) as e:
+        code = cli.main(["sources", "rules", "add", *flags, "--name", NAME, "--namespace", "legal"])
+        raise SystemExit(code)
+    assert e.value.code == 2 and server.sent(RULES) == []
+
+
+@pytest.mark.parametrize(
+    ("flags", "rule"),
+    [
+        (["--email", "ana@acme.com"], {"kind": "participant", "value": {"email": "ana@acme.com"}}),
+        (
+            ["--document", "https://drive.google.com/file/d/1AbC/view"],
+            {
+                "kind": "document",
+                "value": {"address": "https://drive.google.com/file/d/1AbC/view"},
+            },
+        ),
+        (
+            ["--occurrence", "84512345678", "--on", "2026-12-20", "--tz", "Europe/Berlin"],
+            {
+                "kind": "occurrence",
+                "value": {
+                    "meeting_id": "84512345678",
+                    "date": "2026-12-20",
+                    "timezone": "Europe/Berlin",
+                },
+            },
+        ),
+    ],
+)
+def test_rules_add_sends_one_typed_rule(
+    wired: Wire, capsys: pytest.CaptureFixture[str], flags: list[str], rule: dict[str, Any]
+) -> None:
+    server = wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect()],
+            knowledge_source_set_rules=[_rules_answer(previews=[{"index": 0, "matches": 0}])],
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "add", *flags, "--dry-run")
+    assert code == 0 and server.sent(RULES)[0]["add"] == [rule]
+    if rule["kind"] == "document":
+        (apply,) = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("loom ")]
+        assert "https://drive.google.com/file/d/1AbC/view" in apply
+
+
+def test_an_unknown_document_prints_the_servers_message(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    message = "add[0]: no document 'https://drive.google.com/file/d/1AbC/view' in 'legal'"
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect()],
+            knowledge_source_set_rules=[
+                (
+                    422,
+                    {
+                        "detail": {
+                            "code": "BAD_CONFIG",
+                            "message": message,
+                            "reason": "unknown_document",
+                        }
+                    },
+                )
+            ],
+        )
+    )
+    code, _, err = _run(
+        capsys,
+        "rules",
+        "add",
+        "--document",
+        "https://drive.google.com/file/d/1AbC/view",
+        "--dry-run",
+    )
+    assert code == 1 and message in err
+
+
+def test_rules_add_with_matches_prints_the_cancel_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    change = {"id": "pc_31", "documents": 2, "deletes_at": "2026-12-13T15:05:00Z", "cause": "rule"}
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect()],
+            knowledge_source_set_rules=[
+                _rules_answer(
+                    previews=[{"index": 0, "rule_id": "r_14", "matches": 2}],
+                    pending_changes=[change],
+                    changed=True,
+                )
+            ],
+        )
+    )
+    code, out, _ = _run(
+        capsys,
+        "rules",
+        "add",
+        "--title-contains",
+        "[privileged]",
+        "--confirm",
+        NAME,
+        "--preview-sha256",
+        HASH,
+    )
+    assert code == 0 and "Added rule r_14." in out
+    (stop,) = [ln for ln in out.splitlines() if "To stop the deletion:" in ln]
+    assert (
+        "loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31"
+        in stop
+    )
+
+
+def test_rules_remove_off_a_terminal_without_confirm_prints_the_refusal(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_rules=[_refused(422, "CONFIRM_REQUIRED")],
+        )
+    )
+    code, _, err = _run(capsys, "rules", "remove", "--rule", "r_14")
+    assert code == 1 and "CONFIRM_REQUIRED" in err and "--dry-run" in err
+    assert _rules_sent(server) == [{"name": NAME, "remove": ["r_14"]}]
+
+
+def test_rules_remove_at_a_terminal_asks_and_a_mismatch_sends_nothing(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect(), _inspect()],
+            knowledge_source_set_rules=[
+                _rules_answer(returns_now=3, returns_now_exact=True),
+                _rules_answer(removed="The rule is removed.", changed=True),
+                _rules_answer(returns_now=3, returns_now_exact=True),
+            ],
+        )
+    )
+    terminal(monkeypatch, NAME)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    code, out, _ = _run(capsys, "rules", "remove", "--rule", "r_14")
+    assert code == 0 and "The rule is removed." in out
+    assert "3 that Zoom still lists (last 30 days) come back" in out
+    assert _rules_sent(server)[-1] == {"name": NAME, "remove": ["r_14"], "confirm": NAME}
+    terminal(monkeypatch, "wrong-name")
+    code, out, _ = _run(capsys, "rules", "remove", "--rule", "r_14")
+    assert code == 1 and len(server.sent(RULES)) == 3  # the dry run alone
+
+
+def test_rules_cancel_sends_cancel_pending_alone(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_rules=[
+                _rules_answer(removed="The rule is removed, and nothing is deleted.", changed=True),
+                _refused(422, "VALIDATION_ERROR", reason="retention_change"),
+            ]
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "cancel", "--cancel-pending", "pc_31")
+    assert code == 0 and "nothing is deleted" in out
+    assert _rules_sent(server) == [{"name": NAME, "cancel_pending": "pc_31"}]
+    code, _, err = _run(capsys, "rules", "cancel", "--cancel-pending", "pc_7")
+    assert code == 1
+    (stop,) = [ln for ln in err.splitlines() if "To stop that deletion:" in ln]
+    assert (
+        "loom sources retention --namespace legal --name board-calls --cancel-pending pc_7" in stop
+    )
+
+
+def test_rules_list_prints_an_admins_rules_or_a_viewers_counts(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rule = {
+        "rule_id": "r_14",
+        "kind": "title_contains",
+        "value": {"text": "[privileged]"},
+        "removed": 2,
+        "pending_change": "pc_31",
+    }
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[
+                _inspect(rules=[rule]),
+                _inspect(rule_counts={"title_contains": 2, "document": 1}),
+            ]
+        )
+    )
+    out = _run(capsys, "rules", "list")[1]
+    assert (
+        out.strip()
+        == "r_14  title_contains  Title contains '[privileged]'  removed 2  pending pc_31"
+    )
+    out = _run(capsys, "rules", "list")[1]
+    assert out.strip() == "3 exclusion rules (document 1, title_contains 2)"
+
+
+def test_rules_on_a_server_without_the_op_say_it_is_not_supported(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(ScriptedServer(knowledge_source_inspect=[_inspect()]))
+    code, _, err = _run(capsys, "rules", "add", "--title-contains", "abc", "--dry-run")
+    assert code == 1 and RULES in err
+
+
+def test_show_lists_every_exclusion_and_rule_with_its_undo(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exclusion = {"source_uri": "https://zoom.us/rec/1", "document_id": "d1", "title": "Board prep"}
+    rules = [
+        {
+            "rule_id": "r_14",
+            "kind": "title_contains",
+            "value": {"text": "[privileged]"},
+            "removed": 2,
+        },
+        {"rule_id": "r_15", "kind": "document", "value": {"address": "zoom://x"}, "note": "Old"},
+    ]
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[
+                _inspect(exclusions=[exclusion], rules=rules),
+                _inspect(exclusions=[exclusion], rule_counts={"title_contains": 2, "document": 1}),
+                _inspect(),
+            ]
+        )
+    )
+    out = _run(capsys, "show")[1]
+    block = out[out.index("Excluded (3):") :].splitlines()
+    assert block[1] == "  Board prep · restorable"
+    assert "loom knowledge source exclude --namespace legal --name board-calls" in block[2]
+    assert "--remove" in block[2]
+    assert block[3] == "  Rule r_14 · Title contains '[privileged]' · 2 deleted for good"
+    assert "loom sources rules remove --namespace legal --name board-calls --rule r_14" in block[4]
+    assert block[5] == "  Rule r_15 · Old · deleted for good"
+    viewer = _run(capsys, "show")[1]
+    assert "  3 exclusion rules" in viewer and "rules remove" not in viewer
+    assert "Excluded: none" in _run(capsys, "show")[1]
