@@ -324,7 +324,8 @@ admitted against `-`, or against the deployment's code namespace when it is a co
 namespace the gate checks, and so is every call to an op whose input has no `namespace`
 field. A call to an op that skips the gate's namespace check is recorded under `-` unless
 its handler admitted the caller on the namespace (`memory.verify` by key, `audit.list`,
-`code.why` and `code.catch_up`); so is a code op of that kind that names none (`code.repos`,
+`code.why` and `code.catch_up`, and `memory.copy_to` and `memory.cross_promote` on the
+namespace they write to); so is a code op of that kind that names none (`code.repos`,
 `code.repo.add`, the repository-group ops), and a call of such an op answered from a stored
 result. A namespace's counts and cost cap include only the rows recorded under it: the
 history policy and a namespace's cost cap read no row filed under namespace `-`. A call

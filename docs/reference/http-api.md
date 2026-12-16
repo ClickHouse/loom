@@ -567,8 +567,10 @@ Cursors are opaque; pass them back unchanged. The TypeScript SDK's
 
 ## Rate limits
 
-Every call that names a namespace draws from token buckets keyed by namespace
-and **op class**: `memory`, `memory.read` (exact-key reads such as
+Every call that names a namespace the gate checks draws from token buckets keyed by
+namespace and **op class** (a call to an op whose namespace only its handler checks draws
+its org's bucket: [rate limits](../architecture/failure-and-recovery.md#rate-limits)):
+`memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
 `knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect`,
 `knowledge.schema_checks.list`, `knowledge.grep` and `knowledge.citations.check` aside,

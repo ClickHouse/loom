@@ -189,6 +189,7 @@ def emit_agent_event(
     kind: str = "request",
     result: Any = None,
     error: BaseException | str | None = None,
+    error_message: bool = True,
     answered: BaseException | None = None,
     consumer: str | None = None,
     traffic_class: str | None = None,
@@ -212,7 +213,9 @@ def emit_agent_event(
     `error`: the exception a failed request ended with. Its
     class name and a bounded, quote-redacted first line ride the row as
     `args.error_class` / `args.error`, so an INTERNAL_ERROR is attributable
-    from the ledger without a trace lookup. Ignored on success.
+    from the ledger without a trace lookup. Ignored on success. `error_message` False
+    leaves the line out and keeps the class: the row of a call no check placed in a
+    namespace, whose refusal can name one (`server.transport._common.ledger_error_message`).
     `answered`: the exception the caller was answered with, when `error` is a shortened
     copy of it (HTTP's note for a handler's HTTPException). The request metrics read
     its code; None reads `error`.
@@ -290,7 +293,7 @@ def emit_agent_event(
     if not success and error is not None and not private:
         _cls, _msg = bounded_error(error)
         args["error_class"] = _cls
-        if _msg:
+        if _msg and error_message:
             args["error"] = _msg
     trace_id = current_trace_id()
     attribution = _attribution_fields(raw_args, consumer, traffic_class)

@@ -2,8 +2,8 @@
 the row once the handler's check has admitted the caller on it, in the org the gate
 admitted the call in, and the row of a copy between two namespaces in the one it writes
 to. The row of an op addressed by a row's id that is filed before a handler's check named
-that namespace holds no text-class argument, and a call answered as for an id no namespace
-holds is filed as that id's call is.
+that namespace holds no text-class argument and no id, and a call answered as for an id no
+namespace holds is filed as that id's call is.
 
 Probe ops with the real ops' input models run behind the real router and MCP dispatch
 (`tests.unit.nesting_transports`), and their handlers call the real `namespace_for_id` and
@@ -64,13 +64,17 @@ from server.memory.store import key_write_lock
 from server.memory.store import past_time as past_time_store
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import budget, event_args, ledger
-from server.observability.event_args import TEXT_KEYS
+from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, UNPLACED_ROW_KEYS
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import http as http_mod
-from server.transport._common import ledger_arguments, ledger_identity
+from server.transport._common import (
+    ledger_arguments,
+    ledger_identity,
+    names_unchecked_namespace,
+)
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.nesting_transports import Transports, probe, tool, wire
 from tests.unit.test_ledger_row_identity_strings import _endpoint
@@ -198,6 +202,12 @@ def _text_entries(row: Any) -> list[str]:
     return sorted(TEXT_KEYS & set(row.args))
 
 
+def _name_entries(row: Any) -> list[str]:
+    """The entries of a row's `args` that name something a namespace holds: every
+    identifier but the measurements, counts, flags, modes and fixed words."""
+    return sorted(IDENTIFIER_KEYS & set(row.args) - UNPLACED_ROW_KEYS)
+
+
 _BY_ROW = [("by_id", _UPDATE, "value"), ("in_scope", _REDACT, "reason")]
 
 
@@ -239,10 +249,10 @@ def test_the_row_of_a_call_by_id_into_a_restricted_namespace_holds_no_text(
 
 
 def _is_unplaced(row: Any) -> None:
-    """The row is filed as the gate admitted the call and holds its id and no text."""
+    """The row is filed as the gate admitted the call and holds no text and no id."""
     assert _tenant(row) == ("o", "-")
     assert _text_entries(row) == []
-    assert row.args["memory_id"] == _MID
+    assert _name_entries(row) == []
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -251,9 +261,9 @@ def test_a_call_by_id_whose_namespace_no_check_named_is_filed_as_admitted_withou
 ) -> None:
     """Fails when the row of a call to an op addressed by a row's id, filed before a
     handler's check named the row's namespace, names another namespace than the gate
-    admitted the call in or holds a text-class entry: a call the handler admitted on no
-    namespace, a call answered from a stored result and a call refused at validation.
-    Whether the row's namespace is restricted is not known there. The id stays."""
+    admitted the call in or holds a text-class entry or the id: a call the handler
+    admitted on no namespace, a call answered from a stored result and a call refused at
+    validation. Whether the row's namespace is restricted is not known there."""
     # No directory restricts anything: the text is left out because no check placed it.
     monkeypatch.setattr(event_args, "directory", lambda: _Directory())
     wired, rows = env.wired, env.rows
@@ -293,7 +303,8 @@ def test_a_call_by_id_refused_at_the_role_gate_is_filed_without_text(
 ) -> None:
     """Fails when the row of `memory.update_by_id`, `memory.redact` or `blacklist.remove`
     refused at the role gate, before its handler ran, holds a text-class entry (`value`,
-    `reason`) or names a namespace: no check named the namespace of the row it acts on."""
+    `reason`) or the id it names, or names a namespace: no check named the namespace of
+    the row it acts on."""
     app_env, rows = gated
     for name, text in (
         ("memory.update_by_id", "value"),
@@ -308,7 +319,7 @@ def test_a_call_by_id_refused_at_the_role_gate_is_filed_without_text(
         (row,) = rows
         assert (row.success, _tenant(row)) == (False, (contract.ORG, "-")), name
         assert _text_entries(row) == [], name
-        assert "_sha256" in row.args, name
+        assert _name_entries(row) == [], name
     assert app_env.ran == []
 
 
@@ -416,33 +427,43 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
     `namespace` the handler reads only with a key, and `decision.review`, whose
     `namespace` is the one the caller works in, or of `memory.apply_everywhere`, which the
     gate admits in the namespace it names; or when the row of `namespace.register` names
-    the namespace the call sent or holds its `description`, no check having noted one; or
-    when the row of a `decision.review` mark holds its `reason` before a note names the
-    decision's namespace, or leaves it out once one does; or when a note changes the org
-    of a row."""
+    the namespace the call sent or holds its `description` or its owner, no check having
+    noted one; or when the row of a `decision.review` mark holds its `reason` or its id
+    before a note names the decision's namespace, or loses its `action` there, or leaves
+    one of them out once a note does; or when a note changes the org of a row."""
     body = {"org": "o", "namespace": "default-ns", "memory_id": _MID}
     mark = {**body, "action": "reject", "reason": _TEXT}
 
     def no_namespace_admitted() -> None:
         # The gate admits an op that names a namespace it does not check under none:
-        # until a check notes one, the row names none and holds no text-class argument.
-        register = {"org": "o", "namespace": "n", "owner_email": "owner", "description": _TEXT}
+        # until a check notes one, the row names none and keeps, beside its identity
+        # fields, only the arguments that name nothing a namespace holds.
+        register = {
+            "org": "o",
+            "namespace": "n",
+            "owner_email": "owner",
+            "kind": "memory",
+            "description": _TEXT,
+        }
         assert _namespace("namespace.register", register) == "-"
         assert ledger_arguments("namespace.register", register, failed=False) == {
-            k: v for k, v in register.items() if k != "description"
+            "org": "o",
+            "namespace": "n",
+            "kind": "memory",
         }
         for name in ("memory.verify", "decision.review"):
             assert _namespace(name, body) == "-", name
-        # Until its lookup names the decision's namespace, a mark's row holds no reason.
+        # Until its lookup names the decision's namespace, a mark's row holds neither its
+        # reason nor the decision's id.
         assert ledger_arguments("decision.review", mark, failed=False) == {
-            k: v for k, v in mark.items() if k != "reason"
+            "org": "o",
+            "namespace": "default-ns",
+            "action": "reject",
         }
         assert _namespace("memory.update_by_id") == "-"
         request_work.note_row_namespace("elsewhere", "n")
         assert _namespace("memory.update_by_id") == "-"
-        assert ledger_arguments("memory.update_by_id", _UPDATE, failed=False) == {
-            k: v for k, v in _UPDATE.items() if k != "value"
-        }
+        assert ledger_arguments("memory.update_by_id", _UPDATE, failed=False) == {"org": "o"}
         request_work.note_row_namespace("o", "n")
         assert request_work.row_namespace() == ("o", "n")
         for name in (
@@ -461,9 +482,7 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
         for name in ("", "  ", " n", "n "):
             request_work.note_row_namespace("o", name)
             assert _namespace("memory.copy_to") == "-", repr(name)
-            assert ledger_arguments("memory.update_by_id", _UPDATE, failed=False) == {
-                k: v for k, v in _UPDATE.items() if k != "value"
-            }
+            assert ledger_arguments("memory.update_by_id", _UPDATE, failed=False) == {"org": "o"}
 
     _in_request(("o", "-"), no_namespace_admitted)
 
@@ -948,7 +967,7 @@ def test_a_read_by_id_answered_as_for_a_missing_row_is_filed_as_an_id_no_namespa
     unheld_answer, unheld, unheld_hint = read_by_id.ask(transport, _UNHELD, **fields)
     assert answer == unheld_answer
     assert (_tenant(row), hint["org"], hint["namespace"]) == (("o", "-"), "o", "")
-    assert _filed_as(row, _MID) == _filed_as(unheld, _UNHELD)
+    assert _filed_as(row) == _filed_as(unheld)
     assert hint == unheld_hint
 
 
@@ -1183,11 +1202,10 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
     assert asyncio.run(reviewed()) is None
 
 
-def _filed_as(row: Any, memory_id: str) -> tuple[Any, ...]:
-    """A row's identity and its arguments, but for the id it names and the call's digest."""
-    assert row.args["memory_id"] == memory_id
-    args = {k: v for k, v in row.args.items() if k not in ("memory_id", "_sha256")}
-    return row.org, row.namespace, row.agent, row.user_id, row.session_id, args
+def _filed_as(row: Any) -> tuple[Any, ...]:
+    """A row's identity and its arguments, which hold no id."""
+    assert "memory_id" not in row.args
+    return row.org, row.namespace, row.agent, row.user_id, row.session_id, row.args
 
 
 _NOTE_CALLS = ("note_row_namespace", "drop_row_namespace")
@@ -1308,13 +1326,24 @@ def test_every_op_by_id_that_takes_text_files_its_row_through_its_handlers_check
 
 
 # The ops that name a namespace the gate does not check whose handler's check files the
-# row in that namespace once it has admitted the caller on it.
+# row in that namespace once it has admitted the caller on it: for the two copies, the
+# namespace they write to.
 _FILED_BY_THE_HANDLERS_CHECK = (
     "audit.list",
     "code.catch_up",
     "code.why",
     "decision.review",
+    "memory.copy_to",
+    "memory.cross_promote",
     "memory.verify",
+)
+
+# How the source of such an op's handler, or of its lookup, says that its check names the
+# namespace of the row. `memory.cross_promote` checks both namespaces in one loop.
+_NAMES_THE_ROWS_NAMESPACE = (
+    "namespace_for_id(",
+    "files_row=True",
+    "files_row=ns == input.to_namespace",
 )
 
 _ORG_ADMIN_ONLY = "the gate requires the org's admin, and no handler checks a role on the namespace"
@@ -1333,6 +1362,7 @@ _FILED_UNDER_NO_NAMESPACE = {
     "extraction_policy.get": "the org's admin reads either scope with no check on the namespace",
     "code.agent_sessions": _SEVERAL_CODE_NAMESPACES,
     "code.agent_use": _SEVERAL_CODE_NAMESPACES,
+    "code.draft_doc": "the handler reads the repository's trunk and writes a target it resolves",
     "code.repos": _SEVERAL_CODE_NAMESPACES,
     "code.session_timeline": _SEVERAL_CODE_NAMESPACES,
     "collection.create": _NO_ROLE_NEEDED,
@@ -1342,6 +1372,7 @@ _FILED_UNDER_NO_NAMESPACE = {
     "namespace.leave": _NO_ROLE_NEEDED,
     "namespace.mark_seen": _NO_ROLE_NEEDED,
     "namespace.register": _NO_ROLE_NEEDED,
+    "namespace.restore": _NO_ROLE_NEEDED,
     "code.repo.add": "the call is the org's: it makes a namespace",
     "code.repo.remote_branches": "a read of a remote, before a repository is added",
     "code.repo_group.delete": _GROUP_MEMBERS,
@@ -1353,22 +1384,18 @@ _FILED_UNDER_NO_NAMESPACE = {
 def test_every_op_that_names_a_namespace_the_gate_does_not_check_decides_where_its_row_is_filed() -> (
     None
 ):
-    """Fails when an op for which the gate resolves a namespace it does not check is in
-    neither list above, or in both: an op that skips the gate's namespace check and
-    declares `namespace`, or a code op that skips it, which takes the deployment's code
-    namespace when it names none. Such a call is admitted under no namespace, so its row
-    is filed in one only where the handler's check notes it (through `namespace_for_id`,
-    or `files_row=True` on its check, in the handler or in the lookup `_FINDS_THE_ROW_IN`
-    names), and holds no text-class argument until then. Whoever adds such an op decides
-    which, and gives the reason for a row under no namespace."""
-    unchecked = {
-        op.name: op
-        for op in ALL_OPERATIONS
-        if op.skip_namespace_authz
-        and ("namespace" in op.input_model.model_fields or op.name.startswith("code."))
-    }
+    """Fails when an op for which the gate resolves a namespace it does not check
+    (`names_unchecked_namespace`) is in neither list above, or in both: an op that skips
+    the gate's namespace check and names a namespace in one of its input fields, or a
+    code op that skips it, which takes the deployment's code namespace when it names
+    none. Such a call is admitted under no namespace, so its row is filed in one only
+    where the handler's check notes it (through `namespace_for_id`, or `files_row` on its
+    check, in the handler or in the lookup `_FINDS_THE_ROW_IN` names), and holds no text
+    and no name until then. Whoever adds such an op decides which, and gives the reason
+    for a row under no namespace."""
+    unchecked = {op.name: op for op in ALL_OPERATIONS if names_unchecked_namespace(op)}
     assert set(_FILED_BY_THE_HANDLERS_CHECK).isdisjoint(_FILED_UNDER_NO_NAMESPACE)
     assert sorted(unchecked) == sorted([*_FILED_BY_THE_HANDLERS_CHECK, *_FILED_UNDER_NO_NAMESPACE])
     for name in _FILED_BY_THE_HANDLERS_CHECK:
         source = _source_that_finds_the_row(unchecked[name])
-        assert "namespace_for_id(" in source or "files_row=True" in source, name
+        assert any(mark in source for mark in _NAMES_THE_ROWS_NAMESPACE), name

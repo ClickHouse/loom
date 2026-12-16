@@ -719,15 +719,18 @@ def rate_limit(
     it does not apply or the limiter itself failed (FAILS OPEN). The namespace and actor
     buckets are drawn only for a namespace the gate authorized: a call that names no
     namespace, or names one the gate does not check, draws only the org tier here, and
-    only for a wildcard-org token, whose early charge cannot draw it."""
+    only where the early charge could not draw it: for a wildcard-org token, and for a
+    call with no token that names a namespace."""
     from server.core.ratelimit import caller_org, get_limiter, org_charged
 
     org = _rate_limit_org(auth, target)
     try:
         if target.named_namespace is None or target.namespace is None:
             # `charge_call` drew a named org's bucket; a `*` token's (its org
-            # host's, else the target's) is drawn here.
-            if auth is None or not org or caller_org(auth):
+            # host's, else the target's) is drawn here, and the target's for a call
+            # with no token that names a namespace, which no other bucket bounds.
+            unnamed = auth is None and target.named_namespace is None
+            if not org or caller_org(auth) or unnamed:
                 return None
             return get_limiter().check_caller(org, None, op.name, traffic_class=traffic)
         return get_limiter().check(

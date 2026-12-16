@@ -1928,7 +1928,8 @@ the ladder below counts them, as rows the ledger records under the agent.
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 A call carries a hint only for a namespace the role gate checked or the namespace its handler admitted the caller
 on: an op that skips the gate's namespace check carries one only once its handler has admitted the caller on a
-namespace (`memory.verify`, `decision.review`, `audit.list`, `code.why`, `code.catch_up`), and `code.repos` carries none.
+namespace (`memory.verify`, `decision.review`, `audit.list`, `code.why`, `code.catch_up`, and `memory.copy_to` and
+`memory.cross_promote` for the namespace they write to), and `code.repos` carries none.
 A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
 one, can be told a code once in each and the cap applies in each.
 A hint from the agent's profile can quote a memory key, a key prefix, a repository name and counts from the calls every

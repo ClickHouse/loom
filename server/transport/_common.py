@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
     from server.auth.jwt import AuthInfo
     from server.core.request_work import RequestWork
+    from server.operations.base import Operation
 
 log = logging.getLogger(__name__)
 
@@ -245,26 +246,56 @@ def connection_identity(defaults: dict[str, Any]) -> dict[str, str]:
     return _filed(_named(defaults, IDENTITY_FIELDS, failed=True), None)
 
 
-def _unplaced_text(op_name: str, args: dict[str, Any]) -> list[str]:
-    """The text-class entries of `args` a row leaves out: those of a call to an op whose
-    handler decides the namespace of its row, on a row filed before a handler's check
-    named that namespace. Such an op is addressed by a row's id (`row_scoped`), or the
-    gate resolves a namespace for it that it does not check: the one the call names, or
-    the deployment's code namespace for a code op that names none. Whether the namespace
-    is restricted is unknown there, and a restricted namespace's row holds no text-class
-    entry (`event_args.redact_args`). No row-scoped op whose namespace the gate checks
-    takes a text-class argument (a test holds that)."""
-    from server.observability.event_args import TEXT_KEYS
+# The input fields in which an op that skips the gate's namespace check names a namespace
+# its call reads or writes. The gate checks the caller's role on none of them.
+NAMESPACE_FIELDS: tuple[str, ...] = (
+    "namespace",
+    "from_namespace",
+    "to_namespace",
+    "target_namespace",
+)
+
+
+def names_unchecked_namespace(op: Operation) -> bool:
+    """Whether a call of `op` acts in a namespace the gate resolves and does not check:
+    the op skips the gate's namespace check and names a namespace in one of its input
+    fields (`NAMESPACE_FIELDS`), or it is a code op that skips the check, for which the
+    gate resolves the deployment's code namespace when the call names none."""
+    fields = op.input_model.model_fields
+    named = op.name.startswith("code.") or any(field in fields for field in NAMESPACE_FIELDS)
+    return op.skip_namespace_authz and named
+
+
+def gate_resolves_no_checked_namespace(op: Operation) -> bool:
+    """Whether the gate resolves no checked namespace for the row a call of `op` acts on,
+    so only a handler's check can name the namespace of its ledger row: the op is
+    addressed by a row's id (`row_scoped`), or it names a namespace the gate does not
+    check (`names_unchecked_namespace`)."""
+    return op.row_scoped or names_unchecked_namespace(op)
+
+
+def _unplaced(op_name: str) -> bool:
+    """Whether the row of a call of the op named `op_name` is one no check placed in a
+    namespace: the gate resolves no checked namespace for the op
+    (`gate_resolves_no_checked_namespace`) and no handler's check has named the namespace
+    of the row (`_held_namespace`). Which namespace the call acts in, and whether a
+    reader of the row may read that namespace, is unknown there."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME.get(op_name)
-    if op is None or _held_namespace(op_name) is not None:
-        return []
-    placed_by_handler = op.row_scoped or (
-        op.skip_namespace_authz
-        and ("namespace" in op.input_model.model_fields or op.name.startswith("code."))
-    )
-    return [k for k in args if k in TEXT_KEYS] if placed_by_handler else []
+    if op is None or not gate_resolves_no_checked_namespace(op):
+        return False
+    return _held_namespace(op_name) is None
+
+
+def ledger_error_message(op_name: str) -> bool:
+    """Whether the ledger row of a failed call of the op named `op_name` holds the
+    message of its error beside the error's code and class. Not the row of a call the
+    gate admitted that no check placed in a namespace (`_unplaced`): the message of a
+    refusal there can name a namespace, a rule or a value the call sent."""
+    from server.core import request_work
+
+    return request_work.admitted_scope() is None or not _unplaced(op_name)
 
 
 def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dict[str, Any]:
@@ -279,8 +310,9 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     of a call that `failed` when `row_takes` refuses an identity field the call sent, as
     the refusal of an identity UTF-8 cannot encode is.
 
-    The row of a call that was served is the one enforcement reads (a history policy's
-    argument leaf, the per-key rollups), so it keeps its `memory_key` and its arguments.
+    The row of a call that was served in a namespace a check placed it in is the one
+    enforcement reads (a history policy's argument leaf, the per-key rollups), so it
+    keeps its `memory_key` and its arguments.
     An `agent`, `user_id` or `session_id` the op's input does not declare, which
     `row_takes` refuses, is a label the call did not send: that key alone is left out.
     An `org` or `namespace` the op's input does not declare, within its bound, names
@@ -289,11 +321,19 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     A `memory_key` the column does not take is left out: a value that is not a string on
     every row, and on the row of a call that `failed` a string `row_takes` refuses.
 
-    The row of an op addressed by a row's id, or of an op that names a namespace the gate
-    does not check, that is filed before a handler's check named the namespace of that
-    row holds no text-class argument (`_unplaced_text`)."""
+    A row no check placed in a namespace (`_unplaced`) keeps, of the call's arguments,
+    its identity fields and the keys of `event_args.UNPLACED_ROW_KEYS` alone: the
+    measurements, counts, flags, modes and fixed words, which name nothing a namespace
+    holds. It holds no text-class argument and no key, id, path or other name, its
+    `memory_key` column is empty, and the digest of its arguments covers what it keeps.
+    That is the row of an op addressed by a row's id, of an op that skips the gate's
+    namespace check and names a namespace in one of its input fields, and of a code op
+    that skips that check, each until a handler's check has named the namespace of the
+    row: a stored answer replayed, a refusal, a call its handler admitted on no
+    namespace."""
     from server.core import request_work
     from server.core.naming import SENTINEL
+    from server.observability.event_args import IDENTITY_KEYS, UNPLACED_ROW_KEYS
 
     declared = _declared(op_name)
     left_out = _untaken(args, declared, failed=failed)
@@ -304,7 +344,9 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
         key = args["memory_key"]
         if not (row_takes("memory_key", key) if failed else isinstance(key, str)):
             left_out.append("memory_key")
-    left_out.extend(_unplaced_text(op_name, args))
+    if _unplaced(op_name):
+        kept = IDENTITY_KEYS | UNPLACED_ROW_KEYS
+        return {k: v for k, v in args.items() if k in kept and k not in left_out}
     return {k: v for k, v in args.items() if k not in left_out} if left_out else args
 
 
