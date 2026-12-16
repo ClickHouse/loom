@@ -109,8 +109,9 @@ CREATE INDEX IF NOT EXISTS tasks_inbox_agent
     ON loom.tasks (org, inbox, from_agent, priority, created_at, task_id);
 -- A namespace's erasure, by pages of task_id, and the in-use check of its name.
 CREATE INDEX IF NOT EXISTS tasks_namespace ON loom.tasks (org, namespace, task_id);
--- A user's erasure: the org's reminders and questions by pages of task_id, each matched on
--- the accounts or the person its brief names and on its poster.
+-- A user's erasure: the org's reminders and questions by pages of task_id, a reminder
+-- matched on the accounts its brief names, a question on the person its brief names and on
+-- its poster.
 CREATE INDEX IF NOT EXISTS tasks_reminders_questions ON loom.tasks (org, task_id)
     WHERE kind IN ('namespace_reminder', 'question');
 -- The sweeps: leases in progress (lease_until is filtered, never indexed), deferred tasks

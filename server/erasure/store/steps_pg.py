@@ -1528,8 +1528,6 @@ def _brief_value(brief: str, key: str) -> Any:
 
 
 def _names_the_user(row: Any, spellings: frozenset[str], actors: frozenset[str]) -> bool:
-    """A reminder whose brief names one of the user's accounts, or a question addressed to
-    one of their principals or posted by their token."""
     if row["kind"] == REMINDER_KIND:
         accounts = _brief_value(row["brief"], "accounts")
         return isinstance(accounts, list) and any(
@@ -1542,8 +1540,7 @@ def _names_the_user(row: Any, spellings: frozenset[str], actors: frozenset[str])
 
 
 async def _person_tasks(conn: Any, org: str, spellings: Sequence[str]) -> list[UUID]:
-    """The tasks of the org that name one of the user's `spellings`: the reminders whose
-    brief names one, and the questions addressed to one or posted by their token."""
+    """The ids of the org's tasks that name one of the user's `spellings`."""
     wanted, actors = frozenset(spellings), frozenset(label_actors(spellings))
     found: list[UUID] = []
     async for page in _task_pages(conn, _PERSON_PAGE, _PERSON_NEXT_PAGE, org):
