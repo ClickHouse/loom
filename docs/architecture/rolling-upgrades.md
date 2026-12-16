@@ -6369,19 +6369,22 @@ full stop covers it.
      `loom code entry-lock --tier` records nothing for a yielding run; N-1's records it
      as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and,
      after each pass that succeeds, that pass's inputs in `scip_commit_jvm_note`: the
-     root rules, the build tools, the commit it moved `scip_commit_jvm` to and, when it
-     left nothing out, `"left_out": false`. N-1 neither reads, writes nor clears the key.
-     N gives an entry whose `scip_commit_jvm` is set one full pass, whatever its roots,
-     when the key is missing, empty or unreadable, names another commit than
-     `scip_commit_jvm`, or says nothing was left out while a note stands, and that pass
-     writes the key. This covers a Kotlin-only Gradle root under a build that builds no
-     Gradle: the root owns no source that build reads, so it writes no note, while it
-     moves `scip_commit_jvm` past Kotlin edits it does not read. It covers every writer
-     that keeps no key the same way: an N-1 upload, and a worker build before this one,
-     which writes the key empty, writes it without the commit or leaves it alone. Each
-     upload that applies and each pass of such a worker build that succeeds costs N one
-     more full pass of the entry; a pass that finds the tier current, fails or skips
-     costs nothing. Builds from this release on rebuild every root of an entry whose key
+     root rules, the build tools, the commit it moved `scip_commit_jvm` to and whether it
+     left sources out (`left_out`). N-1 neither reads, writes nor clears the key. N gives
+     an entry whose `scip_commit_jvm` is set one full pass, whatever its roots, when the
+     key is missing, empty or unreadable, names another commit than `scip_commit_jvm`,
+     or says nothing was left out while a note stands, and that pass writes the key.
+     The writer that moved the watermark may have skipped sources, so N clears it dated
+     `1970-01-01 00:00:01`, and N reads every Java, Kotlin and Scala file as stale until
+     the full pass moves it. This covers a Kotlin-only Gradle root under a build that
+     builds no Gradle: the root owns no source that build reads, so it writes no note,
+     while it moves `scip_commit_jvm` past Kotlin edits it does not read. It covers
+     every writer that keeps no key the same way: an N-1 upload, and a worker build
+     before this one, which writes the key empty, writes it without the commit or
+     leaves it alone. Each upload that applies and each pass of such a worker build that
+     succeeds costs N one more full pass of the entry, repeated at every pass while the
+     entry's build fails; a pass that finds the tier current, fails or skips costs
+     nothing. Builds from this release on rebuild every root of an entry whose key
      says its pass left sources out only for a key written under lower root rules, or
      without a build tool they find, whatever record stands, so a roll between two such
      builds that moves an entry (its shard between pods, or the workers lease) rebuilds

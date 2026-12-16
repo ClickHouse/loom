@@ -91,8 +91,7 @@ class _Repo:
 
 def _inputs(rules: int, *tools: str, at: str = HEAD, left_out: bool = True) -> str:
     """The note key a pass under `rules` that found `tools` writes at watermark `at`."""
-    inputs = {"rules": rules, "tools": sorted(tools), "at": at}
-    return json.dumps(inputs if left_out else {**inputs, "left_out": False})
+    return json.dumps({"rules": rules, "tools": sorted(tools), "at": at, "left_out": left_out})
 
 
 def _kept(**state: str) -> _Repo:
@@ -1403,7 +1402,12 @@ async def test_note_inputs_written_with_the_note(
     repo = _Repo(git_head=HEAD)
     res = await _pass(repo)
     assert not res.errors, res.errors
-    assert json.loads(repo.state[_KEY]) == {"rules": 1, "tools": ["mvn"], "at": HEAD}
+    assert json.loads(repo.state[_KEY]) == {
+        "rules": 1,
+        "tools": ["mvn"],
+        "at": HEAD,
+        "left_out": True,
+    }
     keys = repo.keys_written()
     assert keys.index(_KEY) < keys.index("tier_health:jvm")  # never a note without its key
 
@@ -1497,7 +1501,12 @@ async def test_a_new_build_tool_rebuilds(host: _Host, monkeypatch: pytest.Monkey
     res = await _pass(repo)
     assert not res.errors, res.errors
     assert host.harness == [("--full", HEAD)]
-    assert json.loads(repo.state[_KEY]) == {"rules": 3, "tools": ["mvn", "sbt"], "at": HEAD}
+    assert json.loads(repo.state[_KEY]) == {
+        "rules": 3,
+        "tools": ["mvn", "sbt"],
+        "at": HEAD,
+        "left_out": True,
+    }
 
 
 @pytest.mark.asyncio
@@ -1615,21 +1624,25 @@ def test_sbt_the_job_cannot_see_is_no_build_tool(
         "not json",
         json.dumps({"tools": ["mvn"], "at": HEAD}),
         json.dumps({"rules": 1, "tools": ["mvn"]}),
+        json.dumps({"rules": 1, "tools": ["mvn"], "at": HEAD}),
     ],
-    ids=["missing", "unreadable", "no-rules", "no-watermark"],
+    ids=["missing", "unreadable", "no-rules", "no-watermark", "no-left-out"],
 )
 async def test_note_without_inputs_rebuilds_once(
     host: _Host, monkeypatch: pytest.MonkeyPatch, key: str | None
 ) -> None:
     """A note written before the key existed, or beside one that does not read, has no
-    key: one full pass, after which the note stands with its key. A key that names no
-    watermark, an earlier build's, reads as none even under the same rules."""
+    key: one full pass, from a watermark dated so that every JVM file reads as stale,
+    after which the note stands with its key. A key that names no watermark, an earlier
+    build's, or that does not say whether its pass left sources out, reads as none even
+    under the same rules."""
     _rules(monkeypatch, 1)
     repo = _noted(key)
     host.out = f"{w.NOTHING_BUILT}{NOT_BUILT}\n"
     res = await _pass(repo)
     assert not res.errors, res.errors
     assert host.harness == [("--full", HEAD)]
+    assert _cleared_rows(repo) == [("scip_commit_jvm", "", w._VOUCHES_FOR_NONE)]
     assert repo.record().kind == "jvm_not_built"
     assert repo.state[_KEY] == _inputs(1, "mvn")
     writes = len(repo.writes)
@@ -1639,17 +1652,23 @@ async def test_note_without_inputs_rebuilds_once(
 
 
 @pytest.mark.asyncio
-async def test_rebuild_keeps_the_watermark_time(host: _Host) -> None:
-    """The cleared watermark keeps the noted pass's time, so a JVM file the fast tier
-    rewrote since still reads as stale; with no watermark row the write is dated now."""
-    repo = _noted(_inputs(1, "mvn"))
+@pytest.mark.parametrize(
+    ("key", "at"),
+    [(_inputs(1, "mvn"), T0), (None, datetime(1970, 1, 1, 0, 0, 1))],
+    ids=["key", "no-key"],
+)
+async def test_rebuild_dates_the_cleared_watermark(
+    host: _Host, key: str | None, at: datetime
+) -> None:
+    """Beside a key that reads, the cleared watermark keeps the time of the pass that
+    moved it, so a JVM file the fast tier rewrote since still reads as stale. Beside none,
+    a writer that may have skipped sources dated the row, which is dated the first second
+    `scip_stale_paths` takes as a JVM watermark's instead: every JVM file reads as stale."""
+    repo = _noted(key)
     state = await repo.all_state("org", "code-jvm")
-    await w._rebuild_every_root(repo, _cfg(), state)
-    assert repo.writes == [("scip_commit_jvm", "", T0)]
+    await w._rebuild_every_root(repo, _cfg(), state, w._stored_inputs(state))
+    assert repo.writes == [("scip_commit_jvm", "", at)]
     assert repo.detail["scip_commit_jvm"] == "note inputs changed"
-    fresh = _Repo(git_head=HEAD)
-    await w._rebuild_every_root(fresh, _cfg(), await fresh.all_state("org", "code-jvm"))
-    assert fresh.writes == [("scip_commit_jvm", "", None)]
 
 
 @pytest.mark.asyncio
@@ -1749,8 +1768,9 @@ async def test_a_watermark_without_a_key_runs_in_full_once(
     (an older build, during a roll or after a rollback), maybe past sources it does not
     read, such as Kotlin under a Gradle root that owned no source it reads, so it wrote
     no note. Whatever the roots, with an ok record and the tier current or a window
-    ahead, the pass clears the watermark at its time and runs in full. That pass leaves
-    nothing out and writes the key, so the next pass runs nothing."""
+    ahead, the pass clears the watermark, dated so that every JVM file reads as stale,
+    and runs in full. That pass leaves nothing out and writes the key, so the next pass
+    runs nothing."""
     _rules(monkeypatch, 2)
     ok = tier_health.recovered("jvm", T0).to_json()
     state = {"git_head": HEAD, "scip_commit_jvm": watermark, "tier_health:jvm": ok}
@@ -1770,7 +1790,7 @@ async def test_a_watermark_without_a_key_runs_in_full_once(
     assert not res.errors, res.errors
     assert host.harness == [("--full", HEAD)]
     assert seen == [("", "note inputs changed")]
-    assert _cleared_rows(repo) == [("scip_commit_jvm", "", T0)]
+    assert _cleared_rows(repo) == [("scip_commit_jvm", "", w._VOUCHES_FOR_NONE)]
     assert f"note inputs none: scip_commit_jvm {_CLEARED}" in caplog.text
     assert host.applied[-1][0].paths == kotlin
     assert repo.state["scip_commit_jvm"] == HEAD and repo.record().state == "ok"
@@ -1783,16 +1803,19 @@ async def test_a_watermark_without_a_key_runs_in_full_once(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("record", ["ok", "note"])
+@pytest.mark.parametrize("left_out", [False, True], ids=["nothing-left-out", "noted"])
 async def test_a_key_written_at_another_watermark_runs_in_full_once(
-    host: _Host, monkeypatch: pytest.MonkeyPatch, record: str
+    host: _Host, monkeypatch: pytest.MonkeyPatch, record: str, left_out: bool
 ) -> None:
-    """This build's pass at BASE left nothing out and wrote its key there. An upload, or an
-    earlier worker build that keeps no key, then moved the watermark to HEAD, maybe past
-    Kotlin under a Gradle root it does not read, and left the key alone: with no note, or
-    with a note of what it skipped. The key names BASE, not the set watermark, so it does
-    not read: the pass runs in full once, and the next pass runs nothing."""
+    """This build's pass at BASE wrote its key there, whether it left sources out or not.
+    An upload, or an earlier worker build that keeps no key, then moved the watermark to
+    HEAD under the same root rules, maybe past Kotlin under a Gradle root it does not
+    read, and left the key alone: with no note, or with a note of what it skipped. The
+    key names BASE, not the set watermark, so it does not read: the pass clears the
+    watermark, dated so that every JVM file reads as stale, and runs in full once, and
+    the next pass runs nothing."""
     _rules(monkeypatch, 2)
-    repo = _noted(_inputs(2, "mvn", at=BASE, left_out=False))
+    repo = _noted(_inputs(2, "mvn", at=BASE, left_out=left_out))
     if record == "ok":
         repo.state["tier_health:jvm"] = tier_health.recovered("jvm", T0).to_json()
     kotlin = ["app/src/main/kotlin/com/acme/Item.kt"]
@@ -1807,6 +1830,7 @@ async def test_a_key_written_at_another_watermark_runs_in_full_once(
     assert not res.errors, res.errors
     assert host.harness == [("--full", HEAD)]
     assert seen == [("", "note inputs changed")]
+    assert _cleared_rows(repo) == [("scip_commit_jvm", "", w._VOUCHES_FOR_NONE)]
     assert host.applied[-1][0].paths == kotlin
     assert repo.state["scip_commit_jvm"] == HEAD and repo.record().state == "ok"
     assert repo.state[_KEY] == _inputs(2, "mvn", left_out=False)
@@ -1841,6 +1865,7 @@ async def test_a_note_beside_a_key_that_left_nothing_out_runs_in_full_once(
     assert not res.errors, res.errors
     assert host.harness == [("--full", HEAD)]
     assert seen == [("", "note inputs changed")]
+    assert _cleared_rows(repo) == [("scip_commit_jvm", "", w._VOUCHES_FOR_NONE)]
     assert repo.state["scip_commit_jvm"] == HEAD and repo.record().state == "ok"
     assert repo.state[_KEY] == key
     writes = len(repo.writes)

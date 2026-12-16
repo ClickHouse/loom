@@ -1383,22 +1383,27 @@ pass that succeeds the worker stores what the pass ran under in the entry's
 `scip_commit_jvm_note` state row: the root rules of the release (`ROOT_RULES` in
 `scripts/scip_harness/jvm_roots.py`, which a release raises when it builds a root an
 earlier one skipped, or changes a skip reason), the build tools it found, the commit it
-moved `scip_commit_jvm` to and, when the pass left no source out, `"left_out": false`.
-When the last such pass left sources out, the first pass after an upgrade to a release
-with higher root rules, or after a build tool appears on the host, rebuilds every root: it
-clears `scip_commit_jvm`, with the detail `note inputs changed`, and runs as a full run,
-which downloads the entry's dependencies again. The cleared row keeps the time of the pass
-that wrote the note, so a file the fast tier rewrote since still reads as stale. A failed
-pass leaves the row as it was, so a failed pass after the note (a broken root, a git
-error) does not stop that rebuild; while the build stays broken, each pass runs in full. A
-set `scip_commit_jvm` gets the same full pass once, whatever the entry's roots, when the
-row does not read: it is missing, empty or unreadable, it names another commit than
-`scip_commit_jvm`, or it says no source was left out while a note stands. An upload or an
-older build's worker may have moved the watermark or written the note without the row,
-reading fewer sources than this release, such as Kotlin under a Gradle root. That pass
-writes the row. An upgrade that leaves the root rules alone rebuilds nothing else, and an
-older build that runs the entry during a roll rebuilds nothing. A pass that finds no
-toolchain keeps the note and skips.
+moved `scip_commit_jvm` to and whether it left sources out (`left_out`). When the last
+such pass left sources out, the first pass after an upgrade to a release with higher root
+rules, or after a build tool appears on the host, rebuilds every root: it clears
+`scip_commit_jvm`, with the detail `note inputs changed`, and runs as a full run, which
+downloads the entry's dependencies again. The cleared `scip_commit_jvm` row keeps the
+time of the pass that wrote the note, so a file the fast tier rewrote since still reads
+as stale. A failed pass leaves the `scip_commit_jvm_note` row as it was, so a failed pass
+after the note (a broken root, a git error) does not stop that rebuild; while the build
+stays broken, each pass runs in full. A set `scip_commit_jvm` gets the same full pass,
+whatever the entry's roots, when the `scip_commit_jvm_note` row does not read: it is
+missing, empty or unreadable, it names another commit than `scip_commit_jvm`, or it says
+no source was left out while a note stands. An upload or an older build's worker may have
+moved the watermark or written the note without the row, reading fewer sources than this
+release, such as Kotlin under a Gradle root, so the time it gave `scip_commit_jvm`
+vouches for no file: the cleared row is dated `1970-01-01 00:00:01` instead, and every
+Java, Kotlin and Scala file reads as stale until the full pass moves the watermark. That
+pass writes the `scip_commit_jvm_note` row, so the rule fires once; while the build
+fails, each pass runs in full and downloads the entry's dependencies again. An upgrade
+that leaves the root rules alone rebuilds nothing else, and an older build that runs the
+entry during a roll rebuilds nothing. A pass that finds no toolchain keeps the note and
+skips.
 
 What each place shows for the tier:
 
