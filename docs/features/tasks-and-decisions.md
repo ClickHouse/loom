@@ -478,7 +478,10 @@ and its record stays active. Each retirement is recorded as `memory.auto_superse
   and detail (its `retry_after_s`, a timeout's bound), otherwise 500. The same call again re-records the same text,
   which changes nothing, and supersedes. When the call changed its own decision's claims, the failure's detail carries
   `resting_documents` and `resting_documents_total` and its message names the documents resting on it: the same call
-  again changes nothing, so it names none. A failed `depends_on` edge (`DEPENDS_ON_NOT_LINKED`) carries them too.
+  again changes nothing, so it names none. A failed `depends_on` edge (`DEPENDS_ON_NOT_LINKED`) carries them too. A
+  client that resends the failed call on its own (the Python and TypeScript SDKs do by default for a 5xx of an
+  idempotent op such as `decision.record`) gets the resend's answer, which names none of them: `memory.backlinks` on
+  the key lists them.
 - **The same call again**: a key whose rows already left behind this decision is answered in `superseded_keys` again,
   so a call that failed after some rows retired still closes the key's record and names its resting documents.
 - **A server a release behind** names `supersedes` in `ignored_args` and supersedes nothing; the Python SDK raises

@@ -709,7 +709,10 @@ A call that revises its own key's claims stores them with the record, so the sam
 sent again after a later step failed finds them stored and names none of the documents
 resting on them. The failure names them instead: a `DEPENDS_ON_NOT_LINKED` or a failed
 supersede carries `resting_documents` and `resting_documents_total` in its detail, and
-its message ends with the sentence `next` would have carried.
+its message ends with the resting sentence for its own key (`n documents rest on <key>,
+which this call changed: …`). A client that resends the failed call on its own (the
+Python and TypeScript SDKs do by default for a 5xx of an idempotent op) gets the
+resend's answer, which names none of them: `memory.backlinks` on the key lists them.
 
 ## Storage and rolling upgrades
 
