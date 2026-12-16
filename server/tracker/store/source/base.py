@@ -96,20 +96,6 @@ class SourceBase:
     def known(self) -> bool:
         return self.cfg is not None
 
-    def _has_optional(self, table: str) -> bool:
-        """Whether the source's last contract check found optional `table`.
-        A mapping source names its tables, so it has it. An unchecked source
-        (the first read after a boot) is taken not to: an optional table is
-        optional, and assuming it would fail the whole read."""
-        if self.cfg is None:
-            return False
-        rep = contract_reports.cached(self.cfg.credential)
-        if rep is None:
-            return False
-        if rep.mode == "mapping":
-            return True
-        return table in rep.optional_present
-
     async def lacking(self, needs: Iterable[str]) -> list[str]:
         """Which of `needs` (`table` or `table.column`) the source does not hold:
         a table it does not provide, or a column it lacks or reads as a default.

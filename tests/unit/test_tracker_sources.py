@@ -371,9 +371,40 @@ async def test_describe_falls_back_to_describe_table_when_the_catalogue_is_hidde
 
     monkeypatch.setattr(qi, "query_rows", _rows)
     described = await ct.describe("clickstack", "loom_qa")
-    assert set(described) == {"github_issues", "github_prs"}
+    # the optional tables are asked too: without them the report takes each for absent
+    tables = ct._tables_of_interest()
+    assert set(described) == set(tables) - {"edges"} and "core_incidents" in described
     assert described["github_issues"] == {"source_id": "String"}
-    assert sum(q.startswith("DESCRIBE TABLE") for q in calls) == 3
+    asked = [q.removeprefix("DESCRIBE TABLE loom_qa.") for q in calls[1:]]
+    assert asked[:3] == list(rc.REQUIRED) and sorted(asked) == tables
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_catalogue_stops_at_the_first_optional_table_it_may_not_describe(
+    monkeypatch,
+):
+    """An absent optional table is passed over; a refusal on one leaves the rest unasked
+    and absent, so a user denied them costs the source's breaker one failure."""
+    _with_sources(monkeypatch)
+    optional = [t for t in ct._tables_of_interest() if t not in rc.REQUIRED]
+    absent, present, refused = optional[:3]
+    asked: list[str] = []
+
+    async def _rows(sql, params=None, *, credential="qa", **kw):
+        if "system.columns" in sql:
+            return []
+        table = sql.split(".")[-1]
+        asked.append(table)
+        if table == absent:
+            raise RuntimeError(f"Code: 60. DB::Exception: Unknown table loom_qa.{table}")
+        if table == refused:
+            raise RuntimeError("Code: 497. DB::Exception: Not enough privileges")
+        return [{"name": "source_id", "type": "String"}]
+
+    monkeypatch.setattr(qi, "query_rows", _rows)
+    described = await ct.describe("clickstack", "loom_qa")
+    assert asked == [*rc.REQUIRED, absent, present, refused]
+    assert set(described) == {*rc.REQUIRED, present}
 
 
 # ---------------------------------------------------------------- the legs

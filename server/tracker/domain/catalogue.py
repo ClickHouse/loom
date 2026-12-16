@@ -325,6 +325,11 @@ class Template:
     needs: tuple[str, ...] = ()
 
 
+# A snapshot row without its counts reads as zero bugs and no gap: the
+# columns both snapshot templates, and the risk reader itself, need
+RISK_SNAPSHOT = ("component_risk_snapshot.total_bugs", "component_risk_snapshot.gap_ratio")
+
+
 TEMPLATES: dict[str, Template] = {
     t.name: t
     for t in (
@@ -341,7 +346,6 @@ TEMPLATES: dict[str, Template] = {
             "incident_context",
             "Incident, its lifecycle and the PRs that fix it",
             "incident, linked PRs",
-            needs=("core_incidents",),
         ),
         Template(
             "customer_state",
@@ -386,7 +390,12 @@ TEMPLATES: dict[str, Template] = {
             "issues",
         ),
         Template(
-            "component_risk", PUBLIC, "component_risk_latest", "Component risk snapshot", "snapshot"
+            "component_risk",
+            PUBLIC,
+            "component_risk_latest",
+            "Component risk snapshot",
+            "snapshot",
+            needs=RISK_SNAPSHOT,
         ),
         Template(
             "release_blockers",
@@ -417,7 +426,7 @@ TEMPLATES: dict[str, Template] = {
             "test_gap_components",
             "Components by untested-bug ratio",
             "snapshot",
-            needs=("component_risk_snapshot",),
+            needs=RISK_SNAPSHOT,
         ),
         Template(
             "flaky", PUBLIC, "flaky_issues_matching", "Flaky-test issues naming this test", "issues"

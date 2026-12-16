@@ -265,14 +265,25 @@ returns is the RFC 4122 version-5 construction in SQL, equal to Python's `uuid.u
 
 ### Optional tables
 
-An absent table makes the ops that need it answer `not_provided`; a present table missing
-one of its minimum columns (`OPTIONAL` in `contract.py`) is reported `incomplete` and
-treated as absent. A present table needs only its minimum: any other column a statement
-reads on it (`columns.py`) that the source lacks reads its alias, or else a typed default,
-and `tracker.source.check` lists it under `defaulted`. A `tracker.answer` template whose
-table is absent, or whose deciding column is such a default, answers `not_provided`
-without a read: `prs_touching` needs `github_prs.affected_file_paths`, `test_gaps`
-needs `component_risk_snapshot`, and `incident_context` needs `core_incidents`.
+A present table missing one of its minimum columns (`OPTIONAL` in `contract.py`) is
+reported `incomplete` and treated as absent. A present table needs only its minimum: any
+other column a statement reads on it (`columns.py`) that the source lacks reads its alias,
+or else a typed default, and `tracker.source.check` lists it under `defaulted`.
+
+These reads answer `not_provided` when the source lacks their table or reads a column
+they decide on as a default:
+
+- the `tracker.similar` incident frames leg, without `core_incidents`;
+- the `tracker.answer` templates `prs_touching` (`github_prs.affected_file_paths`),
+  `test_gaps` and `component_risk` (`component_risk_snapshot.total_bugs` and
+  `gap_ratio`), without a read;
+- `incident_context`, when it can read neither the incident (`core_incidents`, under
+  the configured incident repository) nor the incident lifecycle table.
+
+The release health row (`tracker.release`, `memory.ask`) and the component risk row
+(`tracker.component`, `memory.ask`) are left out when their table is absent or their
+counts are defaults. The other reads of an optional table answer `tracker_unavailable`
+when it is absent, and read its defaults when it holds only its minimum.
 
 | Table                                        | Minimum columns                                                                                                                                                                                        |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from server.settings import settings
+from server.tracker.domain.errors import NotProvided
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import doc_row, str_list, upstream_dt
 from server.tracker.store.source.sql import KIND_TABLES, all_tokens, text_match, text_tokens
@@ -210,16 +211,21 @@ class RestrictedReads(SourceBase):
         self, org: str, ns: str, *, number: int, limit: int = 20
     ) -> dict[str, Any]:
         """One core incident, the PRs that fix it and their backports, its
-        lifecycle row when the number is an INC id and the source has the
-        lifecycle table. Restricted."""
+        lifecycle row when the number is an INC id. Each read runs when the
+        source has its table (the incident's also needs an incident repo);
+        with neither the source provides nothing for it. Restricted."""
         self._require_restricted("incident context")
         repo = restricted_repo("incident")
+        lacking = await self.lacking(("core_incidents", "slack_incidents"))
+        head = bool(repo) and "core_incidents" not in lacking
+        if not head and "slack_incidents" in lacking:
+            raise NotProvided(lacking)
         ctx = (
             await self._doc_context("core_incidents", f"{repo}#{int(number)}", limit)
-            if repo
+            if head
             else {}
         )
-        if await self.lacking(("slack_incidents",)):
+        if "slack_incidents" in lacking:
             return ctx
         rows = await self._rows(
             "slack_incident",

@@ -8,6 +8,7 @@ import {
   duplicateFrom,
   emptyFacets,
   filterBoard,
+  flagFacets,
   heat,
   issuesForCell,
   neighbourNumbers,
@@ -84,6 +85,11 @@ describe("buildBoard: cells and snapshot rows become the matrix", () => {
     const f = { ...emptyFacets(), flags: new Set(["untested" as const]) };
     expect(filterBoard(b, f).rows).toEqual([]);
     expect(filterBoard(b, emptyFacets()).rows[0].untested).toBeNull();
+    // so the board offers no untested chip, unless one was already chosen
+    expect(flagFacets(b, new Set())).toEqual(["flaky", "bisected"]);
+    expect(flagFacets(b, f.flags)).toEqual(["untested", "flaky", "bisected"]);
+    expect(flagFacets(buildBoard(BOARD_ROWS, GAP_ROWS), new Set())).toEqual(["untested", "flaky", "bisected"]);
+    expect(flagFacets(null, new Set())).toEqual(["untested", "flaky", "bisected"]);
   });
 
   it("drops zero cells and a snapshot row with no open issue is not a row", () => {

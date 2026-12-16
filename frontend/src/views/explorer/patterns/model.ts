@@ -224,6 +224,14 @@ export function componentFacets(b: Board): Array<{ component: string; label: str
   return b.rows.map((r) => ({ component: r.component, label: r.label, open: r.open }));
 }
 
+/** The flag chips: every flag but `untested` on a board whose tracker records no linked
+ *  tests (every row's `untested` null), where the chip could only empty the board. A
+ *  chosen flag keeps its chip, so it can be cleared. */
+export function flagFacets(b: Board | null, chosen: Set<Flag>): Flag[] {
+  const unknown = b !== null && b.rows.length > 0 && b.rows.every((r) => r.untested === null);
+  return FLAGS.filter((f) => f !== "untested" || !unknown || chosen.has(f));
+}
+
 /** Severities with their open counts across the unfiltered board. */
 export function severityFacets(b: Board): Array<{ severity: string; open: number }> {
   const m = new Map<string, number>();

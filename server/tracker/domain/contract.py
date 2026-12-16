@@ -8,9 +8,10 @@ source's own credential and compared with the contract here:
 
 - `REQUIRED` tables and columns: missing = the source does not serve
   (`ContractFailed` → `tracker_unavailable`, with the names of what is missing);
-- `OPTIONAL` tables: absent = the ops that read them say `not_provided`; a
-  present one meets its minimum, and every other column a statement reads on
-  it (`columns.COLUMNS_READ`) that the source lacks reads its alias or default;
+- `OPTIONAL` tables: a source may lack them, and a read that checks says
+  `not_provided`; a present one meets its minimum, and every other column a
+  statement reads on it (`columns.COLUMNS_READ`) that the source lacks reads
+  its alias or default;
 - `FEATURES`: named optional column groups (the vector leg's `embedding`,
   the bisect scan's `diff`) reported present or absent;
 - `ALIASES`: the accepted forms of a contract column when

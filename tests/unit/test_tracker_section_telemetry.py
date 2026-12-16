@@ -48,6 +48,9 @@ class _Src:
     def __init__(self, *, restricted: bool) -> None:
         self.cfg = type("C", (), {"restricted": restricted})()
 
+    async def lacking(self, needs):
+        return []
+
     async def component_risk_latest(self, org, ns, comps):
         return {
             "MergeTree": {

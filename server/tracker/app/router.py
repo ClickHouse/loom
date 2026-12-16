@@ -8,10 +8,10 @@ A template whose access class the namespace cannot serve (a restricted
 read through a standard namespace) is reported as `restricted_required`,
 not silently skipped: the client learns that the answer exists behind the
 restricted namespace. A template whose table or deciding column the source
-does not hold (`catalogue.Template.needs`) is `not_provided`, unread: a
-default would answer it as "nothing exists". A template the source could not
-read is `tracker_unavailable`. Absence of rows is `empty` — unknown, never
-"nothing exists".
+does not hold (`catalogue.Template.needs`, or a reader's `NotProvided`) is
+`not_provided`, unread: a default would answer it as "nothing exists". A
+template the source could not read is `tracker_unavailable`. Absence of rows
+is `empty` — unknown, never "nothing exists".
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from typing import Any
 
 from server.tracker.app import source as tsource
 from server.tracker.domain import catalogue as cat
-from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.errors import NotProvided, TrackerUnavailable
 from server.tracker.store.source import TrackerSource
 
 logger = logging.getLogger("loom.tracker.router")
@@ -183,6 +183,8 @@ async def _run_step(
     try:
         lacking = await source.lacking(t.needs) if t.needs else []
         rows = None if lacking else await _call_reader(source, org, ns, t, step)
+    except NotProvided as e:  # a reader whose own reads the source cannot serve
+        lacking, rows = e.lacking, None
     except TrackerUnavailable as e:
         logger.info("tracker.answer %s unavailable: %s", t.name, e)
         sec.status = "tracker_unavailable"

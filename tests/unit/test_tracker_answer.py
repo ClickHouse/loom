@@ -558,6 +558,8 @@ async def test_prs_touching_is_not_provided_by_a_source_without_pr_file_lists(mo
     assert "rows" not in sec.as_dict() and sec.ms == 0.0
     line = router.render_lines(ans)[0]
     assert line.startswith("Merged PRs touching this path: the tracker source does not record")
+    # `memory.ask` answers such a question from memories, not with a record of nothing
+    assert await ask._catalogue("PRs last week touching src/Storage/", ORG, PUB, "x") == ([], "")
 
 
 @pytest.mark.asyncio
@@ -584,6 +586,28 @@ async def test_test_gaps_is_not_provided_by_a_source_without_the_risk_snapshot(m
 
 
 @pytest.mark.asyncio
+async def test_the_snapshot_reads_need_its_counts_not_only_the_table(monkeypatch) -> None:
+    """A `component_risk_snapshot` with only its minimum reads `total_bugs` and
+    `gap_ratio` as 0: `test_gaps` would answer `empty` and `component_risk` a row of
+    zeros. Both sections are `not_provided`, unread, and the risk reader the component
+    routes call directly answers no row."""
+    from tests.unit.test_tracker_contract_aliases import minimum
+    from tests.unit.test_tracker_sources import _full_schema
+
+    described = _full_schema(component_risk_snapshot=minimum("component_risk_snapshot"))
+    seen = _checked_source(monkeypatch, described)
+    ans = await router.answer(
+        "Top 10 components by untested bug ratio this year", org=ORG, tracker_namespace=PUB
+    )
+    assert [(s.template, s.status) for s in ans.sections] == [("test_gaps", "not_provided")]
+    s = src.TrackerSource(ORG, PUB)
+    step = cat.Step("component_risk", {"components": ["Storage"]}, "component named")
+    assert (await router._run_step(s, ORG, PUB, step, False)).status == "not_provided"
+    assert await s.component_risk_latest(ORG, PUB, ["Storage"]) == {}
+    assert seen == []
+
+
+@pytest.mark.asyncio
 async def test_a_section_reads_as_before_on_a_source_not_checked_yet(monkeypatch) -> None:
     """The first section of a process finds no report: its admission runs the contract
     check before the verdict, so a source that provides the template's data is read,
@@ -607,19 +631,30 @@ async def test_a_section_reads_as_before_on_a_source_not_checked_yet(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_an_incident_context_is_not_provided_without_the_incidents_table(monkeypatch) -> None:
-    """No `core_incidents`: the incident's section is `not_provided`, unread, where the
-    head read would fail on the absent table."""
+async def test_an_incident_context_is_not_provided_without_either_incident_table(
+    monkeypatch,
+) -> None:
+    """Neither `core_incidents` nor the incident lifecycle table: the incident's section
+    is `not_provided`, unread, where a read would fail on the absent table. With the
+    lifecycle table and no incident repository the lifecycle is read alone, and the
+    absent incidents table never is."""
     from tests.unit.test_tracker_sources import _full_schema
 
     monkeypatch.setattr(settings, "tracker_restricted_repos_json", '{"incident": "acme/incidents"}')
     described = _full_schema()
-    del described["core_incidents"]
+    del described["core_incidents"], described["slack_incidents"]
     seen = _checked_source(monkeypatch, described)
     ans = await router.answer("incident #2124", org=ORG, tracker_namespace=PRIV)
-    by = {s.template: s.status for s in ans.sections}
-    assert by["incident_context"] == "not_provided"
-    assert not any("core_incidents" in q for q in seen)
+    assert [(s.template, s.status) for s in ans.sections] == [("incident_context", "not_provided")]
+    assert seen == []
+    monkeypatch.setattr(settings, "tracker_restricted_repos_json", "")
+    described = _full_schema()
+    del described["core_incidents"]
+    reports.reset_for_tests()
+    seen = _checked_source(monkeypatch, described)
+    ans = await router.answer("incident #2124", org=ORG, tracker_namespace=PRIV)
+    assert [(s.template, s.status) for s in ans.sections] == [("incident_context", "empty")]
+    assert len(seen) == 1 and "FROM qa_intelligence.slack_incidents FINAL" in seen[0]
 
 
 def test_op_is_registered_experimental_viewer_read() -> None:

@@ -40,8 +40,8 @@ async def describe(
     credential: str, database: str, *, budget_s: float = 5.0, query: Any | None = None
 ) -> Described:
     """table → column → type for the contract's tables, through the source's
-    credential: `system.columns` in one statement, and `DESCRIBE` per
-    required table when the catalogue is not readable by that user. `query`
+    credential: `system.columns` in one statement, and `DESCRIBE` per table
+    when the catalogue is not readable by that user. `query`
     (`async (sql, params) -> rows`) replaces the configured client — the
     onboarding probe describes a source before it is configured."""
     from server.tracker.store.source import qa_intel
@@ -69,16 +69,23 @@ async def describe(
         )
     if any(t in out for t in REQUIRED):
         return out
-    for table in REQUIRED:  # the catalogue is hidden from this user: ask each table
+    # The catalogue is hidden from this user: ask each table, the required ones
+    # first. An optional table it may not describe is absent, and the first such
+    # refusal leaves the rest unasked: a user denied them all costs the source's
+    # breaker one failure, not one per table.
+    for table in [*REQUIRED, *(t for t in tables if t not in REQUIRED)]:
         try:
             desc = await asyncio.wait_for(
                 _q(f"DESCRIBE TABLE {database}.{table}"), timeout=budget_s
             )
         except Exception as e:  # noqa: BLE001 — an unknown table is "missing"
-            if error_code(e) not in _ABSENT_CODES:  # a read that failed, not an answer
+            absent = error_code(e) in _ABSENT_CODES
+            if not absent:  # a read that failed, not an answer
                 degradations.partial("tracker", "contract_table_undescribed", e)
             log.info("contract[%s] DESCRIBE %s.%s: %s", credential, database, table, e)
-            continue
+            if absent or table in REQUIRED:
+                continue
+            break
         out[table] = {str(r.get("name") or ""): str(r.get("type") or "") for r in desc}
     return out
 

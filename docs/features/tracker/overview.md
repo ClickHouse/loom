@@ -389,12 +389,13 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
   namespace borrows the org's standard fit.
 - **The vector leg lags by at most one pass**, and a query-time catch-up embeds items
   changed since the pass within `LOOM_TRACKER_SIMILAR_CATCH_UP_BUDGET_MS`.
-- **Absent tables answer `not_provided`.** Incidents, releases, CI checks and the other
-  optional tables are read only when the source provides them. A `tracker.answer`
-  section whose deciding column the source fills with a default, such as the file list
-  `prs_touching` reads, answers `not_provided` too, never `empty`. On a source without
-  `github_issues.has_test` the bug board's `untested` is null in every cell, never a
-  count ([optional tables](record-contract.md#optional-tables)).
+- **Some reads answer `not_provided` for what a source lacks.** The `tracker.answer`
+  templates `prs_touching`, `test_gaps`, `component_risk` and `incident_context`
+  answer `not_provided`, never `empty`, when the source lacks their table or fills a
+  column they decide on with a default, such as the file list `prs_touching` reads. On
+  a source without `github_issues.has_test` the bug board's `untested` is null in every
+  cell, never a count. Other reads of an absent optional table answer
+  `tracker_unavailable` ([optional tables](record-contract.md#optional-tables)).
 
 ## Related
 

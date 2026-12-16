@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from server.tracker.domain.catalogue import RISK_SNAPSHOT
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import (
     ISSUE_COLS,
@@ -27,6 +28,12 @@ from server.tracker.store.source.sql import all_tokens, any_tokens, text_match, 
 CELL_LIMIT = 300
 # the severity order every ranked read shares
 SEVERITY_NAMES = ("critical", "major", "medium", "minor", "low", "unrated")
+# A release's health row is its counts: one the source defaults reads as none
+_HEALTH = (
+    "release_health_snapshot.open_blockers",
+    "release_health_snapshot.critical_untested",
+    "release_health_snapshot.total_items",
+)
 
 
 def normalise_severities(values: list[str] | None) -> list[str]:
@@ -294,9 +301,10 @@ class ItemReads(SourceBase):
     ) -> dict[str, dict[str, Any]]:
         """The newest nightly snapshot row per component (≤ 64). Snapshots
         are repository-agnostic aggregates (counts, ratios); any tracker namespace
-        serves them."""
+        serves them. None when the source lacks the snapshot's counts: the ask
+        route reads this outside the router's `needs`."""
         comps = sorted({str(c) for c in components if c})[:64]
-        if not comps:
+        if not comps or await self.lacking(RISK_SNAPSHOT):
             return {}
         sql = f"""
             SELECT component, toDate(computed_at) AS snapshot_date, computed_at, total_bugs,
@@ -315,10 +323,7 @@ class ItemReads(SourceBase):
         self, org: str, ns: str, *, limit: int = 10, min_bugs: int = 20, days: int = 365
     ) -> list[dict[str, Any]]:
         """Components by untested-bug ratio from the latest nightly snapshot
-        (the QA team's own gap formula), at least `min_bugs` bugs; none when the
-        source has no snapshot table."""
-        if await self.lacking(("component_risk_snapshot",)):
-            return []
+        (the QA team's own gap formula), at least `min_bugs` bugs."""
         sql = f"""
             SELECT component, total_bugs, bugs_without_test, gap_ratio, risk_score, trend_delta,
                    open_bugs, critical_bugs, core_incident_count, support_case_count,
@@ -348,9 +353,9 @@ class ItemReads(SourceBase):
         repos = self.repos()
         if not repos:
             return []
-        # The health row reads an optional table; a source
-        # without it answers the blockers alone instead of failing the read
-        # (an UNKNOWN_TABLE here tripped the shared breaker for every op).
+        # The health row reads an optional table; a source without it, or
+        # without its counts, answers the blockers alone instead of failing
+        # the read or claiming no blocker.
         health = (
             f"""
             UNION ALL
@@ -363,7 +368,7 @@ class ItemReads(SourceBase):
                 ORDER BY computed_at DESC
                 LIMIT 1
             )"""
-            if self._has_optional("release_health_snapshot")
+            if not await self.lacking(_HEALTH)
             else ""
         )
         sql = f"""
@@ -545,7 +550,7 @@ class ItemReads(SourceBase):
         if not repos:
             return []
         # a default `has_test` is NULL on every row: counted, every issue is untested
-        untested = not await self.lacking(("github_issues.has_test",))
+        has_test_known = not await self.lacking(("github_issues.has_test",))
         comps = sorted({str(c) for c in (components or []) if c})[:64]
         window = int(days or 0)
         conds = [
@@ -563,7 +568,7 @@ class ItemReads(SourceBase):
         # column, so the contract aliases the name to `severity`
         # (the label class: '', bug, crash, memory, major),
         # so the alias is given in SELECT only
-        count_untested = "countIf(coalesce(has_test, 0) = 0) AS untested," if untested else ""
+        count_untested = "countIf(coalesce(has_test, 0) = 0) AS untested," if has_test_known else ""
         sql = f"""
             SELECT primary_component AS component, severity_level AS severity,
                    count() AS open, {count_untested}
@@ -577,14 +582,14 @@ class ItemReads(SourceBase):
             LIMIT 2000
         """
         rows = await self._rows(
-            "severity_board", sql, params, cache_key=[comps, params.get("days", 0), untested]
+            "severity_board", sql, params, cache_key=[comps, params.get("days", 0), has_test_known]
         )
         return [
             {
                 "component": str(r.get("component") or ""),
                 "severity": str(r.get("severity") or "") or "unrated",
                 "open": int(r.get("open") or 0),
-                "untested": int(r.get("untested") or 0) if untested else None,
+                "untested": int(r.get("untested") or 0) if has_test_known else None,
                 "flaky": int(r.get("flaky") or 0),
                 "bisected": int(r.get("bisected") or 0),
             }
