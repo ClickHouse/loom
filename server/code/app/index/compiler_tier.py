@@ -160,36 +160,9 @@ async def run_tier[R: TierResult](
     not_run = (tier, "clang_full") if tier == "clang" else (tier,)
 
     async def run_entry(repo: CodeRepo, cfg: RepoConfig) -> None:
-        # The watermark reset is one of the entry's writes: under its lock too.
-        skips = len(result.skipped)
-        try:
-            # Its first apply, or its first read of the marks when it applies nothing,
-            # claims the tier's compiler rows of the entry, in this process, until the run
-            # ends, before the gc (`tier_rows`), and so does the reset of its watermark.
-            with tier_rows(watermark, cfg.org, cfg.namespace):
-                try:
-                    # False: leave the record
-                    ran: bool | None = await run_repo(repo, cfg, result) is not False
-                except BaseUnknown as e:
-                    # Not a failure to report, and no record: the next run indexes in full.
-                    await restart_full(repo, cfg, watermark, e, result.errors)
-                    ran = None
-        except TierDegraded as e:
-            await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
-        except (FileRowsHeld, BuildSuperseded) as e:
-            # Held, or its watermark written since it read it, as a batch that published
-            # while it built writes it: not failed, the record stays and the next pass
-            # moves the watermark. The versions the claim read are logged.
-            logger.info("%s: %s skipped: %s", worker, cfg.namespace, e)
-            why = (
-                FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else f"{watermark} {BUILD_SUPERSEDED}"
-            )
-            result.skipped.append(f"{cfg.namespace}: {why}")
-        else:
-            if ran is not None:
-                await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
-        if gc_checkout:
-            await gc_tier_checkout(cfg, producer)
+        await _run_entry(
+            repo, cfg, worker, producer, tier, watermark, result, run_repo, gc_checkout=gc_checkout
+        )
 
     # Recorded so /v1/admin/workers.status shows last_run_at / outcome and a
     # stalled tier is diagnosable.
@@ -240,6 +213,50 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
+
+
+async def _run_entry[R: TierResult](
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    worker: str,
+    producer: str,
+    tier: str,
+    watermark: str,
+    result: R,
+    run_repo: Callable[[CodeRepo, RepoConfig, R], Awaitable[bool | None]],
+    *,
+    gc_checkout: bool,
+) -> None:
+    """One entry's run of a tier's pass (`run_tier`): `run_repo`, its outcome recorded,
+    then the gc of its checkout with `gc_checkout`."""
+    # The watermark reset is one of the entry's writes: under its lock too.
+    skips = len(result.skipped)
+    try:
+        # Its first apply, or its first read of the marks when it applies nothing,
+        # claims the tier's compiler rows of the entry, in this process, until the run
+        # ends, before the gc (`tier_rows`), and so does the reset of its watermark.
+        with tier_rows(watermark, cfg.org, cfg.namespace):
+            try:
+                # False: leave the record
+                ran: bool | None = await run_repo(repo, cfg, result) is not False
+            except BaseUnknown as e:
+                # Not a failure to report, and no record: the next run indexes in full.
+                await restart_full(repo, cfg, watermark, e, result.errors)
+                ran = None
+    except TierDegraded as e:
+        await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
+    except (FileRowsHeld, BuildSuperseded) as e:
+        # Held, or its watermark written since it read it, as a batch that published
+        # while it built writes it: not failed, the record stays and the next pass
+        # moves the watermark. The versions the claim read are logged.
+        logger.info("%s: %s skipped: %s", worker, cfg.namespace, e)
+        why = FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else f"{watermark} {BUILD_SUPERSEDED}"
+        result.skipped.append(f"{cfg.namespace}: {why}")
+    else:
+        if ran is not None:
+            await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
+    if gc_checkout:
+        await gc_tier_checkout(cfg, producer)
 
 
 def _will_not_fit(tier: str, cfg: RepoConfig) -> str:
