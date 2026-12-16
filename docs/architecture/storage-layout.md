@@ -1820,9 +1820,10 @@ returns no key, a step that empties its table submits its clear and only then re
 the pass: a boot stopped between the two submits the clear again. Such a step leaves out
 the rows of each saga the Postgres erasure ledger has not completed, abandoned ones
 included, and its clear deletes them with the rest, so a saga resumed later finds none
-brought back. A step that leaves its rows frozen copies them all, since the resumed
-saga's Postgres step erases what it copied, and a Postgres restore to before the step
-passed has the next boot copy again from the frozen rows.
+brought back. A step that leaves its rows frozen copies them all, since the resumed saga's
+Postgres step erases what it copied, or reads it, as the paragraph on the document vector
+index state below says. A Postgres restore to before the step passed has the next boot copy
+again from the frozen rows.
 
 No erasure reaches the record, and a saga that ran between a page's read and its insert
 would find its scope's rows written back, so no saga runs while a step is open: no
