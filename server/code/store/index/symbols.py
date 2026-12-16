@@ -884,6 +884,30 @@ class SymbolsMixin(CodeRepoBase):
         )
         return {str(r["path"]) for r in rows}
 
+    async def live_scip_rowed_paths(self, org: str, ns: str) -> set[str]:
+        """Every path holding a live compiler-tier row, a symbol or an edge from the file:
+        what a full Go run answers for. A symbol row is keyed by its qualified name and
+        signature across the namespace, so two files that define one name (`x_linux.go`
+        and `x_darwin.go`, each for its platform) share one row, which the file applied
+        last holds, and the other keeps its edges alone. Beside `live_scip_paths`, one
+        distinct read of the namespace's compiler-tier edge paths without `FINAL` (the
+        `by_path` projection serves it), a superset, as an unmerged key's older live
+        version can stand beside its tombstone; the paths that read alone found are
+        confirmed by point reads (`scip_rowed_paths`)."""
+        rowed = await self.live_scip_paths(org, ns)
+        rows = await self._ch.query_all(
+            """
+            SELECT DISTINCT path
+            FROM loom.code_edges
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tier = 'scip' AND tombstoned_at IS NULL
+            """,
+            {"org": org, "ns": ns},
+        )
+        if edged := sorted({str(r["path"]) for r in rows} - rowed):
+            rowed |= await self.scip_rowed_paths(org, ns, edged)
+        return rowed
+
     async def types_for_paths(
         self,
         org: str,

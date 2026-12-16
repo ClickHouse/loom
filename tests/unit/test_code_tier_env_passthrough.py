@@ -561,7 +561,7 @@ class _DictRepo(_StateRepo):
     async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
         self.state.update(values)
 
-    async def live_scip_paths(self, org: str, ns: str) -> set[str]:
+    async def live_scip_rowed_paths(self, org: str, ns: str) -> set[str]:
         return set()  # no compiler rows: a module that did not build marks nothing
 
 

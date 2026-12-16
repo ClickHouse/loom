@@ -270,3 +270,28 @@ async def test_a_deleted_path_with_no_compiler_row_and_no_mark_is_left_out_of_th
     assert stats.files == 2
     assert await repo.scip_rowed_paths(ORG, NS, [OTHER]) == set()
     assert await _marks(repo) == set()
+
+
+async def test_a_go_file_whose_symbol_row_moved_away_is_a_path_with_rows_by_its_edges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`x_linux.go` and `x_darwin.go` both define `a::f`, each for its platform. A symbol
+    row is keyed by its qualified name and signature across the namespace, so the file
+    applied last holds it and the other keeps only its edges: `live_scip_paths` reads the
+    symbols alone, and a full Go run's paths (`live_scip_rowed_paths`) hold both. Once the
+    edges-only file is retired, the distinct read of the edges still finds its older,
+    unmerged rows, and the point read that confirms them leaves it out."""
+    linux, darwin = "src/x_linux.go", "src/x_darwin.go"
+    work = _mirror(tmp_path)
+    for path in (linux, darwin):
+        (work / path).write_text("package src\n")
+    first = _commit(work, "go")
+    repo = _world(tmp_path, monkeypatch, work)
+    for path in (darwin, linux):
+        delta = ScipDelta(commit=first, files=[_file(first, path)])
+        await apply_delta(repo, ORG, NS, delta, tier="go")
+    assert await repo.live_scip_paths(ORG, NS) == {linux}
+    assert await repo.live_scip_rowed_paths(ORG, NS) == {linux, darwin}
+
+    await apply_delta(repo, ORG, NS, ScipDelta(commit=first, deleted_files=[darwin]), tier="go")
+    assert await repo.live_scip_rowed_paths(ORG, NS) == {linux}

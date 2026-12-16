@@ -902,7 +902,7 @@ async def _marking_pass(
     repo = _stateful_repo(state)
     repo.consistent = []
     repo.scip_rowed_paths.side_effect = covered
-    repo.live_scip_paths.side_effect = live
+    repo.live_scip_rowed_paths.side_effect = live
     repo.scip_stale_marks.side_effect = marks
     repo.scip_revision_marks.side_effect = revision_marks
     repo.set_states.side_effect = set_states
@@ -1165,13 +1165,16 @@ async def _retiring_pass(
     outputs: dict[str, Any],
     gone_at_target: frozenset[str] = frozenset(),
     clone_holds_target: bool = True,
+    edges_only: frozenset[str] = frozenset(),
 ) -> tuple[
     AsyncMock, list[tuple[str, list[str], list[str], list[str]]], list[tuple[str, list[str]]]
 ]:
     """One pass over the target's modules `dirs` ('' for the root) whose window changed
     `changed`, the checkout tracking `tracked`, the target's tree holding every file but
     `gone_at_target` (in a bare clone that holds the target unless `clone_holds_target`
-    is false) and the tier holding compiler rows for `rows`, its marks in `state`.
+    is false) and the tier holding compiler rows for `rows`, of them edges alone for
+    `edges_only` (which the symbols' own read, `live_scip_paths`, lacks), its marks in
+    `state`.
     The harness writes each module's output as `outputs` names it: a delta (`files`,
     `skipped`, `deleted`; an unnamed module's holds nothing), `"skip"` for nothing to
     build, or `"broken"` for a failed build. Each apply is recorded as (commit, the
@@ -1239,6 +1242,9 @@ async def _retiring_pass(
     async def live(org, ns):
         return set(rows)
 
+    async def live_symbols(org, ns):
+        return set(rows) - edges_only
+
     async def listed(co, modules):
         return [p for p in tracked if any(m == "." or p.startswith(f"{m}/") for m in modules)]
 
@@ -1261,7 +1267,8 @@ async def _retiring_pass(
     monkeypatch.setattr(w, "_tracked_files", listed)
     repo = _stateful_repo(state)
     repo.scip_rowed_paths.side_effect = covered
-    repo.live_scip_paths.side_effect = live
+    repo.live_scip_rowed_paths.side_effect = live
+    repo.live_scip_paths.side_effect = live_symbols
     repo.scip_stale_marks.side_effect = marks
     repo.scip_revision_marks.return_value = {}
     repo.set_states.side_effect = set_states
@@ -1416,6 +1423,40 @@ async def test_a_full_run_marks_the_files_with_rows_a_module_it_built_does_not_i
     assert _marks(state) == {
         "scip_stale:go:broken/b.go": "unbuilt:",
         **{f"scip_stale:go:{p}": c for p in stale},
+    }
+    assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
+async def test_a_full_run_answers_for_a_go_file_that_holds_edges_alone(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """`svc/x_linux.go` and `svc/x_darwin.go` define one name for their platforms, and a
+    symbol row is keyed by its name across the namespace: the file applied last holds it,
+    so `svc/x_darwin.go`, which a batch built for another platform wrote, holds edges
+    alone, and so does `broken/y_darwin.go`. A full run answers for every path with a
+    compiler row (`live_scip_rowed_paths`), not only those with a symbol: `svc`'s build
+    leaves `svc/x_darwin.go` out and its delta marks it at the target, its rows kept, and
+    `broken`, which does not build, has both its files marked unbuilt."""
+    c = "c" * 40
+    state = {"git_head": c, "scip_commit_go": ""}
+    rows = {"svc/x_linux.go", "svc/x_darwin.go", "broken/y_linux.go", "broken/y_darwin.go"}
+    _, applies, _ = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["broken", "svc"],
+        changed=[],
+        tracked=[],
+        rows=rows,
+        outputs={"svc": {"files": ["svc/x_linux.go"]}, "broken": "broken"},
+        edges_only=frozenset({"svc/x_darwin.go", "broken/y_darwin.go"}),
+    )
+    assert applies == [(c, ["svc/x_linux.go"], [], ["svc/x_darwin.go"])]
+    assert _marks(state) == {
+        "scip_stale:go:svc/x_darwin.go": c,
+        "scip_stale:go:broken/y_darwin.go": "unbuilt:",
+        "scip_stale:go:broken/y_linux.go": "unbuilt:",
     }
     assert state["scip_commit_go"] == c
 
@@ -1813,7 +1854,7 @@ async def test_a_full_run_owes_a_module_whose_output_line_was_cut(
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
     monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
     repo = _marked_repo(state)
-    repo.live_scip_paths.return_value = {"lib/a.go", "svc/a.go"}
+    repo.live_scip_rowed_paths.return_value = {"lib/a.go", "svc/a.go"}
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         res = await w.run_pass()

@@ -321,9 +321,10 @@ async def _answered(
 ) -> set[str]:
     """The paths a run from `base` to `target` answers for, over the target's modules
     `dirs`: in a window, each it changed and each a module it removed handed on
-    (`_handed_on`); in a full run (`base` ""), each the tier holds compiler rows for."""
+    (`_handed_on`); in a full run (`base` ""), each the tier holds a compiler row for, a
+    symbol or an edge alone (`live_scip_rowed_paths`)."""
     if not base:
-        return set(await repo.live_scip_paths(cfg.org, cfg.namespace))
+        return await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
     changed = await _changed_paths(checkout, base, target)
     return {*changed, *await _handed_on(checkout, changed, dirs)}
 
@@ -1080,7 +1081,8 @@ async def _mark_unbuilt(
             paths += await asyncio.to_thread(module_files, tracked, dirs, whole)
         to_mark = set(await repo.scip_rowed_paths(cfg.org, cfg.namespace, sorted(set(paths))))
     else:
-        # off the event loop: the rows lease this pass holds renews on it
+        # every path with a compiler row; off the event loop, where the rows lease this
+        # pass holds renews
         to_mark = set(await asyncio.to_thread(module_files, reached, dirs, modules))
     if to_mark:
         # a skipped document's mark this read missed would be overwritten with an unbuilt
