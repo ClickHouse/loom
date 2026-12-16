@@ -42,13 +42,17 @@ Routes outside the operation registry are on `agent.account` (service
 accounts, MCP client setup, the default namespace, the sharing summary) and
 `agent.deployment` (health, workers, model settings, claim release); see
 [use Loom without the dashboard](../guides/without-the-dashboard.md). An `api_key` or a `LOOM_API_KEY` that is empty or only whitespace counts as not given, and the next source is read. The key never appears in a
-`repr` or a log line: a credential header (`Authorization`,
-`Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…`
-followed by the last four characters of the last word of its value, and by none
-when that word is eight characters or fewer; `Authorization` and
-`Proxy-Authorization` keep their scheme word when it is `Bearer`, `Basic` or
-`Token` in any letter case (`Bearer …1234`), a `Basic` credential shows no
-character, and a value of one word is all secret. A server address in the
+`repr` or a log line: a credential header is one whose name ends in
+`Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case
+(`X-Api-Key`, `Proxy-Authorization`, `X-Auth-Token`), `Idempotency-Key`
+excepted; it is logged as `…` followed by the last four characters of the last
+word of its value, and by none when that word is eight characters or fewer; a
+name that ends in `Authorization` keeps its scheme word when it is `Bearer`,
+`Basic` or `Token` in any letter case (`Bearer …1234`), and a `Basic`
+credential shows no character; a header whose name is not text, and a
+credential header's value that is not text, are logged as `…` alone; any other
+header is logged as given, so a credential under another name belongs at a
+level above debug. A server address in the
 `repr` of a client or of its transport,
 an error message, the lines `loom.login()` prints and the `server` of
 `loom.whoami()` is written without any `user:password@`, query or fragment.

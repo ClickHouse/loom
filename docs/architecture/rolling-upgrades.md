@@ -7104,7 +7104,20 @@ full stop covers it.
      the rows where they are. `tests/unit/test_ledger_row_unchecked_namespace.py` checks
      N's rows and buckets. The mixed-version gate does not check this rule.
 
-368. **The startup slot of a pack stays inside the read scope** (no migration, no stored
+368. **`decision.record` supersedes the decisions it names** (no migration): N retires
+     the rows of each key in `supersedes` through the same steps as same-key supersession
+     and closes a key's record `superseded` once no row of it stands. N-1 names
+     `supersedes` in `ignored_args` and supersedes nothing; `APPLIED_FIELDS` names the
+     field, so the Python SDK raises `NotAppliedError` on such an answer. N-1 reads a
+     superseded record and a row with the audit reason `decision_supersedes` as it reads
+     any other: the record as closed, the reason as stored. N's answers carry
+     `superseded_keys`, `supersedes_skipped`, `resting_documents` and
+     `resting_documents_total` on `decision.record`, the two resting fields on
+     `decision.outcome` and `memory.backlinks`; N-1's answers lack them, which a reader
+     takes as none. **Rollback** is safe: the rows and records N retired are ordinary
+     superseded rows and records. The mixed-version gate does not check this rule.
+
+369. **The startup slot of a pack stays inside the read scope** (no migration, no stored
      form): on N the `out_of_date` slot of a session-start `context.pack` lists a request
      narrowed to one user or session only memories inside its read scope, counts only
      those in `total`, sets `gap` from them alone and names no `memory.verify` in

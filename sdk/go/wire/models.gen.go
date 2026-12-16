@@ -6031,13 +6031,16 @@ type DecisionOutcomeInput struct {
 
 // DecisionOutcomeOutput is the response from decision.outcome.
 type DecisionOutcomeOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	MemoryKey        string             `json:"memory_key"`
-	Updated          bool               `json:"updated"`
-	MemoriesCredited *int64             `json:"memories_credited,omitempty"`
+	IgnoredArgs           *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                 `json:"mirrored,omitempty"`
+	Degraded              *[]string             `json:"degraded,omitempty"`
+	MemoryKey             string                `json:"memory_key"`
+	Updated               bool                  `json:"updated"`
+	MemoriesCredited      *int64                `json:"memories_credited,omitempty"`
+	RestingDocuments      *[]RestingDocumentOut `json:"resting_documents,omitempty"`
+	RestingDocumentsTotal *int64                `json:"resting_documents_total,omitempty"`
+	Next                  *string               `json:"next,omitempty"`
 }
 
 // DecisionPartOut is a model used by Loom operations.
@@ -6148,26 +6151,31 @@ type DecisionRecordInput struct {
 	SourceClass      Optional[string]   `json:"source_class,omitempty"`
 	SourceResourceID *string            `json:"source_resource_id,omitempty"`
 	AnsweredVia      *string            `json:"answered_via,omitempty"`
+	Supersedes       *[]string          `json:"supersedes,omitempty"`
 }
 
 // DecisionRecordOutput is the response from decision.record.
 type DecisionRecordOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	MemoryKey        string             `json:"memory_key"`
-	RecordID         string             `json:"record_id"`
-	SupersededPrior  *bool              `json:"superseded_prior,omitempty"`
-	EdgesWritten     *int64             `json:"edges_written,omitempty"`
-	DependsOnLinked  *[]string          `json:"depends_on_linked,omitempty"`
-	DependsOnUnknown *[]string          `json:"depends_on_unknown,omitempty"`
-	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
-	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
-	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
-	AnsweredVia      *string            `json:"answered_via,omitempty"`
-	AddressedTo      *string            `json:"addressed_to,omitempty"`
-	Next             *string            `json:"next,omitempty"`
+	IgnoredArgs           *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                 `json:"mirrored,omitempty"`
+	Degraded              *[]string             `json:"degraded,omitempty"`
+	MemoryKey             string                `json:"memory_key"`
+	RecordID              string                `json:"record_id"`
+	SupersededPrior       *bool                 `json:"superseded_prior,omitempty"`
+	EdgesWritten          *int64                `json:"edges_written,omitempty"`
+	DependsOnLinked       *[]string             `json:"depends_on_linked,omitempty"`
+	DependsOnUnknown      *[]string             `json:"depends_on_unknown,omitempty"`
+	UpstreamNotLive       *[]NotLive            `json:"upstream_not_live,omitempty"`
+	WatchesUpstream       *bool                 `json:"watches_upstream,omitempty"`
+	NotesSettled          *[]SettledNote        `json:"notes_settled,omitempty"`
+	AnsweredVia           *string               `json:"answered_via,omitempty"`
+	AddressedTo           *string               `json:"addressed_to,omitempty"`
+	SupersededKeys        *[]string             `json:"superseded_keys,omitempty"`
+	SupersedesSkipped     *[]SupersedeSkipped   `json:"supersedes_skipped,omitempty"`
+	RestingDocuments      *[]RestingDocumentOut `json:"resting_documents,omitempty"`
+	RestingDocumentsTotal *int64                `json:"resting_documents_total,omitempty"`
+	Next                  *string               `json:"next,omitempty"`
 }
 
 // DecisionReviewInput is the request to decision.review.
@@ -11842,19 +11850,21 @@ type MemoryBacklinksInput struct {
 
 // MemoryBacklinksOutput is the response from memory.backlinks.
 type MemoryBacklinksOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	MemoryKey       string             `json:"memory_key"`
-	Found           *bool              `json:"found,omitempty"`
-	Versions        *[]BacklinkVersion `json:"versions,omitempty"`
-	Digests         *[]BacklinkDigest  `json:"digests,omitempty"`
-	LinksIn         *[]BacklinkEdge    `json:"links_in,omitempty"`
-	LinksOut        *[]BacklinkEdge    `json:"links_out,omitempty"`
-	DependentsTotal *int64             `json:"dependents_total,omitempty"`
-	EvidenceCount   *int64             `json:"evidence_count,omitempty"`
-	Related         *[]BacklinkRelated `json:"related,omitempty"`
+	IgnoredArgs           *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                 `json:"mirrored,omitempty"`
+	Degraded              *[]string             `json:"degraded,omitempty"`
+	MemoryKey             string                `json:"memory_key"`
+	Found                 *bool                 `json:"found,omitempty"`
+	Versions              *[]BacklinkVersion    `json:"versions,omitempty"`
+	Digests               *[]BacklinkDigest     `json:"digests,omitempty"`
+	LinksIn               *[]BacklinkEdge       `json:"links_in,omitempty"`
+	LinksOut              *[]BacklinkEdge       `json:"links_out,omitempty"`
+	DependentsTotal       *int64                `json:"dependents_total,omitempty"`
+	EvidenceCount         *int64                `json:"evidence_count,omitempty"`
+	Related               *[]BacklinkRelated    `json:"related,omitempty"`
+	RestingDocuments      *[]RestingDocumentOut `json:"resting_documents,omitempty"`
+	RestingDocumentsTotal *int64                `json:"resting_documents_total,omitempty"`
 }
 
 // MemoryBriefInput is the request to memory.brief.
@@ -18451,6 +18461,13 @@ type ResourceIdentity struct {
 	ID   string `json:"id"`
 }
 
+// RestingDocumentOut is a model used by Loom operations.
+type RestingDocumentOut struct {
+	Namespace string `json:"namespace"`
+	SourceURI string `json:"source_uri"`
+	Title     string `json:"title"`
+}
+
 // RestsOnOut is a model used by Loom operations.
 type RestsOnOut struct {
 	State             string           `json:"state"`
@@ -20776,6 +20793,13 @@ type SuiteOrigin struct {
 	Namespace string  `json:"namespace"`
 	RunID     *string `json:"run_id,omitempty"`
 	ReportID  *string `json:"report_id,omitempty"`
+}
+
+// SupersedeSkipped is a model used by Loom operations.
+type SupersedeSkipped struct {
+	Key     string `json:"key"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
 }
 
 // SyncedFrom is a model used by Loom operations.

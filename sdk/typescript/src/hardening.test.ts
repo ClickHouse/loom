@@ -75,6 +75,22 @@ const KEY_PARTS = ["sk-made", "up-key"];
 const WORDS = "word-a\nword-b";
 const WORD_PARTS = ["word-a", "word-b"];
 
+/** Made-up headers of the `headers` option, and the parts of their values no printed client holds. */
+const OPTION_HEADERS = {
+  "X-Api-Key": "made-up-first made-up-second",
+  Cookie: "sid=made-up-1; t=made-up-2",
+  "Proxy-Authorization": "Basic bWFkZTp1cC1wYXNzd29yZA==",
+  "X-Auth-Token": "made-up-token-0001",
+};
+const OPTION_HEADER_PARTS = [
+  "made-up-first",
+  "made-up-second",
+  "made-up-1",
+  "made-up-2",
+  "bWFkZTp1cC1wYXNzd29yZA",
+  "made-up-token",
+];
+
 /** Fails when `text` holds one of `parts`. */
 function holdsNone(text: string, parts: string[]): void {
   for (const part of parts) expect(text).not.toContain(part);
@@ -85,9 +101,9 @@ afterEach(() => {
 });
 
 describe("credential hygiene", () => {
-  it("never shows the key through JSON.stringify, inspect or own properties", () => {
-    const f = fakeFetch([]);
-    const t = new Transport({ baseUrl: "http://x", apiKey: KEY, fetch: f.fetch });
+  it("never shows the key or a header of the headers option through JSON.stringify, inspect or own properties", async () => {
+    const f = fakeFetch([{ status: 200, body: {} }]);
+    const t = new Transport({ baseUrl: "http://x", apiKey: KEY, headers: OPTION_HEADERS, fetch: f.fetch });
     const client = new LoomClient(t);
     for (const s of [
       JSON.stringify(t),
@@ -96,6 +112,7 @@ describe("credential hygiene", () => {
       inspect(client, { depth: 5 }),
     ]) {
       expect(s).not.toContain(KEY);
+      holdsNone(s, OPTION_HEADER_PARTS);
     }
     expect(Object.values(Object.getOwnPropertyDescriptors(t)).some((d) => String(d.value ?? "").includes(KEY))).toBe(
       false,
@@ -103,6 +120,9 @@ describe("credential hygiene", () => {
     expect(t.hasCredential).toBe(true);
     expect(t.apiKeyHint).toBe("…1234");
     expect(JSON.stringify(t)).toContain("…1234");
+    expect(Object.keys(JSON.parse(JSON.stringify(t)))).toEqual(["baseUrl", "apiKey", "consumer", "sdk", "retry"]);
+    await t.post("memory.get", {});
+    expect(f.calls[0].headers).toMatchObject(OPTION_HEADERS);
   });
 
   it.each([

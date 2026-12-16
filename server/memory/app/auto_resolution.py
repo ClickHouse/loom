@@ -41,6 +41,8 @@ VALUE_UPDATE = "value_update"
 # Not automatic: a writer's keep in review of a session memory supersedes the rows it was
 # shown the memory replaces (`proposals._retire_replaced`).
 KEPT_IN_REVIEW = "kept_in_review"
+# Not automatic: decision.record `supersedes` retires the decisions its caller names.
+DECISION_SUPERSEDES = "decision_supersedes"
 
 # A retirement a path refused: the rows it left live, each flagged for review beside the
 # row that would have retired it.

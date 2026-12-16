@@ -52,7 +52,9 @@ class ValidationError(LoomServerError):
     than `correct`, `reason` for a `reason` sent with an action other than `reject`, and
     `review_history_full` for a decision past the review record limit.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
-    decision extractor mined, which `decision.review` marks wrong."""
+    decision extractor mined, which `decision.review` marks wrong. `decision.record`
+    answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
+    `proposed`."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -518,7 +520,10 @@ class DependsOnNotLinkedError(LoomServerError):
     timed out) — `decision.record` recorded the decision, and the edges to some of its
     `depends_on` keys were not written. `memory_key` and `record_id` name the recorded
     decision and `depends_on_failed` the keys: call `decision.record` again with the same
-    fields, which restates the decision and writes them, or add them with `memory.link`."""
+    fields, which restates the decision and writes them, or add them with `memory.link`.
+    `resting_documents` and `resting_documents_total` name the documents resting on the
+    decision when the call changed its claims. The same call sent again, which an SDK sends
+    on its own after this 5xx, names none: `memory.backlinks` on the key lists them."""
 
     code = "DEPENDS_ON_NOT_LINKED"
     status_code = 500
@@ -531,12 +536,16 @@ class DependsOnNotLinkedError(LoomServerError):
         memory_key: str = "",
         record_id: str = "",
         depends_on_failed: list[str] | None = None,
+        resting_documents: list[dict[str, str]] | None = None,
+        resting_documents_total: int = 0,
     ) -> None:
         super().__init__(
             message,
             memory_key=memory_key,
             record_id=record_id,
             depends_on_failed=depends_on_failed or [],
+            resting_documents=resting_documents or [],
+            resting_documents_total=resting_documents_total,
         )
         self.status_code = status
 
@@ -1221,7 +1230,9 @@ class BackendUnavailableError(LoomServerError):
     another time answers it when each of its three readings of a page met an erasure the
     reading before it lacked: resend once the erasures have landed. `cost.summary` answers
     it when the cost rollup refreshed between its two reads three times running: resend
-    the call.
+    the call. `decision.record` answers it when the store did not answer, or did not
+    confirm a retirement, while it retired the decisions `supersedes` names, once the
+    decision itself was recorded: resend the same call, which supersedes them.
     A read of several memory keys answers it when each of its four fetches lacked the
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the

@@ -574,6 +574,9 @@ When Loom retires memories on its own, each path that retired rows records them 
 - a keep in review of a session memory in the writer's own namespace, which retires the
   writer's older rows at its key that the Review page showed it replaces
   (`kept_in_review`).
+- a `decision.record` that names other decisions in `supersedes`, which retires their rows
+  the caller may retire: the namespace's and the caller's own (`decision_supersedes`,
+  [superseding a decision](../tasks-and-decisions.md#superseding-a-decision)).
 
 A write that retires rows through several paths leaves one record per path, and a path
 that retires more than 200 rows splits them across several records. A record names each
