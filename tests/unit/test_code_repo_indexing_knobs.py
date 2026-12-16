@@ -122,7 +122,6 @@ def test_add_takes_jvm_and_refuses_a_language_name(monkeypatch: pytest.MonkeyPat
 
     assert CodeRepoAddInput(org="o", repo="acme/x", scip_producer="jvm").scip_producer == "jvm"
     monkeypatch.setattr(settings, "auth_required", False)
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
     monkeypatch.setattr(http_mod, "schedule_code_trace_validation_failure", lambda *a: None)
     app = FastAPI()

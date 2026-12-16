@@ -499,8 +499,9 @@ The add dialog offers it as **Compiler tier** under **Advanced**, where **Detect
 tree** sends `""` and leaves the tier to the tree's build files (`go.mod` at any depth,
 the others at the root); an SDK or `loom call` sends the value itself. **Java / Kotlin /
 Scala (scip-java)** sends `jvm`, which a repository whose build files sit below its root
-needs, since only root build files infer the JVM tier. `java`, `kotlin` and `scala` are not producer names: `code.repo.add` refuses each
-with 422 `VALIDATION_FAILED`, and the error lists the values the field takes.
+needs, since only root build files infer the JVM tier. `java`, `kotlin` and `scala` are
+not producer names: `code.repo.add` refuses each with 422 `VALIDATION_FAILED`, and the
+error lists the values the field takes.
 
 The fast tier remains usable when compiler preflight fails. `code.index_status` and the
 Health tab expose worker errors, per-language coverage, unresolved edges, embedding
