@@ -307,6 +307,21 @@ def _extended_config(config: Path, spec: str) -> Path | None:
     return next((path for path in candidates if path.is_file()), None)
 
 
+def _entry_container(entry: str, config_parent: Path) -> tuple[str, str]:
+    """(`fixed`, `container`) for a `files`/`include` `entry` read from a config
+    in `config_parent`: the entry's path up to the first glob character, and
+    the deepest directory every file the entry can name sits in. The fixed part
+    before the globbed component may resolve to a directory the entry reaches
+    outside of — `../app*.ts` from member `app` names the sibling
+    `app-extra.ts` — so a glob that starts inside a component is contained by
+    that component's parent, not by the fixed part's own path."""
+    fixed = _GLOB_CHARS.split(entry, maxsplit=1)[0]
+    path = os.path.normpath(os.path.join(config_parent, fixed))
+    if _GLOB_CHARS.search(entry) and fixed and not fixed.endswith(("/", os.sep)):
+        path = os.path.dirname(path)
+    return fixed, path
+
+
 def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None) -> bool:
     """Whether every `files` and `include` entry of `config` and the configs it
     extends lies in `directory`, so every document the project emits does.
@@ -324,8 +339,7 @@ def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None)
             return False
         if entry.lower().startswith(_CONFIG_DIR):
             entry = str(directory) + entry[len(_CONFIG_DIR) :]
-        fixed = _GLOB_CHARS.split(entry, maxsplit=1)[0]
-        path = os.path.normpath(os.path.join(config.parent, fixed))
+        _, path = _entry_container(entry, config.parent)
         if path != str(directory) and not path.startswith(str(directory) + os.sep):
             return False
     extends = data.get("extends") or []
@@ -373,9 +387,9 @@ def _outside_entries(
             return None
         if entry.lower().startswith(_CONFIG_DIR):
             entry = str(directory) + entry[len(_CONFIG_DIR) :]
-        fixed = _GLOB_CHARS.split(entry, maxsplit=1)[0]
+        fixed, container = _entry_container(entry, config.parent)
         path = Path(os.path.normpath(os.path.join(config.parent, fixed)))
-        if path == directory or path.is_relative_to(directory):
+        if Path(container).is_relative_to(directory):
             continue
         try:
             rel = path.relative_to(checkout)

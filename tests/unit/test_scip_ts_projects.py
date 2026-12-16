@@ -368,6 +368,33 @@ def test_delta_selects_a_member_whose_include_glob_is_a_filename_prefix(
     assert select_projects_for_delta(projects, ["shared/other.ts"], checkout=tmp_path) == []
 
 
+def test_delta_selects_a_member_whose_include_glob_names_a_sibling_file(
+    tmp_path: Path,
+) -> None:
+    """`../app*.ts` from member `app` compiles the checkout root's
+    `app-extra.ts`: the fixed part resolves to the member directory itself,
+    so containment is the directory before the globbed component."""
+    projects = ["app", "other"]
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src", "../app*.ts"]}))
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["app-extra.ts"], checkout=tmp_path) == ["app"]
+    # the glob names the exact-prefix file too, and a file inside the member's
+    # own directory is the member's anyway; a name the glob cannot reach selects none
+    assert select_projects_for_delta(projects, ["app.ts"], checkout=tmp_path) == ["app"]
+    assert select_projects_for_delta(projects, ["app/src/a.ts"], checkout=tmp_path) == ["app"]
+    assert select_projects_for_delta(projects, ["other-extra.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["other/extra.ts"], checkout=tmp_path) == ["other"]
+    # the same rule one level down: `../nest/app*.ts` from `app` reaches the
+    # sibling directory `nest`, not the member's own directory
+    _write(
+        tmp_path,
+        "app/tsconfig.json",
+        json.dumps({"include": ["src", "../nest/app*.ts"]}),
+    )
+    assert select_projects_for_delta(projects, ["nest/app-extra.ts"], checkout=tmp_path) == ["app"]
+    assert select_projects_for_delta(projects, ["nest/other.ts"], checkout=tmp_path) == []
+
+
 def test_delta_does_not_select_a_member_whose_directory_has_no_tsconfig(
     tmp_path: Path,
 ) -> None:
@@ -496,7 +523,12 @@ def test_plan_keeps_a_reference_whose_files_may_leave_its_directory(tmp_path: Pa
     _write(
         tmp_path,
         "packages/app/tsconfig.json",
-        json.dumps({"include": ["src"], "references": [{"path": "../lib"}, {"path": "../util"}]}),
+        json.dumps(
+            {
+                "include": ["src"],
+                "references": [{"path": "../lib"}, {"path": "../util"}, {"path": "../pkg"}],
+            }
+        ),
     )
     _write(
         tmp_path,
@@ -508,14 +540,25 @@ def test_plan_keeps_a_reference_whose_files_may_leave_its_directory(tmp_path: Pa
         "packages/util/tsconfig.json",
         json.dumps({"extends": "@missing/tsconfig", "include": ["src"]}),
     )
-    known = ["packages/app", "packages/lib", "packages/util"]
+    _write(
+        tmp_path,
+        "packages/pkg/tsconfig.json",
+        json.dumps({"include": ["src", "../pkg*.ts"]}),
+    )
+    known = ["packages/app", "packages/lib", "packages/util", "packages/pkg"]
     runs, merge = plan_project_runs(tmp_path, ["packages/app"], known)
     assert [(run.target, run.drop_references) for run in runs] == [
         (str(tmp_path / "packages/lib"), False),
         (str(tmp_path / "packages/util"), False),
+        (str(tmp_path / "packages/pkg"), False),
         ("packages/app", True),
     ]
-    assert merge == [(0, "packages/app"), (1, "packages/app"), (2, "packages/app")]
+    assert merge == [
+        (0, "packages/app"),
+        (1, "packages/app"),
+        (2, "packages/app"),
+        (3, "packages/app"),
+    ]
 
 
 def test_plan_keeps_a_members_run_alone_when_its_tsconfig_references_a_sibling(
