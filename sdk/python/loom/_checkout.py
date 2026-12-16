@@ -85,11 +85,12 @@ def origin_repo(cwd: str | None = None) -> str:
 def push_remote(root: str, branch: str) -> str:
     """The remote `branch` is pushed to, as `canonical_remote` gives its push URL: the one
     git resolves for a push (`branch.<name>.pushRemote`, `remote.pushDefault`, then the
-    `branch.<name>.remote` that `git push -u` sets); '' when git names none, or that remote
-    names no repository."""
+    `branch.<name>.remote` that `git push -u` sets), a remote's name or a URL; '' when git
+    names none, or that remote names no repository."""
     name = git(["for-each-ref", "--format=%(push:remotename)", f"refs/heads/{branch}"], root)
     url = git(["remote", "get-url", "--push", "--", name], root) if name else None
-    return canonical_remote(USER_INFO.sub(r"\1", url or ""))
+    # A name no remote holds is a URL, as `gh pr checkout` sets for a fork's PR
+    return canonical_remote(USER_INFO.sub(r"\1", url or name or ""))
 
 
 def trunk_ref(root: str | None = None) -> str:

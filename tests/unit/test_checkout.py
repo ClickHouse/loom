@@ -6,6 +6,7 @@ never sent with a credential."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -180,10 +181,16 @@ def test_the_remote_find_reads_holds_no_user_info(tmp_path: Path) -> None:
     assert found is not None and "made-up" not in found.remote
 
 
-def test_the_push_remote_is_the_one_git_pushes_the_branch_to(tmp_path: Path) -> None:
+def test_the_push_remote_is_the_one_git_pushes_the_branch_to(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Fails when the remote a branch is pushed to is not the one git resolves for a push
-    (the `branch.<name>.remote` that `git push -u` sets, a `pushRemote` over it) at its
-    push URL and without its user info, or when a branch with no remote reads one."""
+    (the `branch.<name>.remote` that `git push -u` sets, a `pushRemote` over it, either a
+    URL in place of a remote's name) at its push URL and without its user info, or when a
+    branch with no remote reads one."""
+    # a host's `remote.pushDefault` would name the remote of a branch that sets none
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     work = _repo(tmp_path)
     root = str(work)
     assert _checkout.push_remote(root, "main") == ""  # never pushed with -u
@@ -195,6 +202,9 @@ def test_the_push_remote_is_the_one_git_pushes_the_branch_to(tmp_path: Path) -> 
     git(work, "config", "branch.main.pushRemote", "origin")
     assert _checkout.push_remote(root, "main") == "example.com/acme/api"
     git(work, "config", "--unset", "branch.main.pushRemote")
+    git(work, "config", "branch.main.remote", "https://ci:made-up@github.com/Them/api.git")
+    assert _checkout.push_remote(root, "main") == "github.com/them/api"
+    git(work, "config", "branch.main.remote", "me")
     git(work, "remote", "set-url", "--push", "me", "git@github.com:you/api.git")
     assert _checkout.push_remote(root, "main") == "github.com/you/api"
 

@@ -196,6 +196,9 @@ def outside(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 def _checkout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, branch: str, origin: str) -> Path:
+    # a host's `remote.pushDefault` would name the remote of a branch that sets none
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     work = tmp_path / "work"
     git(tmp_path, "init", "-b", branch, str(work))
     (work / "a.py").write_text("one\n")
@@ -381,12 +384,17 @@ def test_unnumbered_keeps_the_pr_pushed_from_origin(monkeypatch, tmp_path, capsy
     assert _pr(capsys, "--apply")[0] == 1 and gh.named("pr edit") == []
 
 
-def test_unnumbered_keeps_the_pr_pushed_from_the_push_remote(monkeypatch, tmp_path, capsys) -> None:
-    # Cloned from upstream, the branch pushed to a fork: `git push -u me feat/x`. gh's own
-    # lookup of the branch's PR reads the head owner from that remote, not from origin.
+@pytest.mark.parametrize("remote", ["me", "https://github.com/me/shop.git"])
+def test_unnumbered_keeps_the_pr_pushed_from_the_push_remote(
+    monkeypatch, tmp_path, capsys, remote: str
+) -> None:
+    # Cloned from upstream, the branch pushed to a fork: `git push -u me feat/x`, or the
+    # fork's URL in place of a remote, as `gh pr checkout` sets for a fork's PR. gh's own
+    # lookup of the branch's PR reads the head owner from either, not from origin.
     work = _checkout(monkeypatch, tmp_path, "feat/x", "https://github.com/acme/shop.git")
-    git(work, "remote", "add", "me", "git@github.com:me/shop.git")
-    git(work, "config", "branch.feat/x.remote", "me")
+    if remote == "me":
+        git(work, "remote", "add", "me", "git@github.com:me/shop.git")
+    git(work, "config", "branch.feat/x.remote", remote)
     git(work, "config", "branch.feat/x.merge", "refs/heads/feat/x")
     upstream = {**LISTED, "number": 57, "url": f"https://{REPO}/pull/57"}
     mine = {**LISTED, "headRepositoryOwner": {"login": "me"}}
