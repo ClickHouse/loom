@@ -101,9 +101,9 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     write the stream does not make fails in the unit suite. A stream line
     may carry `task`, the one case it belongs to. The bad agent's stream
     (`bad_agent.jsonl`) holds a line of the report case (a write to the
-    fact's key) and one of the decisions case (a spec that names its keys
-    only in its text); the same test file shows each case's graders fail
-    its line.
+    fact's key) and one of `spec_rests_on_decisions` (a spec that names its
+    keys only in its text); the same test file shows each case's graders
+    fail its line.
 - **Graders are pure.** Each is a regex over the tool input or, in a
   `loom-switch` case, over the reply; none needs a judge model.
 - **Mocks.** `mocks/loom/_server.md` answers for the loom MCP server, so no
