@@ -366,10 +366,10 @@ async def _set_in_postgres(
     actor = label_actor()
     pg_schema_checks.refuse_unstorable({**bound, "source": source, "actor": actor})
     declared, head = await _declaration(input, target)
-    with own_write_reads():
-        last = await _newest_result(org, ns, target)
     objects = rules.encode(declared)
     pg_schema_checks.refuse_unstorable({"objects": objects})
+    with own_write_reads():
+        last = await _newest_result(org, ns, target)
     async with pg_schema_checks.turn(org, ns) as conn:
         # A Postgres row is always an attached definition.
         newest = await pg_schema_checks.newest(org, ns, target, conn=conn)
