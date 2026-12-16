@@ -51,7 +51,7 @@ from server.memory.api.models_lifecycle import (
     MemoryDefinitionsDisputesOutput,
 )
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
-from server.memory.api.models_trust import CheckFlagOut, Origin
+from server.memory.api.models_trust import CheckFlagOut, Confirmation, Origin
 from server.memory.app import curator_citing, upstream_worklist, user_corrections_worklist
 from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import stewardship as stewardship_app
@@ -2179,6 +2179,7 @@ def test_a_row_item_keeps_every_field_it_had_and_none_is_null() -> None:
         "runs_sampled": (bool | None, None),
         "memory_type": (str, ""),
         "origin": (Origin | None, None),
+        "confirmation": (Confirmation | None, None),
         "check_flags": (list[CheckFlagOut] | None, None),
     }
     fields = WorklistItem.model_fields
