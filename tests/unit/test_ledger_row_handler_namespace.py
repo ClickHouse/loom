@@ -1263,6 +1263,7 @@ _NOTES_NO_ROW = {
     "audit.list",
     "code.catch_up",
     "code.draft_doc",
+    "code.draft_targets",
     "code.why",
     "erasure.list",
     "extraction_policy.get",
