@@ -2,8 +2,8 @@
 the restricted namespace that holds the row, once its handler's check has admitted the
 caller there: the row a call by key naming that namespace writes, under the op's own name.
 An op that names a namespace the role gate does not check writes it for the namespace its
-handler's check admitted the caller on. One call leaves one row for each namespace it was
-admitted on.
+handler's check admitted the caller on. One call leaves one row for each of these
+namespaces, never two for one.
 
 Probe ops with the real ops' input models run behind the real router and MCP dispatch
 (`tests.unit.nesting_transports`) with the real role gate and `gates.admitted`, and their
