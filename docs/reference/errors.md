@@ -1045,7 +1045,7 @@ HTTP 503, raised as `server.memory.app.pg_admission.ProjectionBehindError`. 503 
 
 #### `PROVIDER_REFUSED`
 
-HTTP 503, raised as `server.core.errors.ProviderRefusedError`. 503 — a model or embedding provider refused the call as configured: 401 or 403 for the deployment's credentials, 404 for a model it does not serve. Category `configuration`, retryable: no.
+HTTP 503, raised as `server.core.errors.ProviderRefusedError`. 503 — a model or embedding provider refused the call as configured: 401 or 403 for the deployment's credentials, 404 for a model it does not serve. Category `configuration`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `PROVIDER_UNAVAILABLE`
 
