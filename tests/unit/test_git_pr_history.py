@@ -110,6 +110,8 @@ def test_an_entry_reads_its_git_history_only_when_it_says_so() -> None:
     assert repo_config(git_remote=REMOTE).pr_source == ""
     assert repo_config(git_remote=REMOTE, forge="git", indexer="external").pr_source == ""
     assert repo_config(repo="acme/widgets", forge="git").pr_source == "github"
+    # On GitLab `#N` names an issue, whatever the entry says.
+    assert repo_config(git_remote=GITLAB, forge="git").pr_source == ""
 
 
 def test_a_git_history_entry_names_no_forge_and_no_link() -> None:
@@ -327,7 +329,27 @@ async def test_the_worker_reads_from_its_cursor_and_moves_it(
     rows = [r for c in repo.insert_rows.call_args_list for r in c.args[1]]
     assert result.prs_upserted == 3 and [r["pr_number"] for r in rows] == [12, 41, 50]
     late = next(r for r in rows if r["pr_number"] == 50)
-    assert (late["title"], late["files"], late["namespace"]) == ("Late", ["late.py"], ns)
+    assert {k: v for k, v in late.items() if k not in ("created_at", "version")} == {
+        "org": cfg.org,
+        "namespace": ns,
+        "pr_number": 50,
+        "title": "Late",
+        "body_excerpt": "",
+        "author": "Ana",
+        "labels": [],
+        "files": ["late.py"],
+        "assignees": [],
+        "additions": 1,
+        "deletions": 0,
+        "merge_commit_sha": shas["late"],
+        "merged_at": datetime(2026, 1, 6),
+        "opened_at": None,
+        "lexemes": "late",
+        "linked_issues": [],
+        "target_branch": "main",
+        "head_ref": "",  # a merge read from git ends no branch-scoped memory
+        "tombstoned_at": None,
+    }
     assert state[f"{ns}:pr_git_head"] == result.cursor == shas["late"]
 
 
@@ -364,6 +386,14 @@ async def test_a_release_branch_leaves_out_its_trunks_history(
     assert (
         result.note == f"{release.label}: PR history not read: the mirror has no trunk branch yet"
     )
+    # A trunk another Loom indexes is never fetched here: the branch does not wait for it,
+    # and its history from before the cut counts as its own.
+    external = _cfg(git_dir, git_branch="master", indexer="external")
+    repo = _repo({"code-r:git_head": head})
+    with patch(entries, return_value=[external, release]), _worker_at(datetime(2026, 2, 1)):
+        assert await w.sync_git(release, repo, w.CodePrHistoryResult())
+    rows = [r for c in repo.insert_rows.call_args_list for r in c.args[1]]
+    assert sorted(r["pr_number"] for r in rows) == [12, 41, 60]
 
 
 @pytest.mark.asyncio
@@ -384,9 +414,14 @@ async def test_the_pass_reads_a_git_history_entry_and_nothing_from_a_forge() -> 
         patch.object(w, "_fill_pr_heads", side_effect=AssertionError("forge heads called")),
     ):
         result = await w.run_pass()
-    assert result.errors == []
-    assert sync_git.await_args.args[0] is cfg and resolve.await_args.args[0] is cfg
-    assert walk.await_args.args[0] == []  # the GitHub walk takes no git-history entry
+        assert result.errors == []
+        assert sync_git.await_args.args[0] is cfg and resolve.await_args.args[0] is cfg
+        assert walk.await_args.args[0] == []  # the GitHub walk takes no git-history entry
+        # A namespace an erasure is purging takes no pass that starts after it.
+        sync_git.reset_mock()
+        with patch("server.code.app.index.erasing.being_erased", AsyncMock(return_value=True)):
+            await w.run_pass()
+        assert not sync_git.called
 
 
 @pytest.mark.asyncio
@@ -402,6 +437,12 @@ async def test_the_worker_notes_a_host_with_no_pr_source() -> None:
     ):
         result = await w.run_pass()
     assert result.note == "PR history is not available for gitlab remotes"
+    # The opt-in is named only where it would help.
+    assert w.no_source_note(repo_config(git_remote=GITLAB, forge="git")) == result.note
+    external = repo_config(git_remote=REMOTE, forge="git", indexer="external")
+    assert w.no_source_note(external) == (
+        f"{external.label}: PR history not read: the entry is indexed by another Loom instance"
+    )
 
 
 # ---- the backfill command ------------------------------------------------------------

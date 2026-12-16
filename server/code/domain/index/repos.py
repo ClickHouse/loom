@@ -181,7 +181,8 @@ class RepoConfig:
             return "github"
         # The entry says its server's `#N` names a pull request; Loom cannot tell from the
         # remote, and every reader of the ledger takes `#N` for a PR.
-        return "git" if self.forge == "git" and not externally_indexed(self) else ""
+        local = self.provider == "git" and not externally_indexed(self)
+        return "git" if self.forge == "git" and local else ""
 
     @property
     def profile(self) -> str:

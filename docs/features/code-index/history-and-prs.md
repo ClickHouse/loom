@@ -238,7 +238,9 @@ holds it. `loom code backfill-prs` rereads the window at once and leaves the wor
 cursor where it is; it exits 1 with the reason when it reads nothing. A release-branch
 entry leaves out the commits on the first-parent chain of the trunk branch, its history
 from before the cut, so a trunk PR is not counted twice; it waits while the mirror has no
-trunk branch. An entry another Loom indexes (`indexer: external`) has no mirror here and
+trunk branch. A trunk another Loom indexes is never fetched here, so a release branch
+whose trunk is indexed elsewhere counts its history from before the cut as its own. An
+entry another Loom indexes (`indexer: external`) has no mirror here and
 no PR history.
 
 ## Which op answers which question

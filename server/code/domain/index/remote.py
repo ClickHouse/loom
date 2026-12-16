@@ -217,9 +217,7 @@ def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "")
         except ValueError:
             return ""
         return f"{origin}/{owner}/{name}/pulls/{number}"
-    if forge == "git" or not repo:
-        return ""
-    if "." in repo.split("/", 1)[0]:
+    if forge == "git" or not repo or "." in repo.split("/", 1)[0]:
         return ""
     return f"https://github.com/{repo}/pull/{number}"
 

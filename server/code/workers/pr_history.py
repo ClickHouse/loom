@@ -104,7 +104,7 @@ async def run_pass() -> CodePrHistoryResult:
 
 
 async def _run(result: CodePrHistoryResult) -> None:
-    from server.code.app.index import shards
+    from server.code.app.index import erasing, shards
     from server.code.app.index.bootstrap import awaits_first_index
     from server.code.app.index.pass_budget import rotate_to
     from server.code.domain.index.repos import configured_repos
@@ -144,6 +144,8 @@ async def _run(result: CodePrHistoryResult) -> None:
         if not cfg.pr_source:
             result.note = no_source_note(cfg)
             continue
+        if await erasing.being_erased(cfg.org, cfg.namespace):
+            continue  # the purge waits for no pass that starts after it
         try:
             if await awaits_first_index(cfg, repo):
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
@@ -425,8 +427,12 @@ async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
 
 def no_source_note(cfg: Any) -> str:
     """Why an entry has no PR history, and for a self-hosted server how to read it."""
+    from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed
+
+    if externally_indexed(cfg):
+        return f"{cfg.label}: PR history not read: the entry {INDEXED_ELSEWHERE}"
     note = f"PR history is not available for {cfg.provider} remotes"
-    if cfg.provider == "git":
+    if cfg.provider == "git" and cfg.forge != "git":
         note += "; on a server whose #N names a pull request, set the entry's forge to git"
     return note
 
@@ -508,8 +514,8 @@ async def git_changes(
     changes: dict[int, git_history.Landed] = {}
     for c in reversed(commits):
         change = None if c.sha in on_trunk else git_history.merged_change(c.subject, c.body)
-        if change and change[0] not in changes:
-            changes[change[0]] = git_history.Landed(c, change[1], change[2])
+        if change and change.number not in changes:
+            changes[change.number] = git_history.Landed(c, change.title, change.body)
     return changes
 
 
