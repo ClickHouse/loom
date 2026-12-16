@@ -3007,7 +3007,7 @@ full stop covers it.
      migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
      `memory.refusals.delivered`, the one capture of the scope's `loom.memory_versions` and
      `loom.memory_embeddings` rows (rule 317) and its `loom.session_summaries` rows (rule
-     339). It reads them once that step has waited out the leases of the deliveries it
+     340). It reads them once that step has waited out the leases of the deliveries it
      removed, so a memory row or search document that a delivery of either build lands
      during the saga is captured before the ClickHouse steps remove it. A
      ClickHouse-authority saga does not run it. Nor does a replay after a restore: after a
@@ -3237,7 +3237,7 @@ full stop covers it.
      in the same page as the consolidated rows it fed, so N-1's read of the dependents
      through the keys still held misses none still present. N resumes an N-1 run the same
      way, and an N-1 run committed all of its scope or none. Only N's last page of a user's
-     scope marks the step, and a namespace's step marks it after its wait (rule 339), so a
+     scope marks the step, and a namespace's step marks it after its wait (rule 340), so a
      restore between pages runs it again on either build. A rollback needs no step.
      `tests/integration/test_pg_authority.py` checks a run stopped between pages and
      resumed, and the mixed-version gate does not check this rule.
@@ -6589,7 +6589,7 @@ full stop covers it.
      live ClickHouse and Postgres; the mixed-version gate does not check this rule.
 
 340. **A verified digest's send takes no refusal fence** (Postgres authority; migration
-     `056_summary_deliveries.sql`, no setting and no gate): the transaction that checks a
+     `057_summary_deliveries.sql`, no setting and no gate): the transaction that checks a
      verified session digest's sources, refusals and open erasures commits a row of
      `loom.summary_deliveries` for each user of the send, and the insert follows under their
      lease with no `memory_refusal/` stripe. `pg_memory.delete` waits out the leases of its
