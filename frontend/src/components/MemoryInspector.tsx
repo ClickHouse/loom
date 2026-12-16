@@ -44,7 +44,6 @@ import {
   getMemory,
   isSingleUser,
   setMemory,
-  setMemoryTags,
   pinMemory,
   rowIdentity,
   unpinMemory,
@@ -1363,27 +1362,26 @@ export function MemoryInspector({
     // onStartEdit reads the row this render holds.
   }, [editAsked, detail]);
 
-  // Persist a tag list outside Edit mode — each click is its own commit. A tags-only update
-  // leaves a recheck time as it is, where memory.set's restatement would confirm it. A
-  // read_only lock refuses that update as a revision, so a locked row's tags go through
-  // memory.set, whose lock refuses a restatement that would move the time.
+  // A tag or expiry change restates the value, which would confirm a recheck time nobody
+  // checked: it sends the row's own time back, which keeps it where it is. A cadence always
+  // has a time.
+  const keptRecheck = (d: MemoryDetail) => ({
+    recheckAt: d.recheck_at,
+    recheckAfterSeconds: d.recheck_at ? d.recheck_after_seconds : undefined,
+  });
+
+  // Persist a tag list outside Edit mode — each click is its own commit.
   const persistTags = async (nextTags: string[]) => {
     if (!detail) return;
     const prev = detail.tags || [];
     setDetail({ ...detail, tags: nextTags });
     try {
-      if (valueLocked) {
-        await setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
-          memoryType: detail.memory_type || "semantic",
-          tags: nextTags,
-          charLimit: detail.char_limit ?? undefined,
-        });
-      } else {
-        const r = await setMemoryTags(rowIdentity(identity, detail), memoryKey, nextTags, {
-          charLimit: detail.char_limit,
-        });
-        if (!r.updated) throw new Error(r.reason || "tags were not saved");
-      }
+      await setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
+        memoryType: detail.memory_type || "semantic",
+        tags: nextTags,
+        charLimit: detail.char_limit ?? undefined,
+        ...keptRecheck(detail),
+      });
     } catch (e) {
       if (!committedAnyway("Tag update failed", e)) {
         setDetail((d) => (d ? { ...d, tags: prev } : d));
@@ -1421,6 +1419,7 @@ export function MemoryInspector({
         ttlSeconds: ttlSeconds ?? undefined,
         clearExpiry: ttlSeconds === null,
         charLimit: detail.char_limit ?? undefined,
+        ...keptRecheck(detail),
       });
       toast(ttlSeconds === null ? "Expiry cleared — never expires" : "Expiry updated", "ok");
     } catch (e) {

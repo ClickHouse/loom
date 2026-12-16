@@ -61,7 +61,6 @@ vi.mock("../api", async (importOriginal) => {
     verifyMemory: vi.fn(),
     pinMemory: vi.fn(async () => ({ version: 4, pinned: true })),
     setMemory: vi.fn(async () => ({ version: 4, pinned: false })),
-    setMemoryTags: vi.fn(async () => ({ updated: true, reason: "", new_version: 4 })),
     deleteMemory: vi.fn(async () => ({ tombstoned: true, version: 4 })),
     isSingleUser: vi.fn(() => false),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
@@ -351,25 +350,36 @@ describe("MemoryInspector recheck due", () => {
     expect(api.getMemory).toHaveBeenCalledTimes(2);
   });
 
-  it("adds a tag to a due memory with a tags-only update, which leaves it due", async () => {
+  it("adds a tag to a due memory with its own recheck time, which leaves it due", async () => {
     await openDrawer({ ...DUE, tags: ["release"] });
     await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
     await waitFor(() =>
-      expect(api.setMemoryTags).toHaveBeenCalledWith(row, "release/blocker", ["release", "ops"], {
-        charLimit: undefined,
-      }),
+      expect(api.setMemory).toHaveBeenCalledWith(
+        row,
+        "release/blocker",
+        DUE.value,
+        expect.objectContaining({
+          tags: ["release", "ops"],
+          recheckAt: "2026-12-09 15:00:00",
+          recheckAfterSeconds: 604800,
+        }),
+      ),
     );
-    expect(api.setMemory).not.toHaveBeenCalled();
     expect(due()).toBeVisible();
   });
 
-  it("puts back the tags when the tags-only update finds no live row", async () => {
-    vi.mocked(api.setMemoryTags).mockResolvedValue({ updated: false, reason: "not_found", new_version: 0 });
-    await openDrawer({ ...DUE, tags: ["release"] });
-    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
-    await waitFor(() => expect(api.setMemoryTags).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove ops" })).toBeNull());
-    expect(screen.getByRole("button", { name: "Remove release" })).toBeInTheDocument();
+  it("changes the expiry of a due memory with its own recheck time", async () => {
+    await openDrawer(DUE);
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "1 hour" }));
+    await waitFor(() =>
+      expect(api.setMemory).toHaveBeenCalledWith(
+        row,
+        "release/blocker",
+        DUE.value,
+        expect.objectContaining({ ttlSeconds: 3600, recheckAt: "2026-12-09 15:00:00", recheckAfterSeconds: 604800 }),
+      ),
+    );
   });
 
   it("says it in the Out of date row of a memory an event also marks, with one Still true", async () => {

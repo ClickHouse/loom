@@ -149,6 +149,20 @@ def _columns(at: datetime | None, every: int = 0) -> dict[str, Any]:
             False,
             _columns(_NOW - timedelta(days=1), _WEEK),
         ),
+        # a restatement that sends the row's own time back keeps it, a passed one too (the
+        # dashboard's tag and expiry changes)
+        (
+            _row(recheck_at=_NOW - timedelta(days=1), recheck_after_seconds=_WEEK),
+            _Request(recheck_at=_NOW - timedelta(days=1), recheck_after_seconds=_WEEK),
+            True,
+            _columns(_NOW - timedelta(days=1), _WEEK),
+        ),
+        (
+            _row(recheck_at=_NOW - timedelta(days=1)),
+            _Request(recheck_at=_NOW - timedelta(days=1)),
+            True,
+            _columns(_NOW - timedelta(days=1)),
+        ),
         # a request that names no field is no request
         (
             _row(recheck_at=_NOW - timedelta(days=1)),
