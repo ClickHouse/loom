@@ -1176,8 +1176,11 @@ DELTA_OUT=/app/var/jvm-rerun/delta.json JVM_LOG_DIR=/app/var/jvm-rerun/logs \
   /app/scripts/scip_harness/run_jvm_delta.sh /app/var/jvm-rerun/src --full <commit>
 ```
 
-`<commit>` is the tier checkout's `HEAD`, where the failed pass moved it, and `<heap>` is
-the worker's: `LOOM_CODE_SCIP_JVM_HEAP_MB`, capped at three quarters of
+The rerun is a full run without the entry's kept list (`JVM_KEPT`), so it builds every
+root that owns a source, including roots the entry's `path_prefixes` or denylist leave
+out, which the worker's pass never builds: read the log of the root that the record's
+`error_line` names. `<commit>` is the tier checkout's `HEAD`, where the failed pass moved
+it, and `<heap>` is the worker's: `LOOM_CODE_SCIP_JVM_HEAP_MB`, capped at three quarters of
 `LOOM_CODE_SANDBOX_MEMORY_MB`. The image's `python3`, first on `PATH`, is Loom's
 environment, which the converter needs; a source install runs
 `<loom checkout>/scripts/scip_harness/run_jvm_delta.sh` with

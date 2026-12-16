@@ -444,8 +444,9 @@ _JVM_ROOT_NEEDS = (
 
 
 # A failed JVM build's fix by the why its fixed line carries, `(<why>)` right after the
-# root, in the words `jvm_roots.py failure` writes; the first why in the line counts, as
-# the cause after it is the build's own text.
+# root, in the words `jvm_roots.py failure` writes. Only a why at the line's first ` (`,
+# before any `: `, counts: the cause after it is the build's own text, and a root whose
+# directory holds either gets the build's fix.
 _JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"\(exit 152: "),
@@ -518,11 +519,11 @@ def _jvm_fix(kind: str, text: str) -> str:
     others' by the kind alone."""
     if kind == "jvm_build":
         line = _jvm_line(text)
-        found = [
-            (m.start(), fix) for pattern, fix in _JVM_FIX_BY_WHY if (m := pattern.search(line))
-        ]
-        if found:
-            return min(found)[1]
+        paren, colon = line.find(" ("), line.find(": ")
+        if paren != -1 and (colon == -1 or paren < colon):
+            for pattern, fix in _JVM_FIX_BY_WHY:
+                if pattern.match(line, paren + 1):
+                    return fix
         return (
             "The repository's build failed: the error names the root and the line of its "
             "build log that says why. Builds run on JDK 21 with tests skipped, inside the "

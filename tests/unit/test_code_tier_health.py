@@ -1306,19 +1306,27 @@ def test_jvm_kinds_win_over_later_kinds() -> None:
 def test_jvm_fix_by_why(why: str, names: list[str]) -> None:
     """Each why the harness writes has its own fix, naming the side that acts and what
     it changes; the why counts right after the root, not in the cause after it."""
-    line = f">> jvm build failed: app ({why}): [ERROR] (a JVM ran out of heap) in a test name"
-    fix = tier_health.fix_for("jvm_build", f"log\n{line}\n{_JVM_CLOSING}")
+    cause = "[ERROR] (a JVM ran out of heap) in a test name"
+    fix = tier_health.fix_for(
+        "jvm_build", f"log\n>> jvm build failed: app ({why}): {cause}\n{_JVM_CLOSING}"
+    )
     for name in names:
         assert name in fix
     assert fix.endswith("retries every pass.")
-    generic = tier_health.fix_for("jvm_build", f"{line.replace(f' ({why})', '')}\n")
-    assert fix != generic
+    without_why = tier_health.fix_for("jvm_build", f">> jvm build failed: app: {cause}\n")
+    assert without_why.startswith("The repository's build failed")
+    assert fix != without_why
 
 
 def test_jvm_fix_without_a_why_is_the_builds() -> None:
+    """A why counts only at the line's first ` (`, before any `: `: a why's words in the
+    cause, or after a directory that holds ` (`, leave the build's fix."""
     for line in (
         ">> jvm build failed: app: [ERROR] cannot find symbol",
         ">> jvm build failed: app (scip-java wrote no index)",
+        ">> jvm build failed: app: [ERROR] (a JVM ran out of heap) x",
+        ">> jvm build failed: app: [ERROR] x (a JVM ran out of heap)",
+        ">> jvm build failed: mods (old): [ERROR] (a JVM ran out of heap) x",
     ):
         fix = tier_health.fix_for("jvm_build", line)
         assert fix.startswith("The repository's build failed: the error names the root")
