@@ -2,8 +2,9 @@
 `/v1/<op>` and refuses every other name with the row's text before anything reaches the
 transport. `call_with_meta`, an Agent that runs the mentor brief and `ReferenceClient.call`
 refuse the same way, a value that is not a text is refused, a `str` subclass is sent and
-named by the characters that were checked, a name of very many parts gets the outcome of
-the rule, and every op the server registers is a name the client sends."""
+named by the characters that were checked and `ReferenceClient.call` builds its body from
+them, a name of very many parts gets the outcome of the rule, and every op the server
+registers is a name the client sends."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ _NOT_REPEATED = "the op name given: not an op name a request can carry"
 
 class _Op(str, enum.Enum):  # noqa: UP042 — the mixed form is the case: it formats as its name
     GET = "memory.get"
+    SEARCH = "memory.search"
 
 
 class _Renders(str):
@@ -55,10 +57,11 @@ class _SaysShortAndPrintable(str):
 
 
 class _FakeTransport:
-    """Records the path of every call that reaches it."""
+    """Records the path and the body of every call that reaches it."""
 
     def __init__(self) -> None:
         self.paths: list[str] = []
+        self.payloads: list[dict[str, Any]] = []
         self.before_post = None
 
     async def post(
@@ -82,6 +85,7 @@ class _FakeTransport:
         retry: Any = None,
     ) -> WireResult:
         self.paths.append(op_path)
+        self.payloads.append(payload)
         return WireResult({}, 200, "rid", "", None, None, 1)
 
     async def aclose(self) -> None:
@@ -295,6 +299,26 @@ async def test_reference_client_sends_a_name_the_table_marks_as_sent() -> None:
     result = await client.call(vector["op"])
     assert result.ok
     assert transport.paths == ["/v1/" + vector["op"]]
+
+
+@pytest.mark.parametrize(
+    "op", [_Op.SEARCH, _Renders("memory.search")], ids=["enum-member", "own-format"]
+)
+async def test_reference_client_builds_the_body_of_a_str_subclass_from_its_characters(
+    op: str,
+) -> None:
+    bodies: list[dict[str, Any]] = []
+    for name in ("memory.search", op):
+        transport = _FakeTransport()
+        client = ReferenceClient("o", "ns", consumer="c", agent="ag", transport=transport)
+        client.run_id = "r1"  # an open run: a recall read's body must not carry it
+        result = await client.call(name, {"query": "q"})
+        assert result.ok
+        assert transport.paths == ["/v1/memory.search"]
+        bodies.extend(transport.payloads)
+    plain, subclass = bodies
+    assert subclass == plain
+    assert "run_id" not in subclass
 
 
 def test_every_registered_op_is_a_name_the_client_sends() -> None:

@@ -307,7 +307,8 @@ class ReferenceClient:
                 ident["session_id"] = self.session_id
             # On a recall read (RECALL_READ_PATHS) a body run_id filters to the run's own
             # rows; `call` labels every call with the run's header, those reads included.
-            if self.run_id and op.startswith("memory.") and f"/v1/{op}" not in RECALL_READ_PATHS:
+            # The path is joined, not formatted: a `str` subclass may format as another text.
+            if self.run_id and op.startswith("memory.") and "/v1/" + op not in RECALL_READ_PATHS:
                 ident["run_id"] = self.run_id
         return ident
 
