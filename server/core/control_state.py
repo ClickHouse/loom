@@ -139,6 +139,21 @@ def _reject_tombstone_body(body: dict[str, Any]) -> None:
         raise ValueError("the reserved tombstone body cannot be written as a feature body")
 
 
+def _landed(now: Versioned | None, rev: int, by: str, gen: str) -> bool:
+    """Whether the key as read back after a compare-and-set on `rev` and `gen` answers that
+    the write landed: at `rev + 1` with this write's nonce, or a tombstone of this
+    incarnation past `rev + 1` — the write landed and a delete superseded it, and the
+    caller must still be told it landed, or a change deciding again would create the key
+    again and revive the deleted one. A live key past `rev + 1`, another incarnation or no
+    key at all answers not landed: the caller reads again and decides again from what is
+    there, so `decide` must be idempotent given the key as read."""
+    if now is None:
+        return False
+    if (now.rev, now.by, now.gen) == (rev + 1, by, gen):
+        return True
+    return now.rev > rev + 1 and now.gen == gen and is_tombstone(now.body)
+
+
 @dataclass(frozen=True)
 class Versioned:
     """A key as one read returned it: `rev` is its version, `gen` its incarnation, `by` the
@@ -335,7 +350,9 @@ class KeeperControlState:
         """Landed when the key reads back at `rev + 1` with this write's nonce and `gen`.
         Where it has moved past `rev + 1` the write may have landed and been replaced since: the
         caller reads again and decides again from what is there, so `decide` must be idempotent
-        given the key as read."""
+        given the key as read. The read-back reads tombstones too: a delete that lands right
+        after this write hides its nonce from `read`, and answering False there would let
+        `mutate` create the key again and revive the deleted one."""
         _reject_tombstone_body(body)
         by = _nonce()
         params = {
@@ -346,16 +363,15 @@ class KeeperControlState:
             "body": json.dumps(body, sort_keys=True),
             "tombstone": TOMBSTONE_JSON,
         }
+        write_deadline.check("a control-state write")
         try:
             await self.ch.execute(UPDATE, params=params)
         except Exception as e:
             if not lost_race(e):
-                now = await self.read(key)
-                if now is not None and (now.rev, now.by, now.gen) == (rev + 1, by, gen):
+                if _landed(await self._read_raw(key), rev, by, gen):
                     return True
                 raise
-        now = await self.read(key)
-        return now is not None and (now.rev, now.by, now.gen) == (rev + 1, by, gen)
+        return _landed(await self._read_raw(key), rev, by, gen)
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
         """Post a tombstone at `rev + 1` with the same `gen` while the key is at `rev` and
@@ -369,6 +385,7 @@ class KeeperControlState:
             "body": TOMBSTONE_JSON,
             "tombstone": TOMBSTONE_JSON,
         }
+        write_deadline.check("a control-state delete")
         try:
             await self.ch.execute(TOMBSTONE_UPDATE, params=params)
         except Exception as e:
@@ -494,7 +511,9 @@ async def sweep_dead(
     index, last key examined) across calls: a page
     of live documents does not restart the next pass at the first key, and an exhausted
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
-    predicate or delete raises is skipped and the cursor moves past it."""
+    predicate or delete raises is skipped and the cursor moves past it; a document `is_dead`
+    confirmed dead that the page budget left undeleted keeps the cursor at the previous key,
+    so the next pass examines it again instead of paging past a known-dead key."""
     global _sweep_cursor, _sweep_registry
     if _DEAD is not _sweep_registry:
         _sweep_registry = _DEAD
@@ -530,13 +549,17 @@ async def sweep_dead(
                 _sweep_cursor = (i, last)
                 return deleted
             seen += 1
+            prev = last
             last = doc.key
             try:
                 if not await asyncio.wait_for(is_dead(doc), timeout=left):
                     continue
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    _sweep_cursor = (i, last)
+                    # The page ran out while this document was confirmed dead and not yet
+                    # deleted: the cursor stays at the previous key, so the next pass's page
+                    # starts before it and examines it again.
+                    _sweep_cursor = (i, prev)
                     return deleted
                 if await asyncio.wait_for(state.delete_if(doc.key, doc.rev, doc.gen), timeout=left):
                     deleted += 1

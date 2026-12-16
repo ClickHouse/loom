@@ -243,7 +243,9 @@ async def test_a_sweep_is_bounded_in_documents_and_in_time(
     cs.register_dead("f:", slow)
     assert await cs.sweep_dead(max_docs=100, budget_s=1.0) == 0
     assert len(deleted) == 0
-    assert cs._sweep_cursor == (0, "f:k0")
+    # the budget was spent on f:k0's predicate after is_dead confirmed it dead: the cursor
+    # stays before it, so the next pass examines the known-dead key again and deletes it.
+    assert cs._sweep_cursor == (0, None)
 
 
 def _prefix_of(row: dict[str, Any]) -> Any:
@@ -1187,3 +1189,139 @@ async def test_pg_control_state_cas_and_delete_are_refused_past_the_write_deadli
     with pytest.raises(RequestDeadlineError):
         await state.delete_if("f:k", 1, "g1")
     assert calls == []
+
+
+async def test_keeper_cas_and_delete_are_refused_past_the_write_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`KeeperControlState.cas` and `delete_if` check the write deadline before their
+    `ALTER … UPDATE`, as `PgControlState` and the Keeper revive do: past the deadline a
+    ClickHouse-authority request must not change or tombstone a live document."""
+    from server.core import write_deadline
+    from server.core.errors import RequestDeadlineError
+
+    ch = _Ch()
+    ch.row, ch.echo_by = _row(2), True
+    state = cs.KeeperControlState(ch)
+    monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
+    with pytest.raises(RequestDeadlineError):
+        await state.cas("f:k", 1, "g1", {"n": 1})
+    with pytest.raises(RequestDeadlineError):
+        await state.delete_if("f:k", 1, "g1")
+    assert ch.sent == [], "no UPDATE and no TOMBSTONE_UPDATE after the write deadline passed"
+    monkeypatch.setattr(write_deadline, "left_s", lambda: 100.0)
+    assert await state.cas("f:k", 1, "g1", {"n": 1}) is True, "a write before the deadline lands"
+    ch.row = None
+    assert await state.delete_if("f:k", 2, "g1") is True, "a delete before the deadline lands"
+
+
+class _LandedThenTombstoned:
+    """Keeper that applies our compare-and-set to the row, then a concurrent delete
+    tombstones the key at `rev + 2` of the same generation; the read-back sees the
+    tombstone, which `read` skips."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.row: dict[str, Any] = {
+            "key": "f:k",
+            "rev": 3,
+            "gen": "g1",
+            "by": "x",
+            "body": '{"n": 0}',
+        }
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        params = dict(params or {})
+        self.sent.append((sql, params))
+        if sql == cs.INSERT:  # a create that would revive the deleted key
+            self.row = {
+                "key": "f:k",
+                "rev": 6,
+                "gen": params["gen"],
+                "by": params["by"],
+                "body": params["body"],
+            }
+            return
+        assert sql == cs.UPDATE and (params["rev"], params["gen"]) == (3, "g1")
+        self.row = {
+            "key": "f:k",
+            "rev": 5,
+            "gen": params["gen"],
+            "by": "deleter",
+            "body": cs.TOMBSTONE_JSON,
+        }
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        return self.row
+
+
+async def test_a_cas_that_landed_and_was_tombstoned_answers_landed() -> None:
+    """A delete that lands right after our compare-and-set hides its nonce from `read`,
+    which skips tombstones. The read-back reads tombstones too, so the write still
+    answers landed and `mutate` does not decide again into a `create` that revives the
+    deleted key."""
+    ch = _LandedThenTombstoned()
+    state = cs.KeeperControlState(ch)
+    assert await state.cas("f:k", 3, "g1", {"n": 1}) is True, "landed, then superseded by a delete"
+    assert await state.read("f:k") is None, "the key reads as gone"
+
+
+async def test_a_landed_then_tombstoned_cas_does_not_retry_into_a_create(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The false-negative compare-and-set that reads back as a later tombstone of the same
+    generation must not send `mutate` back to `decide` with no key: the retry would
+    `create` and revive the key the delete had just tombstoned."""
+    monkeypatch.setattr(cs, "PAUSE_S", 0.0)
+    ch = _LandedThenTombstoned()
+    state = cs.KeeperControlState(ch)
+
+    async def bump(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is not None
+        return cs.write({"n": cur.body["n"] + 1}, "bumped")
+
+    assert await cs.mutate(state, "f:k", bump) == cs.Done("bumped", 4)
+    assert [sql for sql, _ in ch.sent] == [cs.UPDATE], (
+        "the landed write is not retried into a create"
+    )
+
+
+async def test_a_dead_document_the_budget_left_undeleted_is_examined_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`is_dead` confirmed the document dead but the page budget was spent before
+    `delete_if`: the cursor stays at the previous key, so the next pass examines this key
+    again instead of paging past a confirmed-dead document until the prefix wraps."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    now = [0.0]
+    docs = [cs.Versioned(f"f:k{i}", 1, f"g{i}", "x", {"dead": True}) for i in range(2)]
+    deleted: list[str] = []
+    slow = [True]
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [doc for doc in docs if after_key is None or doc.key > after_key]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    monkeypatch.setattr(cs.time, "monotonic", lambda: now[0])
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if slow[0]:
+            now[0] += 2.0  # the predicate itself spends the page's document budget
+        return True
+
+    cs.register_dead("f:", is_dead)
+    assert await cs.sweep_dead(max_docs=10, budget_s=1.0) == 0
+    assert deleted == []
+    assert cs._sweep_cursor == (0, None), "the cursor stays before the key confirmed dead"
+
+    slow[0] = False
+    assert await cs.sweep_dead(max_docs=10, budget_s=1.0) == 2
+    assert deleted == ["f:k0", "f:k1"]
