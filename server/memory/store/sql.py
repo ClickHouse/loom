@@ -28,6 +28,21 @@ def _served_value(text: str) -> str:
 
 
 SERVED_VALUE = _served_value("value")
+# Qualify the stored column in sibling expressions so the display alias cannot shadow it.
+_STORED_VALUE = "memory.value"
+_CURRENT_VALUE = _served_value(_STORED_VALUE)
+_LEGACY_VALUE = (
+    f"if(length(toString(value_json)) > 2, "
+    f"ifNull(toString(accurateCastOrNull({_STORED_VALUE}, 'JSON')), toString(value_json)), "
+    f"{_STORED_VALUE})"
+)
+# The old and new builds can read different text for the same row. Only send the old
+# rendition when it differs; a NULL means that the served text also gives the old token.
+PROJECTED_VALUE = f"nullIf({_LEGACY_VALUE}, {_CURRENT_VALUE})"
+VALUE_COLUMNS = f"""{SERVED_VALUE} AS value,
+            {_STORED_VALUE} AS value_text,
+            toString(value_json) AS value_json,
+            {PROJECTED_VALUE} AS projected_value"""
 # The file projection also names its display column `value`; the served-value
 # expression reads the stored bytes through its qualified reference (an earlier
 # `AS value` alias in the same projection would otherwise shadow the column) and
@@ -122,13 +137,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             memory_id,
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type,
-            {SERVED_VALUE} AS value,
-            -- The stored bytes, for version rows: the served form above is the stored
-            -- text of an object but an import's column for a scalar row with an object
-            -- beside it, not always what the writer wrote. Named by its table: a bare
-            -- `value` here reads the alias above.
-            memory.value AS value_text,
-            toString(value_json) AS value_json,
+            {VALUE_COLUMNS},
             confidence, version, pinned,
             created_at, updated_at, expires_at, valid_at, valid_to, invalid_at,
             status, requires_review, run_id, source_trace,

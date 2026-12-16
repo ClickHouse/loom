@@ -191,6 +191,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
 
     sha = current_content_sha256(row)
     full_sha = sha256_value(row.value)
+    attestation_sha = sha if trust.content_hash_mode() == "projection" else full_sha
     if input.if_match_sha256 and input.if_match_sha256 != sha:
         # The caller read other content than the row holds: an attestation or a revoke
         # would record a verdict on text the caller did not see.
@@ -226,7 +227,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         # out-of-date mark from an event after the earlier attestation.
         actor = _actor_for_caller(input.actor)
         verified_at = naive_utc_now()
-        verified_sha = full_sha
+        verified_sha = attestation_sha
 
     version = version_over(row)
     new_row = memory_repo.build_memory_version_row(
@@ -235,8 +236,9 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         verified_by=actor,
         verified_at=verified_at,
         verified_sha256=verified_sha,
-        # The approval token can omit fields; stored content and attestation bind all of them.
-        content_sha256=full_sha,
+        # An old node checks the attestation against its read token on a point read
+        # and against the stored hash in a list. Both columns must carry the same token.
+        content_sha256=attestation_sha,
     )
     await memory_repo.insert_versions_over_heads([new_row], [row], ch=get_client(), exact=True)
     # The caller waits for the durable attestation, not for the ranking signal. The
@@ -245,7 +247,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     # embedding write covers a loss. Three chained round trips (~11 s p50) become one.
     _schedule_mirror(row, verified=not input.revoke, version=version, content_sha256=full_sha)
 
-    after = trust.verification_state(actor, verified_sha, full_sha)
+    after = trust.verification_state(actor, verified_sha, attestation_sha)
     log.info(
         "memory.verify %s/%s %s by %s (%s -> %s)",
         row.namespace,

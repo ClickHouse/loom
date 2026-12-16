@@ -1,6 +1,7 @@
 """Full object reads, attestations and approvals bind to the same content."""
 
 import json
+import os
 import uuid
 
 import httpx
@@ -12,9 +13,30 @@ from tests.integration._resources import unique_org
 ORG = unique_org("full-object")
 
 
-@pytest.mark.parametrize("raw", ['"import summary"', "null", ' {\n "keep": 1, "omitted": null\n}'])
+@pytest.fixture
+def projection_mode() -> bool:
+    return os.environ.get("LOOM_MEMORY_CONTENT_HASH_MODE", "projection") == "projection"
+
+
+@pytest.mark.parametrize(
+    ("raw", "native", "legacy"),
+    [
+        (
+            '"import summary"',
+            {"reasoning": "imported evidence"},
+            {"reasoning": "imported evidence"},
+        ),
+        ("null", {"reasoning": "imported evidence"}, {"reasoning": "imported evidence"}),
+        (' {\n "keep": 1, "omitted": null\n}', {"keep": 1}, {"keep": 1}),
+        (
+            '{"items":[1.5,null,9007199254740993]}',
+            {"items": [1.5, None, 9007199254740992]},
+            {"items": [1.5, None, 9007199254740992]},
+        ),
+    ],
+)
 async def test_imported_native_content_and_stored_object_bytes_survive_verify(
-    control_plane_url, mint_test_token, ch_client, raw
+    control_plane_url, mint_test_token, ch_client, projection_mode, raw, native, legacy
 ):
     from loom import Agent
 
@@ -22,7 +44,6 @@ async def test_imported_native_content_and_stored_object_bytes_survive_verify(
     from server.memory.store import MemoryRow, build_memory_version_row
 
     ns = f"import-{uuid.uuid4().hex[:8]}"
-    native = {"reasoning": "imported evidence"} if not raw.lstrip().startswith("{") else {"keep": 1}
     expected = native if not raw.lstrip().startswith("{") else json.loads(raw)
     row = MemoryRow(
         memory_id=str(uuid.uuid4()),
@@ -53,25 +74,32 @@ async def test_imported_native_content_and_stored_object_bytes_survive_verify(
     async with Agent(
         org=ORG, namespace=ns, agent="writer", base_url=control_plane_url, api_key=token
     ) as agent:
+        digest = sha256_value(legacy if projection_mode else expected)
         read = await agent.memory.get("import")
-        assert read["value"] == expected and read["content_sha256"] == sha256_value(expected)
-        verified = await agent.memory.verify("import", if_match_sha256=read["content_sha256"])
-        assert verified["changed"]
+        assert read["value"] == expected and read["content_sha256"] == digest
+        bulk = (await agent.memory.bulk_get(["import"]))["results"]["import"]
+        assert bulk["value"] == expected and bulk["content_sha256"] == digest
+        listed = (await agent.memory.list())["entries"][0]
+        assert listed["content_sha256"] == digest
+        verified = await agent.memory.verify("import", if_match_sha256=listed["content_sha256"])
+        assert verified["changed"] and verified["content_sha256"] == digest
         after = await agent.memory.get_by_id(row.memory_id)
         assert after["value"] == expected and after["verification"] == "process"
         stored = ch_client.query(
-            "SELECT value, toString(value_json) FROM loom.memory FINAL "
+            "SELECT value, toString(value_json), toString(content_sha256), "
+            "toString(verified_sha256) FROM loom.memory FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String}",
             parameters={"org": ORG, "ns": ns},
         ).result_rows
         assert len(stored) == 1
         assert stored[0][0] == raw and json.loads(stored[0][1]) == native
+        assert stored[0][2:] == (digest, digest)
 
 
 @pytest.mark.parametrize("source", ["get", "get_by_id", "bulk_get"])
 @pytest.mark.parametrize("omitted", [None, {}])
-async def test_full_read_hash_verifies_and_rejects_omitted_edits(
-    control_plane_url, mint_test_token, ch_client, source, omitted
+async def test_full_read_and_verify_across_an_omitted_edit(
+    control_plane_url, mint_test_token, ch_client, projection_mode, source, omitted
 ):
     from loom import Agent, PreconditionFailed
 
@@ -93,15 +121,17 @@ async def test_full_read_hash_verifies_and_rejects_omitted_edits(
 
         detail = await read()
         digest = detail["content_sha256"]
-        assert detail["value"] == value and digest == sha256_value(value)
-        for revoke in (False, True):
+        assert detail["value"] == value
+        assert digest == sha256_value({"keep": 1} if projection_mode else value)
+        for revoke in (False, True, False):
             result = await agent.memory.verify(memory_id=mid, if_match_sha256=digest, revoke=revoke)
             assert result["changed"]
             after = await read()
             assert after["value"] == value and after["content_sha256"] == digest
             assert after["verification"] == ("none" if revoke else "process")
             again = await agent.memory.verify(memory_id=mid, if_match_sha256=digest, revoke=revoke)
-            assert not again["changed"]
+            assert again["changed"] is not revoke
+            assert (await read())["version"] == (result["version"] if revoke else again["version"])
             rows = ch_client.query(
                 "SELECT value, toString(content_sha256), toString(verified_sha256) "
                 "FROM loom.memory FINAL WHERE org = {org:String} "
@@ -114,18 +144,23 @@ async def test_full_read_hash_verifies_and_rejects_omitted_edits(
             assert verified_hash == ("" if revoke else digest)
 
         replacement = {"keep": 1, "omitted": {} if omitted is None else None}
-        await agent.memory.update_by_id(mid, replacement)
+        await agent.memory.update_by_id(mid, replacement, if_match_sha256=digest)
         current = await read()
         assert current["value"] == replacement
-        assert current["content_sha256"] == sha256_value(replacement) != digest
+        assert current["verification"] == "stale"
+        assert current["content_sha256"] == (
+            digest if projection_mode else sha256_value(replacement)
+        )
+        previous = sha256_value(value)
+        assert previous != current["content_sha256"]
         for revoke in (False, True):
             with pytest.raises(PreconditionFailed):
-                await agent.memory.verify(memory_id=mid, if_match_sha256=digest, revoke=revoke)
+                await agent.memory.verify(memory_id=mid, if_match_sha256=previous, revoke=revoke)
             assert (await read())["version"] == current["version"]
 
 
-async def test_proposal_approval_rejects_an_omitted_edit_and_accepts_the_full_read(
-    control_plane_url, mint_test_token
+async def test_proposal_approval_uses_the_read_hash_for_the_configured_mode(
+    control_plane_url, mint_test_token, projection_mode
 ):
     from server.auth.jwt import mint_token
 
@@ -162,8 +197,9 @@ async def test_proposal_approval_rejects_an_omitted_edit_and_accepts_the_full_re
         )
         history_body = {**identity, "memory_id": written["memory_id"], "limit": 1}
         read = (await call(reviewer, "memory.history", history_body))["rows"][0]
-        assert read["value"] == value and read["content_sha256"] == sha256_value(value)
-        replacement = {"keep": 1, "changed_omission": None, "nested": {}}
+        assert read["value"] == value
+        assert read["content_sha256"] == sha256_value({"keep": 1} if projection_mode else value)
+        replacement = {"keep": 2 if projection_mode else 1, "changed_omission": None, "nested": {}}
         await call(
             author,
             "memory.set",

@@ -167,7 +167,7 @@ def test_actor_kind_comes_from_the_token_kind() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["projection", "complete"])
-async def test_verify_preserves_full_content_for_pinned_restatement(monkeypatch, mode):
+async def test_verify_stores_mode_hash_without_changing_pinned_equality(monkeypatch, mode):
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app.write import _guard_existing_row
     from server.settings import settings
@@ -177,13 +177,13 @@ async def test_verify_preserves_full_content_for_pinned_restatement(monkeypatch,
     row = _row(value=value, pinned=True, content_sha256=_sha(value))
     ch = _wire(monkeypatch, row)
     set_current_auth(_token("alice"))
-    token = mv.current_content_sha256(row)
+    token = _sha({"keep": 1}) if mode == "projection" else _sha(value)
     out = await mv.handle_memory_verify(
         MemoryVerifyInput(org="o", memory_id=row.memory_id, if_match_sha256=token)
     )
     stored = ch.inserted[0][1][0]
     assert out.content_sha256 == token
-    assert stored["content_sha256"] == stored["verified_sha256"] == _sha(value)
+    assert stored["content_sha256"] == stored["verified_sha256"] == token
     verified = row.model_copy(
         update={
             "content_sha256": stored["content_sha256"],
@@ -196,6 +196,73 @@ async def test_verify_preserves_full_content_for_pinned_restatement(monkeypatch,
     )
     assert _guard_existing_row(verified, inp, "") == (True, None)
     assert inp.pinned
+    edit = inp.model_copy(update={"value": {**value, "note": {}}, "pinned": False, "dry_run": True})
+    restated, refusal = _guard_existing_row(verified, edit, "")
+    assert not restated and refusal is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize("omitted", [None, {}])
+async def test_verify_then_delete_omitted_member_preserves_projection_attestation(
+    monkeypatch: pytest.MonkeyPatch, mode: str, omitted: Any
+) -> None:
+    from server.memory.store.rows import _hydrate, build_revision_row
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    original = {"keep": 1, "omitted": omitted}
+    replacement = {"keep": 1}
+    row = _row(value=original, content_sha256=_sha(original))
+    ch = _wire(monkeypatch, row)
+    set_current_auth(_token("ci-bot", sa=True))
+    read_hash = _sha(replacement) if mode == "projection" else _sha(original)
+    verified = await mv.handle_memory_verify(
+        MemoryVerifyInput(org="o", memory_id=row.memory_id, if_match_sha256=read_hash)
+    )
+    assert verified.verification == "process"
+    persisted = ch.inserted[0][1][0]
+    assert json.loads(persisted["value"]) == original
+    verified_row = _hydrate(persisted)
+    assert not trust.same_content_as_stored(replacement, _sha(verified_row.value))
+    revised = build_revision_row(
+        verified_row,
+        {
+            "value": json.dumps(replacement),
+            "value_json": json.dumps(replacement),
+            "content_sha256": _sha(replacement),
+            "version": verified_row.version + 1,
+        },
+    )
+    current = _hydrate(revised)
+    assert current.value == replacement
+    assert current.verified_by == verified.verified_by
+    assert current.verified_at == verified.verified_at
+    assert current.verified_sha256 == persisted["verified_sha256"]
+    current_hash = trust.row_content_hash(current)
+    assert current_hash == _sha(replacement)
+    # The transition follows the old build's equality; complete mode binds all members.
+    assert (current_hash == read_hash) is (mode == "projection")
+    assert trust.verification_state(
+        current.verified_by, current.verified_sha256, trust.row_content_sha256(current)
+    ) == ("process" if mode == "projection" else "stale")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+async def test_verify_json_null_uses_legacy_empty_hash_only_in_projection(monkeypatch, mode):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    row = _row(value=None, value_text="null")
+    ch = _wire(monkeypatch, row)
+    set_current_auth(_token("alice"))
+    out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+    stored = ch.inserted[0][1][0]
+    assert out.content_sha256 == ""
+    expected = "" if mode == "projection" else _sha(None)
+    assert stored["content_sha256"] == stored["verified_sha256"] == expected
+    assert out.verification == ("stale" if mode == "projection" else "human")
 
 
 @pytest.mark.asyncio

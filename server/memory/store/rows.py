@@ -141,6 +141,8 @@ class MemoryRow(BaseModel):
     # text (a preview page, a hand-built row); the builder then serialises
     # `value` the way memory.set does.
     value_text: str = ""
+    # Internal only. A ClickHouse read supplies the exact text the old build served.
+    projected_value: str | None = Field(default=None, exclude=True, repr=False)
     # SHA-256 of the canonical JSON value; preserved across RMT version rows.
     content_sha256: str = ""
     # Set by a preview read (list_by_namespace(preview=True)) when the stored
@@ -995,6 +997,9 @@ def _json_column_text(column: Any, text: str = "") -> str:
 def _hydrate(row: dict[str, Any]) -> MemoryRow:
     """Convert a CH row dict into a typed MemoryRow."""
     value = read_memory_value(row.get("value"))
+    projected = row.get("projected_value")
+    if projected is None and "projected_value" in row:
+        projected = row.get("value")
     # The stored text — `value_text` when the projection
     # aliases it (the FINAL projection serves an object `value` as its stored text), the
     # raw `value` column otherwise (`SELECT *`, the versions mirror). A
@@ -1017,6 +1022,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         memory_type=row["memory_type"],
         value=value,
         value_text=value_text,
+        projected_value=projected,
         value_truncated=bool(row.get("value_truncated") or False),
         # No statement selects it: the preview read sets it on the rows it joins.
         value_unread=bool(row.get("value_unread") or False),

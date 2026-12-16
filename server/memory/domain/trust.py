@@ -212,7 +212,7 @@ def _parse_served(raw: str) -> Any:
         return None
     try:
         return json.loads(raw)
-    except (json.JSONDecodeError, ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return raw
 
 
@@ -282,11 +282,8 @@ def _projection_rendering(value: Any, as_float: bool = False) -> Any:
     renders a whole float as the integer the column reads it back as, rounds an integer
     beside a float in one array through the double, expands escapes, and keeps strings
     as written; array elements (including nulls and empty arrays) are kept.
-    `row_content_hash` models it from the served value itself because the column is only
-    the cast of the text a row was written with: a row stored by a build with other
-    settings (date inference on, for one) holds a column that re-spells the text, so the
-    column would hash a value the row does not serve. This rendering is idempotent, so
-    for a row whose column the same settings cast, the model and the column agree."""
+    This models incoming values before they are written. A read with a ClickHouse
+    projection uses the actual rendition returned by ClickHouse."""
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for key, item in value.items():
@@ -363,7 +360,7 @@ def _unifies_to_float(items: list[Any]) -> bool:
     (`[9007199254740993, 0.5]` renders `9007199254740992`), and so does one in an array
     of arrays (`[[9007199254740993], [0.5]]`), while an integer in a nested array beside
     a float outside it, or beside an object member, keeps its own type."""
-    if all(isinstance(item, bool) or isinstance(item, (int, float)) for item in items):
+    if all(item is None or isinstance(item, (int, float)) for item in items):
         return any(isinstance(item, float) and not isinstance(item, bool) for item in items)
     if all(isinstance(item, list) for item in items):
         kinds = {_array_number_kind(item) for item in items}
@@ -375,7 +372,7 @@ def _array_number_kind(items: list[Any]) -> str:
     """The number type one array's elements unify to: `float` when a float is among them,
     `uint64` for integers, `mixed` when kinds differ (a string, an object, a number
     beside a list)."""
-    if all(isinstance(item, bool) or isinstance(item, (int, float)) for item in items):
+    if all(item is None or isinstance(item, (int, float)) for item in items):
         return (
             "float"
             if any(isinstance(item, float) and not isinstance(item, bool) for item in items)
@@ -408,24 +405,21 @@ def _keeps_text_in_both_columns(row: Any) -> bool:
 
 
 def row_content_hash(row: Any) -> str:
-    """The canonical hash of the value a row serves under the current mode — the one a read
-    token, verify's precondition and an attestation must agree on. `complete` hashes the
-    value the row serves (its `SERVED_VALUE` text parsed, the object a point read
-    hashes); `projection` hashes the full cast rendering of that served value — the exact
-    text the previous build's `SERVED_VALUE` served, modeled from the value rather than
-    the row's `value_json` column, which a row stored with other settings re-spells. A
-    Postgres head keeps the stored text in both columns, so its projection token is the
-    full served value, never the rendering — the token its listing, point read, verify
-    and promote bind. A ClickHouse write row also keeps the caller's serialization in
-    both; its projection token is the rendering its committed form will serve, so both
-    records bind the same token. A row whose served value is not an object (a top-level
-    array or scalar) hashes the full served value, the previous build's raw-text fallback
-    for such rows. When the rendering is not longer than `{}` the full served value is
-    hashed instead, the previous build's text fallback (a scalar row's hash is then its
-    raw text in both builds)."""
+    """The read and precondition token for this row. In projection mode, hash the text
+    ClickHouse would have served to the old node, with its cast and raw-text fallback.
+    Postgres always uses the full value. An in-memory row without a read projection
+    uses the same model as a value that is about to be written."""
+    if isinstance(row, Mapping) and "projected_value" in row:
+        raw = row["value"]
+        if content_hash_mode() == "projection" and row["projected_value"] is not None:
+            raw = row["projected_value"]
+        return served_content_sha256(_parse_served(raw))
     served = _row_value(row)
     if content_hash_mode() == "complete":
         return served_content_sha256(served)
+    projected = getattr(row, "projected_value", None)
+    if projected is not None:
+        return served_content_sha256(_parse_served(projected))
     if not isinstance(served, dict):
         return served_content_sha256(served)
     if _keeps_text_in_both_columns(row):

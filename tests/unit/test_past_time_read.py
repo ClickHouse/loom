@@ -3195,7 +3195,8 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     assert f"{only}{SERVED_VALUE}, '') AS value," in sql
     assert f"{only}memory_versions.value, '') AS value_text" in sql
     assert f"{only}toString(value_json), '') AS value_json" in sql
-    assert sql.count(named) == 3
+    assert f"{only}nullIf(" in sql and ", NULL) AS projected_value" in sql
+    assert sql.count(named) == 4
     assert "version <= {k:UInt64}" in sql
     assert "LIMIT {per_key:UInt32} BY agent, user_id, session_id, memory_key" in sql
     assert call.params["ids"] == [KEY, other]

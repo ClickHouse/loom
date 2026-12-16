@@ -86,6 +86,15 @@ def test_projection_value_json_authoritative_over_stored_text():
     assert row_content_hash(row) != served_content_sha256(value)
 
 
+def test_nullable_number_array_has_the_legacy_hash_before_and_after_insert():
+    value = {"items": [1.5, None, 9007199254740993]}
+    projected = {"items": [1.5, None, 9007199254740992]}
+    row = _row(value)
+    row["projected_value"] = json.dumps(projected)
+    assert canonical_content_sha256(value) == row_content_hash(row) == sha256_value(projected)
+    assert not same_content_as_stored(value, sha256_value(projected))
+
+
 def test_scalar_row_hashes_raw_text_in_both_modes():
     # Old builds served scalar rows as their raw text (value_json "{}"); the
     # len > 2 rule reproduces that text fallback.

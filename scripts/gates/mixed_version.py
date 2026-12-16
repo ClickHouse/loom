@@ -518,6 +518,7 @@ class Scenario:
     def run_all(self) -> list[str]:
         self.all_ready()
         ids = self.memories_read_across()
+        self.memory_verification_across()
         self.absence_precondition_across()
         self.past_time_get_across()
         self.past_time_list_across()
@@ -574,6 +575,41 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def memory_verification_across(self) -> None:
+        """Either build can attest to a hash issued by the other during the upgrade."""
+        value = {"items": [1.5, None, 9007199254740993], "omitted": None}
+        for reader, writer in (("N-1", "N"), ("N", "N-1")):
+            key = f"verify/{writer}"
+            body = {**self.ident, "memory_key": key}
+            self.call(writer, "memory.set", {**body, "value": value, "memory_type": "definition"})
+            previous = self.get("N-1", key)
+            current = self.get("N", key)
+            sha = previous["content_sha256"]
+            self.check(current["value"] == value, "N serves the full value during the upgrade")
+            self.check(
+                current["content_sha256"] == sha,
+                "N issues the same read token as N-1 for a nullable numeric array",
+            )
+            verified = self.call(
+                writer,
+                "memory.verify",
+                {**body, "if_match_sha256": self.get(reader, key)["content_sha256"]},
+            )
+            self.check(
+                verified.get("changed") and verified.get("content_sha256") == sha,
+                f"{writer} attests with {reader}'s token",
+            )
+            for build in self.builds:
+                read = self.get(build, key)
+                listed = self.call(build, "memory.list", self.ident)
+                entry = next(e for e in listed["entries"] if e["memory_key"] == key)
+                for surface, row in (("get", read), ("list", entry)):
+                    self.check(
+                        row.get("verification") in {"human", "process"}
+                        and row.get("content_sha256") == sha,
+                        f"{build} {surface} confirms the attestation written by {writer}",
+                    )
 
     def shared_history_across(self) -> None:
         """A promote by each build, and a demote by N-1, are in the history of shared

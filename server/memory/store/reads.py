@@ -49,7 +49,7 @@ from server.memory.store.sql import (
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
     PINNED_KEYS_CAP,
-    SERVED_VALUE,
+    VALUE_COLUMNS,
     _is_full_row,
     read_your_writes_enabled,
 )
@@ -1363,11 +1363,11 @@ def _hydrate_bulk(rows: list[dict[str, Any]], max_value_chars: int | None) -> li
 # one write can stamp one version on rows of several identities
 # (apply_entities_batch). memory_id names one identity's key, so a pair names
 # one write and `LIMIT 1 BY` only guards an insert that was retried.
-_BULK_FETCH_SQL = """
+_BULK_FETCH_SQL = f"""
         SELECT
             memory_id,
             org, namespace, agent, user_id, session_id,
-            memory_key, memory_type, value, confidence, version, pinned,
+            memory_key, memory_type, {VALUE_COLUMNS}, confidence, version, pinned,
             created_at, updated_at, expires_at, on_expire, expire_reason,
             valid_at, valid_to, temporal_anchor, temporal_confidence,
             status, requires_review, run_id, source_trace, source_resource_id, char_limit,
@@ -1376,9 +1376,9 @@ _BULK_FETCH_SQL = """
             verified_by, verified_at, verified_sha256, sensitivity, actor, source_class,
             lock_mode, lock_reason, lock_until, locked_by, locked_at
         FROM loom.memory
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
+          AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
         LIMIT 1 BY memory_id, version
     """
 
@@ -1842,8 +1842,8 @@ async def list_by_namespace(
         SELECT
             memory_id,
             org, namespace, agent, user_id, session_id,
-            memory_key, memory_type, value, 0 AS value_truncated, confidence, version, pinned,
-            char_limit,
+            memory_key, memory_type, {VALUE_COLUMNS},
+            0 AS value_truncated, confidence, version, pinned, char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
@@ -2413,7 +2413,7 @@ async def _served_hashes(
     rows = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key, version,
-               {SERVED_VALUE} AS value, toString(value_json) AS value_json
+               {VALUE_COLUMNS}
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
           AND (agent, user_id, session_id, memory_key)
@@ -2423,10 +2423,5 @@ async def _served_hashes(
         """,
         params={"org": org, "ns": namespace, "keys": keys, "cap": len(keys), "max": max_bytes},
     )
-    # Hashed by row_content_hash: under `complete` it reads the served value back from
-    # the `value` text (value is SERVED_VALUE's output here) exactly as a point read
-    # parses it; under `projection` it hashes the served value's cast rendering — the
-    # `value_json` column is selected as its text (`toString`), which a row whose
-    # rendering equals its text (a simple object) keeps matching, so the token matches
-    # across builds.
+    # Point reads and search hash the same version with the same value projection.
     return {_revision_key(r): _trust.row_content_hash(r) for r in rows}

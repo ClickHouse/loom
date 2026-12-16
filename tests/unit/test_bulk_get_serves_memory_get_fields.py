@@ -203,7 +203,7 @@ async def test_list_long_value_token_uses_complete_revision(monkeypatch, served,
     entry = out.entries[0]
     assert entry.value_truncated
     assert len(entry.value) <= 2049
-    assert previews == [not (mode == "projection" and with_token)]
+    assert previews == [not with_token]
     if with_token:
         assert entry.content_sha256 == canonical_content_sha256(value)
 

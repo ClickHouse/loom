@@ -33,7 +33,10 @@ def test_no_version_statement_reads_the_live_value_column() -> None:
 
 def test_version_text_columns_keep_the_served_value_expression() -> None:
     assert past_time._TEXT_COLUMNS in past_time._VERSIONS_SQL
-    assert SERVED_VALUE in past_time._VERSIONS_NAMED_TEXT_SQL
+    named = past_time._VERSIONS_NAMED_TEXT_SQL
+    assert "accurateCastOrNull(memory_versions.value, 'JSON')" in named
+    assert "AS projected_value" in named
+    assert "AS projected_value" not in past_time._VERSIONS_NO_TEXT_SQL
     assert "memory_versions.value" in past_time._TEXT_COLUMNS
 
 

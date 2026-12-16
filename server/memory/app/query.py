@@ -405,12 +405,9 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     count_only = bool(input.count_only)
     rows: list[Any] = []
     if not count_only:
-        # A projection token needs the whole value; the stored full hash cannot recover it.
-        projection_token = (
-            not pg.enabled()
-            and _trust.content_hash_mode() == "projection"
-            and (keep is None or "content_sha256" in keep)
-        )
+        # The preview is built from the raw text, which can be just an import's
+        # summary. A token must name the same value as get and verify.
+        need_token = not pg.enabled() and (keep is None or "content_sha256" in keep)
         # +1 to detect truncation.
         rows = await memory_repo.list_by_namespace(
             identity,
@@ -426,7 +423,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             limit=input.limit + 1,
             offset=input.offset,
             include_tombstoned=input.include_tombstoned,
-            preview=not projection_token,
+            preview=not need_token,
             **_served,
             **ids,
             scope=scope,
