@@ -1869,3 +1869,47 @@ def test_a_proposal_names_no_contradiction_and_counts_no_graded_run_outside_the_
     # Control: a namespace-wide read names both contradictions and counts both runs.
     assert listed(ns_tok) == ([u_fact, v_fact], 1, 1)
     assert listed(_mint(seed.org, ns, read_scope="own_user", read_user_id=U)) == ([u_fact], 1, 0)
+
+
+def test_a_pinned_token_is_told_nothing_of_the_mentors_profile_of_an_agent(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
+) -> None:
+    """The mentor's profile of an agent counts the calls every user made under it, and a
+    hint of it quotes the key one session set most. `context.pack` under a token pinned
+    to U has no `mentor` section and U's call carries no hint of the profile; the same
+    pack under a namespace-wide token has the section."""
+    from datetime import UTC, timedelta
+
+    agent = f"mentored-{uuid.uuid4().hex[:8]}"
+    key = f"{seed.nonce_v}/lease"
+    where = {"org": seed.org, "namespace": seed.ns, "agent": agent}
+    call = {
+        **where,
+        "user_id": V,
+        "session_id": "lease-loop",
+        "operation": "memory.set",
+        "memory_key": key,
+        "kind": "request",
+        "success": 1,
+    }
+    now = datetime.now(UTC)
+    # V's calls, as the ledger holds them. Inserted and not made: an agent's first call
+    # starts its profile read, and the profile it reads is kept for the cache period.
+    ch_client.insert(
+        "loom.agent_events",
+        [[now - timedelta(seconds=n), str(uuid.uuid4()), *call.values()] for n in range(12)],
+        column_names=["ts", "request_id", *call],
+    )
+    pack = {**where, "only_sections": ["mentor"]}
+    # Control: the profile quotes V's key to a caller that reads the whole namespace.
+    whole = _write(control_plane_url, tokens["namespace"], "context.pack", pack)
+    assert key in whole["sections"].get("mentor", ""), whole
+    r = _post(control_plane_url, tokens["pinned_u"], "context.pack", pack)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert "mentor" not in out["sections"] and "mentor" not in out["section_meta"], out
+    assert seed.nonce_v not in r.text and seed.nonce_v not in str(r.headers)
+    r = _post(control_plane_url, tokens["pinned_u"], "memory.list", where)
+    assert r.status_code == 200, r.text
+    assert seed.nonce_v not in r.headers.get("X-Loom-Hint", ""), dict(r.headers)
+    assert seed.nonce_v not in r.text

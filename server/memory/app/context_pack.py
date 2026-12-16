@@ -242,10 +242,12 @@ async def _advisory_mentor(
 ) -> None:
     """The store names the plane this agent is not using, from its own ledger profile, at
     session start. Cached per (org, namespace, agent); nothing rendered when no rule fires; a
-    failed read is an empty section, never an error."""
+    failed read is an empty section, never an error. Nothing for a request narrowed to one
+    user or session: the profile counts every user's calls under the agent."""
+    from server.identity.app.request_scope import request_narrowed
     from server.insights.app import mentor as _mentor_svc
 
-    if not wanted("mentor"):
+    if not wanted("mentor") or request_narrowed():
         return
     profile = await _mentor_svc.mentor_profile(input.org, input.namespace, input.agent or "-")
     body = _mentor_svc.render_pack_section(profile)

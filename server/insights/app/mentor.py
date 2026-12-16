@@ -24,6 +24,12 @@ with the evidence per hint. Every hint that reaches a response also reaches
 the ledger as `out_hint_code` through `hint_context`, so whether hints are
 followed is a query.
 
+A profile counts the calls every user made under the agent, and its hints quote
+a memory key, a key prefix, a repository name and counts from them. So it reaches
+only a call that reads the whole namespace: a call narrowed to one user or session
+gets no `mentor` section, no mentor line at the MCP handshake and only the hints
+its own arguments and result fire, and `mentor.brief` is refused to it.
+
 Nothing here writes, refuses or rewrites a call. The rules are the checks a
 reviewer would run; when a rule is wrong it is edited, not re-prompted.
 """
@@ -41,6 +47,7 @@ from typing import Any
 from server.core.background import create_deferred_task
 from server.core.diagnostics import public_diagnostics
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.identity.app.request_scope import request_narrowed
 from server.insights.app.mentor_rules import (
     CALL_RULES,
     GETS,
@@ -553,8 +560,11 @@ def call_hint(
     per session, a session's state held in the org and namespace of the call
     and for the user it is filed under (`user_id`, "-" for a call that names
     none); a profile hint at most once per agent per profile TTL, and only on
-    a call about the agent's work. Cheap: the call's own arguments and result,
-    plus the cached profile — never a read. Never raises."""
+    a call about the agent's work. A call narrowed to one user or session
+    (`request_narrowed`) is handed no profile: no profile hint, no profile fact
+    for a per-call rule, and no profile read is started for it. Cheap: the
+    call's own arguments and result, plus the cached profile — never a read.
+    Never raises."""
     try:
         if not public_diagnostics():
             return None
@@ -572,10 +582,12 @@ def call_hint(
             if hasattr(result, "model_dump")
             else (result if isinstance(result, dict) else {})
         )
-        kept = _kept(org, namespace, agent)
+        # A profile counts every user's calls under the agent: a narrowed call reads none.
+        narrowed = request_narrowed()
+        kept = None if narrowed else _kept(org, namespace, agent)
         profile = kept.profile if kept is not None else None
         said = kept.shown if kept is not None else set()
-        if profile is None:
+        if profile is None and not narrowed:
             warm_profile(org, namespace, agent)
         facts = profile.facts if profile is not None else {}
         candidate: tuple[str, str] | None = None
