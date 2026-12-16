@@ -15,16 +15,14 @@ from server.core.html_comments import OPEN, comment_close
 # the same (an unclosed one runs to the end). A backtick fence's info string holds no
 # backtick: "```a``` b" is a code span. The runs are possessive: a run of `~` read back
 # one at a time into the info string is quadratic in a line that never ends.
-FENCED: Final = re.compile(
-    r"^[ \t]*(?:(`{3,}+)[^`\n]*|(~{3,}+)[^\n]*)\n.*?(?:^[ \t]*(?:\1|\2)[^\n]*$|\Z)", re.M | re.S
-)
+_FENCED = r"^[ \t]*(?:(`{3,}+)[^`\n]*|(~{3,}+)[^\n]*)\n.*?(?:^[ \t]*(?:\1|\2)[^\n]*$|\Z)"
 # a code span on one line
 TICKED: Final = re.compile(r"`([^`\n]+)`")
-# whichever of a fenced block, a code span or a comment's `<!--` opens first; FENCED
-# comes first, so its backreferences keep their numbers
-_HIDING = re.compile(
-    rf"{FENCED.pattern}|{TICKED.pattern}|(?P<comment>{re.escape(OPEN)})", re.M | re.S
-)
+# whichever of a fenced block or a code span opens first; the fence comes first, so its
+# backreferences keep their numbers
+_CODE = re.compile(rf"{_FENCED}|{TICKED.pattern}", re.M | re.S)
+# the same, or a comment's `<!--`
+_HIDING = re.compile(rf"{_CODE.pattern}|(?P<comment>{re.escape(OPEN)})", re.M | re.S)
 # What a fenced block or code span leaves in the text: not a space, which would join a
 # word before the code to a word after it.
 _CODE_MARK = "`"
@@ -35,16 +33,18 @@ def without_code_or_comments(text: str) -> str:
     comment by a space, whichever opens first: a fence or a backtick inside a comment
     hides nothing, and a `<!--` inside code opens no comment. A `<!--` that nothing ends
     is kept, and so is any `<!--` after it, as in `drop_comments`; the code after it is
-    still replaced."""
+    still replaced. Each search starts where the last one ended, so a fence opens only at
+    a real line start."""
     out: list[str] = []
     i = 0
-    while m := _HIDING.search(text, i):
-        if m["comment"] is None:
+    hiding = _HIDING
+    while m := hiding.search(text, i):
+        if m.lastgroup != "comment":
             out += [text[i : m.start()], _CODE_MARK]
             i = m.end()
         elif close := comment_close(text, m.start()):
             out += [text[i : m.start()], " "]
             i = close.end
         else:
-            break
-    return "".join(out) + TICKED.sub(_CODE_MARK, FENCED.sub(_CODE_MARK, text[i:]))
+            hiding = _CODE
+    return "".join(out) + text[i:]

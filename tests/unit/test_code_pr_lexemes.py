@@ -102,8 +102,9 @@ def test_what_hides_a_reference_ends_where_markdown_ends_it() -> None:
     """A backtick fence's info string holds no backtick, so "```a```" is a code span.
     Whichever of a fence, a code span or a comment opens first hides the others inside
     it: a `<!--` inside a code span opens no comment, and a fence or a backtick inside a
-    comment hides nothing after the comment. A nested list item indented four spaces is
-    no code block."""
+    comment hides nothing after the comment. A fence opens only at a line start, not
+    after a code span or a comment that ends mid-line. A nested list item indented four
+    spaces is no code block."""
     assert linked_issues("```make check``` passes.\nFixes #12") == [12]
     assert linked_issues("```make check```\nFixes #12\n```") == [12]
     assert linked_issues("~~~ a`b\nFixes #12\n~~~\nFixes #13") == [13]
@@ -112,6 +113,9 @@ def test_what_hides_a_reference_ends_where_markdown_ends_it() -> None:
     assert linked_issues("<!--\n```\n-->\nFixes #12\n") == [12]
     assert linked_issues("<!-- a ` b -->Fixes #12 ` c") == [12]
     assert linked_issues("a <!-- b\n```\nFixes #12\n```\nFixes #13") == [13]
+    assert linked_issues("Run `make` ~~~ done\nFixes #12") == [12]
+    assert linked_issues("<!-- note --> ```\nFixes #12") == [12]
+    assert linked_issues("`a` ~~~ <!--\nFixes #12") == [12]
     assert linked_issues("- Changes:\n\n    - Fixes #12\n") == [12]
 
 
