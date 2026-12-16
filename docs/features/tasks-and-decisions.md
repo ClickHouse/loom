@@ -1070,7 +1070,7 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
 - **During an upgrade**: run `--apply` only once every server runs a build with this
   command. An older build's decision cascade reads a PR's address as a removed document
   and retires the rows read from it
-  ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 336).
+  ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 337).
 
 Before an edit, `memory.for_file` labels an undecided `external` row read from a PR
 description `(undecided, from an unverified PR author)`, and its legend says that the
