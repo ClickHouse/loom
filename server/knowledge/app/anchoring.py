@@ -148,8 +148,9 @@ class RevisionPlan:
     # the previous record an older parse version wrote: its build may have left
     # frontmatter edges its text no longer names
     older_record: bool = False
-    # the text has no `decisions` key while the previous record named decisions: the
-    # rests_on edges a later build linked end here (`drops_decisions`)
+    # a frontmatter read without the `decisions` key after a record that named decisions or
+    # whose frontmatter was not read (`drops_decisions`): its rests_on edges end and its
+    # decision mark's parts close
     drops_decisions: bool = False
     # the current record a write keeps (`parse` None), as its next version: written only
     # when the write's link warnings differ from it

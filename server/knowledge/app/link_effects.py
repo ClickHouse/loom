@@ -96,9 +96,9 @@ class LinkItem:
     # the previous record an older parse version wrote, whose build may have left
     # frontmatter edges the text no longer names: the edges are read again
     older_record: bool = False
-    # a frontmatter read without the `decisions` key after a record that had one, or whose
-    # frontmatter was not read (`anchoring.drops_decisions`): its rests_on edges end and its
-    # decision mark's parts close
+    # a frontmatter read without the `decisions` key after a record that named decisions or
+    # whose frontmatter was not read (`anchoring.drops_decisions`): its rests_on edges end
+    # and its decision mark's parts close
     drops_decisions: bool = False
 
     @property

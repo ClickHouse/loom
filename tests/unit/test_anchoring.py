@@ -20,6 +20,7 @@ from server.code.domain.anchor import Definition
 from server.code.domain.anchor_globs import matches_re2
 from server.code.domain.index import repo_documents
 from server.core.hashing import sha256_document_text
+from server.core.yaml_shape import FRONTMATTER_BYTES_MAX
 from server.knowledge.app import anchor_views, anchoring
 from server.knowledge.app.document_rules import NamespaceAnchorRules
 from server.knowledge.domain import hidden_text
@@ -1797,11 +1798,24 @@ async def test_drops_decisions_only_when_the_previous_record_named_them(world: _
     assert plan.drops_decisions
 
 
-async def test_an_unread_frontmatter_drops_no_decisions(world: _World) -> None:
-    """Fails when a revision whose frontmatter YAML is refused ends the rests_on edges and
-    closes the decision mark of the record before it, or when the next revision, read
-    and naming no decisions, leaves the edges that revision kept."""
-    first = _doc("---\ndecisions:\n  - decision:" + "a" * 16 + "\n---\n# Guide\n", namespace="docs")
+_DECISIONS_YAML = "decisions:\n  - decision:" + "a" * 16 + "\n"
+
+
+@pytest.mark.parametrize(
+    ("block", "detail"),
+    [
+        ("decisions: [\n", "frontmatter:the YAML parser raised ParserError"),
+        (_DECISIONS_YAML + "# " + "x" * FRONTMATTER_BYTES_MAX + "\n", "frontmatter_too_large"),
+    ],
+    ids=["refused", "oversize"],
+)
+async def test_an_unread_frontmatter_drops_no_decisions(
+    world: _World, block: str, detail: str
+) -> None:
+    """Fails when a revision whose frontmatter YAML is refused, or over the size bound,
+    ends the rests_on edges and closes the decision mark of the record before it, or when
+    the next revision, read and naming no decisions, leaves the edges that revision kept."""
+    first = _doc(f"---\n{_DECISIONS_YAML}---\n# Guide\n", namespace="docs")
     as_skipped = (await _plan(first)).parse
     assert as_skipped is not None
     with_pairs = {
@@ -1810,7 +1824,7 @@ async def test_an_unread_frontmatter_drops_no_decisions(world: _World) -> None:
         "properties_skipped": [],
         "fm_links": [("decisions", DECISION_ADDRESS)],
     }
-    faulty = _doc("---\ndecisions: [\n---\n# Guide\n", namespace="docs", version=2)
+    faulty = _doc(f"---\n{block}---\n# Guide\n", namespace="docs", version=2)
     fm_faulty = read_frontmatter(faulty.content)
     assert fm_faulty.fault
     for rec in (with_pairs, as_skipped):
@@ -1818,12 +1832,12 @@ async def test_an_unread_frontmatter_drops_no_decisions(world: _World) -> None:
     world.records[first.source_uri] = as_skipped
     kept = await _plan(faulty, prior=first, at=T0 + timedelta(minutes=1))
     assert not kept.drops_decisions and kept.parse is not None
+    stored = anchoring.decode_warnings(kept.parse["anchor_warnings"])
+    assert [w.detail for w in stored if w.channel == "frontmatter"] == [detail]
     world.records[first.source_uri] = kept.parse
     without = _doc("# Guide\n\nEdited.\n", namespace="docs", version=3)
     plan = await _plan(without, prior=faulty, at=T0 + timedelta(minutes=2))
     assert plan.drops_decisions
-    fm_with = read_frontmatter(first.content)
-    assert not anchoring.drops_decisions(fm_with, kept.parse)
 
 
 async def test_links_skip_decisions_pairs(world: _World) -> None:
