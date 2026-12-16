@@ -15,6 +15,8 @@ from server.clients.github import MergedPR
 from server.code.app import repo_scope
 from server.code.app.index import repo_registry
 from server.code.domain.index import repos
+from server.code.store.index import pr_decision_reads
+from server.code.store.index.pr_decision_reads import Head
 from server.code.workers import pr_history
 from server.memory.app import pr_decision_extract
 from server.memory.domain import pr_block
@@ -65,8 +67,9 @@ def _merged(body: str) -> MergedPR:
 
 
 class _Cli:
-    """The CLI's reads, stubbed: the registry, the trunk check, the forge and the
-    extractor, which records each call."""
+    """The CLI's reads, stubbed: the registry, the trunk check, the forge, the read-back
+    queue's bodies of the PR (none unless a test adds some) and the extractor, which
+    records each call and raises unless a test lets it run."""
 
     def __init__(
         self,
@@ -79,6 +82,8 @@ class _Cli:
         self.extracted: list[Any] = []
         self.forge_reads = 0
         self.body = BLOCK
+        self.queued: list[Head] = []
+        self.report: Any = None
         cfg = repo_config(
             org=ORG,
             namespace=TRUNK,
@@ -97,7 +102,13 @@ class _Cli:
 
         async def extract_pr(*a: Any, **kw: Any) -> Any:
             self.extracted.append((a, kw))
-            raise AssertionError("the extractor must not run")
+            if self.report is None:
+                raise AssertionError("the extractor must not run")
+            return self.report
+
+        async def heads(ch: Any, org: str, ns: str, prs: list[int]) -> dict[int, list[Head]]:
+            assert (org, ns, prs) == (ORG, TRUNK, [7])
+            return {7: self.queued} if self.queued else {}
 
         monkeypatch.setattr(cli, "run_connected", lambda fn, **_: asyncio.run(fn(None)))
         monkeypatch.setattr(repo_registry, "refresh_db_repos", refresh)
@@ -105,6 +116,7 @@ class _Cli:
         monkeypatch.setattr(repo_scope, "trunk_namespace_of", lambda org, ns: trunk)
         monkeypatch.setattr(pr_history, "merged_pr", merged_pr)
         monkeypatch.setattr(pr_decision_extract, "extract_pr", extract_pr)
+        monkeypatch.setattr(pr_decision_reads, "heads", heads)
 
 
 def test_extract_pr_too_short_calls_no_model(
@@ -120,6 +132,24 @@ def test_extract_pr_too_short_calls_no_model(
     assert "pr:github.com/acme/shop#7: too short" in out
     assert "read-back calls no model" in out
     assert stub.forge_reads == 1 and stub.extracted == []
+
+
+def test_a_short_edit_after_read_back_read_the_pr_is_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command skips a description cut below the minimum after read-back
+    read an earlier text of the PR: the worker reads it, so the dry run would not show
+    what read-back retires."""
+    from server.memory.app.decision_extract import ExtractReport
+
+    stub = _Cli(monkeypatch)
+    monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 280)
+    stub.queued = [Head("a" * 64, 0, datetime(2026, 9, 22, 12), 1)]
+    stub.report = ExtractReport("pr:github.com/acme/shop#7", True)
+    assert cli._cmd_extract_pr(_args()) == 0
+    assert "too short" not in capsys.readouterr().out
+    ((_a, kw),) = stub.extracted
+    assert kw["dry_run"] is True
 
 
 def test_extract_pr_branch_namespace_exits_1(
