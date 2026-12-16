@@ -66,7 +66,8 @@ import { SkillsLink } from "../components/SkillsLink";
 import { toast, toastError, toastWithId } from "../components/Toast";
 import { committedAnyway, errorLine, refusedSearchControl, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
-import { EXCLUDE_FROM_SOURCE, excludeConfirm, sourceOfTags } from "../lib/knowledgeSources";
+import { EXCLUDE_FROM_SOURCE, excludeConfirm, RECORDING_LINKS_OFF, sourceOfTags } from "../lib/knowledgeSources";
+import { useRecordingSources } from "../lib/recordingSources";
 import { sendExclusion } from "../lib/sourceExclusion";
 import {
   bulkDeleteMessage,
@@ -1621,6 +1622,13 @@ export function Documents() {
   // spends no row on them: a listed document has a word or tracks a checked repository, or
   // one is on.
   const livingShown = livingOn || checked.length > 0 || trustByRow.size > 0;
+  // The places of the rows a source synced: which of their sources are recording sources,
+  // and whether each one's links are on.
+  const sourcePlaces = useMemo(
+    () => (rows ?? []).filter((r) => sourceOfTags(r.tags)).map((r) => r.namespace || identity.namespace),
+    [rows, identity.namespace],
+  );
+  const recordingSources = useRecordingSources(identity.org, sourcePlaces);
   // The property filters offer the keys and values of the rows loaded, and show with Hide
   // replaced once a row has a property or a replacement, or one is on.
   const values = useMemo(() => propertyValues(rows ?? []), [rows]);
@@ -3005,6 +3013,7 @@ export function Documents() {
               where={across ? (whereOf.get(placeOf(r).namespace) ?? null) : null}
               draggable={besideTree}
               trust={trustByRow.get(rowKeyOf(r, across)) ?? NO_TRUST}
+              recordingLinks={recordingSources.get(r.namespace || identity.namespace)?.get(sourceOfTags(r.tags))}
             />
           ))}
         </div>
@@ -3282,6 +3291,7 @@ export function Documents() {
             sourceUri={previewEntry.source_uri}
             discussion={previewDoc.discussion}
             sourceLink={previewDoc.source_link}
+            recordingLinks={recordingSources.get(placeOf(previewEntry).namespace)?.get(sourceOfTags(previewEntry.tags))}
           />
         )}
         <div hidden={pastPanel} className="mt-4 border-t border-border">
@@ -3623,7 +3633,14 @@ interface DocRowProps {
   draggable: boolean;
   /** The document's trust word: its marks, what was not checked, or its stewardship state. */
   trust: readonly TrustPart[];
+  /** A recording source's transcript: whether its source's recording links are on, null
+   *  when its server does not say; undefined for any other document. */
+  recordingLinks?: boolean | null;
 }
+
+// The title a recording turn gives a transcript from its listing (`LISTING_TITLE_RE` in
+// server/knowledge/domain/sources.py).
+const LISTING_TITLE = /^Meeting \d{9,12} \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/;
 
 // Memoised: a hundred rows of Click UI checkboxes, badges, icons and menus rendered again
 // on every keystroke in the search.
@@ -3640,8 +3657,13 @@ const DocRow = memo(function DocRow({
   where,
   draggable,
   trust,
+  recordingLinks,
 }: DocRowProps) {
-  const name = r.title || r.original_filename || r.source_uri;
+  // A recording source's transcript titled by its listing reads its topic first; a title
+  // made from the topic already starts with it.
+  const listingTitled = recordingLinks !== undefined && !!r.topic && LISTING_TITLE.test(r.title);
+  const titled = listingTitled ? `${r.topic} · ${r.title}` : r.title;
+  const name = titled || r.original_filename || r.source_uri;
   const file = r.title ? r.original_filename || r.source_uri : "";
   const { replace, edit, remove, move } = actions;
   const toggle = writeReason === null && !reviewOnly ? actions.toggle : undefined;
@@ -3801,6 +3823,7 @@ const DocRow = memo(function DocRow({
             {r.description}
           </span>
         )}
+        {recordingLinks === false && <span className="mt-1 block text-xs text-text-muted">{RECORDING_LINKS_OFF}</span>}
       </button>
       <TrustLine parts={trust} className="mt-1" />
       <ReplacedByBadge

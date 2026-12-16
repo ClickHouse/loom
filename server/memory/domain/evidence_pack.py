@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 from server.memory.domain import code_change, served_label, session_change
 from server.memory.domain.context_layout import (
@@ -54,6 +55,9 @@ class EvidenceItem:
     # ` code_state=…` unless it is `fresh` (`code_change.shown`).
     code_state: str = ""
     use_guidance: UseGuidance | None = None
+    # The served kind state of the row the item prints (`models_kinds.KindState`), which
+    # the answer's use guidance carries; None for a row of no kind. Never printed.
+    kind_state: Any = None
     # The commit its worst link was anchored at (` rev=…` on a line that shows a state);
     # "" with no link.
     code_rev: str = ""

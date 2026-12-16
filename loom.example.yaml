@@ -1951,7 +1951,8 @@ settings:
 
   # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and
   # scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each
-  # process's data memory. [restart]
+  # process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config
+  # sets. [restart]
   # code_scip_jvm_heap_mb: 4096
 
   # Root of the JVM tier's directories: one per entry beneath it
@@ -1963,8 +1964,8 @@ settings:
 
   # --- PR history ---
 
-  # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
-  # cursor-resumable). [restart]
+  # Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an entry
+  # with `forge: git` the mirror's first-parent history; cursor-resumable). [restart]
   # code_pr_history_enabled: false
 
   # Seconds between PR-history sync passes. [restart]
@@ -4490,18 +4491,20 @@ settings:
   # search_scope_ceiling_rows: 1000000
 
   # Seconds each process keeps a namespace's vector row count for the
-  # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before
-  # counting again. [live]
+  # `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the
+  # `memory_search_bm25_codes_min_rows` read before counting again. [live]
   # namespace_scan_size_ttl_s: 300
 
   # Namespaces whose vector row count each process keeps for the
-  # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past
-  # it the count read least recently goes. [live]
+  # `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the
+  # `memory_search_bm25_codes_min_rows` read; past it the count read least recently
+  # goes. [live]
   # namespace_scan_size_max_namespaces: 4096
 
-  # Vector row counts for the `namespace_scan_ceiling_rows` flag and the
-  # `search_scope_ceiling_rows` bound running at once per process; a write or search
-  # that finds this many skips its refresh. [live]
+  # Vector row counts for the `namespace_scan_ceiling_rows` flag, the
+  # `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read
+  # running at once per process; a write or search that finds this many skips its
+  # refresh. [live]
   # namespace_scan_size_max_counts: 8
 
   # Label-propagation communities over the entity co-occurrence graph, per namespace,
@@ -5586,6 +5589,11 @@ settings:
   # Over-fetch of the codes pass on the main leg; x1 is too low (it changes the top-10
   # on a quarter of queries). [live]
   # memory_search_fact_codes_fetch_multiplier: 3.0
+
+  # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
+  # takes its fact rows codes first, where that table's fact reads are codes first; 0 =
+  # off. [live]
+  # memory_search_bm25_codes_min_rows: 1000000
 
   # `max_threads` of the main fact statement and, under the Postgres authority, of every
   # statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs

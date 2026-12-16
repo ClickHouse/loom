@@ -533,6 +533,27 @@ def test_a_version_of_a_high_key_answers_high() -> None:
     assert _judge(None, None).sensitivity == ""
 
 
+def test_the_marker_of_a_hypothesis_version_serves_no_kind_state() -> None:
+    """A refused or redacted version's marker holds no tags, so memory.list and memory.get
+    at another time serve it no kind state; the version served whole serves the state its
+    tags hold."""
+    from dataclasses import replace
+
+    from server.memory.app.get_output import past_output
+    from server.memory.app.past_time_list import _entry
+
+    version = INSTANTS.record_ns - 1
+    row = _row(version, memory_type="hypothesis", tags=["kind-status:refuted"])
+    answer = _judge(_bounds(version), _head(version), rows=[row])
+    assert answer.serves_value
+    listed = _entry(answer, row, 100).kind_state
+    assert listed is not None and (listed.kind, listed.status) == ("hypothesis", "refuted")
+    marker = replace(answer, refused=True)
+    entry = _entry(marker, row, 100)
+    assert entry.kind_state is None and "kind_state" not in entry.model_dump(mode="json")
+    assert past_output(marker, None).kind_state is None
+
+
 @pytest.mark.parametrize("op", ["memory.get", "memory.bulk_get", "memory.get_by_id"])
 async def test_a_read_of_a_version_of_a_high_key_is_labelled_and_its_receipt_holds_no_hash(
     monkeypatch: pytest.MonkeyPatch, op: str

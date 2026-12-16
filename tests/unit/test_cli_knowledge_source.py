@@ -37,6 +37,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
+    base |= {"meeting_id": [], "recording_links": False}
     return SimpleNamespace(**(base | kw))
 
 
@@ -1426,3 +1427,96 @@ def test_inspect_prints_pending_rows_and_deferred_deletions_in_words(
     assert "deferred_deletions: 2" in out and "  deleted at Zoom\t2" in out
     assert any(x.startswith("pending_changes") for x in out)
     assert "--cancel-pending pc_31" in printed.err
+
+
+# ------------------------------------------------------------------ a recording source
+
+ADD_ZOOM = ["add", "--namespace", "calls", "--org", "acme", "--name", "weekly"]
+ADD_ZOOM += ["--kind", "recording", "--meeting-id", "84512345678"]
+
+
+def _zoom_key(tmp_path: Path) -> str:
+    key = tmp_path / "zoom.json"
+    key.write_text('{"account_id": "a", "client_id": "c", "client_secret": "s"}\n')
+    return str(key)
+
+
+def test_a_recording_add_sends_its_meetings_and_the_switch_only_when_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _answers(monkeypatch, 200, {"name": "weekly", "kind": "recording"})
+    argv = [*ADD_ZOOM, "--meeting-id", "98765432101", "--credential-file", _zoom_key(tmp_path)]
+    assert _run(argv) == 0
+    assert sent == [
+        {
+            "op": "knowledge.source.add",
+            "org": "acme",
+            "namespace": "calls",
+            "name": "weekly",
+            "kind": "recording",
+            "credential": '{"account_id": "a", "client_id": "c", "client_secret": "s"}',
+            "dry_run": False,
+            "config": {"provider": "zoom", "ids": ["84512345678", "98765432101"]},
+        }
+    ]
+    assert _run([*argv, "--recording-links"]) == 0 and sent[-1]["recording_links"] is True
+    assert _run([*argv, "--no-recording-links"]) == 0 and "recording_links" not in sent[-1]
+
+
+def test_a_recording_add_takes_no_link_and_needs_a_meeting(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = ["--credential-file", _zoom_key(tmp_path)]
+    assert _run([*ADD_ZOOM, *key, "--link", LINK]) == 2
+    assert capsys.readouterr().err.strip() == cli._RECORDING_ITEMS
+    bare = ["add", "--namespace", "calls", "--name", "weekly", "--kind", "recording", *key]
+    assert _run(bare) == 2 and "--meeting-id" in capsys.readouterr().err
+    drive = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", *key]
+    assert _run([*drive, "--link", LINK, "--recording-links"]) == 2
+    assert _run([*drive, "--link", LINK, "--meeting-id", "84512345678"]) == 2
+    assert capsys.readouterr().err.strip().endswith(cli._MEETING_ID_ALONE)
+    assert calls == []
+
+
+def test_a_recording_add_whose_links_were_not_applied_ends_with_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {"name": "weekly", "kind": "recording", "ignored_args": ["recording_links"]}
+    _answers(monkeypatch, 200, answer)
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path), "--recording-links"]
+    assert _run(argv) == 1
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.strip() == cli._LINKS_NOT_ADDED
+    # Without the flag, the same answer names a field the command did not send.
+    assert _run(argv[:-1]) == 0
+
+
+def test_update_takes_no_recording_links_flag(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    update = ["update", "--namespace", "calls", "--name", "weekly"]
+    for extra in (["--recording-links"], ["--confirm", "weekly"]):
+        with pytest.raises(SystemExit) as refused:
+            _run([*update, *extra])
+        assert refused.value.code == 2
+    assert calls == [] and "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_rotate_sends_the_name_and_the_credential_read_from_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _answers(monkeypatch, 200, {"name": "weekly", "rotated_at": "2026-12-01T00:00:00Z"})
+    argv = ["rotate", "--namespace", "calls", "--org", "acme", "--name", "weekly"]
+    assert _run([*argv, "--credential-file", _zoom_key(tmp_path)]) == 0
+    assert sent == [
+        {
+            "op": "knowledge.source.rotate",
+            "org": "acme",
+            "namespace": "calls",
+            "name": "weekly",
+            "credential": '{"account_id": "a", "client_id": "c", "client_secret": "s"}',
+        }
+    ]
+    missing = str(tmp_path / "missing.json")
+    assert _run([*argv, "--credential-file", missing]) == 2 and len(sent) == 1

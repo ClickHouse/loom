@@ -1,0 +1,74 @@
+"""The committed long-task rows reproduce what the results page quotes, and the sealed texts are intact."""
+
+import hashlib
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BENCH = ROOT / "bench" / "issue_fix_long"
+RUN_OUTPUT = ROOT / "bench" / "results" / "issue_fix_long.txt"
+
+# Lines the page's table, verdicts and bullets quote: in the reader's output and in the run's own.
+QUOTED = (
+    "THE OLDER GROUP (fixes merged before 2026-07-01), read alone: 5 distinct tasks (5 graded), "
+    "23 sessions a side, resolved No Loom 16 / Loom 15 of 23 graded sessions a side",
+    "   dollars per resolved issue +10.9% [-20.7, +55.9]; "
+    "seconds per resolved issue -6.5% [-27.8, +24.7]",
+    "   dollars a session +4.0% [-4.2, +13.9]; seconds a session -12.4% [-23.8, +0.8]; "
+    "requests a session -2.2% [-7.7, +7.0]",
+    "THE DECISION RULE, the older group: dollars per resolved issue: NOT SHOWN; "
+    "seconds per resolved issue: NOT SHOWN; arm L's dollars a session are lower in 2 of 5 tasks",
+    "THE NEWER GROUP (fixes merged on or after 2026-07-01), read alone: 18 distinct tasks "
+    "(14 graded), 88 sessions a side, resolved No Loom 18 / Loom 18 of 68 graded sessions a side",
+    "   dollars per resolved issue -7.1% [-34.7, +24.0]; "
+    "seconds per resolved issue -14.9% [-42.1, +16.2]",
+    "   dollars a session -6.9% [-18.3, +5.5]; seconds a session -18.1% [-28.8, -4.0]; "
+    "requests a session -13.1% [-24.7, -1.1]",
+    "THE DECISION RULE, the newer group: seconds a session: SHOWN; dollars a session: LEVEL",
+    "      dollars a session +9.2% [+0.3, +21.6]; seconds a session -0.7% [-15.6, +14.6]; "
+    "requests a session +2.7% [-4.9, +13.6]",
+    "      dollars a session -2.3% [-15.1, +12.0]; seconds a session -7.6% [-27.4, +9.0]; "
+    "requests a session -8.4% [-22.1, +5.5]",
+    "      dollars a session +9.2% [-2.2, +22.1]; seconds a session +26.8% [+1.1, +48.4]; "
+    "requests a session +5.3% [-5.3, +16.3]",
+)
+# The sign-flip test is the reader's addition: the run's own output does not hold it.
+SIGN_FLIP = (
+    "dollars per resolved issue: p = 0.6250 over 4 tasks",
+    "seconds a session: p = 0.0157 over 18 tasks",
+    "dollars a session: p = 0.2220 over 18 tasks",
+)
+
+
+def _read(*args: str) -> str:
+    cmd = [sys.executable, str(BENCH / "read.py"), *args]
+    return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+
+
+def test_reader_selftest() -> None:
+    _read("--selftest")
+
+
+def test_rows_reproduce_what_the_page_quotes() -> None:
+    out = _read(str(ROOT / "bench/results/issue_fix_long_sessions.tsv"), str(BENCH / "tasks.json"))
+    run = RUN_OUTPUT.read_text(encoding="utf-8").splitlines()
+    for line in QUOTED:
+        assert line in out.splitlines(), line
+        assert line in run, line
+    for line in SIGN_FLIP:
+        assert line in out, line
+
+
+def test_sealed_texts_are_byte_for_byte() -> None:
+    full = hashlib.sha256((BENCH / "preregistration-full.txt").read_bytes()).hexdigest()
+    sealed = (BENCH / "preregistration.txt").read_text(encoding="utf-8")
+    assert sealed.rstrip().endswith(full)
+    assert (
+        hashlib.sha256(sealed.encode()).hexdigest()
+        == "ac08ee5e25c837972e3e1e567941cc663d3d9bfacd75a4bebb9ae1add23d48e3"
+    )
+    assert (
+        hashlib.sha256(RUN_OUTPUT.read_bytes()).hexdigest()
+        == "9b4df08687e71f4cb6b8688f9d4170d6e0b7fdd77a945fd389428a199857af3f"
+    )

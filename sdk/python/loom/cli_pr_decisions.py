@@ -105,7 +105,11 @@ def add_parser(sub: Any) -> None:
     p.add_argument(
         "number", nargs="?", type=_pr_number, help="the PR; default the branch's open PR"
     )
-    p.add_argument("--repo", help="host/owner/name; default gh's default repository, else origin")
+    p.add_argument(
+        "--repo",
+        type=_checkout.without_user_info,
+        help="host/owner/name; default gh's default repository, else origin",
+    )
     p.add_argument(
         "--apply", action="store_true", help="write the block into the description with gh"
     )
@@ -227,7 +231,7 @@ def _repository(args: argparse.Namespace, checkout: _checkout.Checkout | None) -
     checkout's origin; '' with not_readable printed when none is named."""
     if args.repo:
         repo = _checkout.canonical_remote(args.repo)
-        named = _checkout.USER_INFO.sub(r"\1", args.repo)  # never a credential
+        named = args.repo
     else:
         done = None
         if checkout and checkout.remote.startswith(f"{GITHUB}/"):

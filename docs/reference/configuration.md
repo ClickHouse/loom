@@ -552,14 +552,14 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_JAVA_PATH` | `str` | `'scip-java'` |  | The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path. |
 | `LOOM_CODE_SCIP_JVM_BIN_DIR` | `str` | `''` |  | Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only. |
 | `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS` | `int` | `7200` |  | Seconds the JVM delta harness may run before it is killed; also the pass deadline. |
-| `LOOM_CODE_SCIP_JVM_HEAP_MB` | `int` | `4096` |  | Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. |
+| `LOOM_CODE_SCIP_JVM_HEAP_MB` | `int` | `4096` |  | Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets. |
 | `LOOM_CODE_SCIP_JVM_CACHE` | `str` | `'var/jvmcache'` |  | Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>), marked as the tier's and never shared between repositories. What a pass downloads and writes there is removed after the pass. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache. |
 
 ### PR history
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_PR_HISTORY_ENABLED` | `bool` | `False` |  | Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host; cursor-resumable). |
+| `LOOM_CODE_PR_HISTORY_ENABLED` | `bool` | `False` |  | Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an entry with `forge: git` the mirror's first-parent history; cursor-resumable). |
 | `LOOM_CODE_PR_HISTORY_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between PR-history sync passes. |
 
 ### The set-wide backport report
@@ -1453,9 +1453,9 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_NAMESPACE_HEALTH_TTL_SECONDS` | `int` | `3600` |  | Seconds after which a namespace's health summary is re-audited in the background (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached summary serves the pack meanwhile, up to twice that age. 0 disables the summary and its pack section. |
 | `LOOM_NAMESPACE_SCAN_CEILING_ROWS` | `int` | `1000000` | live | Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on `degraded` and namespace.audit flags it; 0 = off. |
 | `LOOM_SEARCH_SCOPE_CEILING_ROWS` | `int` | `1000000` | live | Vector rows (every memory_embeddings row of the namespace, about two a memory) past which a memory.search or memory.search_trace that reads the whole namespace answers 422 SCOPE_TOO_LARGE and a search with namespace_scope taken_up that reads its namespaces whole leaves a taken-up namespace unread; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only flags writes and may be set lower. |
-| `LOOM_NAMESPACE_SCAN_SIZE_TTL_S` | `int` | `300` | live | Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before counting again. |
-| `LOOM_NAMESPACE_SCAN_SIZE_MAX_NAMESPACES` | `int` | `4096` | live | Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it the count read least recently goes. |
-| `LOOM_NAMESPACE_SCAN_SIZE_MAX_COUNTS` | `int` | `8` | live | Vector row counts for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound running at once per process; a write or search that finds this many skips its refresh. |
+| `LOOM_NAMESPACE_SCAN_SIZE_TTL_S` | `int` | `300` | live | Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read before counting again. |
+| `LOOM_NAMESPACE_SCAN_SIZE_MAX_NAMESPACES` | `int` | `4096` | live | Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read; past it the count read least recently goes. |
+| `LOOM_NAMESPACE_SCAN_SIZE_MAX_COUNTS` | `int` | `8` | live | Vector row counts for the `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read running at once per process; a write or search that finds this many skips its refresh. |
 | `LOOM_ENTITY_COMMUNITIES_ENABLED` | `bool` | `False` |  | Label-propagation communities over the entity co-occurrence graph, per namespace, into loom.entity_communities (read by namespace.taxonomy and graph-mode expansion). A CPU pass over every namespace's edges. |
 | `LOOM_ENTITY_COMMUNITIES_INTERVAL_SECONDS` | `int` | `21600` |  | Seconds between walks of the namespaces: the wait after the pass that reaches the end. |
 | `LOOM_ENTITY_COMMUNITIES_BEHIND_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between community passes while a walk of the namespaces is unfinished (a pass stops at three quarters of its deadline), instead of `entity_communities_interval_seconds`. |
@@ -1749,6 +1749,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_SEARCH_ABSTAIN_TOP_SIM_SCOPE` | `str` | `'first'` | live | Which cosine the abstain gate reads: "first" = the fused rank-1 row, "window" = the best cosine among returned rows. |
 | `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST` | `'auto' \| 'on' \| 'off'` | `'auto'` | live | Codes-first main fact leg (`vector_search_use_quantized_codes = 1`), safe only while loom.memory_embeddings has no patch part (ClickHouse skips the lazy rescore under patch parts). "auto" follows a 60 s system.parts probe (gauge loom.memory_embeddings.patch_parts); "on" / "off" pin it. The setting ships only where the replica probe finds it. |
 | `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` | `float` | `3.0` | live | Over-fetch of the codes pass on the main leg; x1 is too low (it changes the top-10 on a quarter of queries). |
+| `LOOM_MEMORY_SEARCH_BM25_CODES_MIN_ROWS` | `int` | `1000000` | live | Vector rows a namespace holds past which a bm25_hybrid search that reads it whole takes its fact rows codes first, where that table's fact reads are codes first; 0 = off. |
 | `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` | `int` | `0` | live | `max_threads` of the main fact statement and, under the Postgres authority, of every statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs more CPU and peak memory per statement. |
 
 ### Timeouts, budgets and caches

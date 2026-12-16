@@ -98,7 +98,15 @@ FIELD_NAMES = {
 # Enums a newer server adds values to that a client still reads: a value this build
 # does not know reads as `Unknown` instead of failing the whole response.
 OPEN_ENUMS = frozenset(
-    {"UseGuidanceReasonsItem", "UpstreamChangeChange", "UpstreamFlagChange", "SettledNoteChange"}
+    {
+        "KindStateKind",
+        "SessionBriefCloseOutputState",
+        "SetAsideReason",
+        "SettledNoteChange",
+        "UpstreamChangeChange",
+        "UpstreamFlagChange",
+        "UseGuidanceReasonsItem",
+    }
 )
 
 # A setter takes `self` and one value and returns Self, the shape of these std operator

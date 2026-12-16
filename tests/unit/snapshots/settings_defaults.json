@@ -1003,6 +1003,7 @@
  "memory_search_abstain_threshold": 0.3,
  "memory_search_abstain_top_sim_scope": "first",
  "memory_search_asserted_boost_scale": 0.03,
+ "memory_search_bm25_codes_min_rows": 1000000,
  "memory_search_bm25_live_tail": true,
  "memory_search_cell_pool_slots": 0,
  "memory_search_chunk_date_source": "session",

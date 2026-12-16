@@ -1077,3 +1077,84 @@ def test_unread_waiting_counts_leave_the_field_out(
     monkeypatch.setattr(legal_holds.store, "deferred_counts", down)
     (hold, *_) = _list().holds
     assert hold.deferred_deletions is None
+
+
+# ---- a document named by a link ----
+
+DRIVE_LINK = "https://drive.google.com/file/d/1AbC/view?usp=sharing"
+PERMALINK = "https://acme.slack.com/archives/C0123ABCD/p1701234567123456"
+THREAD = "slack://T0123ABCD/C0123ABCD/1701234567.123456"
+
+
+@pytest.fixture
+def links(monkeypatch: pytest.MonkeyPatch, corpus: HoldsWorld) -> list[list[str]]:
+    """`sources.document_addresses_in` resolving the Drive link to the stored contract and
+    the Slack permalink to its thread; each call's values recorded."""
+    from server.knowledge.app import sources
+
+    corpus.doc(THREAD, title="design thread")
+    known = {DRIVE_LINK: "docs://contract.pdf", PERMALINK: THREAD}
+    calls: list[list[str]] = []
+
+    async def resolve(org: str, ns: str, values: list[str]) -> dict[str, str | None]:
+        assert (org, ns) == (ORG, NS)
+        calls.append(list(values))
+        return {v: known.get(v) for v in values}
+
+    monkeypatch.setattr(sources, "document_addresses_in", resolve)
+    return calls
+
+
+def test_a_linked_document_is_stored_and_answered_by_its_address(
+    corpus: HoldsWorld, placing: None, links: list[list[str]]
+) -> None:
+    """Fails when the link itself is stored or hashed as the target: a hold over a link
+    keeps nothing, and the release leg's keys would name no document."""
+    out = place(_doc(DRIVE_LINK), _doc("docs://contract.pdf"), _doc(PERMALINK))
+    assert corpus.writes[0]["targets"] == [
+        ("document", "docs://contract.pdf", ""),
+        ("document", THREAD, ""),
+    ]
+    assert [t.value for t in out.hold.targets] == ["docs://contract.pdf", THREAD]
+    assert links == [[DRIVE_LINK, PERMALINK]]  # one call, only for the values not stored
+    stored = Target("document", "docs://contract.pdf")
+    assert target_key(stored) in {target_key(Target(t.kind, t.value)) for t in out.hold.targets}
+
+
+def test_stored_addresses_resolve_nothing(corpus: HoldsWorld, links: list[list[str]]) -> None:
+    place(_doc("docs://contract.pdf"), _src("a"), dry_run=True)
+    assert links == []
+
+
+def test_a_link_that_names_no_document_is_refused_with_the_link(
+    corpus: HoldsWorld, links: list[list[str]]
+) -> None:
+    nothing = "https://docs.google.com/document/d/9ZzZ/edit"
+    with pytest.raises(BadConfigError) as e:
+        place(_doc(nothing), _doc(DRIVE_LINK), dry_run=True)
+    assert e.value.extra["reason"] == "unknown_document"
+    assert e.value.extra["missing"] == [nothing]
+
+
+def test_update_adds_and_removes_a_document_by_its_link(
+    corpus: HoldsWorld, placing: None, links: list[list[str]]
+) -> None:
+    """Fails when a link to a document the hold names becomes a second target, or a
+    removal by link is refused as no target of the hold."""
+    corpus.seed(7, ("source", "a"), ("document", "docs://contract.pdf"))
+    out = update(add_targets=[_doc(DRIVE_LINK), _doc(PERMALINK)])
+    assert [t.value for t in out.hold.targets] == ["a", "docs://contract.pdf", THREAD]
+    out = update(remove_targets=[_doc(DRIVE_LINK)])
+    assert [t.value for t in out.hold.targets] == ["a", THREAD]
+
+
+def test_get_if_removed_takes_a_link_to_a_target(
+    corpus: HoldsWorld, links: list[list[str]]
+) -> None:
+    corpus.seed(7, ("source", "b"), ("document", "docs://contract.pdf"))
+    out = _get(if_removed=[_doc(DRIVE_LINK)])
+    assert [d.source_uri for d in out.documents] == ["docs://contract.pdf"]
+    assert links == [[DRIVE_LINK]]
+    # A target the hold names as given is never resolved.
+    _get(if_removed=[_doc("docs://contract.pdf")])
+    assert links == [[DRIVE_LINK]]

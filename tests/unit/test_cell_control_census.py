@@ -212,6 +212,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{LOCK_TABLE}"): 2,
         ("", "ALTER TABLE", "{LOCK_TABLE}"): 5,
     },
+    # Each process's cell row (`loom.cell_heartbeats`), upserted by its beat and swept by
+    # the workers leader.
+    "server/core/instances.py": {
+        ("", "INSERT INTO", "{CELL_TABLE}"): 1,
+        ("", "DELETE FROM", "{CELL_TABLE}"): 1,
+    },
     "server/core/namespace_write_marks.py": {("", "INSERT INTO", "{KEYS_TABLE}"): 1},
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},
     "server/core/schema/pg_migrate.py": {
@@ -387,9 +393,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_snapshot", "INSERT INTO", "{ROWS}"): 1,
         ("forget_snapshot", "DELETE FROM", "{ROWS}"): 1,
     },
-    # The turn maps of revisions no document serves: a retired version's, a failed move's copy.
+    # The turn maps of revisions no document serves: a retired version's, a failed move's
+    # copy; and a new version of a recording's map with its link set or blanked.
     "server/knowledge/store/discussion_turns.py": {
-        ("delete_revisions", "DELETE FROM", "{TABLE}"): 1
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("delete_revisions", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/gaps.py": {

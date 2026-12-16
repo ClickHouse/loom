@@ -92,14 +92,14 @@ the names it renders set a second time in `env`, `extraEnv`, `secrets.extra` or
 The pods open at most what the chart counts, and with `postgres.connectionBudget` set it
 refuses values that would not fit through a rollout ([connection
 budget](postgres.md#connection-budget)). The overlay sets `webWorkers` to 2, what the image
-picks for the chart's 2-CPU limit: three web pods of 2 processes at 11 connections each and
-the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at 13 open 92. A rollout
-adds two web pods, 44 (the new one and an old one still exiting), and no workers pod, since
+picks for the chart's 2-CPU limit: three web pods of 2 processes at 12 connections each and
+the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at 13 open 98. A rollout
+adds two web pods, 48 (the new one and an old one still exiting), and no workers pod, since
 the workers StatefulSet stops each pod before it starts the replacement; with a hook Job,
-the workers election's one session and the operator reserve that is 162. The upgrade that
+the workers election's one session and the operator reserve that is 172. The upgrade that
 replaces a workers Deployment with the StatefulSet counts every new web pod beside the old
-ones and the Deployment's 13, and needs 197 (in a render without the cluster, set
-`postgres.previousConnections: 79` for it). Set `postgres.connectionBudget` to what the
+ones and the Deployment's 13, and needs 209 (in a render without the cluster, set
+`postgres.previousConnections: 85` for it). Set `postgres.connectionBudget` to what the
 service's `max_connections` leaves for Loom. Raising `webWorkers` needs
 `resources.limits.cpu` and memory (1 GiB per process) to match.
 
@@ -135,7 +135,7 @@ A cell that holds many orgs behind `loom router serve` ([cells](../architecture/
 adds `deploy/helm/loom/values-cell.yaml` over the two overlays, and
 `deploy/helm/loom/values-cell-postgres.yaml` last, as its header shows. The last one sizes
 the web pods and Postgres connections for a cell's design peak, on a Postgres with
-`max_connections` 4000 ([sizing a cell's web
+`max_connections` 4500 ([sizing a cell's web
 tier](cell-administration.md#size-a-cells-web-tier)). The cell names its bucket with
 `--set settingsFile.document_s3_bucket=...`: `values-cell.yaml` leaves it empty, so an
 install without one refuses to start. The cell's name and the router's URL are set per cell

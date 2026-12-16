@@ -4,8 +4,8 @@
 The JVM harness executes the repository's own Maven build plugins,
 so the build is a repository job: `run_job` puts it inside the sandbox when
 the host has one, and refuses it when `LOOM_CODE_SANDBOX_REQUIRED` is set and
-the host does not. The tree the pass builds is mounted writable (a module build
-reads its parent pom and sibling modules); its `.git` and each `--readonly` path
+the host does not. The tree the pass builds is mounted writable (a root's build
+writes each module's target/); its `.git` and each `--readonly` path
 (the repository a worktree's `.git` names) are mounted read-only.
 
 The harness runs this helper from the Loom root in its own environment, so the
@@ -114,9 +114,8 @@ def main() -> int:
     if sandboxed:
         # the sandbox's scratch home is the job's own, so jvm_env.sh may write there
         env["JVM_OWN_HOME"] = "1"
-    # Every build in the pass shares one local repository: the root
-    # `mvn install` publishes sibling artifacts there for module builds to
-    # resolve. An operator's -Dmaven.repo.local in MAVEN_OPTS wins, and that
+    # Every build in the pass resolves its dependencies into one local
+    # repository. An operator's -Dmaven.repo.local in MAVEN_OPTS wins, and that
     # path must be mounted too, or the sandbox hides it from Maven.
     opts = env.get("MAVEN_OPTS", "")
     if "maven.repo.local" not in opts:
