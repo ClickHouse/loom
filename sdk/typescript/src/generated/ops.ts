@@ -1472,6 +1472,34 @@ export interface CodeDraftDocOutput {
   cost_usd?: number;
 }
 
+export interface CodeDraftTargetsInput {
+  /** Your org; '' takes the deployment's code org (LOOM_CODE_ORG). */
+  org?: string;
+  /** The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces. */
+  repo: string;
+  /** The file viewed, from the repository root, as the code index names it. */
+  path: string;
+}
+
+export interface DraftTarget {
+  path: string;
+  kind: "directory" | "module";
+  files: number;
+  source_uri: string;
+  state: "none" | "waiting" | "unknown";
+  draft_id?: string;
+  review_url?: string;
+  command: string;
+}
+
+export interface CodeDraftTargetsOutput {
+  repo: string;
+  namespace: string;
+  may_draft: boolean;
+  targets?: DraftTarget[];
+  degraded?: string[];
+}
+
 export interface CodeEditContextInput {
   include_lessons?: boolean;
   lesson_namespaces?: string[];
@@ -6780,6 +6808,7 @@ export interface TextOwner {
   link?: string;
   source_name?: string;
   source_link?: string;
+  redraft?: string;
 }
 
 export interface CoveringAnchor {
@@ -19786,6 +19815,7 @@ export type OpName =
   | "code.coverage_claim"
   | "code.diagram"
   | "code.draft_doc"
+  | "code.draft_targets"
   | "code.edit_context"
   | "code.enclosing"
   | "code.examples"
@@ -20322,6 +20352,7 @@ export interface OpMap {
   "code.coverage_claim": { input: CodeCoverageClaimInput; output: CodeCoverageClaimOutput };
   "code.diagram": { input: CodeDiagramInput; output: CodeDiagramOutput };
   "code.draft_doc": { input: CodeDraftDocInput; output: CodeDraftDocOutput };
+  "code.draft_targets": { input: CodeDraftTargetsInput; output: CodeDraftTargetsOutput };
   "code.edit_context": { input: CodeEditContextInput; output: CodeSymbolOutput };
   "code.enclosing": { input: CodeEnclosingInput; output: CodeEnclosingOutput };
   "code.examples": { input: CodeExamplesInput; output: CodeExamplesOutput };
@@ -20858,6 +20889,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.coverage_claim", group: "code", method: "coverageClaim", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1200, audit: false, readOnly: true },
   { name: "code.diagram", group: "code", method: "diagram", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2500, audit: false, readOnly: true },
   { name: "code.draft_doc", group: "code", method: "draftDoc", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, clientTimeoutMs: 150000 },
+  { name: "code.draft_targets", group: "code", method: "draftTargets", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "code.edit_context", group: "code", method: "editContext", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "code.enclosing", group: "code", method: "enclosing", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.examples", group: "code", method: "examples", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },

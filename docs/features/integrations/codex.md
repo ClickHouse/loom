@@ -206,10 +206,12 @@ Markdown that names code, and to fix what it counts
 
 A `loom:` switch typed as a prompt's first line steers one session: `loom: off-record`
 keeps the rest of it out of Loom until `loom: on-record`, `loom: no-recall` answers one
-prompt without recall, `loom: save` hands the session's recent turns to Loom now, and
-`loom: help` says where the session stands. Codex cannot block a prompt, so the plugin
-tells the agent to reply with the switch's answer; a save's hand-off runs first, within
-the hook's 15-second timeout, and what it kept arrives with the next prompt. The switches,
+prompt without recall, `loom: save` hands the session's recent turns to Loom now,
+`loom: save "<sentence>"` keeps one sentence as written, and `loom: help` says where the
+session stands. Codex cannot block a prompt, so the plugin tells the agent to reply with
+the switch's answer; a save's hand-off runs first, within the hook's 15-second timeout,
+and what it kept arrives with the next prompt. Codex shows the agent a verbatim save's
+line, quoted text included, and tells it not to carry out the lines after it. The switches,
 what they stop and what they do not are in
 [off the record](claude-code.md#off-the-record); they take effect once the plugin's
 hooks are [approved](#approve-the-hooks).

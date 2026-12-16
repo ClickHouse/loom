@@ -2666,6 +2666,12 @@ class ExtractionSettings(BaseModel):
     observe_extract_max_pass_seconds: float = Field(default=900.0, gt=0)
     # Most transition events written per distilled session.
     observe_extract_max_events_per_session: Annotated[int, LIVE] = 12
+    # Seconds a failed or empty ready session waits before a pass retakes it, doubled per
+    # further failure up to the cap; the default outlasts a pass and its interval. Above 0.
+    observe_extract_backoff_base_seconds: Annotated[int, LIVE] = Field(default=1800, gt=0)
+    # Longest wait, in seconds, of a ready session whose distillation keeps failing.
+    # Above 0.
+    observe_extract_backoff_cap_seconds: Annotated[int, LIVE] = Field(default=6 * 3600, gt=0)
     # Tool names (case-insensitive globs, comma-separated) whose
     # observations are stored content-less and already distilled: loom's own MCP tools
     # (observing one copies a memory outside the key the user can delete) and the
@@ -7409,6 +7415,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # measured; estimated at about 3 s p95 at 500 files. A purpose model's wait is not
     # Loom time. A tree call is the "tree" shape.
     "code.draft_doc": 60000,
+    # Explore's draft buttons: one key-range count over the file's module (the whole
+    # repository's files for a root file), a cached role read and, for a maintainer, two
+    # draft-state reads of at most two addresses. Not measured.
+    "code.draft_targets": 1000,
     # <=200 locations -> <=10 batched symbol-table reads
     "code.enclosing": 800,
     "code.examples": 500,

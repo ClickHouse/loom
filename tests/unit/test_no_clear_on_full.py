@@ -186,6 +186,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/worklist.py::_running": _IN_FLIGHT,
     "server/memory/app/worklist.py::_waiting": _IN_FLIGHT,
     "server/memory/store/usage.py::_IN_FLIGHT": _IN_FLIGHT,
+    "server/memory/workers/observe_extract.py::_backoff": _PRUNED,
     "server/memory/workers/structured_profile.py::_backoff": _PRUNED,
     "server/memory/workers/structured_profile.py::_namespace_backoff": _PRUNED,
     "server/memory/workers/structured_profile.py::_refused": _PRUNED,

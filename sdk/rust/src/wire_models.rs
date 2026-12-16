@@ -2311,6 +2311,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("code.draft_doc", false, false, &["namespace", "org"], &[]),
+    ("code.draft_targets", true, true, &["org"], &[]),
     ("policy.set", true, false, &["namespace", "org"], &[]),
     ("policy.list", true, true, &["namespace", "org"], &[]),
     ("policy.delete", true, false, &["namespace", "org"], &[]),
@@ -4521,6 +4522,8 @@ pub struct TextOwner {
     pub source_name: String,
     #[serde(default = "default_text_owner_source_link")]
     pub source_link: String,
+    #[serde(default = "default_text_owner_redraft")]
+    pub redraft: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15920,6 +15923,86 @@ impl CodeDraftDocInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodeDraftDocOutput>, crate::CallFailure> {
         client.call("code.draft_doc", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DraftTargetKind {
+    #[serde(rename = "directory")]
+    Directory,
+    #[serde(rename = "module")]
+    Module,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DraftTargetState {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DraftTarget {
+    pub path: String,
+    pub kind: DraftTargetKind,
+    pub files: Integer,
+    pub source_uri: String,
+    pub state: DraftTargetState,
+    #[serde(default = "default_draft_target_draft_id")]
+    pub draft_id: String,
+    #[serde(default = "default_draft_target_review_url")]
+    pub review_url: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeDraftTargetsOutput {
+    pub repo: String,
+    pub namespace: String,
+    pub may_draft: bool,
+    #[serde(default = "default_code_draft_targets_output_targets")]
+    pub targets: Vec<DraftTarget>,
+    #[serde(default = "default_code_draft_targets_output_degraded")]
+    pub degraded: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeDraftTargetsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub repo: String,
+    pub path: String,
+}
+impl CodeDraftTargetsInput {
+    pub fn new(repo: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            repo: repo.into(),
+            path: path.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeDraftTargetsOutput>, crate::CallFailure> {
+        client.call("code.draft_targets", &self, options).await
     }
 }
 
@@ -97907,6 +97990,9 @@ fn default_text_owner_source_name() -> String {
 fn default_text_owner_source_link() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_text_owner_redraft() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_get_output_text_owner() -> Option<TextOwner> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -100559,6 +100645,18 @@ fn default_code_draft_doc_output_degraded() -> Vec<String> {
 }
 fn default_code_draft_doc_output_cost_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
+}
+fn default_draft_target_draft_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_target_review_url() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_draft_targets_output_targets() -> Vec<DraftTarget> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_draft_targets_output_degraded() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_symbol_output_lead() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
