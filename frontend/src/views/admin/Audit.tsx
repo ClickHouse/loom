@@ -59,6 +59,7 @@ import {
   letsBackInOnly,
   mergeRows,
   retentionLabel,
+  rulesLabel,
   subjectRecord,
   type AuditItem,
   type SourceKinds,
@@ -212,6 +213,9 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "knowledge.source.set_retention":
       return `${retentionLabel(subject)} for ${s("name")}`;
+    case "knowledge.source.set_rules":
+      // Ids and kinds only: the row never holds a rule's value or note.
+      return `${rulesLabel(subject)} for ${s("name")}`;
     case "knowledge.source.exclude": {
       // Counts only: the row holds the addresses' hashes, never an address or a title.
       const docs = (k: string) => {
@@ -255,6 +259,11 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "erasure.request":
       return `Erasure request for ${s("subject_id") || s("user_id")}`;
+    case "erasure.speaker_preview": {
+      // The subject holds the namespaces and counts, never an identifier.
+      const n = Number(s("documents"));
+      return `Speaker erasure previewed${s("documents") ? ` (${n} document${n === 1 ? "" : "s"})` : ""}`;
+    }
     case "claim_release":
       return `Released namespace ${s("namespace")} for re-claim`;
     case "auth.signup":

@@ -374,7 +374,7 @@ async def test_gate_closed_answers_503(world: World, monkeypatch: pytest.MonkeyP
 async def test_the_transports_default_namespace_is_no_target(world: World) -> None:
     """The transport fills an absent `namespace` of a code op with the deployment's default
     code namespace; the documents still go to the named repository's trunk."""
-    (op,) = OPERATIONS
+    (op,) = [o for o in OPERATIONS if o.name == "code.draft_doc"]
     filled = gates.with_target(
         op,
         CodeDraftDocInput(org="acme", repo="acme/shop", path="svc"),

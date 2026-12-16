@@ -62,6 +62,7 @@ from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
@@ -188,6 +189,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
         elif self.coverage is None:
             data.pop("coverage", None)
         without_unset_trust(data, self)
+        if self.use_guidance is None:
+            data.pop("use_guidance", None)
         # Then the caller's field whitelist, when one was sent.
         return _project_fields(data, self._projection)
 
@@ -313,6 +316,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
     caller_review: CallerReview | None = None
+    # For a decision row, how to use it: follow, validate as a lead or recheck its source,
+    # with the reasons. Left out for a row that is no decision.
+    use_guidance: UseGuidance | None = None
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -474,11 +480,11 @@ class MemorySetInput(_Identity):
     value: dict[str, Any] | list[Any] | str | int | float | bool
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Explicit entities for a point write. Stored (lowercased) on the embedding
     # row so memory.timeline / entity_filter can find it without waiting on LLM
     # extraction — which never tags a point write under a fake/keyless provider.
-    entities: list[str] = Field(default_factory=list)
+    entities: list[str] = Field(default_factory=list, fail_fast=True)
     # The (subject, relation, object) facts the value states, written to the fact
     # graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued
     # fact closes the older one it replaces and, under `newest_wins`, retires the rows
@@ -657,6 +663,9 @@ class MemorySetOutput(BaseModel):
     # a merge or a dry run). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
+    # Not on the wire: the row this write stored, for an in-process caller that ranks it
+    # without reading it back (`standing.behind`); empty when nothing was stored.
+    _row: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
 class MemoryDeleteInput(_Identity):
@@ -818,8 +827,9 @@ class MemoryAutoRetirement(BaseModel):
     # When the retirement was recorded.
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
-    # `newest_wins_contradiction`, `value_update`, or `kept_in_review` (its writer kept a
-    # session memory that replaces it).
+    # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
+    # session memory that replaces it) or `decision_supersedes` (a decision.record named it
+    # in `supersedes`).
     reason: str
     memory_id: str
     memory_key: str
@@ -979,7 +989,7 @@ class MemoryListInput(_Identity):
     sort_by: Literal["recency", "score"] = "recency"
     # With `sort_by: score`, the most entries per memory type (`{"principle": 5}`);
     # a type not named, or at 0, is uncapped. Ignored for `recency`.
-    quotas: dict[str, int] | None = None
+    quotas: dict[str, int] | None = Field(default=None, fail_fast=True)
     # Also return tombstoned rows (within the 14d grace window) for recovery views.
     include_tombstoned: bool = False
     # `status='duplicate'` rows are skipped (their canonical is
@@ -1276,6 +1286,8 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
+        if self.use_guidance is None:
+            data.pop("use_guidance", None)
         return without_unset_trust(data, self)
 
     # False when no live row carries this id in the org, the caller cannot read its
@@ -1376,6 +1388,9 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
     caller_review: CallerReview | None = None
+    # For a decision row, how to use it: follow, validate as a lead or recheck its source,
+    # with the reasons. Left out for a row that is no decision.
+    use_guidance: UseGuidance | None = None
 
 
 class MemoryUpdateByIdInput(BaseModel):
@@ -1390,10 +1405,10 @@ class MemoryUpdateByIdInput(BaseModel):
     # Replace the row's tags / concept keys (None = keep). The whole row is
     # re-emitted either way (ReplacingMergeTree) and its embedding is
     # recomputed.
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, fail_fast=True)
     # Replace the row's code concepts (symbol, library and error names); None keeps
     # them.
-    concepts: list[str] | None = None
+    concepts: list[str] | None = Field(default=None, fail_fast=True)
     # No-clobber precondition; same shape as MemorySetInput.if_match_sha256.
     if_match_sha256: str = ""
     # Char cap, same as MemorySetInput. Write-through: pass back the row's current
@@ -1404,7 +1419,7 @@ class MemoryUpdateByIdInput(BaseModel):
     revive: bool = False
     # Entities the new value names: [] names none, and unset keeps the row's entities the
     # new value still names.
-    entities: list[str] | None = None
+    entities: list[str] | None = Field(default=None, fail_fast=True)
     # The facts the new value states, as MemorySetInput.relations; [] states none.
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
@@ -1528,10 +1543,10 @@ class MemoryUpdateInput(BaseModel):
     # the row's own run_id.
     run_id: str = Field(default="", max_length=128)
     # Replace the row's tags (lowercased); None keeps them, [] clears them.
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, fail_fast=True)
     # Replace the row's code concepts (symbol, library and error names); None keeps
     # them.
-    concepts: list[str] | None = None
+    concepts: list[str] | None = Field(default=None, fail_fast=True)
     # New confidence for the written version (None = keep the row's).
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     # Why the fact changed — lands in the audit row (audit=True), not on the memory.
@@ -1546,7 +1561,7 @@ class MemoryUpdateInput(BaseModel):
     revive: bool = False
     # Entities the new value names: [] names none, and unset keeps the row's entities the
     # new value still names.
-    entities: list[str] | None = None
+    entities: list[str] | None = Field(default=None, fail_fast=True)
     # The facts the new value states, as MemorySetInput.relations; [] states none.
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN

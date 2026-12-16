@@ -232,7 +232,34 @@ stored and found (`server/memory/domain/memory_types.py`):
   `memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.stack`,
   `context.pack` and `namespace.worklist`: its kind, its status (a hypothesis `open`,
   `supported` or `refuted`, an experiment `planned` or `done`) and, while it is set aside,
-  the reason. A decision's stage stays in `stage`.
+  the reason. A decision's stage stays in `stage`. `requirement.record` and
+  `hypothesis.record` write such rows with a record of their fields
+  ([recorded requirements and hypotheses](../features/tasks-and-decisions.md#recorded-requirements-and-hypotheses)).
+  A hypothesis's status is the latest of its writer's stated status and the `supports`,
+  `validates` or `refutes` links into it from experiment rows. A link written later is
+  read the next time a record at the key recomputes the status (any writer's first record
+  of the key, a record over a row nothing assessed, or a record with `status`), and each
+  recompute sets every hypothesis row at the key.
+- **Refuted and set-aside rows** stay findable, and every printed line that serves one
+  carries its label:
+  `(refuted by exp:latency-run, 14 Dec)`,
+  `(refuted by its writer, 14 Dec)`,
+  `(set aside: priorities changed, 14 Dec)` or
+  `(set aside: a constraint, "infra budget cut", 15 Dec)`.
+  Only an out-of-date or contradicted label takes its place, and a row both refuted and
+  set aside prints the refuted one. Its `use_guidance` is `inspect_only`, with reason
+  `evidence_refuted` or `not_pursued`. A search serves it below current rows of equal
+  relevance, moved as a memory whose code changed is
+  (`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
+  Session start, with a query or without, both sections of `memory.stack` (pinned rows
+  included), profiles, the lessons a code read shows and the rows a review brief lists
+  leave it out; `memory.for_file` prints a refuted or set-aside decision or constraint on
+  one capped line, never whole, and never marks it `binding`. A drafted document
+  (`code.draft_doc`) does not filter it: it lists a set-aside decided decision as one
+  that governs its files and counts a set-aside proposed one as undecided. The refuted
+  label's legend part points at `memory.chain`, an op a later release adds: until then
+  the server answers it as an unknown operation, and `memory.get` on the row's key and on
+  the experiment its label names is the read.
 - **A `procedural` write** whose value is not a procedure body (a non-empty `situation`
   and at least two `steps`) is stored as `semantic`, tagged `retyped_from:procedural`,
   and the response says so in `retyped_from`.
@@ -409,7 +436,8 @@ can be exceeded. The answer also names the rows the block prints, each with its 
 (`printed`): a reader that keeps what a session was already given, as the coding plugins
 do, takes a line the session holds out and adds no block that holds nothing new. A team
 row, a decision and a constraint are marked `binding`, and the reader leaves those in
-under every file. The MCP result leaves `printed` out, since `rendered` holds the lines.
+under every file; a refuted or set-aside one is held to the budget as the other rows are,
+and is not `binding`. The MCP result leaves `printed` out, since `rendered` holds the lines.
 
 With `include_taken_up: true` the lookup also reads the memory namespaces the caller
 [took up](../features/namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces),
@@ -1127,8 +1155,10 @@ with what it holds now:
 
 One hop counts: a change two links away raises nothing. An edge belongs to a key pair, so
 every writer's row at the resting key rests on it. A read that cannot check in time serves
-the memory without a note and names `upstream_unavailable` in `degraded`; past-time reads
-carry no note.
+the memory without a note and names `upstream_unavailable` in `degraded`. Under the Postgres
+memory authority, a read that finds an upstream write ClickHouse does not hold yet first
+waits for it, up to `LOOM_PG_PROJECTION_WAIT_MS`, and reads again. Past-time reads carry no
+note.
 
 Readers see the note as `upstream_changes` on `memory.get` (the changed upstream row, the
 change, when and by whom, the row that replaced it as `successor`, and `keep_call`, the call
@@ -1265,7 +1295,7 @@ unattested `external` rows out of its synthesis
 | The resumable state of one line of work                    | **Session briefs**, `session.brief_*`               | A brief is restored by choice, never ranked into another task's answer.                             |
 | A document, spec or runbook; anything over a few kilobytes | **Knowledge**, `knowledge.add` / `knowledge.upsert` | Documents are chunked by heading; a memory is embedded from an excerpt of at most 1,200 characters. |
 | A chat turn log                                            | **Conversations**, `conversation.*`                 | Turns are evidence, not beliefs; `memory.recall` reads the turns an extraction used.                |
-| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field and filter exactly.                                                     |
+| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field (a kind's record is restated whole) and filter exactly.                 |
 | Always-loaded persona or preferences                       | **Profile**, `profile.*`                            | Fetched by label every time; ranking it against questions wastes the slot.                          |
 
 For documents: store the document in knowledge and write one short memory under a

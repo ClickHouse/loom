@@ -15,6 +15,8 @@ import {
   channelName,
   channelStatusWords,
   copiesWithheld,
+  DELETED_FOR_GOOD_CHIP,
+  deletedForGoodCount,
   detailsHidden,
   effectiveRetentionLine,
   DOCUMENTS_IN_LIBRARY,
@@ -36,13 +38,18 @@ import {
   letInLabel,
   NO_DOCUMENT_LIMIT,
   NONE_EXCLUDED,
+  OPEN_THE_RULE,
   participantsUnavailableLine,
   pendingChangeLine,
   PRIVACY_AND_RETENTION,
   PRIVACY_WORDS,
+  turnTimesLine,
   RECORDING_LINKS_LABEL,
+  RESTORABLE_CHIP,
   retentionSummary,
   RETIREMENT_HELD,
+  ruleCountLine,
+  ruleLabel,
   SHOW_ITS_DOCUMENTS,
   SIGN_IN_TO_EXCLUDE,
   slackChannelsOf,
@@ -62,6 +69,7 @@ import { fmtInt, listTimeTitle } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { waitingDeletions } from "../lib/legalHolds";
 import { sendExclusion, type ExclusionAction } from "../lib/sourceExclusion";
+import { rulesInOrder } from "../lib/sourceRules";
 import { useStore } from "../lib/state";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { NameBadge } from "../components/AgentBadge";
@@ -305,6 +313,8 @@ export function SourceDetailsDialog({
   // Bumped when Privacy and retention… changed the source: the details are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  // Open the rule: Privacy and retention… opens at that rule's Remove….
+  const [privacyAt, setPrivacyAt] = useState<{ rule: string } | undefined>(undefined);
   useAbortableEffect(
     (signal, live) => {
       inspectKnowledgeSource({ org, namespace }, name, { signal })
@@ -396,6 +406,7 @@ export function SourceDetailsDialog({
   const ownerLive =
     !hidden && detail?.credential_mode === "connected" && detail.owned_by_caller === true && rule.token !== "";
   const copies = [rule.copy, rule.later].filter(Boolean);
+  const turnTimes = detail ? turnTimesLine(detail.kind, detail.time_precision_counts) : "";
   // The files a required regression suite holds, as the server listed them to this caller;
   // a source whose copies are in a mirror, and an older server, answer none.
   const held = detail?.sync.checks_held ?? [];
@@ -418,6 +429,11 @@ export function SourceDetailsDialog({
   // sync block read when the details opened says.
   const unreadable =
     !written && !!detail && !!exclusions && exclusions.length === 0 && exclusionsUnreadable(detail.sync);
+  // Excluded lists every rule beside the restorable exclusions: an admin each rule by
+  // number with what it deleted and Open the rule, anyone else how many rules there are.
+  const rules = detail?.rules ? rulesInOrder(detail.rules) : null;
+  const ruleTotal = rules ? rules.length : Object.values(detail?.rule_counts ?? {}).reduce((n, c) => n + c, 0);
+  const excludesNothing = !unreadable && (exclusions?.length ?? 0) === 0 && ruleTotal === 0;
   // Why this caller's exclusion buttons send nothing; null when they do.
   const reason = detail ? (exclusionRefusal(detail, caller, noun) ?? (expired ? SIGN_IN_TO_EXCLUDE : null)) : null;
   // An assigned source's copies are withheld: its badge says so, as its list row does.
@@ -499,6 +515,9 @@ export function SourceDetailsDialog({
             {detail.kind === "recording" && detail.recording_links !== undefined && (
               <MetaRow label={RECORDING_LINKS_LABEL}>{detail.recording_links ? "On" : "Off"}</MetaRow>
             )}
+            {/* How many of its transcripts place each turn in time; a mirrored source's are
+                counted for nobody, so it answers none. */}
+            {!!turnTimes && <MetaRow label="Turn times">{turnTimes}</MetaRow>}
             {/* Answered to a namespace admin alone: the holds that name the source, and its
                 documents any hold preserves. */}
             {detail.on_hold || detail.documents_on_hold || waiting.total ? (
@@ -644,7 +663,14 @@ export function SourceDetailsDialog({
             )}
           </MetaList>
           {takesControls(detail) ? (
-            <PrivacySummary detail={detail} admin={caller.admin} onEdit={() => setPrivacyOpen(true)} />
+            <PrivacySummary
+              detail={detail}
+              admin={caller.admin}
+              onEdit={() => {
+                setPrivacyAt(undefined);
+                setPrivacyOpen(true);
+              }}
+            />
           ) : (
             cascadeLine(detail.cascade) && <p className="text-sm text-text-muted">{cascadeLine(detail.cascade)}</p>
           )}
@@ -760,32 +786,69 @@ export function SourceDetailsDialog({
               <SectionHeading
                 label={EXCLUDED_HEADING}
                 level={3}
-                count={unreadable ? undefined : exclusions.length}
+                count={unreadable ? undefined : exclusions.length + ruleTotal}
                 id={excludedId}
                 focusable
               />
+              {excludesNothing && <p className="text-sm text-text-muted">{NONE_EXCLUDED}</p>}
               {unreadable ? (
                 <p className="text-sm text-text-muted">{EXCLUSIONS_UNREADABLE_LINE}</p>
-              ) : exclusions.length === 0 ? (
-                <p className="text-sm text-text-muted">{NONE_EXCLUDED}</p>
               ) : (
-                <CutList
-                  items={exclusions}
-                  keyOf={(e) => e.source_uri}
-                  className="mt-1 max-h-64 overflow-y-auto divide-y divide-border"
-                  rowClassName="flex items-center gap-2 py-1.5 text-xs"
-                >
-                  {(e) => (
-                    <>
-                      <span className="min-w-0 flex-1">
-                        <span className="block break-words">{e.title || e.document_id}</span>
-                        {e.title && <span className="block break-all font-mono text-text-muted">{e.document_id}</span>}
-                      </span>
-                      {changeButton("let-in", e.source_uri, e.title || e.document_id)}
-                    </>
-                  )}
-                </CutList>
+                exclusions.length > 0 && (
+                  <CutList
+                    items={exclusions}
+                    keyOf={(e) => e.source_uri}
+                    className="mt-1 max-h-64 overflow-y-auto divide-y divide-border"
+                    rowClassName="flex items-center gap-2 py-1.5 text-xs"
+                  >
+                    {(e) => (
+                      <>
+                        <span className="min-w-0 flex-1">
+                          <span className="block break-words">{e.title || e.document_id}</span>
+                          {e.title && (
+                            <span className="block break-all font-mono text-text-muted">{e.document_id}</span>
+                          )}
+                        </span>
+                        <Badge text={RESTORABLE_CHIP} state="neutral" size="sm" />
+                        {changeButton("let-in", e.source_uri, e.title || e.document_id)}
+                      </>
+                    )}
+                  </CutList>
+                )
               )}
+              {rules && rules.length > 0 && (
+                <ul className="mt-1 divide-y divide-border">
+                  {rules.map((r) => (
+                    <li key={r.rule_id} className="flex items-center gap-2 py-1.5 text-xs">
+                      <span className="min-w-0 flex-1 break-words">
+                        Rule {r.rule_id} · {ruleLabel(r)}
+                      </span>
+                      <Badge
+                        text={
+                          r.kind === "document" && r.removed > 0
+                            ? DELETED_FOR_GOOD_CHIP
+                            : deletedForGoodCount(r.removed)
+                        }
+                        state="neutral"
+                        size="sm"
+                      />
+                      <Button
+                        type="secondary"
+                        htmlType="button"
+                        className="shrink-0"
+                        aria-label={`${OPEN_THE_RULE}: ${r.rule_id}`}
+                        onClick={() => {
+                          setPrivacyAt({ rule: r.rule_id });
+                          setPrivacyOpen(true);
+                        }}
+                      >
+                        {OPEN_THE_RULE}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {!rules && ruleTotal > 0 && <p className="mt-1 text-sm">{ruleCountLine(ruleTotal)}</p>}
             </section>
           )}
         </div>
@@ -802,6 +865,7 @@ export function SourceDetailsDialog({
             namespace={namespace}
             source={detail}
             layer="confirm"
+            openAt={privacyAt}
             onChanged={() => {
               setNonce((n) => n + 1);
               onChanged();

@@ -215,6 +215,24 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     write retires it under `newest_wins` (a templated substitution or the same key) or
     the value-update pass retires it behind a later-dated row. A pinned row is decided.
 
+    An event `observe_extract` distils (source trace `observe.extract:event:…`, the
+    only transcript row that reaches a conflict check: an `observe.record` slice has no
+    embedding) is a step record of a run, not a claim, and the events of one run read
+    alike. It disputes nothing wherever an undecided row disputes nothing, the event read
+    by `memory_stage.is_distilled_event` (`disputes_nothing` over a row): the event's own `conflict` or `refines` answers `clear` with no peers in
+    `memory_stage.undisputed`, so it marks neither itself nor a peer `conflicted` and its
+    `refines` retires no row; its revision probes no restatement (`restates._disputes`,
+    `set_retired_text`, `bulk_retired_texts`, `update` with `is_distilled_event`); in a
+    bulk it retires no templated sibling and no value-update neighbour
+    (`_bulk_intra_batch_pairs`, `_value_update_rows`), is owed no judgement and makes no
+    later close sibling owed one (`same_key_mark`, `_bulk_mark_same_key`). The resolver
+    judges an event already flagged as before. The test reads the source
+    trace, not the tags: only the distiller writes that trace, while an extracted fact
+    may carry an `observation` tag; a writer that sets the trace opts only its own row
+    out, as `decision:proposed` does. A decided write still disputes an event peer:
+    unlike an idea, an event is not left out of the peer statements, since a claim
+    close to a step record is rare.
+
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))
     is a Revise of that row through `memory.update_by_id`'s write
@@ -2125,17 +2143,17 @@ stamped as this delete's own tombstone, unless this delete's tombstone already c
 every column of that row a copy would carry, the remover's own stamps aside (that remover
 took the very row it checked), so a restore brings back the row it removed and a write
 after it lifts over the copy as over this tombstone. Under the Postgres authority the delete
-reads the key's history once ClickHouse holds every row of the key committed (a write that
-creates the key answers at its commit, before ClickHouse has its row). The delete's own call
-does not wait for its own tombstone, which the check sets aside; a retry and the background
-worker do, since they look for it. Other keys' rows are neither waited for nor published by
-the wait, which publishes only the key's own rows whose delivery lease ran out. A wait that
-runs out answers 503 and leaves the check owed. The worker's checks of one pass share one
-wait budget: once it is spent, a check whose key is still unpublished fails at once rather
-than hold the key's lock through a wait of its own. A write below the head never becomes the
-head there, so a row is copied back only when the head is this delete's tombstone, and only
-over that very head: a write since refuses the copy. The delete's own call runs its check
-again and answers 503 only after a second refusal; a retry or the worker leaves it owed.
+reads the key's history once ClickHouse holds every row of the key committed (a write can
+answer at its commit, before ClickHouse has its row). The delete's own call does not wait
+for its own tombstone, which the check sets aside; a retry and the background worker do,
+since they look for it. Other keys' rows are neither waited for nor published by the wait,
+which publishes only the key's own rows whose delivery lease ran out. A wait that runs out
+answers 503 and leaves the check owed. The worker's checks of one pass share one wait
+budget: once it is spent, a check whose key is still unpublished fails at once rather than
+hold the key's lock through a wait of its own. A write below the head never becomes the head
+there, so a row is copied back only when the head is this delete's tombstone, and only over
+that very head: a write since refuses the copy. The delete's own call runs its check again
+and answers 503 only after a second refusal; a retry or the worker leaves it owed.
 
 Only when the key did not move on does the delete stand and retire the removed version's
 vectors and chunks: every chunk row its value's passages can hold (`passage_identities`:
@@ -2800,6 +2818,19 @@ counts down and removes, in the same transaction, each assistant rule it leaves 
 supporter, so its census counts the user's supporter rows and the org's curator drafts whose
 report is gone, not unsupported rules
 ([storage layout](storage-layout.md#the-postgres-tables)).
+
+Under the Postgres authority the one-time step `learnings_copied` copies the rows a
+ClickHouse-only build left in the two ClickHouse tables before any process serves
+(`server/memory/app/learnings_boot.py`), in `loom migrate` or at the first boot. It copies
+a page of namespaces at a time, and each namespace a page of rows at a time under the org's
+definition lock held shared: the supporter rows first, one per user and session, the
+earliest where two filings raced, then each candidate at its latest version, which an older
+copy never overwrites. A copied assistant rule's support counts are set from all its
+supporter rows in Postgres, and one that holds its rule with no supporter is what a user
+erasure leaves of it: not copied while pending, and copied blank once decided. The
+ClickHouse rows stay, so the erasure steps above still delete them, and a redaction of a
+copied candidate blanks them before the Postgres row
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 370).
 
 Private definition candidates retain their original proposal time in every version.
 Claim, model-completion and review writes share an org lease with the namespace queue

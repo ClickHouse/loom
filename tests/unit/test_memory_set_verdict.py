@@ -329,6 +329,18 @@ async def test_a_clear_write_has_an_empty_next_and_no_peers(monkeypatch) -> None
 
 
 @pytest.mark.asyncio
+async def test_the_answer_holds_the_stored_row_for_in_process_callers(monkeypatch) -> None:
+    # Off the wire: a caller ranks the row it wrote without reading it back.
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    out = await write_mod.handle_memory_set(_input())
+    [stored] = [row for table, rows in ch.inserts if table == "loom.memory" for row in rows]
+    assert out._row == stored and out._row["memory_id"] == out.memory_id
+    assert "_row" not in out.model_dump()
+    dry = await write_mod.handle_memory_set(_input(dry_run=True))
+    assert dry.noop is True and dry._row == {}
+
+
+@pytest.mark.asyncio
 async def test_a_merge_is_a_noop_with_an_evidence_event(monkeypatch) -> None:
     ch, calls = _wire(
         monkeypatch,

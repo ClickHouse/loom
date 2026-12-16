@@ -96,7 +96,7 @@ class MemorySearchInput(BaseModel):
     ) = None
     # OR-filter on tags (set semantics). Empty = no tag filter. Prefer tags over
     # memory_type for any discrimination finer than the coarse type enum.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Which rows to read: "private" = per-agent rows (narrowed to `agent` when it names
     # one), "shared" = rows promoted to the namespace's shared scope. Under either, a
     # governed definition whose term or alias the query names is served first.
@@ -189,7 +189,7 @@ class MemorySearchInput(BaseModel):
     # Memories page passes ["memory"]: it renders memory cards and never a
     # session digest. "memory" is always searched; "sessions" gates
     # the session-summary legs. Hidden from the MCP listing.
-    legs: list[Literal["memory", "sessions"]] | None = None
+    legs: list[Literal["memory", "sessions"]] | None = Field(default=None, fail_fast=True)
     # Record append-only recall usage for every returned row (powers recall_count /
     # last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory).
     # Default ON so MCP callers, which wouldn't otherwise set it, still get telemetry.
@@ -292,7 +292,7 @@ class MemorySearchInput(BaseModel):
     # Hard-demote: rows whose `tags` intersect this list are pushed to the
     # bottom of the ranking (large negative term) but NOT dropped — for
     # known-noise markers (e.g. "recurring_false_positive") that still surface.
-    demote_tags: list[str] = Field(default_factory=list)
+    demote_tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Decayed-reinforcement boost overrides (None → server default). weight sizes
     # the boost from reinforcement_count (recall + positive memory.outcome),
     # half_life_days sets how fast it decays since last reinforcement.
@@ -700,6 +700,9 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # A memory it rests on changed and nobody holds it: `code_change.rank_down` moves it as
     # it moves a row whose code changed (under chronological intent the mark is spent).
     _upstream_ranked_down: bool = False
+    # A refuted or set-aside row: `code_change.rank_down` moves it below current rows of
+    # equal relevance as it moves a row whose code changed; it stays findable.
+    _kind_ranked_down: bool = False
     # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
     _code_settled: bool = False
     # Its upstream state (`upstream.notes_for_rows`), which its use guidance reads.
@@ -1188,7 +1191,7 @@ class MemoryAggregateInput(_Identity):
     # Up to 3 value JSON field names to group by; empty = one row over all matches.
     group_by: list[str] = Field(default_factory=list, max_length=3)
     # Equality filter on JSON-extracted string fields; the identity tuple is always ANDed in.
-    filter: dict[str, str] = Field(default_factory=dict)
+    filter: dict[str, str] = Field(default_factory=dict, fail_fast=True)
     limit: int = Field(default=100, ge=1, le=1000)  # SQL also hardcodes a LIMIT 1000 floor
 
 

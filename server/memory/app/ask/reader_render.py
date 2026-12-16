@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from server.memory.domain import code_change, served_label
+from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     author_label,
     dispute_item_line,
@@ -73,19 +74,21 @@ def render_reader_block(
     order `memory.ask` would read them for this question (chronological for
     temporal questions, rank order otherwise). A hit with use guidance names its next
     step after its key (`[use: <step>]`): the excerpt follows the type and the code note,
-    and nothing but a restatement note follows the excerpt, so a row served short ends
-    with its cut mark (`cut_mark.marked`). A hit from `label_namespace`
+    and nothing but a restatement note follows the excerpt on its line, so a row served
+    short ends with its cut mark (`cut_mark.marked`). A meeting decision's words no person
+    checked follow on lines indented under it, one `Check …` line each
+    (`check_flags.check_lines`). A hit from `label_namespace`
     names it beside its type: `(decision, code-acme)`. A hit that names code says
     before its excerpt which state its code is in, the commit its link was anchored
     at and the day it was written, and one whose code is now at another name or path
-    says where (`code_change.hit_note`). An undecided, out-of-date or upstream-changed hit
-    carries its label (`served_label.line_label`) before its served text
-    (`served_label.text`), and no `[use: …]`: a step beside the label would be a second
-    instruction on one line. An out-of-date or upstream-changed hit prints no code note,
-    and an out-of-date one names the writer of a row the caller did not write after its
-    type (`by=`, from its event's `writer`, set only on a server with sign-in). The block
-    then opens with what was compared (`code_change.compared`) and the legend of the
-    labels printed (`served_label.legend`).
+    says where (`code_change.hit_note`). A labelled hit (`served_label.line_label`: out of
+    date, contradicted, refuted, set aside, upstream changed, undecided or scoped) carries
+    its label before its served text (`served_label.text`), and no `[use: …]`: a step
+    beside the label would be a second instruction on one line. An out-of-date or
+    upstream-changed hit prints no code note, and an out-of-date one names the writer of a
+    row the caller did not write after its type (`by=`, from its event's `writer`, set
+    only on a server with sign-in). The block then opens with what was compared
+    (`code_change.compared`) and the legend of the labels printed (`served_label.legend`).
 
     A definition whose guidance carries a dispute object is followed, inside its
     paragraph, by one indented item per other claim (`dispute_items`): data with its own
@@ -131,9 +134,11 @@ def render_reader_block(
             stage,
             str(_get(h, "said_by") or ""),
             event,
+            not_current=served_label.not_current_of(h),
             contradicted_on=str(_get(h, "contradicted_by_user") or ""),
             upstream=_get(h, "upstream_change"),
             scope=str(_get(h, "fact_scope_label") or ""),
+            unconfirmed=served_label.unconfirmed_of(h),
         )
         labels.append(lbl)
         writer = str(_get(event, "writer") or "") if event else ""
@@ -151,6 +156,7 @@ def render_reader_block(
         code = "" if quiet else code_change.hit_note(h)
         by = author_label([writer]) if writer else ""
         text = served_label.lead(lbl) + (f"{lead} {text}" if lead else text)
+        checks = "".join(f"\n  {c}" for c in check_lines(_get(h, "check_flags") or ()))
         items = ""
         for claim in claims:
             line = dispute_item_line(claim, body_chars=None, read=not read_named)
@@ -162,7 +168,7 @@ def render_reader_block(
             note, read_named = unshown_note(read=not read_named), True
         parts.append(
             f"[{_date_of(h)}] [{key}]{use} ({mtype}){code}{by} {text}"
-            f"{_restatement_note(h, keys)}{items}{note}"
+            f"{_restatement_note(h, keys)}{checks}{items}{note}"
         )
     compared = code_change.compared(str(_get(h, "code_state") or "") for h in ordered)
     legend = served_label.legend(labels, writer_shown=writer_shown)

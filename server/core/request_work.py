@@ -14,9 +14,9 @@ client, the Postgres pool, code spans, the ask service, the provider clients and
 guard write into it. `event_args` flattens it onto the ledger row. It also carries one
 authorization outcome the row's `status_class` reads: `answered_unverified`, set by
 `server.auth.fail_closed` when the request hid a row because a read the check needed failed.
-Like the cost accumulator, nothing is recorded when no bag is bound (the publication flush,
-a test) — a long-lived task never accumulates across requests. A worker pass binds a fresh
-bag of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
+Like the cost accumulator, nothing is recorded when no bag is bound (a publication lane, a
+test) — a long-lived task never accumulates across requests. A worker pass binds a fresh bag
+of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
 marked-event claim refuses without a marked logical call and a live required request tail.
 """
 
@@ -98,7 +98,8 @@ class RequestWork:
     answered_unverified: bool = False
     # The (org, namespace) the gate admitted this call against, defaults
     # resolved (a code op naming none runs in the code namespace): the ledger
-    # row's tenant where the request named none.
+    # row's tenant where the request named none. The namespace is "-" unless the
+    # gate checked the caller's role on it.
     admitted: tuple[str, str] | None = None
     # The (org, namespace) a handler's check admitted the caller on as the namespace
     # of the row the call acts on (`note_row_namespace`); None again once the call
@@ -476,7 +477,7 @@ def note_pg_wait(ms: float) -> None:
 
 def next_query_seq() -> tuple[int, str] | None:
     """The request's next statement number and its nonce, or None when no bag is
-    bound (the publication flush, a test)."""
+    bound (a publication lane, a test)."""
     bag = current()
     if bag is None:
         return None

@@ -263,6 +263,44 @@ class FilesMixin(CodeRepoBase):
             },
         )
 
+    async def draft_target_counts(
+        self, org: str, ns: str, *, file: str, prefixes: list[str], non_code: list[str]
+    ) -> tuple[bool, list[int], list[int]]:
+        """Whether `file` is a live file of the index, and for each scope prefix
+        (`draft_doc.Scope.prefix`, '' for the root) its live files and those of a code
+        language (`non_code` lists the others). The file lies under every prefix, so one
+        range of the (org, namespace, path) key over the shortest covers all three; FINAL
+        merges one row per file."""
+        row = await self._ch.query_one(
+            """
+            SELECT countIf(path = {file:String}) > 0 AS file_indexed,
+                   sumForEach(arrayMap(p -> toUInt64(startsWith(path, p)),
+                                       {prefixes:Array(String)})) AS files,
+                   sumForEach(arrayMap(p -> toUInt64(startsWith(path, p)
+                                                     AND lang NOT IN {non_code:Array(String)}),
+                                       {prefixes:Array(String)})) AS code_files
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND startsWith(path, {outer:String}) AND tombstoned_at IS NULL
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "file": file,
+                "prefixes": prefixes,
+                "non_code": non_code,
+                "outer": min(prefixes, key=len),
+            },
+        )
+        if row is None:
+            return False, [], []
+        # No row matched: each sum is [] rather than zeros.
+        return (
+            bool(row["file_indexed"]),
+            [int(n) for n in row["files"]],
+            [int(n) for n in row["code_files"]],
+        )
+
     async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
         """The live file paths of one language."""
         rows = await self._ch.query_all(

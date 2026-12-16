@@ -1,7 +1,7 @@
 """The memory rows the code plane reads: the memories linked to a symbol card, the files
-a user's memories name, and the decisions that touch a drafted document's files. The code
-plane reaches them through `server.memory.app.code_plane_reads`, never with its own SQL
-over memory tables."""
+a user's memories name, the decisions that touch a drafted document's files and the
+undecided decisions read back from merged PRs. The code plane reaches them through
+`server.memory.app.code_plane_reads`, never with its own SQL over memory tables."""
 
 from __future__ import annotations
 
@@ -10,10 +10,13 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.memory.domain.decision_schema import DECISION_TAG, SCHEMA_NAME
+from server.memory.domain.decision_schema import DECISION_TAG, PR_SOURCE_TAG, SCHEMA_NAME
 from server.memory.domain.fact_scope import SCOPED_SQL
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.memory_stage import UNDECIDED_SQL
 from server.memory.domain.pr_block_select import SHOWABLE_SQL
+from server.memory.domain.record_kinds import NOT_CURRENT_SQL
+from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.code_links import LinkedMemory
 from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
 
@@ -28,9 +31,9 @@ async def served_excerpts(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The best `limit` served rows of `namespaces` among `memories` (live, unexpired,
-    not `high`, not undecided and not kept for one session, branch or person: a lesson
-    shown on a symbol is standing guidance, the same for every session), each read
-    by its identity, the table's sort key, and kept only while
+    not `high`, not undecided, refuted or set aside, and not kept for one session, branch
+    or person: a lesson shown on a symbol is standing guidance, the same for every
+    session), each read by its identity, the table's sort key, and kept only while
     that identity still holds its memory_id; with the complete value as text (a JSON
     string value decoded) and when it was first written, for a code read's lessons. Best
     is a memory not in `changed` (its code still matches), then pinned, then the most
@@ -55,6 +58,7 @@ async def served_excerpts(
               IN {{memories:Array(Tuple(String, String, String, String, String, UUID))}}
           AND ({FILE_LISTING_VISIBLE}) AND status IN ('active', 'conflicted')
           AND NOT {UNDECIDED_SQL}
+          AND NOT {NOT_CURRENT_SQL}
           AND NOT {SCOPED_SQL}
         ORDER BY memory_id IN {{changed:Array(UUID)}}, pinned DESC, confidence DESC
         LIMIT {{limit:UInt32}}
@@ -180,3 +184,26 @@ async def scope_undecided_count(
         _SCOPE_UNDECIDED_SQL, _scope_params(org, trunk, path, exact, prefix)
     )
     return int(rows[0]["n"]) if rows else 0
+
+
+async def undecided_pr_decisions(
+    pairs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], int]:
+    """Per (org, namespace) with any, the live undecided decisions the extractor wrote for
+    merged PRs: its team rows (`EXTRACTOR_AGENT`, user and session `-`, the whole sort-key
+    prefix) tagged `PR_SOURCE_TAG`, in the statuses `memory.list` serves, so that list of
+    the tag's undecided rows shows every row counted. Reads no row text."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT org, namespace, count() AS n FROM loom.memory FINAL
+        PREWHERE (org, namespace) IN {{pairs:Array(Tuple(String, String))}}
+          AND agent = {{agent:String}} AND user_id = '-' AND session_id = '-'
+        WHERE memory_type = 'decision' AND has(tags, {{tag:String}}) AND {UNDECIDED_SQL}
+          AND tombstoned_at IS NULL AND {served_status_sql()}
+        GROUP BY org, namespace
+        """,
+        {"pairs": sorted(set(pairs)), "agent": EXTRACTOR_AGENT, "tag": PR_SOURCE_TAG},
+        "pairs",
+    )
+    return {(str(r["org"]), str(r["namespace"])): int(r["n"]) for r in rows}

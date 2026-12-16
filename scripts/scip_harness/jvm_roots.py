@@ -58,6 +58,13 @@ from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Se
 from types import TracebackType
 from typing import IO, NamedTuple
 
+# root rules: begin
+# Everything a root's status or skip reason depends on, counted by ROOT_RULES. A
+# release that changes which roots build, or why one is skipped, raises it, and the
+# worker then rebuilds every root of an entry whose note was written under lower
+# rules. tests/unit/test_jvm_roots.py pins this block's digest, and fails when a
+# definition here names a module-level one outside it.
+ROOT_RULES = 1
 TOOLS: tuple[str, ...] = ("maven", "gradle", "sbt")  # scip-java's own detection order
 ROOT_FILES: dict[str, tuple[str, ...]] = {
     "maven": ("pom.xml",),
@@ -218,6 +225,9 @@ def maven_skip(root: Root, paths: Sequence[str], read: Callable[[str], str | Non
     if any(is_source(path) for path in paths) and not reactor_langs(root, paths, read):
         return "no Java or Scala source in its default reactor"
     return ""
+
+
+# root rules: end
 
 
 # The note lines run_jvm_delta.sh prints, which the worker reads (scip_jvm_delta.NOTES).

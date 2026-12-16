@@ -1,13 +1,14 @@
 """`decision.pr_block`: a pull request's Loom decisions block, rendered on the server so
 every client (both plugins, the CLI, the SDKs) shows the same bytes.
 
-The runs are the PR's linked runs, the run the call names, the runs the sent block's
-`Loom-Run:` lines name, and, when no run is linked or named, the caller's own runs on the
-PR's branch. Their decisions are read in the trunk, the runs' namespaces and the named
-ones, each only when the caller reads it, through the caller's read scope; then selected
-(`pr_block_select`), rendered and spliced (`pr_block`). A read: nothing is stored, and the
-logs hold counts and ids, never body text. A part that cannot be read names itself in
-`degraded`, and the answer still renders.
+With the repository's offers off (its maintainers' switch, read only when the caller reads
+the repository), it answers no block. The runs are the PR's linked runs, the run the call
+names, the runs the sent block's `Loom-Run:` lines name, and, when no run is linked or
+named, the caller's own runs on the PR's branch. Their decisions are read in the trunk,
+the runs' namespaces and the named ones, each only when the caller reads it, through the
+caller's read scope; then selected (`pr_block_select`), rendered and spliced (`pr_block`).
+A read: nothing is stored, and the logs hold counts and ids, never body text. A part that
+cannot be read names itself in `degraded`, and the answer still renders.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from datetime import datetime
 from operator import itemgetter
 from typing import Final, NamedTuple, cast
 
-from server.code.app import history, run_links
+from server.code.app import history, pr_decisions_state, run_links
 from server.code.app.repo_scope import ReadableRepository, readable_repository
 from server.code.domain.index.remote import remote_parts
 from server.code.domain.index.repos import registry_unread
@@ -64,6 +65,7 @@ from server.memory.store import records
 from server.tasks.app import branch_runs, linked_runs, repo_ref
 from server.tasks.app.run import existing_run_ids
 from server.tasks.app.run_resolve import requested_run_id
+from server.tasks.domain.repo_ref import RepoRef
 from server.tasks.domain.run_visibility import Tier
 from server.tasks.domain.session_runs import is_reserved_run_id
 
@@ -104,10 +106,18 @@ class _Places(NamedTuple):
     complete: frozenset[int]
 
 
-async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
-    org, degraded, ignored = inp.org, list[str](), list[str]()
-    # The repository: 404 only for a name that resolves to no id. One the caller cannot
-    # read is served as one Loom does not index: no trunk, explicit links only.
+class _Repository(NamedTuple):
+    ref_text: str  # the reference as sent, else the request's repository
+    ref: RepoRef
+    readable: ReadableRepository | None  # None: served as a repository Loom does not index
+    offers_off: bool  # its maintainers turned decision offers off
+
+
+async def _repository(org: str, inp: DecisionPrBlockInput, degraded: list[str]) -> _Repository:
+    """The PR's repository: 404 only for a name that resolves to no id. One the caller
+    cannot read is served as one Loom does not index (no trunk, explicit links only), and
+    its switch is not read. A switch that cannot be read reads as on, noted
+    `switch_unread`."""
     ref_text = inp.repo.strip() or (f"repo:{rid}" if (rid := current_request_repo()) else "")
     ref = await repo_ref.resolve(org, ref_text)
     if not ref.repo_id:
@@ -115,6 +125,27 @@ async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlock
     if registry_unread():
         degraded.append("registry_unread")
     readable = await readable_repository(org, repo=f"repo:{ref.repo_id}", namespace="")
+    if readable is None or not readable.namespace:
+        return _Repository(ref_text, ref, readable, False)
+    try:
+        switch = await pr_decisions_state.read_state(org, readable.namespace)
+    except Exception as e:  # noqa: BLE001 — an unread switch degrades the answer, never offered
+        log.warning("decision.pr_block: switch of %s unread: %s", log_value(readable.namespace), e)
+        degraded.append("switch_unread")
+        return _Repository(ref_text, ref, readable, False)
+    return _Repository(ref_text, ref, readable, not switch.offers)
+
+
+async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
+    org, degraded, ignored = inp.org, list[str](), list[str]()
+    ref_text, ref, readable, offers_off = await _repository(org, inp, degraded)
+    if offers_off:
+        log.info(
+            "decision.pr_block repo=%s pr=%d offers_off", log_value(ref.repo_id), inp.pr_number
+        )
+        return DecisionPrBlockOutput(
+            forge=_forge(readable, ref_text), inactive_because=["offers_off"], degraded=degraded
+        )
     trunk = readable.namespace if readable else ""
     found = pr_block.find_block(inp.body) if inp.body is not None else None
     sent = found if isinstance(found, Found) else None

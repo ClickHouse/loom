@@ -31,12 +31,12 @@ from server.knowledge.api.models_anchors import (
     MarkOut,
 )
 from server.knowledge.api.models_knowledge import KnowledgeOutlineOutput, _OutlineEntry
-from server.knowledge.app.anchoring import decode_warnings, rules_now
+from server.knowledge.app import decision_gate
+from server.knowledge.app.anchoring import decode_warnings, record_current, rules_now
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.domain import anchor_grammar as grammar
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.anchor_grammar import (
-    PARSE_VERSION,
     AnchorWarning,
     RepoScope,
     ScopeVia,
@@ -373,7 +373,8 @@ async def outline(
             ),
             "scope_via": rec["scope_via"],
             "repositories": [r.name for r in repos if r.code_namespace in readable],
-            "anchors_current": current and rec["parse_version"] >= PARSE_VERSION,
+            "anchors_current": current
+            and record_current(rec, links_open=await decision_gate.links_open()),
             "automatic": automatic,
         }
     )

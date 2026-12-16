@@ -75,6 +75,7 @@ from server.memory.api import ops_demonstrate as demonstrate
 from server.memory.api import ops_entity as entity
 from server.memory.api import ops_extraction_policy as extraction_policy
 from server.memory.api import ops_facts as facts
+from server.memory.api import ops_kinds as kinds
 from server.memory.api import ops_learnings as learnings
 from server.memory.api import ops_loom_search as search
 from server.memory.api import ops_memory as memory
@@ -130,6 +131,7 @@ _OPERATION_MODULES = (
     sql_access,
     assistant,
     decision,
+    kinds,
     demonstrate,
     audit,
     namespace,

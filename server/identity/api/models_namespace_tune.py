@@ -10,8 +10,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
+from server.core.input_bounds import ClosedModel
 from server.identity.api.models_findings import FindingEvidence
 
 # The settings a proposal can change. Extraction rules are drafted as the per-request
@@ -238,10 +239,9 @@ class NamespaceTuneOutput(BaseModel):
     model_used: bool = False
 
 
-class TuneApplyProposal(BaseModel):
+class TuneApplyProposal(ClosedModel):
     # One draft a person selected, named as `namespace.tune` answered it. It has no field
     # for a value or an argument: the server applies the draft it computes itself.
-    model_config = ConfigDict(extra="forbid")
 
     # The draft's `target`.
     target: TuneTarget

@@ -197,6 +197,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.keys",
             # an SDK reads raw turns; an agent searches them through loom_search
             "memory.recall",
+            # an SDK or a coding plugin lists and counts the link and kind suggestions
+            "memory.suggestions",
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
@@ -244,17 +246,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a chat client calls it for the message its user picks, and the user finds saved "
         "messages there",
     ),
+    # ---- development knowledge an agent records
+    dict.fromkeys(
+        ("hypothesis.record", "requirement.record"), "recorded by agents through loom_op"
+    ),
     # ---- a pull request's description, edited on the forge
     {
         "decision.pr_block": (
             "a PR description is edited on the forge; the CLI and plugins render the block"
-        ),
-    },
-    # ---- a module's document, drafted from the code index
-    {
-        "code.draft_doc": (
-            "an agent or `loom docs from-code` drafts a module's document from the code "
-            "index; a person reviews and publishes the draft in the Library"
         ),
     },
     # ---- a repository's instruction files, read from a checkout

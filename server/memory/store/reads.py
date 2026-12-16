@@ -1003,13 +1003,15 @@ WHERE org = {org:String} AND namespace = {ns:String}
   AND memory_key IN {keys:Array(String)}
   AND tombstoned_at IS NULL
   AND status IN {statuses:Array(String)}/*current*//*scope*/
-ORDER BY memory_key, agent, user_id, session_id
+ORDER BY memory_key, /*first*/agent, user_id, session_id
 LIMIT {per:UInt32} BY memory_key
 LIMIT {lim:UInt32}"""
 # A served row has neither expired (a demoted one still serves) nor passed its validity.
 _CURRENT_SQL = """
   AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
   AND (valid_to IS NULL OR valid_to > now())"""
+# The identity whose row leads its key, before the cut.
+_FIRST_SQL = "(agent, user_id, session_id) != {first:Tuple(String, String, String)}, "
 
 
 def _current(r: dict[str, Any], now: datetime) -> bool:
@@ -1046,12 +1048,15 @@ async def kind_heads(
     *,
     scope: ReadFilters,
     held: bool = False,
+    first: tuple[str, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
     tags, writer, creation time and the first 400 characters of their value. With `held`,
     every row there that holds its value instead (`VALUE_STATUSES`: a duplicate or a
     proposal too), expired or past its validity or not, as a worklist ranking lists them.
+    At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
+    the identity `first` names leads its key, so the cut never drops it.
     Under the Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered
     the same way. A caller that writes after reading wraps it in `sequential_reads()`."""
     wanted = sorted({k for k in keys if k})
@@ -1061,13 +1066,14 @@ async def kind_heads(
     chars = KIND_HEAD_TEXT_CHARS * 3
     if pg.enabled():
         now = naive_utc_now()
+        identity = itemgetter("agent", "user_id", "session_id")
         kept = sorted(
             (
                 {**r, "head_value": str(r["value"])[:chars]}
                 for r in await pg_memory.live_key_heads(org, namespace, wanted, scope=scope)
                 if r.get("status") in statuses and (held or _current(r, now))
             ),
-            key=itemgetter("memory_key", "agent", "user_id", "session_id"),
+            key=lambda r: (r["memory_key"], identity(r) != first, identity(r)),
         )
         rows = [
             r
@@ -1083,9 +1089,12 @@ async def kind_heads(
             "chars": chars,
             "per": KIND_HEADS_PER_KEY,
             "lim": KIND_HEADS_PER_KEY * len(wanted),
+            **({"first": first} if first else {}),
         }
-        sql = _KIND_HEADS_SQL.replace("/*current*/", "" if held else _CURRENT_SQL).replace(
-            "/*scope*/", scope_and(scope, params)
+        sql = (
+            _KIND_HEADS_SQL.replace("/*current*/", "" if held else _CURRENT_SQL)
+            .replace("/*scope*/", scope_and(scope, params))
+            .replace("/*first*/", _FIRST_SQL if first else "")
         )
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return [_kind_head(namespace, r) for r in rows]
@@ -1854,7 +1863,7 @@ async def list_by_namespace(
     include_lapsed: bool = True,
     exclude_transcripts: bool = False,
     exclude_memory_types: Sequence[str] = (),
-    exclude_undecided: bool = False,
+    standing_only: bool = False,
     line: ServeLine | None = None,
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
@@ -1877,7 +1886,8 @@ async def list_by_namespace(
                      which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
-      - exclude_undecided: no row that reads undecided, as session start lists
+      - standing_only: no undecided, refuted or set-aside row (`memory_stage.UNDECIDED_SQL`,
+                     `record_kinds.NOT_CURRENT_SQL`), as session start lists
       - line: only rows an automatic surface serves on that line of work
                      (`fact_scope.in_line_sql`); None = every row
 
@@ -1924,8 +1934,9 @@ async def list_by_namespace(
         where.append("(valid_to IS NULL OR valid_to > now())")
         where.append("NOT startsWith(redaction_reason, {anonymized:String})")
         params["anonymized"] = ANONYMIZED_REASON
-    if exclude_undecided:
+    if standing_only:
         where.append("NOT " + memory_stage.UNDECIDED_SQL)
+        where.append("NOT " + record_kinds.NOT_CURRENT_SQL)
     if line is not None:
         where.append(fact_scope.in_line_sql())
         params.update(fact_scope.in_line_params(line))
