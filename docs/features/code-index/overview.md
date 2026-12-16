@@ -451,9 +451,9 @@ namespace (an operator command,
 `--languages csharp`, for Kotlin `--languages kotlin`, for Swift `--languages swift`, for PHP
 `--languages php` and for Scala `--languages scala`; `code.coverage` names each language not
 re-read yet. After upgrading to a build that resolves JVM imports, reads Java inheritance or
-reads Java routes, or that gives up a Java route, base or client call an earlier build read,
-re-read the Java and Kotlin files once per namespace with `loom code backfill --paths-file`
-at the indexed commit (an operator command,
+reads Java routes, or that gives up a Java route, inheritance edge or client call an earlier
+build read, re-read the Java and Kotlin files once per namespace with
+`loom code backfill --paths-file` at the indexed commit (an operator command,
 [code index operations](../../operations/code-index-operations.md#repairs)); one run after
 the newest such build covers the earlier ones. `code.coverage` and the Health
 tab do not show whether this step ran, and no other answer does; when unsure, run it again,

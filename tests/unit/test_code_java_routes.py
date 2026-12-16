@@ -303,10 +303,10 @@ def test_each_constant_read_takes_a_step_of_the_bound(monkeypatch: pytest.Monkey
 
 
 def test_a_constant_named_many_times_costs_linear_time(settings_override: Any) -> None:
-    """One mapping names a `+` chain of constants that reaches `MAX_CONSTANT_DEPTH` once per
-    four characters. Each name is a read charged to the step bound, and the bound is what
-    keeps the walk linear: once it is spent, every later name is unread at once, so the
-    walk grows linearly and stays under a second at 4N."""
+    """One mapping names one constant once per four characters, its `+` chain reaching
+    `MAX_CONSTANT_DEPTH` when read afresh: about thirty nodes a name, linear but seconds at
+    4N. The memo makes every repeated read one lookup, the step bound refuses each read
+    once it is spent, and together they keep 4N under a second."""
     settings_override(code_parse_timeout_s=600)  # the deadline the walk's parse sets
     small, big = walk_cost("java-route-constant-references", floor=0.1)
     assert big < 0.1 or big < RATIO * small, (small, big)

@@ -4,15 +4,19 @@
 reads, a path only after it; the rules that give an interface or a method up rather than
 state a call it may not make (a tree with an error, a supertype, a Feign interface's
 annotation that may carry a mapping, a relative or unread Micronaut base, a path not read, a
-method that maps more than one verb or path, a Spring HTTP interface); and the fact cap."""
+method that maps more than one verb or path, a Spring HTTP interface); the fact cap; and
+the cost of a constant named many times."""
 
 from __future__ import annotations
+
+from typing import Any
 
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.domain.contracts import MAX_FACETS_PER_FILE
 from server.code.domain.extract.contract_facets import contract_facets
 from server.code.domain.extract.java_clients import client_calls
 from server.code.domain.extract.treesitter import ParsedFile
+from tests.unit.lane_walks import RATIO, walk_cost
 
 PATH = "src/main/java/com/acme/clients/UsersClient.java"
 FEIGN = (
@@ -267,6 +271,17 @@ def test_client_paths_read_constants_in_java_scope() -> None:
         *_exact("GET /api/users/{}", 9, "~GET /users/{}"),
         *_exact("GET /carts/{}", 12),
     ]
+
+
+def test_a_constant_named_many_times_costs_linear_time(settings_override: Any) -> None:
+    """A Feign method's mapping names one constant once per four characters, its `+` chain
+    reaching `MAX_CONSTANT_DEPTH` when read afresh. The client reader reads under no step
+    bound, so the file's one `Values` memo is what makes every repeated read one lookup and
+    keeps 4N under a second."""
+    settings_override(code_parse_timeout_s=600)  # the deadline the walk's parse sets
+    small, big = walk_cost("java-client-constant-references", floor=0.1)
+    assert big < 0.1 or big < RATIO * small, (small, big)
+    assert big < 1.0, (small, big)
 
 
 def test_a_file_states_at_most_the_fact_cap() -> None:
