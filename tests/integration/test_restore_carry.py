@@ -112,36 +112,23 @@ class _Org:
         return {(h["user_id"], h["memory_key"]) for h in hits}
 
 
-async def _proved(store: Any, at: datetime) -> None:
-    """The audit log's record as a deployment's reconcile passes left it: the first one's
-    `seen` row at `at`, of the TTL it found, and a `landed` row again now. Another test's
-    pass on the shared store wrote its own first row later, which knows nothing before
-    it: it goes, and a pass after this finds the TTL proved and writes none."""
-    from server.observability import audit
+def _proved(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
+    """The audit log's record of its retention changes as a deployment's reconcile passes
+    left it: the first one's `seen` row at `at`, of the TTL it found, and a `landed` row
+    again as it is read. Read in place of the shared store's record, which other tests'
+    passes write and this one leaves as it is."""
     from server.storage import audit_retention
 
-    days = await audit_retention.installed_days(store)
-    assert days is not None
+    async def notes(ch: Any) -> list[audit_retention.Note]:
+        days = await audit_retention.installed_days(ch)
+        assert days is not None
+        now = await audit_retention.server_now(ch)
+        return [
+            audit_retention.Note(at, audit_retention.SEEN, None, days),
+            audit_retention.Note(now, audit_retention.LANDED, None, days, held=days),
+        ]
 
-    async def proof(step: str, held: int | None, ts: datetime) -> None:
-        subject = {"table": audit_retention.TABLE, "step": step, "after_days": days}
-        await audit.emit_strict(
-            audit_retention.EVENT,
-            org="-",
-            namespace="-",
-            actor=audit_retention.ACTOR,
-            subject={**subject, "held_days": held},
-            ts=ts,
-            ch=store,
-        )
-
-    await proof(audit_retention.SEEN, None, at)
-    await store.execute(
-        "ALTER TABLE loom.audit_log DELETE WHERE org = '-' AND namespace = '-' "
-        "AND event_type = {e:String} AND ts > {at:DateTime64(3)} SETTINGS mutations_sync = 2",
-        params={"e": audit_retention.EVENT, "at": at.replace(tzinfo=None)},
-    )
-    await proof(audit_retention.LANDED, days, await audit_retention.server_now(store))
+    monkeypatch.setattr(audit_retention, "notes", notes)
 
 
 def _rows(ch_sync: Any, org: str, table: str) -> Any:
@@ -349,7 +336,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     (written,) = [p for p in listed if p["pattern_id"] == added["pattern_id"]]
     # The reconcile pass, off under test, proved the audit log's TTL when the deployment
     # began: the record holds the session erasures from then on.
-    await _proved(store, datetime.now(UTC) - timedelta(days=30))
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     # Only this org's entries: the store is shared with other tests' erasures.
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
@@ -695,7 +682,7 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
         "DELETE FROM loom.erasure_requests WHERE org = {o:String} AND id = {id:UUID}",
         parameters={"o": o.org, "id": erasure_id},
     )
-    await _proved(store, datetime.now(UTC) - timedelta(days=30))
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
     entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
@@ -842,7 +829,7 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
     await run(started=False)
     assert turns() == []
-    await _proved(store, datetime.now(UTC) - timedelta(days=30))
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
     entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]

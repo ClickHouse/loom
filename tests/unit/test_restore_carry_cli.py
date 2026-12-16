@@ -86,16 +86,17 @@ def _instances(
 ) -> RecordingCH:
     """`ch` with the heartbeats' answer, the last beat of a process that wrote session
     receipts best effort (a build from the session scope's migration to the receipts')
-    `older_build` before `NOW`, by default none ever (the epoch), the server's clock,
-    `clock[0]` when it is read (`NOW` by default), the audit log's installed TTL,
+    `older_build` before the server's clock as the store is built, by default none ever
+    (the epoch), that clock, `clock[0]` when it is read (`NOW` by default), the audit log's
+    installed TTL,
     `audit_days` (0 for none) or the clause `audit_ttl`, and the record of its retention
     changes, `changes`: by default a pass's proof of the installed days again an hour ago,
     after the first pass's at `PROVED` for a log kept for good."""
-    beat = NOW - older_build if older_build is not None else EPOCH
+    server = clock or [NOW]
+    beat = server[0] - older_build if older_build is not None else EPOCH
     if changes is None:  # the first pass's proof, and one again an hour ago
         again = _change(NOW - timedelta(hours=1), LANDED, audit_days, held=audit_days)
         changes = [again] if audit_days else [_change(PROVED, SEEN, 0), again]
-    server = clock or [NOW]
     ch.on("toUnixTimestamp64Milli(now64(3)) AS ms", lambda *_: [{"ms": _ms(server[0])}])
     ttl = f" TTL ts + toIntervalDay({audit_days})" if audit_days else ""
     ttl = f" TTL {audit_ttl}" if audit_ttl is not None else ttl
@@ -2428,9 +2429,11 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     captured = capsys.readouterr()
     assert "older build" not in captured.out + captured.err
     # Within an older build's live window and drain of its beat, the bound is past the
-    # export: every point is refused.
+    # export: every point is refused. The beat is a second before the clock the export
+    # reads, not before `NOW`, which is as old as the module's collection.
     recent = tmp_path / "recent.jsonl"
-    assert asyncio.run(restore_carry.export(_store(older_build=timedelta(seconds=1)), recent)) == 0
+    store = _store(older_build=timedelta(seconds=1), clock=[datetime.now(UTC)])
+    assert asyncio.run(restore_carry.export(store, recent)) == 0
     header = json.loads(recent.read_text().splitlines()[0])
     bound = datetime.fromisoformat(header["receipts_from"])
     assert bound > datetime.fromisoformat(header["exported_at"])
