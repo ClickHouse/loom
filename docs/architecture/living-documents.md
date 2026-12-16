@@ -2229,7 +2229,7 @@ purged). Feature:
 
 **Readers before writers.** Migration `254_decision_mark_cause.sql` appends the two enum
 values, and a build that writes them waits for `fleet_at(ch, DECISION_LINKS_MIGRATION)`
-([rolling upgrades](./rolling-upgrades.md), rule 332). Every build at or above it reads
+([rolling upgrades](./rolling-upgrades.md), rule 334). Every build at or above it reads
 them: `anchoring._links` keeps only the `LINK_KEYS` pairs of a parse record and
 `_decision_pairs` reads the `decisions` ones, and a write that keeps a record writes it
 again with the record's `decisions` link warnings beside its own
