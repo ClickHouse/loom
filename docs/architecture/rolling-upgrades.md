@@ -7242,7 +7242,7 @@ full stop covers it.
      read the table. The mixed-version gate does not check this rule.
 
 360. **The namespace registry's Postgres head** (`loom.namespaces`, Postgres migration
-     `063_namespaces.sql`): under the Postgres authority N writes every registry row to the
+     `066_namespaces.sql`): under the Postgres authority N writes every registry row to the
      head and owes its ClickHouse row to the mirror sender (rule 359), refuses any other
      ClickHouse write to `loom.namespaces`, and answers an explicit registry write 503
      `PUBLICATION_PENDING` with `committed: true` once the call's other steps ran and its

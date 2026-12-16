@@ -113,8 +113,10 @@ class OrgSnapshots[V]:
             for name in names:
                 hit.rows.pop(name, None)
             hit.rows.update(found)
-            # A name heard again during the read stays pending: its row may predate it.
-            hit.pending.difference_update(set(names) - heard.names)
+            # A name heard during the read is pending again, even if a later read cleared
+            # it meanwhile: the row this read put back may predate the change.
+            hit.pending.difference_update(names)
+            hit.pending.update(heard.names)
         return hit
 
     @contextlib.contextmanager

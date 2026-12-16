@@ -5,6 +5,7 @@ statements it writes, and the per-org snapshots its notices patch by name
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import math
 import re
@@ -23,7 +24,7 @@ from server.core.errors import ValidationError
 from server.identity.app import namespace_classification
 
 ROOT = Path(__file__).resolve().parents[2]
-MIGRATION = ROOT / "schemas" / "pg_migrations" / "063_namespaces.sql"
+MIGRATION = ROOT / "schemas" / "pg_migrations" / "066_namespaces.sql"
 
 
 def _clickhouse_columns() -> list[tuple[str, str]]:
@@ -282,6 +283,48 @@ def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
     )
 
 
+async def test_the_restore_rebuild_passes_the_mirror_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Guarded:
+        """A ClickHouse client that runs each statement through the real mirror guard."""
+
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def execute(self, sql: str) -> None:
+            await pg_mirrors.guard(sql, None, None)
+            self.sent.append(sql)
+
+        async def insert(self, table: str, rows: list[Any], **k: Any) -> None:
+            await pg_mirrors.guard("", table, None)
+            self.sent.append(f"INSERT {table} {len(rows)}")
+
+    pages = iter([[_row()], []])
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        return next(pages)
+
+    async def execute(sql: str, *args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg_mirrors, "_mirrors", {})
+    pg_registry.register_mirror()
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "execute", execute)
+    client = Guarded()
+    assert await pg_registry.rebuild_mirror(client) == 1
+    assert client.sent == [
+        "DROP TABLE IF EXISTS loom.namespaces_rebuild SYNC",
+        "CREATE TABLE loom.namespaces_rebuild AS loom.namespaces",
+        "INSERT loom.namespaces_rebuild 1",
+        "EXCHANGE TABLES loom.namespaces AND loom.namespaces_rebuild",
+        "DROP TABLE IF EXISTS loom.namespaces_rebuild SYNC",
+    ]
+    with pytest.raises(pg_mirrors.MirrorWriteRefused):
+        await client.execute("CREATE TABLE loom.namespaces_rebuild AS loom.namespaces")
+
+
 async def test_clickhouse_only_reads_the_table_as_ever(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: False)
     params: dict[str, Any] = {}
@@ -373,6 +416,35 @@ async def test_a_name_heard_during_its_patch_read_stays_pending(reads: _Reads) -
     reads.rows["b"] = 5
     hit = await snapshots.snapshot("acme")
     assert hit.rows["b"] == 5 and hit.pending == set()
+
+
+async def test_an_older_patch_read_finishing_last_keeps_its_name_pending(reads: _Reads) -> None:
+    snapshots: registry_snapshots.OrgSnapshots[int] = registry_snapshots.OrgSnapshots(
+        reads.read_whole, reads.read_some, lambda: 600
+    )
+    await snapshots.snapshot("acme")
+    snapshots.heard("acme", "b")
+    first_read, older_may_finish = asyncio.Event(), asyncio.Event()
+
+    async def some(org: str, names: list[str]) -> dict[str, int]:
+        if not first_read.is_set():  # the older read takes b's first value and waits
+            first_read.set()
+            row = reads.rows["b"]
+            await older_may_finish.wait()
+            return {"b": row}
+        return {"b": reads.rows["b"]}
+
+    snapshots._some = some
+    older = asyncio.create_task(snapshots.snapshot("acme"))
+    await first_read.wait()
+    reads.rows["b"] = 3
+    snapshots.heard("acme", "b")  # b changes again while the older read runs
+    newer = await snapshots.snapshot("acme")
+    assert newer.rows["b"] == 3 and newer.pending == set()
+    older_may_finish.set()
+    hit = await older
+    assert hit.rows["b"] == 2 and hit.pending == {"b"}
+    assert (await snapshots.snapshot("acme")).rows["b"] == 3
 
 
 async def test_a_failed_patch_leaves_the_name_pending(reads: _Reads) -> None:

@@ -645,25 +645,26 @@ async def rebuild_mirror(ch: Any) -> int:
     rows into a twin, exchanged for the mirror, and then every delivery of the table, which
     the rebuild satisfied, deleted. The rows sent."""
     twin = "loom.namespaces_rebuild"
-    await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
-    await ch.execute(f"CREATE TABLE {twin} AS {TABLE}")
     sent = 0
-    after = ("", "")
-    while True:
-        rows = await pg.fetch(
-            "SELECT * FROM loom.namespaces WHERE (org, namespace) > ($1, $2) "
-            "ORDER BY org, namespace LIMIT $3",
-            after[0],
-            after[1],
-            _COPY_PAGE,
-        )
-        if not rows:
-            break
-        await ch.insert(twin, [as_row(r) for r in rows], settings={"async_insert": 0})
-        sent += len(rows)
-        after = (str(rows[-1]["org"]), str(rows[-1]["namespace"]))
+    # The twin's CREATE names the mirror, and the EXCHANGE writes it.
     with pg_mirrors.publishing():
+        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
+        await ch.execute(f"CREATE TABLE {twin} AS {TABLE}")
+        after = ("", "")
+        while True:
+            rows = await pg.fetch(
+                "SELECT * FROM loom.namespaces WHERE (org, namespace) > ($1, $2) "
+                "ORDER BY org, namespace LIMIT $3",
+                after[0],
+                after[1],
+                _COPY_PAGE,
+            )
+            if not rows:
+                break
+            await ch.insert(twin, [as_row(r) for r in rows], settings={"async_insert": 0})
+            sent += len(rows)
+            after = (str(rows[-1]["org"]), str(rows[-1]["namespace"]))
         await ch.execute(f"EXCHANGE TABLES {TABLE} AND {twin}")
-    await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
+        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
     await pg.execute("DELETE FROM loom.mirror_deliveries WHERE tbl = $1", TABLE)
     return sent
