@@ -116,8 +116,8 @@ START_RE = re.compile(
     r" sha256=(?P<sha>[0-9a-f]{12}) -->[ \t]*$"
 )
 _END_LOOSE = re.compile(r"<!-- loom:decisions-end\b[^\n]*")
-# What closes the end comment. Loom writes `-->` on a line of its own; HTML ends a comment at
-# the first `-->` or `--!>`, extra dashes before it and on any line, and GitHub shows the text
+# What closes the end comment. Loom writes `-->` on a line of its own. HTML ends a comment at
+# the first `-->` or `--!>` on any line, with any dashes before it, and GitHub shows the text
 # after it, so that text is not the block's.
 _CLOSE = re.compile(r"--!?>")
 # One fold. Its lines between the summary and the key line never start a fold, so a fold
