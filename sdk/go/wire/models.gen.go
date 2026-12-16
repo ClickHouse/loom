@@ -3039,6 +3039,19 @@ type CodeRepoGroupSetOutput struct {
 	Removed     *[]string          `json:"removed,omitempty"`
 }
 
+// CodeRepoPrDecisions is a model used by Loom operations.
+type CodeRepoPrDecisions struct {
+	Namespace string                      `json:"namespace"`
+	Offers    *bool                       `json:"offers,omitempty"`
+	Effects   *CodeRepoPrDecisionsEffects `json:"effects,omitempty"`
+	Undecided Optional[int64]             `json:"undecided,omitempty"`
+}
+
+// CodeRepoPrDecisionsEffects is a model used by Loom operations.
+type CodeRepoPrDecisionsEffects struct {
+	Offers *string `json:"offers,omitempty"`
+}
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput struct {
 	Org              string  `json:"org"`
@@ -3186,6 +3199,26 @@ type CodeRepoSetDocumentsOutput struct {
 	PreviousBodyMarks         *string            `json:"previous_body_marks,omitempty"`
 }
 
+// CodeRepoSetPrDecisionsInput is the request to code.repo.set_pr_decisions.
+type CodeRepoSetPrDecisionsInput struct {
+	Org       string         `json:"org"`
+	Namespace string         `json:"namespace"`
+	Offers    Optional[bool] `json:"offers,omitempty"`
+}
+
+// CodeRepoSetPrDecisionsOutput is the response from code.repo.set_pr_decisions.
+type CodeRepoSetPrDecisionsOutput struct {
+	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                      `json:"mirrored,omitempty"`
+	Degraded       *[]string                  `json:"degraded,omitempty"`
+	Org            string                     `json:"org"`
+	Namespace      string                     `json:"namespace"`
+	Offers         bool                       `json:"offers"`
+	PreviousOffers bool                       `json:"previous_offers"`
+	Effects        CodeRepoPrDecisionsEffects `json:"effects"`
+}
+
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput struct {
 	Org               string   `json:"org"`
@@ -3210,46 +3243,47 @@ type CodeRepoSetSourceOutput struct {
 
 // CodeRepoSummary is a model used by Loom operations.
 type CodeRepoSummary struct {
-	Org               *string                     `json:"org,omitempty"`
-	Namespace         *string                     `json:"namespace,omitempty"`
-	Repo              *string                     `json:"repo,omitempty"`
-	RepoKey           *string                     `json:"repo_key,omitempty"`
-	Branch            *string                     `json:"branch,omitempty"`
-	DefaultBranch     *string                     `json:"default_branch,omitempty"`
-	GitHead           *string                     `json:"git_head,omitempty"`
-	CloneHead         *string                     `json:"clone_head,omitempty"`
-	CloneFetchedAt    *string                     `json:"clone_fetched_at,omitempty"`
-	FetchOverdue      *bool                       `json:"fetch_overdue,omitempty"`
-	FastTierLag       *int64                      `json:"fast_tier_lag,omitempty"`
-	ScipLag           *int64                      `json:"scip_lag,omitempty"`
-	ScipPyLag         *int64                      `json:"scip_py_lag,omitempty"`
-	ScipProducer      *string                     `json:"scip_producer,omitempty"`
-	TierHealth        *[]CodeTierHealth           `json:"tier_health,omitempty"`
-	IndexedAt         *string                     `json:"indexed_at,omitempty"`
-	LastRefreshAt     *string                     `json:"last_refresh_at,omitempty"`
-	Counts            *map[string]int64           `json:"counts,omitempty"`
-	Readable          *bool                       `json:"readable,omitempty"`
-	JoinPolicy        *string                     `json:"join_policy,omitempty"`
-	Classification    *string                     `json:"classification,omitempty"`
-	MyStatus          *string                     `json:"my_status,omitempty"`
-	MyRole            *string                     `json:"my_role,omitempty"`
-	Groups            *[]string                   `json:"groups,omitempty"`
-	Source            *string                     `json:"source,omitempty"`
-	Stage             *string                     `json:"stage,omitempty"`
-	StageDetail       *string                     `json:"stage_detail,omitempty"`
-	Indexer           *string                     `json:"indexer,omitempty"`
-	ChunksTotal       *int64                      `json:"chunks_total,omitempty"`
-	ChunksEmbedded    *int64                      `json:"chunks_embedded,omitempty"`
-	EmbeddingCoverage *float64                    `json:"embedding_coverage,omitempty"`
-	Searchable        *bool                       `json:"searchable,omitempty"`
-	HasMaintainer     *bool                       `json:"has_maintainer,omitempty"`
-	UnreadableReason  *string                     `json:"unreadable_reason,omitempty"`
-	DocsNamespace     *string                     `json:"docs_namespace,omitempty"`
-	PrimaryNamespace  *string                     `json:"primary_namespace,omitempty"`
-	BoundTrackers     Optional[[]string]          `json:"bound_trackers,omitempty"`
-	Documents         Optional[CodeRepoDocuments] `json:"documents,omitempty"`
-	MatchedVia        Optional[string]            `json:"matched_via,omitempty"`
-	CheckoutSlug      Optional[string]            `json:"checkout_slug,omitempty"`
+	Org               *string                       `json:"org,omitempty"`
+	Namespace         *string                       `json:"namespace,omitempty"`
+	Repo              *string                       `json:"repo,omitempty"`
+	RepoKey           *string                       `json:"repo_key,omitempty"`
+	Branch            *string                       `json:"branch,omitempty"`
+	DefaultBranch     *string                       `json:"default_branch,omitempty"`
+	GitHead           *string                       `json:"git_head,omitempty"`
+	CloneHead         *string                       `json:"clone_head,omitempty"`
+	CloneFetchedAt    *string                       `json:"clone_fetched_at,omitempty"`
+	FetchOverdue      *bool                         `json:"fetch_overdue,omitempty"`
+	FastTierLag       *int64                        `json:"fast_tier_lag,omitempty"`
+	ScipLag           *int64                        `json:"scip_lag,omitempty"`
+	ScipPyLag         *int64                        `json:"scip_py_lag,omitempty"`
+	ScipProducer      *string                       `json:"scip_producer,omitempty"`
+	TierHealth        *[]CodeTierHealth             `json:"tier_health,omitempty"`
+	IndexedAt         *string                       `json:"indexed_at,omitempty"`
+	LastRefreshAt     *string                       `json:"last_refresh_at,omitempty"`
+	Counts            *map[string]int64             `json:"counts,omitempty"`
+	Readable          *bool                         `json:"readable,omitempty"`
+	JoinPolicy        *string                       `json:"join_policy,omitempty"`
+	Classification    *string                       `json:"classification,omitempty"`
+	MyStatus          *string                       `json:"my_status,omitempty"`
+	MyRole            *string                       `json:"my_role,omitempty"`
+	Groups            *[]string                     `json:"groups,omitempty"`
+	Source            *string                       `json:"source,omitempty"`
+	Stage             *string                       `json:"stage,omitempty"`
+	StageDetail       *string                       `json:"stage_detail,omitempty"`
+	Indexer           *string                       `json:"indexer,omitempty"`
+	ChunksTotal       *int64                        `json:"chunks_total,omitempty"`
+	ChunksEmbedded    *int64                        `json:"chunks_embedded,omitempty"`
+	EmbeddingCoverage *float64                      `json:"embedding_coverage,omitempty"`
+	Searchable        *bool                         `json:"searchable,omitempty"`
+	HasMaintainer     *bool                         `json:"has_maintainer,omitempty"`
+	UnreadableReason  *string                       `json:"unreadable_reason,omitempty"`
+	DocsNamespace     *string                       `json:"docs_namespace,omitempty"`
+	PrimaryNamespace  *string                       `json:"primary_namespace,omitempty"`
+	BoundTrackers     Optional[[]string]            `json:"bound_trackers,omitempty"`
+	Documents         Optional[CodeRepoDocuments]   `json:"documents,omitempty"`
+	PrDecisions       Optional[CodeRepoPrDecisions] `json:"pr_decisions,omitempty"`
+	MatchedVia        Optional[string]              `json:"matched_via,omitempty"`
+	CheckoutSlug      Optional[string]              `json:"checkout_slug,omitempty"`
 }
 
 // CodeReposInput is the request to code.repos.
@@ -6039,29 +6073,30 @@ type DecisionPrBlockInput struct {
 
 // DecisionPrBlockOutput is the response from decision.pr_block.
 type DecisionPrBlockOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Block       *string            `json:"block,omitempty"`
-	Hash        *string            `json:"hash,omitempty"`
-	OfferHash   *string            `json:"offer_hash,omitempty"`
-	Preview     *string            `json:"preview,omitempty"`
-	Body        Optional[string]   `json:"body,omitempty"`
-	Changed     *bool              `json:"changed,omitempty"`
-	BodyChars   *int64             `json:"body_chars,omitempty"`
-	Decisions   *[]PrBlockDecision `json:"decisions,omitempty"`
-	Added       *[]PrBlockDecision `json:"added,omitempty"`
-	Removed     *[]PrBlockRemoved  `json:"removed,omitempty"`
-	More        *int64             `json:"more,omitempty"`
-	Elsewhere   *PrBlockElsewhere  `json:"elsewhere,omitempty"`
-	Withheld    *PrBlockWithheld   `json:"withheld,omitempty"`
-	NotCurrent  *PrBlockNotCurrent `json:"not_current,omitempty"`
-	Redacted    *int64             `json:"redacted,omitempty"`
-	Runs        *[]string          `json:"runs,omitempty"`
-	RunsFrom    *[]string          `json:"runs_from,omitempty"`
-	Edited      *bool              `json:"edited,omitempty"`
-	Forge       *string            `json:"forge,omitempty"`
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	Block           *string            `json:"block,omitempty"`
+	Hash            *string            `json:"hash,omitempty"`
+	OfferHash       *string            `json:"offer_hash,omitempty"`
+	Preview         *string            `json:"preview,omitempty"`
+	Body            Optional[string]   `json:"body,omitempty"`
+	Changed         *bool              `json:"changed,omitempty"`
+	BodyChars       *int64             `json:"body_chars,omitempty"`
+	Decisions       *[]PrBlockDecision `json:"decisions,omitempty"`
+	Added           *[]PrBlockDecision `json:"added,omitempty"`
+	Removed         *[]PrBlockRemoved  `json:"removed,omitempty"`
+	More            *int64             `json:"more,omitempty"`
+	Elsewhere       *PrBlockElsewhere  `json:"elsewhere,omitempty"`
+	Withheld        *PrBlockWithheld   `json:"withheld,omitempty"`
+	NotCurrent      *PrBlockNotCurrent `json:"not_current,omitempty"`
+	Redacted        *int64             `json:"redacted,omitempty"`
+	Runs            *[]string          `json:"runs,omitempty"`
+	RunsFrom        *[]string          `json:"runs_from,omitempty"`
+	Edited          *bool              `json:"edited,omitempty"`
+	Forge           *string            `json:"forge,omitempty"`
+	InactiveBecause *[]string          `json:"inactive_because,omitempty"`
 }
 
 // DecisionPrecedentsInput is the request to decision.precedents.

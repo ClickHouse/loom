@@ -1787,6 +1787,26 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `body_marks` | `Literal['demote', 'label']` | How a body-only change marks a section, as stored and before this call. |
 | `previous_body_marks` | `Literal['demote', 'label']` |  |
 
+## `code.repo.set_pr_decisions`
+
+A maintainer turns decision offers on or off for one repository.
+
+`POST /v1/code.repo.set_pr_decisions` · MCP `loom_code_repo_set_pr_decisions` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `offers` | `bool \| None` | `None` | True offers decisions blocks for this repository's PRs; false stops; null keeps the stored value. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `offers` | `bool` | Whether offers are on, as stored. |
+| `previous_offers` | `bool` | Whether offers were on before this call. |
+| `effects` | `CodeRepoPrDecisionsEffects` | Each switch's effect sentence. |
+
 ## `code.repo.set_source`
 
 A maintainer sets the trackers this repository reads (records of issues, PRs, tests and incidents registered with `tracker.source.add`), in order.

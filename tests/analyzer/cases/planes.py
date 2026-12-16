@@ -2377,6 +2377,14 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     await history.versions_by_hashes(identity, "k1", ["a" * 64, "b" * 64], ch=ch)
 
 
+async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The grouped count of the undecided decisions read back from merged PRs, per trunk,
+    that `code.repos` shows a maintainer (`code_plane_reads.undecided_pr_decisions`)."""
+    from server.memory.store import code_plane_reads
+
+    await code_plane_reads.undecided_pr_decisions([(ORG, NS), (ORG, "code-x")], ch=ch)
+
+
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The review queue's keyset reads (`server.memory.store.review_queue`): S-Q1's waiting
     keys with the default filters, then with every filter and a cursor, and its counts alone;
@@ -3411,6 +3419,14 @@ def cases() -> list[Case]:
         Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
     )
     out.append(Case("review_queue", "server.memory.store.review_queue", _review_queue, {}))
+    out.append(
+        Case(
+            "undecided_pr_decisions",
+            "server.memory.store.code_plane_reads",
+            _undecided_pr_decisions,
+            {},
+        )
+    )
     out.append(
         Case("deleted_documents", "server.knowledge.store.deletions", _deleted_documents, {})
     )

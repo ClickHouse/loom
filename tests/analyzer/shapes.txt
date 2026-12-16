@@ -45,6 +45,7 @@
 02baddbf4ff1	ALTER TABLE loom.memory_suggestion_rejections DELETE WHERE (org = {org:String} AND namespace = {ns:String} AND session_id = {sid:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:Str
 02c64fe9037a	SELECT ? AS hit FROM loom.memory_usage_events WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {run_id:String} AND event_type IN {kinds:Array(String)} AND credited_at >= {usage_from:D
 02d07a89c74e	SELECT org, namespace, agent, user_id, session_id, address_sha256, removal_id, source_uri, doc_id, kind, cause, state, source_name, item_type, item_time, hold_ids, change_id, rule_id, pass_id, deletes
+02f7efacb305	SELECT org, namespace, count() AS n FROM loom.memory FINAL PREWHERE (org, namespace) IN {pairs:Array(Tuple(String, String))} AND agent = {agent:String} AND user_id = ? AND session_id = ? WHERE memory_
 03145d248cfa	SELECT namespace, source_uri, arrayFilter(x -> startsWith(x, ?), argMax(tags, version)) AS stags, argMax(title, version) AS title FROM loom.documents WHERE org = {org:String} AND namespace IN {held_ns
 031a26318514	SELECT toStartOfMonth(now(?)) AS this_month, groupArray((day, mark, since)) AS marks FROM ( SELECT day, max(ingested_hwm) AS mark, max(ts_hwm) AS since FROM loom.agent_cost_rollup_daily WHERE org = ?
 031cbd122ba7	ALTER TABLE loom.memory_ask_precedents DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?

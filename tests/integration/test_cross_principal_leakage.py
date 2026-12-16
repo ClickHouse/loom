@@ -6708,6 +6708,40 @@ def test_pr_block_answers_an_unreadable_repository_as_unindexed(
     assert r.name not in nothing[2].text
 
 
+def test_set_pr_decisions_needs_admin_on_the_trunk(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """`code.repo.set_pr_decisions` takes admin on the repository's trunk: an admin of
+    another namespace of the org, a writer of the trunk and an admin of another org are
+    refused with the gate's 403, and the switch stays as it was. An admin of the trunk is
+    answered (the positive control), with the value the switch holds, so the repository's
+    other tests still get their blocks."""
+    from server.code.app import pr_decisions_state
+
+    r, base = anchored_repo, control_plane_url
+    body = {"org": r.org, "namespace": r.code_ns, "offers": False}
+    refused = {
+        "admin elsewhere": mint_test_token(
+            org=r.org, namespaces=[f"coding-{uuid.uuid4().hex[:6]}"], roles=["admin"]
+        ),
+        "trunk writer": mint_test_token(org=r.org, namespaces=[r.code_ns], roles=["writer"]),
+        "other org": mint_test_token(
+            org=unique_org("leak-other"), namespaces=[r.code_ns], roles=["admin"]
+        ),
+    }
+    for who, token in refused.items():
+        answer = _post(base, token, "code.repo.set_pr_decisions", body)
+        assert answer.status_code == 403, f"{who}: {answer.text[:200]}"
+        assert answer.json()["detail"]["code"] == "AUTH_INSUFFICIENT", f"{who}: {answer.text}"
+    switch = _in_process.run(lambda: pr_decisions_state.read_state(r.org, r.code_ns))
+    assert switch.offers is True
+
+    admin = mint_test_token(org=r.org, namespaces=[r.code_ns], roles=["admin"])
+    kept = _post(base, admin, "code.repo.set_pr_decisions", {**body, "offers": True})
+    assert kept.status_code == 200, kept.text[:200]
+    assert (kept.json()["offers"], kept.json()["previous_offers"]) == (True, True)
+
+
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
 
 _SCOPE_SETTING = "memory_search_default_namespace_scope"

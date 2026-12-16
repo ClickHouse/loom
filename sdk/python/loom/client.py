@@ -578,6 +578,15 @@ class CodeOps:
             await self._agent.call("code.repo.set_documents", body, **options),
         )
 
+    async def repo_set_pr_decisions(
+        self, body: _ops.CodeRepoSetPrDecisionsBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoSetPrDecisionsOutput:
+        """`code.repo.set_pr_decisions`."""
+        return cast(
+            "_ops.CodeRepoSetPrDecisionsOutput",
+            await self._agent.call("code.repo.set_pr_decisions", body, **options),
+        )
+
     async def repo_set_source(
         self, body: _ops.CodeRepoSetSourceBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoSetSourceOutput:

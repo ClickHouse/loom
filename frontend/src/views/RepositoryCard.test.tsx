@@ -1131,6 +1131,26 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     expect(screen.queryByText(/8443/)).toBeNull();
   });
 
+  it("settings shows decisions group only with pr_decisions", async () => {
+    const user = userEvent.setup();
+    const switches = {
+      namespace: "code-clickhouse",
+      offers: true,
+      effects: { offers: "loom pr decisions prints a decisions block to paste into PR descriptions." },
+      undecided: 2,
+    };
+    // The server sends `pr_decisions` only on the rows of a trunk the caller maintains.
+    const { code, rerender, record } = mount([branch({ my_status: "member", my_role: "admin" })], []);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.queryByRole("group", { name: "Decisions and pull requests" })).toBeNull();
+
+    const [card] = buildCards([branch({ my_status: "member", my_role: "admin", pr_decisions: switches })], []);
+    rerender(<RepositoryCard card={card} busy={null} code={code} record={record} defaultOpen />);
+    const group = screen.getByRole("group", { name: "Decisions and pull requests" });
+    expect(within(group).getByRole("switch", { name: "Decisions blocks in PR descriptions" })).toBeChecked();
+    expect(within(group).getByRole("link", { name: "Review" })).toBeInTheDocument();
+  });
+
   it("a failing schema reads as such, and its admin gets a link to the Trackers list", async () => {
     const user = userEvent.setup();
     const bad = source({

@@ -7,20 +7,22 @@ import asyncio
 import functools
 import logging
 import re
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any, NamedTuple
 
 from server.code.api.models_repos import (
     CodeRepoDocuments,
+    CodeRepoPrDecisions,
     CodeReposInput,
     CodeReposOutput,
     CodeRepoSummary,
 )
 from server.code.api.models_status import CodeIndexStatusOutput
-from server.code.app import groups
+from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
+from server.code.domain import pr_decisions as pd
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
@@ -29,6 +31,7 @@ from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
 from server.knowledge.domain import mark_notes
+from server.memory.app import code_plane_reads
 from server.observability import degradations
 from server.operations.base import Role, grant_rank, rank_role
 from server.operations.read_projection import project_rows
@@ -37,10 +40,10 @@ from server.settings import settings
 logger = logging.getLogger(__name__)
 
 # The keys of a `code.repos` row a `fields` list never drops. `tier_health`, `groups`,
-# `default_branch` and `documents` always: a caller asking for one by name would get a
-# 422 from a replica of the build before it during a rolling upgrade.
+# `default_branch`, `documents` and `pr_decisions` always: a caller asking for one by name
+# would get a 422 from a replica of the build before it during a rolling upgrade.
 CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
-    {"namespace", "tier_health", "groups", "default_branch", "documents"}
+    {"namespace", "tier_health", "groups", "default_branch", "documents", "pr_decisions"}
 )
 
 
@@ -244,6 +247,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 else None
             )
             my_role = _my_role(auth, state, key, readable=True)
+            maintains = trunk_state is not None and await can_enable((cfg.org, trunk_ns))
             out.append(
                 CodeRepoSummary(
                     org=st.org,
@@ -283,11 +287,14 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                         trunk_ns,
                         trunk_state,
                         repo_id=repo_documents.repo_id(cfg.git_remote, cfg.repo),
-                        can_enable=trunk_state is not None
-                        and await can_enable((cfg.org, trunk_ns)),
+                        can_enable=maintains,
                     ),
                     # The links as they are, said only to the maintainer
                     bound_trackers=bound(cfg.org, cfg.namespace) if my_role == "admin" else None,
+                    # The trunk's switches, only to whoever may set them
+                    pr_decisions=_pr_decisions(members[0], trunk_ns, trunk_state)
+                    if maintains and trunk_state is not None
+                    else None,
                 )
             )
         else:
@@ -312,7 +319,34 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     else _unreadable_reason(auth, cfg, restricted, state.roles.get(key, "")),
                 )
             )
+    await _count_undecided(out)
     return out
+
+
+def _pr_decisions(trunk_cfg: Any, trunk: str, state: Mapping[str, Any]) -> CodeRepoPrDecisions:
+    """The trunk's PR decision switches as the listing read its state rows; `undecided`
+    stays None until `_count_undecided` reads it."""
+    got = state.get(pr_decisions_state.STATE_KEY)
+    switch = pd.parse(_s(got.get("value")), _s(got.get("detail"))) if got else pd.DEFAULT
+    return pr_decisions_state.view(trunk_cfg, trunk, switch, undecided=None)
+
+
+async def _count_undecided(rows: list[CodeRepoSummary]) -> None:
+    """The undecided decisions read back from merged PRs, counted once for every trunk
+    whose switches the rows carry. A count that cannot be read stays None, noted: the
+    switches still show."""
+    shown = [(r.org, r.pr_decisions) for r in rows if r.pr_decisions is not None]
+    if not shown:
+        return
+    try:
+        counts = await code_plane_reads.undecided_pr_decisions(
+            sorted({(org, switches.namespace) for org, switches in shown})
+        )
+    except Exception as e:  # noqa: BLE001 — the Review count is unread; the switches still show
+        degradations.partial("code", "pr_decisions_undecided_unread", e)
+        return
+    for org, switches in shown:
+        switches.undecided = counts.get((org, switches.namespace), 0)
 
 
 async def _default_branches(entries: list[Any]) -> dict[tuple[str, str], str]:

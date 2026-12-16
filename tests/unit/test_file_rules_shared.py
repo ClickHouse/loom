@@ -1856,8 +1856,16 @@ def plane(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
-async def test_code_repos_rows_name_the_repositorys_primary_namespace(plane: Any) -> None:
+async def test_code_repos_rows_name_the_repositorys_primary_namespace(
+    plane: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from server.code.api.models_repos import CodeReposInput
+    from server.code.domain import pr_decisions
+
+    async def undecided(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], int]:
+        return {("clickhouse", "code-loom"): 2}
+
+    monkeypatch.setattr(plane.code_plane_reads, "undecided_pr_decisions", undecided)
 
     out = await plane.handle_code_repos(CodeReposInput(org="clickhouse"))
     got = {r.namespace: r.primary_namespace for r in out.repos}
@@ -1892,6 +1900,12 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(plane: Any
             "can_enable": True,  # a server with auth off admits everyone
             "notice": "",  # with no repo_id the option cannot be turned on
             "enable_effects": mark_notes.documents_enable_effects("code-loom"),
+        },
+        "pr_decisions": {  # always returned; a maintainer's rows carry the switches
+            "namespace": "code-loom",
+            "offers": True,
+            "effects": {"offers": pr_decisions.offers_sentence("ClickHouse/loom", "github")},
+            "undecided": 2,
         },
     }
 

@@ -15,9 +15,9 @@
  * symbols, your access, and a menu per branch: Open, Refresh, Leave, Join, Withdraw, a
  * maintainer's Remove branch) with Add branch at its foot, the tracker line (the tracker
  * scopes whose `repos` name the repository, and a maintainer's links), a folded Settings
- * for maintainers (access, join policy, the details), then the docs (the attached
- * documents, and whether the repository's Markdown files are documents too) and the
- * document sources they are pulled from.
+ * for maintainers (access, join policy, the PR decision switches, the details), then the
+ * docs (the attached documents, and whether the repository's Markdown files are documents
+ * too) and the document sources they are pulled from.
  *
  * Five words on both facets: Open · Join · Request access · Withdraw request · Leave. A
  * branch name is never in a button's label; it is in a menu item or the table.
@@ -70,6 +70,7 @@ import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
 import { RepoDocumentChecks } from "./RepoDocumentChecks";
 import { RepoMarkdownDocuments, sameOption, type StoredOption } from "./RepoMarkdownDocuments";
+import { RepoPrDecisions } from "./RepoPrDecisions";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
@@ -408,7 +409,8 @@ export interface CodeActions {
   ) => void;
   /** The repository's trackers in order, primary first ([] unlinks all). */
   onSetSource?: (facet: CodeFacet, tracker_namespaces: string[]) => void;
-  /** The card stored the repository's Markdown-files option: read the repositories again. */
+  /** The card stored a repository option (its Markdown files as documents, its PR decision
+   *  switches): read the repositories again. */
   onDocumentsChanged?: () => void;
   /** The registered records the binding picks from, and the register dialog (absent when
    *  the deployment turned self-service off). */
@@ -703,6 +705,8 @@ function Settings({
   adminOpsPresent: boolean;
 }) {
   const access = card.code && code.onSetAccess && card.code.branches.some((b) => b.my_role === "admin");
+  // Sent only to the trunk's maintainers.
+  const prDecisions = card.code?.branches.find((b) => b.pr_decisions)?.pr_decisions;
   const [open, setOpen] = useState(false);
   const bodyId = useId();
   return (
@@ -719,6 +723,15 @@ function Settings({
       </Button>
       <div id={bodyId} hidden={!open} className="mt-2 space-y-3">
         {access && card.code && <RepoAccessPanel card={card} facet={card.code} busy={busy} actions={code} />}
+        {card.code && prDecisions && (
+          <RepoPrDecisions
+            org={card.code.head.org}
+            repo={card.repo}
+            entry={prDecisions}
+            busy={busy}
+            onSaved={() => code.onDocumentsChanged?.()}
+          />
+        )}
         {card.code && (
           // biome-ignore lint/a11y/useSemanticElements: a named group of read-only details of the card, not form controls
           <div role="group" aria-label="Code details">
