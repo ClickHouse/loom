@@ -103,7 +103,7 @@ test("a Stop while another hand-off holds the lease answers busy and sends nothi
   const s = session();
   say(s, 4);
   const at = Date.now() - 5000;
-  takeLease("memory", s.sid, { trigger: "PreCompact", untilMs: Date.now() + 25_000, now: at });
+  takeLease("memory", s.sid, { trigger: "PreCompact", holdMs: 30_000, now: at });
   const f = flusher();
   const r = await memoryHandOff("Stop", s.payload, { view: offView(s.payload), dispatch: f.dispatch });
   assert.deepEqual(r, { ...NOTHING, status: "busy", busySince: at });
@@ -168,33 +168,38 @@ test("a hand-off waits leaseWaitMs for a held lease and answers busy past it", a
   const s = session();
   say(s, 2);
   const view = offView(s.payload);
-  const holder = takeLease("memory", s.sid, { trigger: "Stop", untilMs: Date.now() + 25_000 });
+  const holder = takeLease("memory", s.sid, { trigger: "Stop", holdMs: 25_000 });
   const f = flusher();
   const t0 = Date.now();
   const busy = await memoryHandOff("save", s.payload, { view, dispatch: f.dispatch, leaseWaitMs: 250 });
   assert.deepEqual([busy.status, busy.busySince], ["busy", holder.lease.at]);
   assert.ok(Date.now() - t0 >= 200, "it waited");
   assert.deepEqual(f.jobs, []);
-  setTimeout(() => releaseLease(holder.path, holder.lease.id), 150);
-  const r = await memoryHandOff("save", s.payload, { view, dispatch: f.dispatch, leaseWaitMs: 2000 });
+  let releasedAt = Infinity;
+  setTimeout(() => {
+    releasedAt = Date.now();
+    releaseLease(holder.path, holder.lease.id);
+  }, 150);
+  const r = await memoryHandOff("save", s.payload, { view, dispatch: f.dispatch, leaseWaitMs: 2000, timeoutMs: 1000 });
   assert.equal(r.status, "sent");
-  assert.equal(f.jobs[0].lease.id, JSON.parse(fs.readFileSync(memoryLease(s.sid), "utf8")).id);
+  const lease = JSON.parse(fs.readFileSync(memoryLease(s.sid), "utf8"));
+  assert.equal(f.jobs[0].lease.id, lease.id);
+  // The wait does not shorten the lease: it lasts the post's bound plus slack from its take.
+  assert.ok(lease.at >= releasedAt, "taken after the release");
+  assert.equal(lease.until, lease.at + 1000 + 10_000);
 });
 
 test("the lease records the window it covers and lasts the request bound plus slack", async () => {
   const s = session();
   say(s, 2);
   const f = flusher();
-  const now = Date.now();
-  await memoryHandOff("PreCompact", s.payload, {
-    view: offView(s.payload),
-    dispatch: f.dispatch,
-    now,
-    timeoutMs: 1000,
-  });
+  await memoryHandOff("PreCompact", s.payload, { view: offView(s.payload), dispatch: f.dispatch, timeoutMs: 1000 });
   const lease = JSON.parse(fs.readFileSync(memoryLease(s.sid), "utf8"));
   const size = fs.statSync(s.transcript).size;
-  assert.deepEqual([lease.trigger, lease.from, lease.to, lease.until], ["PreCompact", 0, size, now + 1000 + 10_000]);
+  assert.deepEqual(
+    [lease.trigger, lease.from, lease.to, lease.until],
+    ["PreCompact", 0, size, lease.at + 1000 + 10_000],
+  );
   assert.equal(f.jobs[0].timeoutMs, 1000);
   assert.deepEqual([f.jobs[0].advanceTo, f.jobs[0].rollbackTo, readCursor(memoryCursorPath(s.sid))], [size, 0, size]);
 });
@@ -203,7 +208,7 @@ test("SessionEnd proceeds past a live lease, removes the cursor and sends extra 
   const s = session();
   const rest = say(s, 2);
   writeCursor(memoryCursorPath(s.sid), 0);
-  const holder = takeLease("memory", s.sid, { trigger: "Stop", untilMs: Date.now() + 25_000 });
+  const holder = takeLease("memory", s.sid, { trigger: "Stop", holdMs: 25_000 });
   const extra = { op: "memory.set", body: { key: "repo/test-cost" } };
   const f = flusher();
   const r = await memoryHandOff("SessionEnd", s.payload, {

@@ -54,13 +54,13 @@ export function leaseStale(lease, mtimeMs, now = Date.now()) {
 }
 
 /**
- * Take this session's `kind` lease, held until `untilMs`. A live lease
+ * Take this session's `kind` lease, held for `holdMs` from `now`. A live lease
  * answers `{ok: false, held}`; so does a tmp dir that refuses the file or its
  * write (the file is removed), or anything but a regular file at the path,
  * with `held` null. A stale lease is removed and the take tried once more.
  * @returns {LeaseTake}
  */
-export function takeLease(kind, sid, { trigger = "", untilMs, now = Date.now(), tmp, pid = process.pid } = {}) {
+export function takeLease(kind, sid, { trigger = "", holdMs, now = Date.now(), tmp, pid = process.pid } = {}) {
   const path = leasePath(kind, sid, { tmp });
   const lease = {
     v: 1,
@@ -70,7 +70,7 @@ export function takeLease(kind, sid, { trigger = "", untilMs, now = Date.now(), 
     at: now,
     from: null,
     to: null,
-    until: untilMs,
+    until: now + holdMs,
   };
   const c = fs.constants;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -110,7 +110,9 @@ export function takeLease(kind, sid, { trigger = "", untilMs, now = Date.now(), 
   return { ok: false, held: readLease(path) };
 }
 
-/** takeLease, tried again every LEASE_POLL_MS until it is taken or `waitMs` has passed.
+/** takeLease, tried again every LEASE_POLL_MS until it is taken or `waitMs` has
+ *  passed. Each try reads the clock, so a lease taken after a wait still holds
+ *  for `holdMs` from its take.
  *  @returns {Promise<LeaseTake>} */
 export async function waitLease(kind, sid, { waitMs = 0, ...opts } = {}) {
   const end = Date.now() + waitMs;

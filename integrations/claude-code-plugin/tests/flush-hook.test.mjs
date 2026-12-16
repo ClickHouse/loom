@@ -142,7 +142,7 @@ test("a post with no answer in time keeps the moved cursor, and the flusher rele
   try {
     const own = path.join(dir, "loom-memory-a.offset");
     fs.writeFileSync(own, "42", { mode: 0o600 });
-    const lease = takeLease("memory", "s", { trigger: "Stop", untilMs: Date.now() + 60_000, tmp: dir });
+    const lease = takeLease("memory", "s", { trigger: "Stop", holdMs: 60_000, tmp: dir });
     const job = {
       posts: [{ op: "memory.set_from_messages", body: { k: 1 } }],
       cursorPath: own,

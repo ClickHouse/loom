@@ -219,7 +219,7 @@ async function handOffLease(kind, sid, trigger, opts, timeoutMs) {
   const got = await waitLease(kind, sid, {
     trigger,
     waitMs: opts.leaseWaitMs ?? 0,
-    untilMs: (opts.now ?? Date.now()) + timeoutMs + LEASE_SLACK_MS,
+    holdMs: timeoutMs + LEASE_SLACK_MS,
   });
   return got.ok
     ? { ok: true, held: { path: got.path, id: got.lease.id } }
@@ -295,7 +295,7 @@ async function memoryBody(trigger, payload, window, lastAt, view) {
  * @param {object} payload  the hook payload (session_id, transcript_path, cwd)
  * @param {{view: object, extraTags?: string[], defer?: boolean, timeoutMs?: number,
  *          headers?: Record<string, string>, id?: string, extraPosts?: object[],
- *          leaseWaitMs?: number, now?: number, dispatch?: typeof dispatchFlush}} opts
+ *          leaseWaitMs?: number, dispatch?: typeof dispatchFlush}} opts
  * @returns {Promise<HandOffResult>}
  */
 export async function memoryHandOff(trigger, payload, opts) {
@@ -384,7 +384,7 @@ function briefWindowBody(trigger, payload, sid, window, from, cursorFile, view) 
  * @param {HandOffTrigger} trigger  "save" goes on the wire as "stop"
  * @param {object} payload  the hook payload (session_id, transcript_path, cwd)
  * @param {{view: object, timeoutMs?: number, headers?: Record<string, string>,
- *          leaseWaitMs?: number, now?: number, dispatch?: typeof dispatchFlush}} opts
+ *          leaseWaitMs?: number, dispatch?: typeof dispatchFlush}} opts
  * @returns {Promise<HandOffResult>}
  */
 export async function briefHandOff(trigger, payload, opts) {
