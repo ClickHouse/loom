@@ -3461,6 +3461,12 @@ type MemoryStatusesInput = wire.MemoryStatusesInput
 // MemoryStatusesOutput is the response from memory.statuses.
 type MemoryStatusesOutput = wire.MemoryStatusesOutput
 
+// MemorySuggestionsInput is the request to memory.suggestions.
+type MemorySuggestionsInput = wire.MemorySuggestionsInput
+
+// MemorySuggestionsOutput is the response from memory.suggestions.
+type MemorySuggestionsOutput = wire.MemorySuggestionsOutput
+
 // MemorySweepExpiredInput is the request to memory.sweep_expired.
 type MemorySweepExpiredInput = wire.MemorySweepExpiredInput
 
@@ -5005,6 +5011,9 @@ type StoredFindingDay = wire.StoredFindingDay
 
 // SuccessorRef is a model used by Loom operations.
 type SuccessorRef = wire.SuccessorRef
+
+// Suggestion is a model used by Loom operations.
+type Suggestion = wire.Suggestion
 
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
@@ -10690,6 +10699,19 @@ func (s MemoryService) Statuses(ctx context.Context, in MemoryStatusesInput) (*M
 	return callOperation[MemoryStatusesOutput](s.client, ctx, "memory.statuses", in)
 }
 
+// Suggestions calls memory.suggestions.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) Suggestions(ctx context.Context, opts ...Option[MemorySuggestionsInput]) (*MemorySuggestionsOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemorySuggestionsOutput](s.client, ctx, "memory.suggestions", in)
+}
+
 // SweepExpired calls memory.sweep_expired.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) SweepExpired(ctx context.Context, opts ...Option[MemorySweepExpiredInput]) (*MemorySweepExpiredOutput, error) {
@@ -13500,6 +13522,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.set_from_messages":               {idempotent: false, readOnly: false},
 	"memory.stack":                           {idempotent: true, readOnly: true},
 	"memory.statuses":                        {idempotent: true, readOnly: true},
+	"memory.suggestions":                     {idempotent: true, readOnly: true},
 	"memory.sweep_expired":                   {idempotent: true, readOnly: false},
 	"memory.timeline":                        {idempotent: true, readOnly: true},
 	"memory.touch":                           {idempotent: false, readOnly: false},

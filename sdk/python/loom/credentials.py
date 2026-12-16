@@ -16,6 +16,11 @@ refuses any other before it sends a request: one that holds a `user:password@`, 
 query or a fragment. Every message here that names a server, and the `server` that
 `whoami()` answers, show the address without them (`loom._address.server_shown`).
 
+A message that tells you to sign in, to sign out or to check a session names the whole
+command, with the profile and, for a sign-in, the server (`login_command`): a bare
+`loom login` signs in at `LOOM_BASE_URL`, else localhost, under `LOOM_PROFILE`, else
+`default`, which need not be the server and profile of the client that raised.
+
 The refresh token rotates on every use and the server ends the session when
 a spent one comes back, so two processes must never refresh the same profile
 at once: a refresh holds an exclusive lock on the credentials file and
@@ -33,6 +38,7 @@ import json
 import math
 import os
 import secrets
+import shlex
 import shutil
 import socket
 import sys
@@ -40,7 +46,7 @@ import tempfile
 import threading
 import time
 import webbrowser
-from collections.abc import AsyncGenerator, Callable, Generator, Iterator
+from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -451,15 +457,49 @@ def same_server(a: str, b: str) -> bool:
     return _origin(a) == _origin(b) and urlsplit(a).path.rstrip("/") == urlsplit(b).path.rstrip("/")
 
 
+def _option(flag: str, value: str) -> list[str]:
+    # One word when the value begins with `-`, which as a word of its own a parser
+    # reads as an option.
+    return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
+
+
+def _command(words: Sequence[str], profile: str, server: str | None = None) -> str:
+    """`words`, then `--server` with `server` as a text shows it when one is given,
+    then `--profile`: one line a POSIX shell splits back into those words, with every
+    character that is not printable written as its escape. The line the command line
+    prints for the same words (`loom.cli_output.printed_command`), whose module imports
+    this one, so its rule is written here once more."""
+    at = _option("--server", server_shown(server)) if server else []
+    line = shlex.join([*words, *at, *_option("--profile", profile)])
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in line)
+
+
+def login_command(profile: str, server: str | None = None) -> str:
+    """The `loom login` that signs `profile` in at `server`, as a message names it:
+    `loom login --server <address> --profile <profile>`, the address without any
+    `user:password@`, query or fragment, and `SERVER_PLACEHOLDER` for one that cannot be
+    shown. The profile is always named, `default` too: the shell that runs the line
+    need not hold this process's `LOOM_PROFILE`. Without `server`, where the client
+    holds none, the line names the profile alone."""
+    return _command(["loom", "login"], profile, server)
+
+
 def _endpoints(
-    client: httpx.Client, *, signed_in: bool = False, timeout: float = _REQUEST_TIMEOUT_S
+    client: httpx.Client,
+    profile: str,
+    server: str,
+    *,
+    signed_in: bool = False,
+    timeout: float = _REQUEST_TIMEOUT_S,
 ) -> dict[str, str]:
     """The server's sign-in endpoints, each checked to be on the server itself,
-    so a code or token only ever goes where the user chose to sign in."""
+    so a code or token only ever goes where the user chose to sign in. `profile` and
+    `server`, the address `client` was built on, are what a message names to sign in
+    or out with."""
     shown = server_shown(str(client.base_url))
     r = client.get("/.well-known/oauth-authorization-server", timeout=timeout)
     if r.status_code not in (200, 404):
-        raise _failed(r, "reading the server's sign-in endpoints")
+        raise _failed(r, "reading the server's sign-in endpoints", profile, server)
     meta = _json(r) if r.status_code == 200 else {}
     if own := _handed_to(r):
         # An org host whose sign-in runs at the deployment's own host still serves its
@@ -476,7 +516,7 @@ def _endpoints(
             # It signed this session in, so a previous build answered: ask again later.
             raise BackendUnavailable(
                 f"{shown} answered from a build without `loom login`; retry "
-                "(if it no longer signs in, run `loom logout`)"
+                f"(if it no longer signs in, run `{_command(['loom', 'logout'], profile)}`)"
             )
         raise LoomError(
             f"{shown} has no sign-in: it runs without auth (no login needed) "
@@ -504,9 +544,10 @@ def _handed_to(r: httpx.Response) -> str:
     return own if isinstance(own, str) else ""
 
 
-def _failed(r: httpx.Response, doing: str) -> LoomError:
+def _failed(r: httpx.Response, doing: str, profile: str, server: str) -> LoomError:
     """The typed SDK error for a refused sign-in request: a caller catches
-    LoomError, never an httpx one."""
+    LoomError, never an httpx one. A refusal that a new sign-in ends names the sign-in
+    of `profile` at `server`."""
     code = _oauth_error(r)
     error = code or f"HTTP {r.status_code}"
     if why := _oauth_description(r):
@@ -517,7 +558,7 @@ def _failed(r: httpx.Response, doing: str) -> LoomError:
         # Refused while it lasts, such as a suspended org: signing in again is refused too.
         return AuthInvalid(f"{doing}: {error}")
     if r.status_code in (401, 403) or code == "invalid_grant":
-        return AuthInvalid(f"{doing}: {error}; run `loom login` again")
+        return AuthInvalid(f"{doing}: {error}; run `{login_command(profile, server)}` again")
     return LoomError(f"{doing}: {error}")
 
 
@@ -703,10 +744,10 @@ def login(
     profile = profile or default_profile()
     shown = server_shown(server)
     with _server(server) as client:
-        meta = _endpoints(client)
+        meta = _endpoints(client, profile, server)
         r = client.post(meta["device_authorization_endpoint"], data={"client_id": CLIENT_ID})
         if r.status_code != 200:
-            raise _failed(r, "starting the sign-in")
+            raise _failed(r, "starting the sign-in", profile, server)
         grant = _json(r)
         missing = {"device_code", "user_code", "verification_uri", "verification_uri_complete"}
         if missing - grant.keys():
@@ -719,7 +760,7 @@ def login(
             with contextlib.suppress(webbrowser.Error):
                 webbrowser.open(grant["verification_uri_complete"])
         marked = _SESSIONS_HEADER in r.headers
-        answer = _poll(client, meta["token_endpoint"], grant, marked=marked)
+        answer = _poll(client, meta["token_endpoint"], grant, profile, server, marked=marked)
     with _locked():  # another process may be rotating a profile in the same file
         replaced = _read()["profiles"].get(profile)
         _save(
@@ -730,7 +771,7 @@ def login(
             marked=_SESSIONS_HEADER in answer.headers,
         )
     if replaced:  # the session this sign-in replaces ends too, on its own server
-        _end_session(replaced)
+        _end_session(replaced, profile)
     info = whoami(profile=profile)
     # Said every time: a code someone else approved signs you in as them.
     echo(f"Signed in to {shown} as {info.get('subject')} ({info.get('org')}).")
@@ -738,7 +779,13 @@ def login(
 
 
 def _poll(
-    client: httpx.Client, token_endpoint: str, grant: dict[str, Any], *, marked: bool
+    client: httpx.Client,
+    token_endpoint: str,
+    grant: dict[str, Any],
+    profile: str,
+    server: str,
+    *,
+    marked: bool,
 ) -> httpx.Response:
     interval = int(grant.get("interval", 5))
     deadline = time.monotonic() + int(grant.get("expires_in", 600))
@@ -776,8 +823,8 @@ def _poll(
             )
         if error == "expired_token":
             break
-        raise _failed(r, "sign-in failed")
-    raise AuthInvalid("the sign-in code expired; run `loom login` again")
+        raise _failed(r, "sign-in failed", profile, server)
+    raise AuthInvalid(f"the sign-in code expired; run `{login_command(profile, server)}` again")
 
 
 def _usable(entry: dict[str, Any], refused: str) -> bool:
@@ -797,8 +844,10 @@ def _refresh(profile: str, refused: str, server: str | None) -> dict[str, Any]:
     if _usable(entry, refused):
         return dict(entry)  # another process refreshed it while we waited
     shown = server_shown(entry["server"])
+    # Named whole: once the entry is dropped only the message says where it signed in.
+    again = login_command(profile, entry["server"])
     if not entry.get("refresh_token"):
-        raise AuthInvalid(f"the session for profile {profile!r} ended; run `loom login`")
+        raise AuthInvalid(f"the session for profile {profile!r} ended; run `{again}`")
     form = {
         "grant_type": "refresh_token",
         "refresh_token": entry["refresh_token"],
@@ -817,9 +866,9 @@ def _refresh(profile: str, refused: str, server: str | None) -> dict[str, Any]:
         return min(usual, remaining)
 
     with _server(entry["server"]) as client:
-        endpoint = _endpoints(client, signed_in=True, timeout=left(_REQUEST_TIMEOUT_S))[
-            "token_endpoint"
-        ]
+        endpoint = _endpoints(
+            client, profile, entry["server"], signed_in=True, timeout=left(_REQUEST_TIMEOUT_S)
+        )["token_endpoint"]
         try:
             r = client.post(endpoint, data=form, timeout=left(_REFRESH_TIMEOUT_S))
         except (httpx.ConnectError, httpx.ConnectTimeout):
@@ -831,20 +880,21 @@ def _refresh(profile: str, refused: str, server: str | None) -> dict[str, Any]:
     if marked and 400 <= r.status_code < 500 and _SESSIONS_HEADER not in r.headers:
         raise BackendUnavailable(
             f"{shown} answered from a build that predates this session; retry, "
-            "or run `loom login` if it persists"
+            f"or run `{again}` if it persists"
         )
     if r.status_code == 400 and _oauth_error(r) == "invalid_grant":
         _drop(profile)
         why = _oauth_description(r)
         if "presented again" in why:
             # Maybe a stolen copy: what it could have minted is the owner's to check.
-            why += "; if you did not just lose a refresh, check `loom call /v1/me/service_accounts`"
+            check = _command(["loom", "call", "/v1/me/service_accounts"], profile)
+            why += f"; if you did not just lose a refresh, check `{check}`"
         raise AuthInvalid(
-            f"the session for profile {profile!r} ended ({why or 'expired'}); run `loom login`"
+            f"the session for profile {profile!r} ended ({why or 'expired'}); run `{again}`"
         )
     if r.status_code != 200:
         # A 503 spent nothing (the identity provider could not be asked): retry later.
-        raise _failed(r, f"refreshing the session at {shown}")
+        raise _failed(r, f"refreshing the session at {shown}", profile, entry["server"])
     _save(
         profile,
         entry["server"],
@@ -859,10 +909,13 @@ def _refresh(profile: str, refused: str, server: str | None) -> dict[str, Any]:
 def _entry_for(profile: str, server: str | None) -> dict[str, Any]:
     """The profile's tokens, which must still be the ones for `server` (when
     given): a profile signed in again to another server never lends its
-    token to a client made for the first."""
+    token to a client made for the first. A profile that holds none is told to sign
+    in at `server`, the one its client was built for."""
     entry = _read()["profiles"].get(profile)
     if not entry:
-        raise AuthInvalid(f"not signed in (profile {profile!r}); run `loom login`")
+        raise AuthInvalid(
+            f"not signed in (profile {profile!r}); run `{login_command(profile, server)}`"
+        )
     if server is not None and entry["server"] != server:
         held, asked = server_shown(entry["server"]), server_shown(server)
         if held == asked:  # the two differ only in what a text does not show
@@ -910,18 +963,19 @@ def logout(profile: str | None = None) -> bool:
     if not entry:
         return False
     try:
-        return _end_session(entry)
+        return _end_session(entry, profile)
     finally:
         # A login made meanwhile is a new session: it stays.
         forget(profile, session=entry.get("session", ""))
 
 
-def _end_session(entry: dict[str, Any]) -> bool:
-    """End a stored session at the server it signed in to; whether it confirmed."""
+def _end_session(entry: dict[str, Any], profile: str) -> bool:
+    """End the session `profile` stored as `entry` at the server it signed in to;
+    whether it confirmed."""
     try:
         with _server(entry["server"]) as client:
             r = client.post(
-                _endpoints(client, signed_in=True)["revocation_endpoint"],
+                _endpoints(client, profile, entry["server"], signed_in=True)["revocation_endpoint"],
                 data={
                     "token": entry.get("refresh_token") or entry["access_token"],
                     "client_id": CLIENT_ID,
@@ -968,7 +1022,7 @@ def whoami(profile: str | None = None) -> dict[str, Any]:
     with _server(server) as client:
         r = client.get("/v1/whoami", headers={"Authorization": bearer})
     if r.status_code != 200:
-        raise _failed(r, "asking the server who you are")
+        raise _failed(r, "asking the server who you are", profile, server)
     info = _json(r)
     return {"profile": profile, "server": server_shown(server), **info}
 

@@ -24,7 +24,7 @@ Aggregate subjects from namespace_grants + namespaces.owner_email, join in last-
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `users` | `list[UserSummary]` | The page of users in subject order, each with its grants and owned namespaces. |
+| `users` | `list[UserSummary]` | The page of users in subject order, each with its grants and owned namespaces, without those of a restricted namespace the caller may not read. |
 | `total` | `int` | Users matching the filters across every page. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more users follow this page (`next_cursor` is set). |

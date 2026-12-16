@@ -105,7 +105,10 @@ profile's session. A hint for a run given neither option names the server of
 the session stored without `--profile` when `LOOM_BASE_URL` is unset; when it
 is set, `loom login` signs in there, as the run did, and the hint names no
 server. A sign-in hint never repeats `--org`, which at `loom login` picks the
-org's cell.
+org's cell. A message of the Python or TypeScript SDK that tells you to sign in
+names the whole command, such as
+`loom login --server https://loom.example.com --profile work`: the server the
+session was at or the client was built for, and the profile the client holds.
 
 **CI and services** have no one to approve a code. Give them a token that reads
 only the namespaces they need instead, made under **Settings → Tokens** (_Only what you
@@ -637,7 +640,13 @@ covers it gets the generic "cannot access" message
 classification cannot be read, access is denied.
 
 - Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
-  caller cannot read. `code.repos` returns readable metadata only when its authorization
+  caller cannot read. `admin.users` lists no grant, request or owner of a restricted
+  namespace the caller cannot read, and answers a call that names one as a call that
+  names a namespace with no members. Every call runs the listing again, a call repeated
+  with one idempotency key included, so each call that names one the caller can read
+  writes its audit row. When the restricted set cannot be read it lists no user, and
+  `degraded` names `identity: restricted_unread`.
+  `code.repos` returns readable metadata only when its authorization
   gate admits the repository. It can also return permitted join, access-request or adoption
   metadata with `readable: false`, and one for each repository with an active directory
   row where the caller holds a grant or request; those rows omit populated index counts
