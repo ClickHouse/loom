@@ -9,7 +9,8 @@ carries instead: each field error (loc, type, msg), every unknown key with the
 field it most likely meant (nested models too: `target.memory_keys` →
 `target.keys`), the op's required and optional args, and one example call —
 an argument template for missing fields or a validated correction for
-misspelled keys.
+misspelled keys. The example shows `…` in place of the value of an argument
+whose name marks a credential (`masked`).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from pydantic import BaseModel, ValidationError
 
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.hashing import valid_unicode
+from server.observability.audit import is_credential, is_vocabulary
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 from server.transport.arg_check import (
     asks_namespace,
@@ -221,6 +223,51 @@ def example(
     return call
 
 
+class TooLongToShow(Exception):
+    """A call holds more values than an example has characters."""
+
+
+def masked(model: type[BaseModel] | None, value: Any) -> Any:
+    """`value` as an example shows it: in every object, at any depth, `…` in place of a
+    non-empty string, array or object under a name that marks a credential
+    (`audit.is_credential`). A field `model` declares as a Literal or Enum keeps its
+    value, which names a mode; an object in an array is read with no model. `value`
+    and what it holds are not changed.
+
+    Raises `TooLongToShow` once the objects and arrays read hold more members than an
+    example has characters. A member is at least one character of the text, so no
+    example shows that call, and the rest of it is not read."""
+    room = _MAX_EXAMPLE_CHARS
+
+    def walk(model: type[BaseModel] | None, value: Any) -> Any:
+        nonlocal room
+        if not isinstance(value, dict | list):
+            return value
+        room -= len(value)
+        if room < 0:
+            raise TooLongToShow
+        if isinstance(value, list):
+            return [walk(None, item) for item in value]
+        fields = model.model_fields if model is not None else {}
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            info = fields.get(key) if isinstance(key, str) else None
+            annotation = info.annotation if info is not None else None
+            if (
+                isinstance(key, str)
+                and is_credential(key)
+                and item
+                and isinstance(item, str | list | dict)
+                and not is_vocabulary(annotation)
+            ):
+                out[key] = "…"
+            else:
+                out[key] = walk(_model_from_annotation(annotation), item)
+        return out
+
+    return walk(model, value)
+
+
 def _retry_example(
     op: Any,
     arguments: Any,
@@ -240,16 +287,22 @@ def _retry_example(
     call = example(op, arguments, near, fill_missing=not has_correction)
     if call is None:
         return None
-    shown = json.dumps(call, ensure_ascii=False, default=str)
+    try:
+        told = masked(op.input_model, call)
+    except TooLongToShow:
+        return None
+    shown = json.dumps(told, ensure_ascii=False, default=str)
     if len(shown) > _MAX_EXAMPLE_CHARS or not valid_unicode(shown):
         return None
     if has_correction:
+        # The values as sent decide whether the corrected call is valid: the placeholder
+        # of a credential is not the value a retry sends.
         identity = {k: v for k, v in arguments.items() if k in IDENTITY_KEYS}
         try:
             op.input_model.model_validate({**identity, **call})
         except ValidationError:
             return None
-    return call, shown
+    return told, shown
 
 
 def _one_line(text: str) -> str:

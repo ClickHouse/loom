@@ -702,7 +702,10 @@ arguments."` followed by each field error, every unknown key with the field
   path or a message that holds a line break or another non-printing character
   is written quoted with that character escaped, or as `(name not shown)` when
   it cannot be listed (the rule for a name under Transport errors). The example
-  is left out when it cannot be written as UTF-8. An op that changes
+  is left out when it cannot be written as UTF-8. In the example, at any depth,
+  the value of an argument whose name marks a credential (such as `password`,
+  `client_secret` or `access_token`) reads `…`, in the text and in
+  `structuredContent`, so a retry puts the value back. An op that changes
   state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and

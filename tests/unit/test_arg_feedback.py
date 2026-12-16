@@ -12,18 +12,30 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from typing import Any
+import json
+from collections.abc import Iterator
+from typing import Any, Literal, get_args
 
 import pytest
+from pydantic import BaseModel, Field, ValidationError
 
 import server.transport.mcp_call as mcp_call
 from server.memory.api.models_apply import ApplyTarget
+from server.observability.audit import is_credential, is_vocabulary
 from server.operations.arguments import IDENTITY_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_check, mcp_op
 from server.transport._common import validation_errors
-from server.transport.arg_feedback import example, feedback, guesses, optional_args, required_args
+from server.transport.arg_feedback import (
+    example,
+    feedback,
+    guesses,
+    masked,
+    optional_args,
+    required_args,
+)
 from server.transport.lean_results import lean_result
+from tests.unit.nesting_transports import IDENT, probe, wire
 
 
 def _model(name: str) -> Any:
@@ -249,6 +261,194 @@ def test_the_example_is_shown_only_when_utf8_can_encode_it(
     assert data["unknown"] == {"key": "memory_key"}
     assert data.get("example") == shown
     assert ("example:" in message) is (shown is not None)
+
+
+# ------------------------------------------ a credential argument in the example
+
+# A made-up value: no example below shows it.
+_SECRET = "pw-placeholder"
+
+
+class _Login(BaseModel):
+    user: str = ""
+    password: str = ""
+    credential_mode: Literal["shared", "connected"] = "shared"
+
+
+class _RotateInput(BaseModel):
+    user: str
+    password: str = Field(min_length=8)
+    login: _Login | None = None
+    logins: list[_Login] = []
+    config: dict[str, Any] = {}
+
+
+class _RotateOutput(BaseModel):
+    ok: bool = True
+
+
+async def _never_run(_inp: Any) -> Any:
+    raise AssertionError("a refused call runs no handler")
+
+
+def _models_in(annotation: Any) -> Iterator[type[BaseModel]]:
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        yield annotation
+    for arg in get_args(annotation):
+        yield from _models_in(arg)
+
+
+def _credential_calls(
+    model: type[BaseModel], seen: frozenset[type[BaseModel]]
+) -> Iterator[dict[str, Any]]:
+    """One call for each field of `model`, at any depth, whose name marks a credential and
+    whose type is no Literal or Enum, with the made-up value there. A field of a nested
+    model is sent both in an object and in an array of one."""
+    for name, info in model.model_fields.items():
+        if is_credential(name) and not is_vocabulary(info.annotation):
+            yield {name: _SECRET}
+        for sub in _models_in(info.annotation):
+            if sub in seen:
+                continue
+            for call in _credential_calls(sub, seen | {sub}):
+                yield {name: call}
+                yield {name: [call]}
+
+
+@pytest.mark.parametrize(
+    ("op_name", "arguments"),
+    [
+        ("tracker.source.rotate", {"name": "ci", "password": _SECRET}),
+        (
+            "knowledge.query_history.add",
+            {"name": "logs", "host": "db.example", "password": _SECRET, "databases": ["default"]},
+        ),
+    ],
+)
+def test_the_example_shows_a_placeholder_for_a_credential(
+    op_name: str, arguments: dict[str, Any]
+) -> None:
+    """Fails when the example of a call that left out a required argument shows the value
+    of an argument whose name marks a credential, in the text or in the typed parts."""
+    message, data = _fail(op_name, arguments)
+    assert data["example"]["name"] == arguments["name"]
+    assert data["example"]["password"] == "…" and data["example"]["user"] == "…"
+    shown = json.dumps(data["example"], ensure_ascii=False)
+    assert message.splitlines()[-1] == f"example: {shown}"
+    assert _SECRET not in message
+    assert _SECRET not in json.dumps(data)
+
+
+def test_the_example_over_the_endpoint_shows_a_placeholder_for_a_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `POST /mcp` answers a refused call with an example that shows the value
+    of a credential argument, in the text or in `structuredContent`."""
+    op = dataclasses.replace(OPERATIONS_BY_NAME["tracker.source.rotate"], handler=_never_run)
+    transports = wire(monkeypatch, [op])
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return dict(IDENT)
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    response = transports.frames(op, {"name": "ci", "password": _SECRET}, batch=False)
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["isError"] is True
+    shown = {"name": "ci", "password": "…", "user": "…"}
+    assert result["structuredContent"]["example"] == shown
+    lines = result["content"][0]["text"].splitlines()
+    assert 'example: {"name": "ci", "password": "…", "user": "…"}' in lines
+    assert _SECRET not in json.dumps(response.json())
+
+
+def test_no_op_input_shows_a_credential_field_in_an_example() -> None:
+    """Fails when the example would show the value of a registered op's field, at any
+    depth of its input model, whose name marks a credential and whose type is no Literal
+    or Enum."""
+    checked: set[str] = set()
+    for op in OPERATIONS_BY_NAME.values():
+        for call in _credential_calls(op.input_model, frozenset({op.input_model})):
+            checked.add(op.name)
+            assert _SECRET not in json.dumps(masked(op.input_model, call)), (op.name, call)
+    assert {"tracker.source.rotate", "knowledge.query_history.add"} <= checked
+    # The walk reaches a nested model's fields, in an object and in an array.
+    nested = list(_credential_calls(_RotateInput, frozenset({_RotateInput})))
+    assert {"login": {"password": _SECRET}} in nested
+    assert {"logins": [{"password": _SECRET}]} in nested
+    assert all(_SECRET not in json.dumps(masked(_RotateInput, call)) for call in nested)
+
+
+def test_the_example_shows_a_placeholder_at_every_depth() -> None:
+    """Fails when a credential argument keeps its value inside a nested model, an object
+    with no model or an array, or when the call as sent is changed."""
+    call = {
+        "user": "svc",
+        "login": {"user": "svc", "password": _SECRET, "credential_mode": "connected"},
+        "logins": [{"password": _SECRET}, [{"api_key": _SECRET}]],
+        "config": {"proxy": {"authorization": [_SECRET]}, "client_secret": {"value": _SECRET}},
+    }
+    assert masked(_RotateInput, call) == {
+        "user": "svc",
+        "login": {"user": "svc", "password": "…", "credential_mode": "connected"},
+        "logins": [{"password": "…"}, [{"api_key": "…"}]],
+        "config": {"proxy": {"authorization": "…"}, "client_secret": "…"},
+    }
+    assert call["login"] == {"user": "svc", "password": _SECRET, "credential_mode": "connected"}
+    assert call["config"]["proxy"] == {"authorization": [_SECRET]}
+
+
+def test_a_correction_is_validated_with_the_values_as_sent() -> None:
+    """Fails when the placeholder is validated in place of the value: a corrected call
+    whose credential is valid as sent would then get no example."""
+    op = probe("probe.rotate", _RotateInput, _RotateOutput, _never_run)
+    arguments = {**IDENT, "usr": "svc", "password": _SECRET}
+    with pytest.raises(ValidationError) as refused:
+        _RotateInput.model_validate(arguments)
+    message, data = feedback(op, arguments, validation_errors(refused.value))
+    assert data["unknown"] == {"usr": "user"}
+    assert data["example"] == {"user": "svc", "password": "…"}
+    assert message.splitlines()[-1] == 'example: {"user": "svc", "password": "…"}'
+    assert _SECRET not in message
+
+
+def test_a_call_too_long_to_show_is_not_read_to_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a call that holds more values than an example has characters is read to
+    its end before its example is left out."""
+    read: list[str] = []
+
+    def _named(name: str) -> bool:
+        read.append(name)
+        return is_credential(name)
+
+    monkeypatch.setattr("server.transport.arg_feedback.is_credential", _named)
+    op = probe("probe.rotate", _RotateInput, _RotateOutput, _never_run)
+    config = {f"k{n}": n for n in range(5_000)}
+    arguments = {**IDENT, "password": _SECRET, "config": config}
+    with pytest.raises(ValidationError) as refused:
+        _RotateInput.model_validate(arguments)
+    message, data = feedback(op, arguments, validation_errors(refused.value))
+    assert "example" not in data and "example:" not in message
+    assert set(read) <= {"password", "config", "user"}
+
+
+def test_the_example_keeps_a_value_that_is_no_credential() -> None:
+    """Fails when the example hides a Literal field that names a mode, a size in model
+    tokens, or a number, a boolean, a null or an empty value under a credential's name."""
+    model = _model("knowledge.source.add")
+    call = {"name": "docs", "credential_mode": "connected", "credential": _SECRET}
+    assert masked(model, call) == {**call, "credential": "…"}
+    kept = {
+        "token_budget": "500",
+        "password": "",
+        "secret": 0,
+        "api_key": 1.5,
+        "bearer": False,
+        "token": None,
+        "credentials": [],
+        "cookie": {},
+    }
+    assert masked(model, kept) == kept
 
 
 # A key as long as an error's path holds one, of the characters whose escaped forms are
