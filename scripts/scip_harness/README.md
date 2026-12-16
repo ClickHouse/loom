@@ -277,7 +277,8 @@ application cannot strand an un-indexed module. The tree's build roots (below)
 decide what builds. scip-java drives a single
 module's Maven build (from a multi-module root it builds the reactor but
 writes no index), so the pass runs it once per `pom.xml` directory under a
-Maven root that builds and writes each module's output to a part of the pass index of its own through
+Maven root that builds, outside a directory named `src`, and writes each
+module's output to a part of the pass index of its own through
 `semanticdb_to_scip.py --merge-from --prefix <dir>`, the module's directory
 prefixed onto every document path; one `--merge-from` run over every part
 builds the pass index at the end. A root `mvn install -DskipTests` first
@@ -477,10 +478,12 @@ payloads after a successful build simply indexes Java-only (the plugin is
 not declared). A window of deletions only emits the tombstones without a
 rebuild; a window with no JVM change at all uploads one empty delta so the
 watermark still advances. A window that changes or deletes a build file carries
-every source of its root (_Build roots_ below). A full backfill emits only the tracked JVM files
+every source of its root, and a pom every source of every Maven root that builds
+(_Build roots_ below). A full backfill emits only the tracked JVM files
 — scip-java also indexes what javac compiles out of untracked derived
 sources, and those rows would never be re-emitted or tombstoned. Each
-`pom.xml` directory under a Maven root that builds is a module; a module of `pom` packaging (a reactor's root,
+`pom.xml` directory under a Maven root that builds, outside a directory named `src`, is a
+module; a module of `pom` packaging (a reactor's root,
 a parent) compiles nothing, so it claims no source and the harness runs no
 build there. A pass builds only a module the entry keeps a source of: one
 whose sources all lie outside the entry's `path_prefixes` or are refused by its
@@ -537,17 +540,17 @@ builds; a Gradle or sbt root is skipped, each skipped root on a line of its own,
 `>> jvm root skipped: <dir> (<tool>: not built by this Loom version)`, with `./`
 for the repository root. A source belongs to the deepest root above it, or to
 none, and nothing nested under a root builds on its own: a `pom.xml` below a Maven
-root is one of its modules, and a build below a skipped Gradle or sbt root, Maven
-poms included, is skipped with it. Only the sources the entry keeps count (`JVM_KEPT`, or an upload's list):
+root, outside a directory named `src`, is one of its modules, and a build below a
+skipped Gradle or sbt root, Maven poms included, is skipped with it. Only the sources the entry keeps count (`JVM_KEPT`, or an upload's list):
 a source the list lacks belongs to no root, re-reads none and counts in no note
 line, so a root whose sources the entry's prefixes or denylist refuse is not
 built and is named in no note line. Build files count whether kept or not, so a
 refused `pom.xml` still decides which directory is the root.
 
-A window re-reads by root. A changed or deleted build file of a Maven root (any
-`pom.xml`, `mvnw` or file under a `.mvn/` directory below it: a module builds in its
-own directory, where Maven finds that directory's `.mvn/` and scip-java its `mvnw`)
-puts every source of that root in the change list, so each document is re-emitted
+A window re-reads by root. A changed or deleted build file of a Maven root (a `mvnw`
+or file under a `.mvn/` directory below it: a module builds in its own directory, where
+Maven finds that directory's `.mvn/` and scip-java its `mvnw`) puts every source of that
+root in the change list, so each document is re-emitted
 and the retirement rule retires a source no build documents any more. So does a changed or deleted root
 file of any tool in the root's own directory, which can change the root's tool (a
 `pom.xml` deleted beside a `build.gradle`) or make it the root of sources another
@@ -555,15 +558,12 @@ root built (a `settings.gradle` added above a Maven root): the sources of a root
 that is now skipped retire. A deleted root file that no
 root at the head holds took its build away: every source under its directory is
 re-read, so a root below it builds its own sources from the new top, and a source
-no building root owns is retired. A Maven file outside every root that owns a
-source puts every source of every Maven root that builds in the change list: a
-parent pom in a directory of its own, which a module names by `<relativePath>`, or a
-`.mvn/` directory above the roots, which the launcher finds by walking up from the
-directory it builds in. Which builds read such a file shows only in their poms, and
-the roots step reads none. A change to a parent pom inside a root that owns sources
-re-reads only that root: a module of another root that names it by `<relativePath>`
-is re-read when its own root's build files or its sources change. A changed source
-under a skipped root or under no root moves to the deletions.
+no building root owns is retired. A changed or deleted `pom.xml` anywhere puts every
+source of every Maven root that builds in the change list, since a module of any root
+can name it as its parent by `<relativePath>`; so does a `mvnw` or `.mvn/` file outside
+every root, which the launcher finds by walking up from the directory it builds in.
+Which builds read such a file shows only in their poms, and the roots step reads none.
+A changed source under a skipped root or under no root moves to the deletions.
 
 After its skip lines the roots step prints at most one note line, naming what no
 build covers:

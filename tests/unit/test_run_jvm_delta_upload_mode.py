@@ -1006,11 +1006,12 @@ def test_a_jvm_source_outside_every_module_is_retired(tmp_path: Path) -> None:
     assert "deleted mod/a.java" not in calls
 
 
-def test_a_pom_only_change_reindexes_the_root_it_belongs_to(tmp_path: Path) -> None:
+def test_a_pom_only_change_reindexes_every_maven_root(tmp_path: Path) -> None:
     """Enabling the semanticdb plugin in a pom makes the unchanged Scala sources of its
     root indexable. A pom-only window must therefore emit the whole root's documents,
     not an empty delta that advances the watermark past sources whose rows never land.
-    The sibling root `other`, whose build files did not change, is not re-read."""
+    The sibling root `other` is re-read too: one of its modules can name `mod/pom.xml`
+    as its parent by `<relativePath>`, which only its poms tell."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1036,7 +1037,7 @@ def test_a_pom_only_change_reindexes_the_root_it_belongs_to(tmp_path: Path) -> N
     assert "mod/src/main/java" not in str(changed)  # paths are tracked as written
     assert any(c.endswith("a.scala") for c in changed), changed
     assert any(c.endswith("b.scala") for c in changed), changed
-    assert "changed other/c.java" not in calls
+    assert "changed other/c.java" in calls
     assert "semanticdb_to_scip.py" in calls  # the module was actually rebuilt
 
 

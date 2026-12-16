@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # JVM compiler-tier pass: one index for the whole checkout, one delta, one
-# batch. The tree's build roots (jvm_roots.py: the top-most directories holding a
-# pom.xml, a Gradle or an sbt root file) decide what builds: each `pom.xml`
-# directory under a Maven root that builds is a module. Each module's scip-java
-# output (scip-java drives a single module's Maven build — from a multi-module
-# root it builds but writes no index) and each module's semanticdb-scalac
-# documents merge into the pass index, the module's directory prefixed onto
-# every document path, so the delta's paths are repository-relative like the
-# parser tier's. The root `mvn install -DskipTests` puts sibling artifacts in the
-# local repository where a module's build resolves them, and emits the
-# .semanticdb files wherever a pom declares the plugin. Every build runs in a
-# worktree of the indexed commit under the pass's temp dir, never in the
-# checkout, except in job mode, where the checkout is the tier's own.
+# batch. The tree's build roots (jvm_roots.py: the top-most directories holding
+# a pom.xml, a Gradle or an sbt root file) decide what builds: each `pom.xml`
+# directory under a Maven root that builds, outside a directory named `src`, is
+# a module. Each module's scip-java output (scip-java drives a single module's
+# Maven build — from a multi-module root it builds but writes no index) and each
+# module's semanticdb-scalac documents merge into the pass index, the module's
+# directory prefixed onto every document path, so the delta's paths are
+# repository-relative like the parser tier's. The root `mvn install -DskipTests`
+# puts sibling artifacts in the local repository where a module's build resolves
+# them, and emits the .semanticdb files wherever a pom declares the plugin.
+# Every build runs in a worktree of the indexed commit under the pass's temp
+# dir, never in the checkout, except in job mode, where the checkout is the
+# tier's own.
 #
 # One batch means the watermark advances only when the whole window applied —
 # a partial application cannot strand an un-indexed module behind an advanced
@@ -295,15 +296,16 @@ if ((NOTHING_BUILT)) && [[ -z "${DELTA_OUT:-}" ]]; then
 fi
 
 # The window's sources: a changed or deleted build file re-reads every source of
-# its root (a pom can change what the compiler emits from UNCHANGED sources:
-# declaring or removing the semanticdb plugin, compiler excludes), and a source
-# no root that builds owns moves to the deletions, which retire its rows. A
-# window with no JVM change at all: no module would contribute, and without a
-# batch the watermark never reaches head — each pass would rebuild the root
-# build again. An upload carries one empty delta (the python tier's
-# mechanism), whose apply moves the watermark; offline output writes none.
-# The window and its exits read the two commits alone: a pass that builds
-# nothing checks nothing out.
+# its root, and a pom every source of every Maven root that builds, since a
+# module of any root can name it as its parent (a pom can change what the
+# compiler emits from UNCHANGED sources: declaring or removing the semanticdb
+# plugin, compiler excludes); a source no root that builds owns moves to the
+# deletions, which retire its rows. A window with no JVM change at all: no
+# module would contribute, and without a batch the watermark never reaches head
+# — each pass would rebuild the root build again. An upload carries one empty
+# delta (the python tier's mechanism), whose apply moves the watermark; offline
+# output writes none. The window and its exits read the two commits alone: a
+# pass that builds nothing checks nothing out.
 if [[ -n "$BASE" ]]; then
   (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA")
   "$PYTHON" "$HARNESS_DIR/jvm_roots.py" expand --roots "$WORK/roots.bin" \
@@ -364,9 +366,10 @@ else
   GIT_COMMON=$(cd "$CHECKOUT" && cd "$(git rev-parse --git-common-dir)" && pwd)
 fi
 
-# Each pom.xml directory under a Maven root that builds is a module. A module
-# deleted with its last source is not in this list — its files ride the window's
-# deletions, and the pass delta tombstones them.
+# Each pom.xml directory under a Maven root that builds, outside a directory
+# named `src`, is a module. A module deleted with its last source is not in this
+# list — its files ride the window's deletions, and the pass delta tombstones
+# them.
 git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala' >"$WORK/jvm_files.txt"
 jvm_files=$(path_count "$WORK/jvm_files.txt")
 "$PYTHON" "$HARNESS_DIR/jvm_roots.py" modules --roots "$WORK/roots.bin" \

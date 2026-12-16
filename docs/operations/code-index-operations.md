@@ -964,18 +964,18 @@ a directory above it, except under a directory named `src`. A Maven root builds.
 or sbt root is skipped with the reason `not built by this Loom version`, on a
 `>> jvm root skipped: <dir> (<tool>: <reason>)` line of the pass's output (`./` is the
 repository root). Nothing nested inside a root builds on its own: a `pom.xml` below a
-Maven root is one of its modules, and every build below a skipped Gradle or sbt root,
-Maven poms included, is skipped with it and its sources retired. A source belongs to the
-deepest root above it, or to none. A commit that changes a root's build files (a
-`pom.xml`, `mvnw` or file under a `.mvn/` directory below it, or a root file of any tool
-in its own directory) re-reads every source of that root at the next pass. A Maven file
-outside every root that owns a source, such as a parent pom in a directory of its own or
-a `.mvn/` directory above the roots, re-reads every source of every Maven root that
-builds. Sources
-under a skipped root or under no root are retired: their compiler rows are tombstoned and
-the fast tier's stay. Only the sources the entry keeps count, so a root whose sources the
-entry's `path_prefixes` or denylist refuse is not built and is named in no note line.
-When no root that builds owns a source, the harness prints
+Maven root, outside a directory named `src`, is one of its modules, and every build below
+a skipped Gradle or sbt root, Maven poms included, is skipped with it and its sources
+retired. A source belongs to the deepest root above it, or to none. A commit that changes
+a root's build files (a `mvnw` or file under a `.mvn/` directory below it, or a root file
+of any tool in its own directory) re-reads every source of that root at the next pass. A
+changed or deleted `pom.xml` anywhere, which a module of any root can name as its parent
+by `<relativePath>`, and a `mvnw` or `.mvn/` file outside every root re-read every source
+of every Maven root that builds. Sources under a skipped root or under no root are
+retired: their compiler rows are tombstoned and the fast tier's stay. Only the sources the
+entry keeps count, so a root whose sources the entry's `path_prefixes` or denylist refuse
+is not built and is named in no note line. When no root that builds owns a source, the
+harness prints
 `>> jvm: no build root builds this tree:` with each skipped root and its reason, and the
 sources under no root: the worker records it as the note below, and an upload exits 1 with
 nothing uploaded and the watermark where it was. When a root builds and other sources are
@@ -1071,9 +1071,7 @@ What each place shows for the tier:
 
 Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
 Kotlin is not indexed; modules a Maven profile adds and Java no javac compiles get no
-compiler rows; a change to a parent pom inside a root that owns sources re-reads only
-that root, so a module of another root that names it by `<relativePath>` keeps its rows
-until its own root's files change; registries on private addresses and credentials for self-registered
+compiler rows; registries on private addresses and credentials for self-registered
 entries are not reachable; the image carries one JDK (21), so a Maven toolchain
 (`toolchains.xml`) and a build for Java 7 or older, or for a release above the tier's JDK,
 fail, and a build that runs `jlink` fails since the image's JDK has no `jmods/`; the

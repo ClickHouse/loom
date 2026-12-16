@@ -213,38 +213,37 @@ def expand(
     of its root, and so does a root file of any tool in the root's own directory: it can
     change the root's tool (a pom.xml deleted beside a build.gradle) or make the root the
     owner of sources another root built (a build.gradle added above a Maven root). A
-    Maven file outside every root that owns a source (a parent pom in a directory of its
-    own, which a module names by `<relativePath>`, or a `.mvn/` above the roots) re-reads
-    every Maven root that builds: only their poms tell which of them read it. A deleted
-    root file that no root at the head holds took its build away: every source under its
-    directory is re-read, so a root below it now builds its own sources from the new top,
-    and a source no building root owns retires."""
+    changed or deleted pom.xml anywhere, which a module of any root can name as its parent
+    by `<relativePath>`, and a `mvnw` or `.mvn/` file under no root, which the launcher
+    finds by walking up from the directory it builds in, re-read every Maven root that
+    builds: only their poms tell which of them read it. A deleted root file that no root
+    at the head holds took its build away: every source under its directory is re-read,
+    so a root below it now builds its own sources from the new top, and a source no
+    building root owns retires."""
     gone_files = set(deleted)
     out_changed = {p for p in changed if is_source(p)}
     out_deleted = {p for p in deleted if is_source(p)}
     rebuilt: set[str] = set()  # the dirs of the roots a build file re-reads
     gone: set[str] = set()  # the dirs whose build went away
-    maven_at: set[str] = set()  # the dirs of the roots holding a changed Maven file, "" none
+    every_maven = False  # a pom, or a Maven file under no root, changed
     for path in (*changed, *deleted):
         d, _, base = path.rpartition("/")
         root = owner(roots, path)
-        if is_maven_file(path):
-            maven_at.add("" if root is None else root.dir)
+        if base == "pom.xml" or (root is None and is_maven_file(path)):
+            every_maven = True
         if root is not None and (
             is_build_file(root, path) or (base in ROOT_FILE_TOOL and (d or ".") == root.dir)
         ):
             rebuilt.add(root.dir)
         elif root is None and path in gone_files and base in ROOT_FILE_TOOL:
             gone.add(d or ".")
-    if rebuilt or gone or maven_at:
-        owned = [(path, owner(roots, path)) for path in paths if is_source(path)]
-        if not maven_at <= {root.dir for _, root in owned if root is not None}:
-            rebuilt.update(r.dir for r in roots.values() if r.tool == "maven" and not r.skip)
-        out_changed.update(
-            path
-            for path, root in owned
-            if (root is not None and root.dir in rebuilt) or _under(path, gone)
-        )
+    if every_maven:
+        rebuilt.update(r.dir for r in roots.values() if r.tool == "maven" and not r.skip)
+    if rebuilt or gone:
+        for path in filter(is_source, paths):
+            root = owner(roots, path)
+            if (root is not None and root.dir in rebuilt) or _under(path, gone):
+                out_changed.add(path)
     for path in out_changed:
         root = owner(roots, path)
         if root is None or root.skip:

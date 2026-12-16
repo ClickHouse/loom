@@ -296,9 +296,25 @@ def test_a_mvn_dir_above_the_roots_re_reads_every_maven_root(tmp_path: Path) -> 
     )
 
 
-def test_a_pom_of_a_root_that_owns_a_source_re_reads_that_root_alone(tmp_path: Path) -> None:
+@pytest.mark.parametrize("pom", ["lib/pom.xml", "g/sub/pom.xml"])
+def test_any_pom_re_reads_every_maven_root(tmp_path: Path, pom: str) -> None:
+    """`app` can name a pom inside a root that owns sources by `<relativePath>` as it can
+    one in a directory of its own, whether that root builds (`lib`) or is skipped (`g`):
+    a change to any pom re-reads every Maven root that builds, and the skipped root's
+    unchanged source is not re-read."""
     tree = _Tree(tmp_path, _SIBLINGS)
-    assert tree.window({"lib/pom.xml": _pom("lib2")}) == (["lib/src/main/scala/L.scala"], [])
+    assert tree.window({pom: _pom("lib2")}) == (
+        ["app/src/main/java/A.java", "lib/src/main/scala/L.scala"],
+        [],
+    )
+
+
+@pytest.mark.parametrize("changed", ["lib/.mvn/maven.config", "lib/mvnw"])
+def test_a_root_s_wrapper_or_mvn_dir_re_reads_that_root_alone(tmp_path: Path, changed: str) -> None:
+    """The launcher finds `.mvn/` by walking up from the directory it builds in, and
+    scip-java runs that directory's `mvnw`: no build of another root reaches them."""
+    tree = _Tree(tmp_path, _SIBLINGS)
+    assert tree.window({changed: "-T2\n"}) == (["lib/src/main/scala/L.scala"], [])
 
 
 def test_a_change_outside_the_build_files_expands_nothing(tmp_path: Path) -> None:
