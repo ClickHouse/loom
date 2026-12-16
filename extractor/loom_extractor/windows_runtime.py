@@ -30,6 +30,7 @@ _MODULES = (
     "pyarrow",
     "numpy",
     "typing_extensions",
+    "tzdata",
 )
 
 

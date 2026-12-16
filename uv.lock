@@ -878,12 +878,14 @@ dev = [
     { name = "sqlglot" },
     { name = "types-pywin32" },
     { name = "types-pyyaml" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 extractor = [
     { name = "cryptography" },
     { name = "pyarrow" },
     { name = "pypdf" },
     { name = "sqlglot" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 ingest = [
     { name = "boto3" },
@@ -973,6 +975,7 @@ requires-dist = [
     { name = "tree-sitter-typescript", marker = "extra == 'code'", specifier = ">=0.23" },
     { name = "types-pywin32", marker = "extra == 'dev'" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
+    { name = "tzdata", marker = "sys_platform == 'win32' and extra == 'extractor'" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.50" },
 ]
 provides-extras = ["contract", "lemma", "dev", "ingest", "extractor", "aws", "code", "scip", "local-embedder"]

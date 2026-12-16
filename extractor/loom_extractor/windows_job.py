@@ -214,14 +214,27 @@ def _start(path: Path, sid: HANDLE, job: HANDLE, limits: str) -> _ProcessInfo:
         kernel.DeleteProcThreadAttributeList(buffer)
 
 
+# Native decoder crashes have the same refusal as a signal on Unix.
+# Leave loader errors such as a missing DLL retryable.
+_DECODER_FAULTS = {
+    0xC0000005,  # access violation
+    0xC0000017,  # out of memory
+    0xC000001D,  # illegal instruction
+    *range(0xC000008C, 0xC0000097),  # bounds, arithmetic and privileged instructions
+    0xC00000FD,  # stack overflow
+    0xC000012D,  # commit limit
+    0xC0000374,  # heap corruption
+    0xC0000409,  # stack buffer overrun
+    0xC0000602,  # fail fast
+}
+
+
 def _exit_code(job: HANDLE, process: HANDLE) -> int:
     code = DWORD()
     _check(kernel.GetExitCodeProcess(process, c.byref(code)))
     info = _Accounting()
     _check(kernel.QueryInformationJobObject(job, 1, c.byref(info), c.sizeof(info), None))
-    # A failed commit can end a native reader with STATUS_NO_MEMORY or
-    # STATUS_COMMITMENT_LIMIT without Windows terminating it for a job violation.
-    if info.terminated_for_limit or code.value in (0xC0000017, 0xC000012D):
+    if info.terminated_for_limit or code.value in _DECODER_FAULTS:
         return 4  # child.EXIT_RESOURCE_LIMIT. This helper runs without site-packages.
     return int(code.value)
 

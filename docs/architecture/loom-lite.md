@@ -309,8 +309,9 @@ Two wheels, both pure Python:
   version `uv.lock` holds (`lite/hatch_build.py`). The `lemma` extra's pins (lemmagen3)
   carry a marker for macOS and Linux x86_64, the platforms it has wheels for; on Linux
   arm64 and Windows the lemma column holds plain lowercase tokens. Stemming works
-  on all four platforms. chdb-core is not in `uv.lock`, so its own dependencies (pandas, and
-  `pytz` and `tzdata` beneath it) are not pinned and resolve at install. Its command,
+  on all four platforms. Windows pins `tzdata` for the extractor so Parquet timestamps
+  keep their time zone offsets. Other dependencies that only chdb-core needs, such as
+  pandas, resolve at install because chdb-core is outside `uv.lock`. Its command,
   `clickhouse-loom-lite`, is `loom lite`, and it puts no other `loom` command on PATH.
   It is installed as an application (uvx, pipx), which is what makes exact pins safe.
 

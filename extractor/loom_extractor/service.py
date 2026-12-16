@@ -308,7 +308,7 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
     if code == 0:
         return out
     if code == child.EXIT_RESOURCE_LIMIT:
-        raise _Refused("resource_limit", "the extraction reached its CPU or memory limit")
+        raise _Refused("resource_limit", "the parser crashed or reached its CPU or memory limit")
     if code == child.EXIT_REFUSED:
         refused = json.loads(out)["error"]
         raise _Refused(refused["code"], refused["message"])
