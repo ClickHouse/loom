@@ -295,6 +295,12 @@ with more than one admin, registered first, in one org); its tokens are for
 asks for another lifetime up to that maximum (below), and its writes are stamped
 `actor=process:sa:<name>`.
 
+On a
+[restricted namespace](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
+the registration alone admits nothing: an admin of that namespace also grants
+the bot's subject there, `sa:<name>`, and each agent of a trust under its own
+`sa:<name>:<agent>`.
+
 - **A key.** Loom keeps the public half; the bot signs a short assertion for
   each token (OAuth client credentials with `private_key_jwt`).
 
@@ -502,7 +508,9 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   they live until they expire, so replace or disable the trust to end them
   sooner.
 
-- `loom bot list` shows them; `loom bot disable --name …` refuses every later
+- `loom bot list` shows them, each with every namespace and role it is
+  registered with, a restricted namespace's included;
+  `loom bot disable --name …` refuses every later
   proof and revokes the tokens the bot holds, and `loom bot create --replace`
   (a new key, fewer roles) revokes them too. A platform admin does the same
   from anywhere with `loom call /v1/admin/bots.create --data '{…}'` (with

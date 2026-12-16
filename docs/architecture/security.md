@@ -845,6 +845,19 @@ A token whose claim covers every name (`*`), or names the namespace, is admitted
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
 so can the note above.
 
+The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
+token that wields `platform_admin`, and `loom bot list`, for an operator on the host, show
+every bot with each namespace and role it is registered with, in every org the deployment
+holds, a restricted namespace's included. Where `admin.users` leaves a restricted
+namespace's memberships out, the registry is listed whole, because a registration is the
+operator's configuration and not membership: only those two callers write one, and they
+replace or disable a bot from what the listing shows. A registration on a restricted
+namespace admits no bot. The bot's token names the namespace with the registered role, and
+the gate still asks for a live direct grant on the token's own subject, which an admin of
+the namespace gives: `sa:<name>` for a bot, and `sa:<name>:<agent>` for an agent of a
+trust, which a grant on the trust's `sa:<name>` does not reach. The listing shows no grant
+and nothing the namespace holds.
+
 A person's sign-in names, besides their own namespaces, each restricted namespace they hold
 a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
 approved readers need no second token. A soft-deleted one is named only where the grant is

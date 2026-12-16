@@ -247,7 +247,13 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
 
 @router.post("/v1/admin/bots.list")
 async def bots_list() -> dict[str, Any]:
-    """Every registered bot: its namespaces and roles, key or issuer, and limits."""
+    """Every registered bot: its namespaces and roles, key or issuer, and limits.
+
+    The registry as it is saved, in every org the deployment holds: a role on a
+    restricted namespace is listed like any other. A registration admits no bot
+    there without a live direct grant on the bot's own subject, so the listing
+    reads no classification and no grant.
+    """
     rows = await machines.listed()
     return {
         "bots": [
