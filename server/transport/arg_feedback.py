@@ -270,7 +270,9 @@ def masked(model: type[BaseModel] | None, value: Any, *, as_sent: bool = False) 
     at least one character of the text and a name is in it whole, so no example shows
     that call, and the rest of it is not read. With `as_sent`, `value` is the arguments
     as sent, read before a correction renames a key: a string kept there can still be
-    hidden under its corrected name, so only members and names are counted."""
+    hidden under its corrected name, so only members and names are counted. Those are
+    counted to bound the read: a call past the room there gets no example, even when its
+    correction would hide the members or rename the key."""
     room = _MAX_EXAMPLE_CHARS
     counted = (dict, list) if as_sent else (dict, list, str)
 
@@ -350,9 +352,11 @@ def _retry_example(
         except ValidationError:
             return None
     # A correction fills nothing, so every argument of its example was sent; without one
-    # an argument the call did not hold is a filled slot.
+    # an argument the call did not hold is a filled slot. A value the reads returned as
+    # it is hides nothing: a NaN is shown as sent and is not equal to itself.
     was_sent = call.keys() if has_correction else call.keys() & kept.keys()
-    return told, shown, any(told[key] != call[key] for key in was_sent)
+    hides = any(told[key] is not call[key] and told[key] != call[key] for key in was_sent)
+    return told, shown, hides
 
 
 def _one_line(text: str) -> str:

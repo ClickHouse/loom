@@ -297,6 +297,7 @@ class _PinInput(BaseModel):
 class _SealInput(BaseModel):
     name: str = ""
     token: str = ""
+    weight: float = 1.0
     secrets: list[int]
 
 
@@ -621,6 +622,16 @@ def test_a_missing_array_argument_under_a_credential_name_gets_no_line() -> None
     message, data = _refused(_SealInput, {**IDENT, "name": "ci", "token": _SECRET})
     assert data["example"] == {"name": "ci", "token": "…", "secrets": "…"}
     assert _from_example(message)[1:] == [HIDDEN_VALUE_LINE]
+
+
+def test_a_number_not_equal_to_itself_beside_a_missing_argument_gets_no_line() -> None:
+    """Fails when the line follows an example that shows a NaN the caller sent as it is
+    and whose only `…` fills a missing argument: a NaN is not equal to itself, and the
+    example hides no value."""
+    nan = float("nan")
+    message, data = _refused(_SealInput, {**IDENT, "name": "ci", "weight": nan})
+    assert data["example"] == {"name": "ci", "weight": nan, "secrets": "…"}
+    assert _from_example(message) == ['example: {"name": "ci", "weight": NaN, "secrets": "…"}']
 
 
 @pytest.mark.parametrize("value", ["p" * 400, "p\ud800"], ids=["400-characters", "lone-surrogate"])
