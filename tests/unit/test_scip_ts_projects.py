@@ -924,6 +924,20 @@ def test_an_exclude_of_only_the_config_leaves_the_member_on_its_source(
     assert discover_umbrella_projects(tmp_path) == ["src", "."]
 
 
+def test_a_nested_extends_chain_rewrites_at_every_level(tmp_path: Path) -> None:
+    """`tsconfig.json` extends `configs/mid.json` which extends
+    `configs/base.json` naming `../generated`: the entry is rewritten
+    against each file that runs it, so two levels up it still names the
+    tree's `generated`, not `configs/generated` or one further out."""
+    _write(tmp_path, "configs/base.json", json.dumps({"exclude": ["../generated"]}))
+    _write(tmp_path, "configs/mid.json", json.dumps({"extends": "./base.json"}))
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "./configs/mid.json"}))
+    records = write_plan(tmp_path, ["."], ["."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert json.loads(configs[0].read_text())["exclude"] == ["generated"]
+
+
 def test_a_config_only_member_survives_a_directory_name_include(
     tmp_path: Path,
 ) -> None:
