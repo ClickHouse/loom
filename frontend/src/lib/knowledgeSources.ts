@@ -5,7 +5,7 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
-import { listTimeTitle, momentAhead, relativeTime } from "./format";
+import { listTimeTitle, momentAhead, relativeTime, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
@@ -176,6 +176,59 @@ export interface PendingChange {
   confirmed_by?: string | null;
 }
 
+/** One active exclusion rule, as list and inspect answer a namespace admin. */
+export interface RuleOut {
+  rule_id: string;
+  /** title_contains, participant, meeting, occurrence, thread or document; "unreadable" for
+   *  a rule the server could not read; a later server may send another. */
+  kind: string;
+  /** The kind's typed value; {} when unreadable. */
+  value: Record<string, string>;
+  /** Why the rule exists; a document rule's note is the excluded document's title. */
+  note: string;
+  created_by: string;
+  created_at: string | null;
+  /** Stored items the rule deleted for good. */
+  removed: number;
+  /** Items it kept out of the store's current listing window. */
+  excluded: number;
+  unchecked: number;
+  /** The id of its pending change; "" when none. */
+  pending_change: string;
+}
+
+/** A stored item an exclusion rule matches, as a rule preview samples it. */
+export interface RuleSample {
+  title: string;
+  /** A recording's topic, or a Slack message's first line; "" otherwise. */
+  first_line: string;
+  item_time: string | null;
+  matched_field: string;
+  matched_text: string;
+}
+
+/** What one added or removed exclusion rule matches among the stored items. */
+export interface RulePreview {
+  /** The rule's position in `add`; null for a removal. */
+  index: number | null;
+  /** A removed rule, the stored rule an added one repeats, or on a call that wrote, the id
+   *  an added rule was written under. */
+  rule_id: string;
+  kind: string;
+  /** Stored items the rule deletes whole. */
+  matches: number;
+  /** Stored items some, not all, of whose messages it matches. */
+  partial: number;
+  /** The first 20 matches. */
+  sample: RuleSample[];
+  /** Stored items the rule cannot be decided on, and why; they stay. */
+  unchecked: { count: number; reason: string };
+  /** name_only, over_half; a later server may send another. */
+  warnings: string[];
+  /** A document rule on a recording transcript: its series' meeting id; "" otherwise. */
+  meeting_id: string;
+}
+
 /** The retention that deletes a source's documents first. */
 export interface EffectiveRetention {
   days: number;
@@ -214,6 +267,13 @@ export interface KnowledgeSource {
    *  "unavailable", the scope it lacks; "" for any other source. */
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** Active exclusion rules by kind, and the items they kept out of the store's current
+   *  listing window by rule kind: served to every reader, absent from an older server. */
+  rule_counts?: Record<string, number>;
+  excluded_items?: Record<string, number>;
+  /** The active exclusion rules with their values and notes: a namespace admin alone; null
+   *  or absent to anyone else. */
+  rules?: RuleOut[] | null;
   name: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
@@ -904,9 +964,16 @@ export function typedCounts(byType: RetentionByType | null | undefined, document
 /** What stopping a pending change keeps, as the dialog's body says it. */
 export function stopDeletionBody(change: Pick<PendingChange, "cause" | "previous">): string {
   if (change.cause === "store_check") return "Deleting what Zoom deleted stays off, and nothing is deleted.";
+  if (isRuleChange(change)) return "The rule is removed, and nothing is deleted.";
   const days = change.previous?.retention_days;
   const back = typeof days === "number" && days > 0 ? `${days} ${days === 1 ? "day" : "days"}` : "none";
   return `Retention goes back to ${back}, and nothing is deleted.`;
+}
+
+/** Whether a pending change is an exclusion rule's: `knowledge.source.set_rules` stops it,
+ *  removing the rule. */
+export function isRuleChange(change: Pick<PendingChange, "cause">): boolean {
+  return change.cause === "rule" || change.cause.startsWith("rule:");
 }
 
 /** The kinds whose sync checks every listed item against retention before it is fetched,
@@ -2644,6 +2711,203 @@ export function excludedToast(title: string): string {
 /** The toast after the server let a document back in. */
 export function letInToast(source: string, title: string): string {
   return `${title} is let back in. A full sync of ${source} was requested.`;
+}
+
+/** The badge of an excluded document that Let back in restores. */
+export const RESTORABLE_CHIP = "Restorable";
+/** The badge of a document an exclusion rule deleted for good. */
+export const DELETED_FOR_GOOD_CHIP = "Deleted for good";
+/** An exclusion rule's badge in Excluded: "2 deleted for good", "nothing deleted yet". */
+export function deletedForGoodCount(n: number): string {
+  return n > 0 ? `${n} deleted for good` : "nothing deleted yet";
+}
+/** The button on an exclusion rule's row in Excluded: it opens the rule where it is removed. */
+export const OPEN_THE_RULE = "Open the rule";
+/** What a reader who is not an admin is told of a source's rules: "3 exclusion rules". */
+export function ruleCountLine(n: number): string {
+  return n === 1 ? "1 exclusion rule" : `${n} exclusion rules`;
+}
+/** A rule the server could not read, in its row. */
+export const UNREADABLE_RULE = "A rule Loom couldn't read";
+
+/** An exclusion rule in words, as the SDK's `loom sources rules list` says it
+ *  (`cli_source_rules.rule_label`): "Title contains '[privileged]'", "Attended by
+ *  ana@acme.com", "Meeting 84512345678 on Dec 20, 2026 (Europe/Berlin)"; a document rule's
+ *  note, else its address. */
+export function ruleLabel(rule: { kind: string; value: Record<string, string>; note?: string }): string {
+  const v = rule.value ?? {};
+  switch (rule.kind) {
+    case "title_contains":
+      return `Title contains '${v.text ?? ""}'`;
+    case "participant":
+      return `Attended by ${v.email ?? v.slack_user_id ?? v.speaker_name ?? ""}`;
+    case "meeting":
+      return `Meeting ${v.meeting_id ?? ""}`;
+    case "occurrence":
+      return `Meeting ${v.meeting_id ?? ""} on ${utcDate(v.date) || v.date || ""} (${v.timezone ?? ""})`;
+    case "thread":
+      return v.permalink ? `Thread ${v.permalink}` : `Thread ${v.channel_id ?? ""} ${v.thread_ts ?? ""}`;
+    case "document":
+      return rule.note || v.address || "One document";
+  }
+  return UNREADABLE_RULE;
+}
+
+const STORE_STILL: Record<string, { it: string; that: string }> = {
+  recording: { it: "Zoom still lists it (last 30 days)", that: "that Zoom still lists (last 30 days)" },
+  gdrive: { it: "Drive still has it", that: "that Drive still has" },
+  notion: { it: "Notion still has it", that: "that Notion still has" },
+  linear: { it: "Linear still has it", that: "that Linear still has" },
+  slack: { it: "Slack still has it", that: "that Slack still has" },
+};
+
+/** The store in a let-back-in or rule-removal sentence, as the SDK's CLI words it
+ *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", "2 that Drive
+ *  still has". */
+export function storeStill(kind: string): { it: string; that: string } {
+  return STORE_STILL[kind] ?? { it: "the store still has it", that: "that the store still has" };
+}
+
+/** The confirm before a document rule is removed: the document it deleted for good is read
+ *  again if the store still has it. */
+export function letBackInRuleConfirm(title: string, source: string, kind: string) {
+  return {
+    title: `Let '${title}' back in?`,
+    message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind).it}, and mines its decisions again if mining is on.`,
+    confirmLabel: LET_BACK_IN,
+  };
+}
+
+/** Exclude from its source…'s choices on a source that takes exclusion rules, and the
+ *  group that holds them. */
+export const EXCLUDE_CHOICES_LABEL = "How to exclude it";
+export const RESTORABLE_CHOICE = "Keep a restorable copy for 89 days";
+export const DELETE_FOR_GOOD = "Delete for good now";
+/** The button that confirms Delete for good now. */
+export const DELETE_FOR_GOOD_BUTTON = "Delete for good";
+/** The choice of a Zoom transcript's meeting rule. */
+export function neverReadSeries(meetingId: string): string {
+  return `Never read this meeting series (meeting ${meetingId})`;
+}
+/** Why a copy a legal hold covers offers no restorable exclusion: excluding retires the
+ *  copy, which the hold refuses, while a document rule's deletion waits for the hold. */
+export const HELD_NOT_RESTORABLE =
+  "It's on legal hold, so it can't be excluded now. Deleting for good waits until no hold covers it.";
+
+/** A rule an add asked for that a stored rule already says, as its dry run names it. */
+export function ruleAlreadySays(ruleId: string): string {
+  return `Rule ${ruleId} already says this.`;
+}
+
+/** Delete for good now on a copy a stored document rule already deletes: the copy is still
+ *  listed, so a legal hold keeps it. */
+export function heldByRuleBody(ruleId: string): string {
+  return `${ruleAlreadySays(ruleId)} It's on legal hold: Loom deletes it for good once no hold covers it.`;
+}
+
+/** The title of Exclude from its source… on a source that takes exclusion rules, and the
+ *  line under it. */
+export function excludeTitle(title: string, source: string): string {
+  return `Exclude '${title}' from ${source}?`;
+}
+export function excludeDescription(source: string): string {
+  return `${source} won't write it again.`;
+}
+
+/** While the series choice's dry run counts. */
+export function countingSeries(meetingId: string): string {
+  return `Counting the stored transcripts of meeting ${meetingId}`;
+}
+
+/** The toast after a document rule deleted its document. */
+export function deletedForGoodToast(title: string, source: string): string {
+  return `Excluded ${title} and deleted it for good. ${source} won't read it again.`;
+}
+
+/** The toast after a document rule was added on a document a legal hold keeps. */
+export function heldDeletedToast(title: string): string {
+  return `Excluded ${title}. It stays under its legal hold and is deleted for good when the hold is released.`;
+}
+
+/** The toast after a meeting rule was added from a transcript: when its stored
+ *  transcripts are deleted, which the row's Cancel stops; `change` absent when it matched
+ *  none. */
+export function seriesRuleToast(source: string, meetingId: string, change: PendingChange | undefined): string {
+  const never = `${source} never reads meeting ${meetingId} again.`;
+  if (!change) return never;
+  return `${never} Its ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+}
+
+/** "2 decisions a person kept stay, marked 'Source gone'." */
+function keptDecisions(n: number, exact: boolean): string {
+  return `${exact ? "" : "At least "}${plural(n, "decision")} a person kept ${n === 1 ? "stays" : "stay"}, marked 'Source gone'.`;
+}
+
+/** The restorable choice: the copy leaves search and comes back with Let back in, and the
+ *  decisions mined from it, once `knowledge.inspect` counted them (null: not yet, or the
+ *  read failed). */
+export function restorableChoiceBody(effects: { unfrozen: number; frozen: number } | null): string {
+  const lines = ["It leaves search now, and you can let it back in from the source's details (Excluded)."];
+  if (effects && effects.unfrozen > 0)
+    lines.push(
+      `${plural(effects.unfrozen, "decision")} mined from it will be retired. Restoring it within 14 days also brings ${effects.unfrozen === 1 ? "it" : "them"} back; after that, only the document comes back.`,
+    );
+  if (effects && effects.frozen > 0) lines.push(keptDecisions(effects.frozen, true));
+  return lines.join(" ");
+}
+
+/** Delete for good now: what the document rule deletes at once, by its dry run. A meeting
+ *  transcript is read again only with its meeting. */
+export function deleteForGoodBody(would: WouldDelete, transcript: boolean): string {
+  const atLeast = would.decisions_exact ? "" : "at least ";
+  const mined =
+    would.decisions_deleted > 0
+      ? ` and ${atLeast}${plural(would.decisions_deleted, "decision")} mined only from it`
+      : "";
+  const lines = [
+    `Loom deletes this ${transcript ? "transcript" : "document"}${mined} now, and never reads ${transcript ? "this meeting" : "it"} again. This cannot be undone.`,
+  ];
+  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  return lines.join(" ");
+}
+
+/** Delete for good now on a copy a legal hold covers: the rule applies now, the deletion
+ *  when no hold covers the copy. `decisions`: those mined only from it, once counted. */
+export function heldDeleteBody(source: string, transcript: boolean, decisions: number | null): string {
+  const mined = decisions ? ` and ${plural(decisions, "decision")} mined only from it` : "";
+  return `This ${transcript ? "transcript" : "document"} is under a legal hold. Loom keeps it until no hold covers it, then deletes it${mined}. ${source} never reads ${transcript ? "this meeting" : "it"} again from now.`;
+}
+
+/** "This transcript", "Its 12 stored transcripts, this one included,", "2 other stored
+ *  transcripts": a count of a series' stored transcripts, with or without the one Exclude
+ *  from its source… opened on. */
+function seriesTranscripts(n: number, withThis: boolean): string {
+  if (!withThis) return `${n} other stored ${n === 1 ? "transcript" : "transcripts"}`;
+  return n === 1 ? "This transcript" : `Its ${n} stored transcripts, this one included,`;
+}
+
+/** Never read this meeting series: what the meeting rule's dry run counts. `thisHeld`: a
+ *  legal hold covers the transcript the dialog opened on, so it waits with the held ones. */
+export function seriesBody(meetingId: string, would: WouldDelete | null, thisHeld: boolean): string[] {
+  const lines = [`Loom stops reading meeting ${meetingId} now: none of its meetings is downloaded again.`];
+  if (!would) return lines;
+  if (would.documents > 0) {
+    const atLeast = would.decisions_exact ? "" : "at least ";
+    const mined =
+      would.decisions_deleted > 0
+        ? ` and ${atLeast}${plural(would.decisions_deleted, "decision")} mined only from ${would.documents === 1 ? "it" : "them"}`
+        : "";
+    lines.push(
+      `${seriesTranscripts(would.documents, !thisHeld)}${mined} will be deleted for good 1 hour after you confirm.`,
+    );
+  }
+  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  const held = would.documents_on_hold ?? 0;
+  if (held > 0)
+    lines.push(
+      `${seriesTranscripts(held, thisHeld)} ${held === 1 ? "is" : "are"} on legal hold and will be deleted when the hold is released.`,
+    );
+  return lines;
 }
 
 /** What a refused change of an exclusion list says, by what the server refused. */

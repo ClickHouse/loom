@@ -81,6 +81,7 @@ export const OP_MIN_ROLE = {
   "knowledge.source.remove": WRITER,
   "knowledge.source.sync_now": WRITER,
   "knowledge.source.set_retention": ADMIN,
+  "knowledge.source.set_rules": ADMIN,
   // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
   "code.repo.set_documents": ADMIN,
   // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
@@ -135,6 +136,7 @@ export type RowOp = Extract<
   | "knowledge.source.remove"
   | "knowledge.source.sync_now"
   | "knowledge.source.set_retention"
+  | "knowledge.source.set_rules"
   | "code.repo.set_documents"
 >;
 

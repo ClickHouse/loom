@@ -6530,14 +6530,14 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names three steps:
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names four steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
-     (rule 343), and `queue_carried:knowledge_uploads`, which copies the knowledge
-     uploads (rule 356). A step may be added only by a release whose upgrade is a full
-     stop: a process of the build before it would run sagas while the step copies. N is
-     the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
-     beside N's first boot.
+     (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
+     (rule 356), and `learnings_copied`, which copies the learnings queue (rule 370). A
+     step may be added only by a release whose upgrade is a full stop: a process of the
+     build before it would run sagas while the step copies. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -6879,7 +6879,11 @@ full stop covers it.
      error of the same call, then lists that item's errors. N answers one error of type
      `too_many_keys` for a nested object that takes no unknown key and holds more than
      20 keys over its fields. N-1 validates every item and names every unknown key,
-     lists the first 20 errors and counts the rest in `errors_more`. A call one build
+     lists the first 20 errors and counts the rest in `errors_more`. The declared body
+     of a route that is not an op follows the same rule on N, the body itself included
+     when it takes no unknown key, and its 422 lists the errors as `detail`, with no
+     count; a cell administration action whose context parses answers its
+     `invalid_arguments` refusal envelope instead, on both builds. A call one build
      accepts the other accepts, and a call one refuses the other refuses. A client reads
      `type`, `loc` and `msg` of the errors listed, which both builds serve, and treats
      an unknown `type` as it treats any other. No fleet gate, and a rollback leaves
@@ -6888,11 +6892,11 @@ full stop covers it.
 
 353. **Edges record when they were first declared** (`operator_edges.declared_at`, rule
      346's column; no migration): N writes the column on every edge write of
-     `memory.link`, `decision.record` and `memory.move`: the write time for an edge with
+     `memory.link`, the record ops and `memory.move`: the write time for an edge with
      no live stored row and for an edge no note watches (a relation other than
      `depends_on` and `derived_from`, or a run reflection's edge), and the stored value
      for a re-affirm, a re-point, a re-link or a removal of a live watched edge, a
-     `decision.record` that writes its `depends_on` edge again and a move's copies and
+     record op that writes a watched edge again and a move's copies and
      removals, so an edge stored without one keeps none. N reads the column with every
      watched edge, and no note reads it, so both builds raise and settle the same notes.
      N-1 writes no value, so an edge an N-1 replica writes, re-affirms or moves holds NULL
@@ -7116,6 +7120,126 @@ full stop covers it.
      `decision.outcome` and `memory.backlinks`; N-1's answers lack them, which a reader
      takes as none. **Rollback** is safe: the rows and records N retired are ordinary
      superseded rows and records. The mixed-version gate does not check this rule.
+
+369. **Exclusion rules wait for the whole fleet** (migration 260,
+     `knowledge_source_rules`): N-1 reads no exclusion rule, so a sync turn it runs
+     fetches and writes an item a rule excludes. Every rule write
+     (`knowledge.source.set_rules` that writes, and `knowledge.source.add` with `rules`)
+     answers 503 `OVERLOADED` with `retry_after_s` 30 until every live replica runs
+     migration 260 (`machines.fleet_at`); a dry run is answered. N-1 has no `set_rules`
+     route, which the dashboard, the SDKs and the SDK CLI report as not supported, and
+     names `rules` of an add in `ignored_args`, which the server CLI reports as not added.
+     The governance pass's rule leg and the `("*", "rule")` release evaluator are N's: an
+     N-1 leader deletes no rule match and leaves a deferral of that cause waiting. The list
+     and inspect fields `rule_counts`, `excluded_items` and `rules` are N's; N-1 omits
+     them, and the dashboard and `loom sources show` then list no rule. A rollback leaves
+     the table, which N-1 never reads: N-1 reads again what a rule excluded, and matches N
+     had not deleted stay until N runs again
+     ([source governance](source-governance.md#exclusion-rules)). The mixed-version gate
+     does not check this rule.
+
+370. **The learnings queue in Postgres** (`loom.learning_candidates` and
+     `loom.learning_supporters`, Postgres migration `054_learnings.sql`; the one-time step
+     `learnings_copied`): under the Postgres authority, N reads and writes the learnings
+     queue in Postgres alone, each write one Postgres transaction that holds the org's
+     definition lock shared. Before a process of N serves under the Postgres authority, the
+     step copies once the rows 1.4 left in `loom.learnings_queue` and
+     `loom.learnings_supporters` (`server/memory/app/learnings_boot.py`): in `loom migrate`,
+     which runs it once its files applied, or at the boot of the first process, under the
+     step's lock every other booting process waits on. Run `loom migrate` before starting
+     the servers: one process copied 6,000 to 13,000 rows a second on RAM-backed test
+     stores, a deployment with many rows copies for minutes, which add to the full stop's
+     outage, and a boot the startup probe kills goes on from the last page of namespaces
+     it recorded. Supporter rows exist only where `memory_extract_agent_learnings` was on,
+     and a namespace holds at most 20 open curator drafts. This ClickHouse query sizes it:
+
+     ```sql
+     SELECT (SELECT count() FROM loom.learnings_queue FINAL)
+          + (SELECT count() FROM loom.learnings_supporters) AS rows
+     ```
+
+     N-1 writes and reads ClickHouse alone, so neither build would serve the other's
+     writes: N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process serves beside it. The ClickHouse rows stay, so a Postgres restore to before
+     the copy copies them again. N's erasure deletes the ClickHouse rows, then the
+     Postgres rows in bounded transactions that hold the org's lock alone, after it waits
+     out once each namespace's private review; a redaction of a copied candidate blanks
+     its ClickHouse rows before its Postgres row. Under the ClickHouse authority N writes
+     and reads ClickHouse alone, as N-1 does, and runs no step. A rollback is the full
+     stop's restore: the learnings written under N are in Postgres alone.
+     `tests/unit/test_learnings_boot.py` checks the copy, and
+     `tests/integration/test_learnings_boot.py` checks it on a live ClickHouse and
+     Postgres; the mixed-version gate does not check this rule.
+
+371. **Check flags on meeting decisions** (no migration): only N's extractor finds check
+     flags, into the `check_flags` column the lineage edge already has; an edge an older
+     build wrote reads `[]` until N mines its transcript again. N-1 writes `[]` when it
+     writes a meeting edge: a new one, or a stored one it rewrites because its quotes,
+     section, revision or source name changed. N-1 never rewrites an edge for its flags
+     alone, so the flags an N mine found stay through N-1's mines of the same text. N
+     serves the flags with `recording_file` and `offset_text`, additive fields, prints a
+     `Check …` line under the decision in agent text, and cuts a section never between a
+     decision and its check lines. N-1's memory reads and agent text serve no flags and
+     print no check line, while its `decision.review_queue` serves the stored flags
+     without `recording_file` and `offset_text`, as do its dashboard's queue rows and
+     `loom review list` read from it, and its `decision.review` counts them in
+     `check_flags_reviewed`. So the same decision reads with or without its flags by
+     replica and surface. A flag's `reviewed` is read from the review records both builds
+     write, and a confirm on either build reviews every flag. A rollback leaves the flags
+     on the edges, which N-1 serves as above; erasure empties them with the edge's quotes
+     on both builds. The mixed-version gate does not check this rule.
+
+372. **Recorded requirements and hypotheses** (`hypothesis.record`, `requirement.record`;
+     no migration): both ops wait for `fleet_at(ch, KINDS_MIGRATION)`, as every writer of
+     a kind's status does (rule 346): while a live replica predates the migration they
+     answer 503 `OVERLOADED` with `retry_after_s` 30 and write nothing. N restates a kind's
+     record from each call, so a field the call leaves out is cleared, and reads and
+     supersedes a requirement's, hypothesis's or experiment's record per writer identity
+     (agent, user and session), where a decision's stays one per key. N goes by the
+     schema's name: a `memory.record.write` under a `requirement`, `hypothesis` or
+     `experiment` schema behaves so whoever registered the schema, a namespace that
+     registered one by hand and calls no kind op included, where N-1 folds the call onto
+     the key's active record. `hypothesis.record` sets the status of every hypothesis row
+     at the key when its writer states one, on a writer's first record of the key and over
+     a row never assessed: the latest of its writer's stated status and the assessments of
+     the experiment rows linked to it, each at the edge's `declared_at` where it holds one
+     and at the second it was written otherwise. Their `depends_on` and `derived_from`
+     edges declare the column as `decision.record`'s do (rule 353). N refuses a
+     `memory.record.write` under the hypothesis schema that names `stated_status`,
+     `stated_at` or `stated_by` (422 `field_not_allowed`): only `hypothesis.record` writes
+     them, at the server's time and as the caller's actor from its token, and a record
+     write that names none keeps its writer's. N-1 answers both ops as unknown. An N-1 replica that takes a
+     `memory.record.write` under one of those schemas folds the call onto the key's active
+     record and closes every writer's record there; only that op reaches it, and each
+     writer's next record op on N restates its own record. N-1's fold also copies the
+     key's newest record's `stated_status`, `stated_at` and `stated_by` into the caller's
+     record, which N reads as that caller's stated status; a writer whose record N-1
+     closed keeps its stated status only by recording again with `status`: until then a
+     recompute at the key sets its row from the evidence alone. N-1 also stores the
+     stated fields that call names; N reads a stated time no later than the second its
+     record was written, and keeps that time when it keeps the stated status, so a stored
+     later time never outranks the experiments linked after it, and reads a stated status
+     a hypothesis does not take, which a schema registered by hand without the enum lets
+     N-1 store, as none. **Rollback**: the rows stay
+     typed and N-1 serves their `kind_state`, status included, from the tags; the records
+     of several writers at one key stay active until an N-1 `memory.record.write` under
+     that schema supersedes them all. Erasure covers the rows, versions and records (the
+     memory and records steps), and the edges hold no text. A status set from an
+     experiment row keeps that experiment's key in the hypothesis head's `kind-status-by:`
+     tag after the experiment row is deleted or its user erased, until the key's next
+     recompute. The mixed-version gate does not check this rule.
+
+373. **`namespace.list` and the restricted namespaces the caller may not read** (no
+     migration): N's `namespace.list` leaves out the restricted namespaces the caller may
+     not read, on every page and under every filter. N runs the handler for a call
+     repeated with one idempotency key: it neither stores nor reads an answer of the op
+     in `loom.idempotency`. With the restricted set unread, N lists no namespace and
+     names `identity: restricted_unread` under `degraded`. A call is answered by the
+     build of the replica it reaches, so each of these holds for every call once every
+     replica runs N. The cursor scope is the same on both builds, so a cursor of either
+     resumes on the other. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_namespace_list_restricted.py` checks N's side, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

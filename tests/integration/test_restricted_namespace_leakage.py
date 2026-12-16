@@ -731,6 +731,41 @@ def test_code_repos_hides_the_restricted_namespace(control_plane_url, seed, toke
         assert seed.nonce not in r.text
 
 
+def test_namespace_list_names_the_restricted_namespace_only_to_a_caller_the_gate_admits(
+    control_plane_url, seed, mint_test_token
+) -> None:
+    """`namespace.list` is an org admin's listing of the org's directory rows. Three org
+    admins the restricted gate refuses on the seeded namespace (a `*` claim with no
+    grant, a `*` claim with a direct admin grant, a claim that names it with no grant)
+    are answered 200 with neither its name nor its description, soft-deleted rows asked
+    for. The seeded row is a private repository with the default join rule, which
+    resolves to approval. An org admin whose token names it and who holds a direct grant
+    lists it."""
+
+    def listing(namespaces: list[str], subject: str) -> httpx.Response:
+        token = mint_test_token(
+            org=seed.org, namespaces=namespaces, roles=["org_admin"], subject=subject
+        )
+        return _post(
+            control_plane_url, token, "namespace.list", {"org": seed.org, "active_only": False}
+        )
+
+    for namespaces, subject in (
+        (["*"], "nogrant@canary.invalid"),
+        (["*"], "wild@canary.invalid"),
+        ([seed.ns_code], "claimonly@canary.invalid"),
+    ):
+        r = listing(namespaces, subject)
+        assert r.status_code == 200, r.text
+        assert seed.ns_code not in r.text, (subject, r.text[:300])
+        assert "restricted canary" not in r.text, (subject, r.text[:300])
+
+    r = listing([seed.ns_code], "granted@canary.invalid")
+    assert r.status_code == 200, r.text
+    listed = {row["namespace"]: row for row in r.json()["rows"]}
+    assert listed[seed.ns_code]["description"] == "restricted canary", r.text[:300]
+
+
 @pytest.mark.parametrize("who", ["claim_only", "grant_only", "wild"])
 def test_memory_ask_cannot_reach_the_restricted_code_index(
     control_plane_url, seed, tokens, who

@@ -423,9 +423,11 @@ The action's answer is one of these:
 deadline and the hook's request bound, and answers from its reply; no flusher runs and
 no model is called on the client. The body:
 
-- `memory_key` is `said_<slug>_<8 hex>` (`verbatimKey`): the slug is the text's
-  lowercased `[a-z0-9]+` words joined by `_` and cut to 50 characters, the hex the start
-  of sha1 of `org|namespace|text`, so a resend of the same text restates the same row;
+- `memory_key` is `said_<slug>_<8 hex>` (`verbatimKey`). The slug joins the text's
+  lowercased `[a-z0-9]+` words with `_`, stops at 50 characters and drops a trailing
+  `_`. The suffix is the first eight hex digits of the SHA-256 digest of the exact
+  text. Without a slug the key is `said_<8 hex>`. The server scopes the key by the
+  identity on `memory.set`, so a resend under the same identity restates the same row.
 - `value` is the text, `memory_type` is `semantic`, and `session_id` and
   `run_id` are the session's, so the row lands in the session's run (both are left out
   without a session id);

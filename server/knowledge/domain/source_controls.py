@@ -300,12 +300,17 @@ def _days(n: int) -> str:
     return "1 day" if n == 1 else f"{n} days"
 
 
+def rule_removed_sentence(label: str) -> str:
+    """What removing a rule says: its label in quotes, none when its row is gone."""
+    return f'The rule "{label}" is removed.' if label else "The rule is removed."
+
+
 def restored_sentence(change: Change, *, rule_label: str = "") -> str:
     """What a cancel of `change` keeps, as a sentence."""
     if change.cause == "store_check":
         return "Loom keeps transcripts Zoom deleted, as before."
     if change.cause == "rule":
-        return f"The rule {rule_label!r} is removed."
+        return rule_removed_sentence(rule_label)
     days = change.previous.get("retention_days")
     if isinstance(days, int) and not isinstance(days, bool) and days > 0:
         return f"Retention goes back to {_days(days)}."

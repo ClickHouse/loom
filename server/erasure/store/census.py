@@ -930,12 +930,18 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # selected addresses, approval and registrant: configuration an admin wrote (ids,
     # names, a filter's name fragment), and each source's retention controls, pending
     # changes (values, change ids, counts and admin subjects) and kept items (item ids,
-    # item times, reasons), deleted by the step; no memory or document content.
+    # item times, reasons), deleted by the step; no memory or document content. And the
+    # exclusion rules (typed values, which may name a participant, and notes; a document
+    # rule's note is the excluded document's title): deleted with the namespace; not by a
+    # user erasure, since a rule naming a person keeps that person's meetings out; a
+    # speaker erasure rewrites a document rule's note that names the person
+    # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
         "loom.knowledge_source_changes",
         "loom.knowledge_source_kept_items",
+        "loom.knowledge_source_rules",
     ),
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.

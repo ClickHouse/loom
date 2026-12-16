@@ -328,6 +328,11 @@ _INSTEAD: dict[str, str] = {
         "(the SDK CLI), and cancels a pending deletion there or in the dashboard's Library → "
         "Sources: tell the user, and read the retention with knowledge.source.inspect"
     ),
+    "knowledge.source.set_rules": (
+        "only a person adds or removes a source's exclusion rules, in the dashboard (Privacy "
+        "and retention… → Exclusion rules) or with `loom sources rules` (the SDK CLI): tell "
+        "the user, and read the counts with knowledge.source.inspect"
+    ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",

@@ -1877,6 +1877,12 @@ type HookDocumentRow = wire.HookDocumentRow
 // HookMarkRow is a model used by Loom operations.
 type HookMarkRow = wire.HookMarkRow
 
+// HypothesisRecordInput is the request to hypothesis.record.
+type HypothesisRecordInput = wire.HypothesisRecordInput
+
+// HypothesisRecordOutput is the response from hypothesis.record.
+type HypothesisRecordOutput = wire.HypothesisRecordOutput
+
 // IdentityDecisionRef is a model used by Loom operations.
 type IdentityDecisionRef = wire.IdentityDecisionRef
 
@@ -2569,6 +2575,12 @@ type KnowledgeSourceSetRetentionInput = wire.KnowledgeSourceSetRetentionInput
 
 // KnowledgeSourceSetRetentionOutput is the response from knowledge.source.set_retention.
 type KnowledgeSourceSetRetentionOutput = wire.KnowledgeSourceSetRetentionOutput
+
+// KnowledgeSourceSetRulesInput is the request to knowledge.source.set_rules.
+type KnowledgeSourceSetRulesInput = wire.KnowledgeSourceSetRulesInput
+
+// KnowledgeSourceSetRulesOutput is the response from knowledge.source.set_rules.
+type KnowledgeSourceSetRulesOutput = wire.KnowledgeSourceSetRulesOutput
 
 // KnowledgeSourceSync is a model used by Loom operations.
 type KnowledgeSourceSync = wire.KnowledgeSourceSync
@@ -4523,6 +4535,12 @@ type RepositoryDocumentsOut = wire.RepositoryDocumentsOut
 // Requirement is a model used by Loom operations.
 type Requirement = wire.Requirement
 
+// RequirementRecordInput is the request to requirement.record.
+type RequirementRecordInput = wire.RequirementRecordInput
+
+// RequirementRecordOutput is the response from requirement.record.
+type RequirementRecordOutput = wire.RequirementRecordOutput
+
 // RequirementView is a model used by Loom operations.
 type RequirementView = wire.RequirementView
 
@@ -4543,6 +4561,21 @@ type RetentionValues = wire.RetentionValues
 
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry
+
+// RuleInput is a model used by Loom operations.
+type RuleInput = wire.RuleInput
+
+// RuleOut is a model used by Loom operations.
+type RuleOut = wire.RuleOut
+
+// RulePreview is a model used by Loom operations.
+type RulePreview = wire.RulePreview
+
+// RuleSample is a model used by Loom operations.
+type RuleSample = wire.RuleSample
+
+// RuleUnchecked is a model used by Loom operations.
+type RuleUnchecked = wire.RuleUnchecked
 
 // RunActiveInput is the request to run.active.
 type RunActiveInput = wire.RunActiveInput
@@ -5020,6 +5053,9 @@ type SpeakerUnchecked = wire.SpeakerUnchecked
 
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
+
+// StatusSet is a model used by Loom operations.
+type StatusSet = wire.StatusSet
 
 // StewardshipAssignInput is the request to stewardship.assign.
 type StewardshipAssignInput = wire.StewardshipAssignInput
@@ -5751,6 +5787,7 @@ type Client struct {
 	Facts            FactsService
 	Grants           GrantsService
 	Help             HelpService
+	Hypothesis       HypothesisService
 	Inbox            InboxService
 	Insights         InsightsService
 	Instance         InstanceService
@@ -5769,6 +5806,7 @@ type Client struct {
 	Profile          ProfileService
 	ProfileSchema    ProfileSchemaService
 	Question         QuestionService
+	Requirement      RequirementService
 	Run              RunService
 	Session          SessionService
 	Skill            SkillService
@@ -5806,6 +5844,7 @@ func (c *Client) initServices() {
 	c.Facts = FactsService{client: c.clientTransport}
 	c.Grants = GrantsService{client: c.clientTransport}
 	c.Help = HelpService{client: c.clientTransport}
+	c.Hypothesis = HypothesisService{client: c.clientTransport}
 	c.Inbox = InboxService{client: c.clientTransport}
 	c.Insights = InsightsService{client: c.clientTransport}
 	c.Instance = InstanceService{client: c.clientTransport}
@@ -5824,6 +5863,7 @@ func (c *Client) initServices() {
 	c.Profile = ProfileService{client: c.clientTransport}
 	c.ProfileSchema = ProfileSchemaService{client: c.clientTransport}
 	c.Question = QuestionService{client: c.clientTransport}
+	c.Requirement = RequirementService{client: c.clientTransport}
 	c.Run = RunService{client: c.clientTransport}
 	c.Session = SessionService{client: c.clientTransport}
 	c.Skill = SkillService{client: c.clientTransport}
@@ -5902,6 +5942,9 @@ type GrantsService struct{ client *clientTransport }
 // HelpService provides the operations on Client.Help.
 type HelpService struct{ client *clientTransport }
 
+// HypothesisService provides the operations on Client.Hypothesis.
+type HypothesisService struct{ client *clientTransport }
+
 // InboxService provides the operations on Client.Inbox.
 type InboxService struct{ client *clientTransport }
 
@@ -5955,6 +5998,9 @@ type ProfileSchemaService struct{ client *clientTransport }
 
 // QuestionService provides the operations on Client.Question.
 type QuestionService struct{ client *clientTransport }
+
+// RequirementService provides the operations on Client.Requirement.
+type RequirementService struct{ client *clientTransport }
 
 // RunService provides the operations on Client.Run.
 type RunService struct{ client *clientTransport }
@@ -8206,6 +8252,20 @@ func (s HelpService) Search(ctx context.Context, query string, opts ...Option[He
 	return callOperation[HelpSearchOutput](s.client, ctx, "help.search", in)
 }
 
+// Record calls hypothesis.record.
+func (s HypothesisService) Record(ctx context.Context, in HypothesisRecordInput) (*HypothesisRecordOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[HypothesisRecordOutput](s.client, ctx, "hypothesis.record", in)
+}
+
 // List calls inbox.list.
 // Use WithInput to supply additional request fields.
 func (s InboxService) List(ctx context.Context, opts ...Option[InboxListInput]) (*InboxListOutput, error) {
@@ -9203,6 +9263,20 @@ func (s KnowledgeService) SourceSetRetention(ctx context.Context, name string, o
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceSetRetentionOutput](s.client, ctx, "knowledge.source.set_retention", in)
+}
+
+// SourceSetRules calls knowledge.source.set_rules.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceSetRules(ctx context.Context, name string, opts ...Option[KnowledgeSourceSetRulesInput]) (*KnowledgeSourceSetRulesOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceSetRulesOutput](s.client, ctx, "knowledge.source.set_rules", in)
 }
 
 // SourceSyncNow calls knowledge.source.sync_now.
@@ -12099,6 +12173,20 @@ func (s QuestionService) Ask(ctx context.Context, opts ...Option[QuestionAskInpu
 	return callOperation[QuestionAskOutput](s.client, ctx, "question.ask", in)
 }
 
+// Record calls requirement.record.
+func (s RequirementService) Record(ctx context.Context, in RequirementRecordInput) (*RequirementRecordOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RequirementRecordOutput](s.client, ctx, "requirement.record", in)
+}
+
 // Active calls run.active.
 // Use WithInput to supply additional request fields.
 func (s RunService) Active(ctx context.Context, opts ...Option[RunActiveInput]) (*RunActiveOutput, error) {
@@ -13409,6 +13497,7 @@ var operationPolicies = map[string]operationPolicy{
 	"grants.unshare_agent":                   {idempotent: true, readOnly: false},
 	"help.get":                               {idempotent: true, readOnly: true},
 	"help.search":                            {idempotent: true, readOnly: true},
+	"hypothesis.record":                      {idempotent: true, readOnly: false},
 	"inbox.list":                             {idempotent: true, readOnly: true},
 	"inbox.policy_list":                      {idempotent: true, readOnly: true},
 	"inbox.policy_set":                       {idempotent: true, readOnly: false},
@@ -13488,6 +13577,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.remove":                {idempotent: false, readOnly: false},
 	"knowledge.source.rotate":                {idempotent: false, readOnly: false},
 	"knowledge.source.set_retention":         {idempotent: false, readOnly: false},
+	"knowledge.source.set_rules":             {idempotent: false, readOnly: false},
 	"knowledge.source.sync_now":              {idempotent: true, readOnly: false},
 	"knowledge.source.update":                {idempotent: false, readOnly: false},
 	"knowledge.source.worker.claim":          {idempotent: false, readOnly: false},
@@ -13707,6 +13797,7 @@ var operationPolicies = map[string]operationPolicy{
 	"profile_schema.set":                     {idempotent: true, readOnly: false},
 	"question.answer":                        {idempotent: false, readOnly: false},
 	"question.ask":                           {idempotent: true, readOnly: false},
+	"requirement.record":                     {idempotent: true, readOnly: false},
 	"run.active":                             {idempotent: true, readOnly: true},
 	"run.begin":                              {idempotent: true, readOnly: false},
 	"run.compare_revisions":                  {idempotent: true, readOnly: true},
@@ -13814,6 +13905,7 @@ var sessionContentOperations = map[string]bool{
 	"conversation.update":       true,
 	"cost.record_turns":         true,
 	"decision.record":           true,
+	"hypothesis.record":         true,
 	"knowledge.search":          true,
 	"memory.append_batch":       true,
 	"memory.bulk_set":           true,
@@ -13825,6 +13917,7 @@ var sessionContentOperations = map[string]bool{
 	"namespace.validate":        true,
 	"observe.crystallize":       true,
 	"observe.record":            true,
+	"requirement.record":        true,
 	"run.begin":                 true,
 	"run.complete":              true,
 	"run.intent":                true,

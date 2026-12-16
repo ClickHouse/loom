@@ -395,7 +395,8 @@ selected resources are read.
 | [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                                                          |
 | [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | writer | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                                                    |
 | [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document; `accept_absent`: accept a held retirement); answers `starts_after`.                  |
-| [`knowledge.source.exclude`](../reference/operations/knowledge.md#knowledgesourceexclude)         | writer | Put documents on the source's exclusion list, or take them off it; a listed document's copy is retired ([below](#excluding-a-document-of-a-source)).          |
+| [`knowledge.source.exclude`](../reference/operations/knowledge.md#knowledgesourceexclude)         | writer | Put documents on the source's exclusion list, or take them off it; a listed document's copy is retired ([below](#excluding-documents-from-a-source)).         |
+| [`knowledge.source.set_rules`](../reference/operations/knowledge.md#knowledgesourceset_rules)     | admin  | Add, preview, remove or cancel the source's exclusion rules; a rule deletes the stored items it matches for good ([below](#exclusion-rules)).                 |
 
 From a terminal, `loom knowledge source check --namespace <ns> --name <source>` runs the
 probe of `knowledge.source.check` and exits 0 only when the source was reached.
@@ -1172,7 +1173,7 @@ An assigned source's `sync.status` says who acts next:
 | `blocked`         | `server_off`                                                              | The connection was turned off for this agent: turn it on, then run `sync_now`.                                                                                                                                                                                         |
 | `blocked`         | `mapping_changed`                                                         | The connection's tools changed or are no longer allowed: check the connection's tool policy, approve the mapping again, then run `sync_now`.                                                                                                                           |
 | `blocked`         | `tool_not_allowed`                                                        | The connection is not allowed for this agent: allow it, then run `sync_now`.                                                                                                                                                                                           |
-| `blocked`         | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-a-document-of-a-source).                                                                                                                 |
+| `blocked`         | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-documents-from-a-source).                                                                                                                |
 | `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Retried by itself, each wait twice the last up to six hours (`sync.next_due_at`); `sync_now` retries at once.                                                                                                                                                          |
 | `revoked`         |                                                                           | Access was withdrawn at the provider. `sync_now` starts no turn: assign the source again.                                                                                                                                                                              |
 
@@ -1419,7 +1420,7 @@ request checks the holds again. The design,
 including the preview hash and the pass, is in
 [source governance](../architecture/source-governance.md).
 
-### Excluding a document of a source
+### Excluding documents from a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
 the document out: the next turn uploads it again. `knowledge.source.exclude`
@@ -1485,6 +1486,55 @@ reads `blocked` with the reason `exclusions_unreadable`. Any call of
 `knowledge.source.exclude` writes the list again from what the call names, which clears
 the state. Removing the source removes its list, and so does deleting its namespace
 or removing the namespace's repository, which retire the source.
+
+#### Exclusion rules
+
+The exclusion list is restorable: a listed document's copy is retired and **Let back in**
+brings it back. An exclusion rule is the permanent form, for what must never be read
+again: a namespace admin adds one with `knowledge.source.set_rules` (`loom sources rules`
+from the SDK CLI, or **Privacy and retention…** in the dashboard), and from that moment
+the source never fetches an item it matches. A rule matches by kind:
+
+- `title_contains`: a title holding the text, 3 to 64 characters, compared without case
+  or punctuation. On a Zoom source it reads the meeting topic only, never Loom's
+  `Meeting <id> <time>` title, so a transcript without a topic is reported as not
+  checked (`no_topic`) and never matched.
+- `participant`: an attendee by email, or by the name shown in the meeting, which
+  matches anyone shown with it (`name_only`). Zoom needs the participants read scope
+  (`RULE_UNCHECKABLE` otherwise); a Drive Meet transcript's attendees are read for the
+  check and never stored.
+- `meeting` (a Zoom series by its meeting ID) and `occurrence` (one day of it in a time
+  zone, read as a UTC window).
+- `document`: one stored copy by its address, or a Drive or Slack link the server
+  resolves to it (`unknown_document` when no document of the namespace has that address
+  or link, `not_a_copy` when the document it names is not a live copy of this source).
+  The dashboard adds one from the Library's **Exclude from its source…**, with the
+  document's title as the note, and on a Zoom transcript offers a `meeting` rule for its
+  series from the dry run's `meeting_id`.
+
+```bash
+loom sources rules add --namespace legal --name board-calls --title-contains "[privileged]" --dry-run
+```
+
+The dry run answers what the rule matches among the stored items, with up to 20 samples,
+the items it cannot be decided on and why, and the hash. A rule that matches stored items
+deletes them for good, with the decisions mined only from them, one hour after the
+confirm (`--confirm` with the source's name and `--preview-sha256`); until then the
+pending change's cancel (`loom sources rules cancel --cancel-pending <id>`, or the
+source row's **Cancel**) removes the rule and deletes nothing. A `document` rule deletes
+its copy at once, or when the legal hold that covers it is released. Removing a rule
+needs the source's name and reads again, at the next sync, what it excluded and the
+store still lists (`returns_now`); what it deleted comes back only if the store still
+has it. A preview's `partial` stays 0 in this build: no source here stores an item that
+holds several conversations.
+
+Rules apply to Zoom, Drive, Notion and Linear sources added with a shared credential;
+Slack takes none in this build. `knowledge.source.list` and `inspect` answer every reader
+`rule_counts` and `excluded_items` (items kept out of the store's current listing, by
+rule kind), and a namespace admin `rules` with their values and notes. A rule is deleted
+with the namespace and never by a user erasure, since it is what keeps a person's
+meetings out. The design is in
+[source governance](../architecture/source-governance.md#exclusion-rules).
 
 ### Live reads
 
@@ -2019,6 +2069,11 @@ said, else to the conversation's time. Every read serves where a decision came
 from in `origin` (`meeting`, `chat`, `document` or `recorded`), and the single-row reads
 and the decision reads its outcome quote in `quote`
 ([where a decision came from](tasks-and-decisions.md#where-a-decision-came-from)).
+A meeting decision's edge also holds its check flags: the numbers, names and glossary
+terms of its text and quotes, and the words close in spelling to a glossary term, for a
+person to check against the recording. The pass reads the namespace's glossary and entity
+types once per document for them, and calls no model
+([check flags](tasks-and-decisions.md#check-flags)).
 
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the
