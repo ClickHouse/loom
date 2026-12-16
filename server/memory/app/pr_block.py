@@ -371,8 +371,9 @@ async def _run_prs(
     """Each run's PRs in the repository in link order, by run id; {} when unread. A run
     the sent block names by id alone is looked for in each namespace read (`nss`), where
     its decisions are read, and an id two of them hold is one run here, as in the
-    decision reads. With no readable trunk, only the PRs a run linked itself: a trailer
-    marker comes from the repository's PR history, which the caller may not read."""
+    decision reads: a PR it linked in both counts once, at its first link. With no
+    readable trunk, only the PRs a run linked itself: a trailer marker comes from the
+    repository's PR history, which the caller may not read."""
     pairs = [(ns, r.run_id) for r in runs for ns in ([r.namespace] if r.namespace else nss)]
     try:
         found = await run_links.prs_of_runs(org, repo_id, pairs, explicit_only=not trunk)
@@ -380,10 +381,12 @@ async def _run_prs(
         log.warning("decision.pr_block: run links unread: %s", e)
         degraded.append("links_unread")
         return {}
-    by_run: dict[str, list[tuple[int, datetime]]] = {}
+    first: dict[str, dict[int, datetime]] = {}  # run id -> PR -> its first link
     for (_, run_id), prs in found.items():
-        by_run.setdefault(run_id, []).extend(prs)
-    return {run_id: sorted(prs, key=itemgetter(1)) for run_id, prs in by_run.items()}
+        links = first.setdefault(run_id, {})
+        for n, at in prs:
+            links[n] = min(at, links.get(n, at))
+    return {run_id: sorted(links.items(), key=itemgetter(1)) for run_id, links in first.items()}
 
 
 async def _pr_paths(

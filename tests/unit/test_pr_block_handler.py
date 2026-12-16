@@ -257,6 +257,22 @@ def test_a_block_runs_prs_are_read_in_each_namespace_read(world: World) -> None:
     assert out.elsewhere.count == 1 and out.elsewhere.prs == [9]
 
 
+def test_a_pr_a_block_run_linked_in_two_namespaces_counts_at_its_first_link(world: World) -> None:
+    """A block-named run that linked PR 5 in two namespaces holds it at its first link: a
+    decision made after the run linked PR 7 belongs to PR 7, the run's latest PR, not to
+    PR 5 through its later link in the other namespace."""
+    hour = timedelta(hours=1)
+    world.run_prs = {
+        (NS, "r9"): [(5, T0 - 2 * hour), (7, T0 - hour)],
+        ("team", "r9"): [(5, T0 + hour)],
+    }
+    key = world.decide(1, run="r9")
+    body = "Intro.\n\n" + pb.render_empty(["r9"]).text + "\n"
+    out = _call(pr_number=5, body=body, namespaces=["team"])
+    assert not out.decisions and key not in out.block
+    assert out.elsewhere.count == 1 and out.elsewhere.prs == [7]
+
+
 def test_unread_runs_are_named_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     async def fails(*_: Any, **__: Any) -> Any:
         raise RuntimeError("timeout")
