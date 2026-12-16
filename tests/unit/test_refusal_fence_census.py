@@ -27,9 +27,7 @@ FENCED = {
     ),
     ("server/memory/store/refusals.py", "source_publication"): "both modes: a promotion",
     ("server/memory/store/refusals.py", "shared_retirement"): "both modes: a shared retirement",
-    ("server/memory/store/summary_sources.py", "insert_verified_summaries"): (
-        "both modes: a verified digest"
-    ),
+    ("server/memory/store/summary_sources.py", "_send_fenced"): "ClickHouse alone: a digest",
     ("server/memory/store/write_fence.py", "checked_write"): "ClickHouse alone",
     ("server/memory/app/decision_purge.py", "_purge_group"): "both modes: the forget fence",
     ("server/wiring.py", "wire"): "both modes: the erasure's drain (`ConsentPolicy.fence`)",
