@@ -106,7 +106,7 @@ class ContextPackInput(_Identity):
     # Per-section token budgets that override the mode's defaults, keyed by
     # section name; a section never gets fewer than 80 tokens.
     section_token_budgets: dict[str, int] = Field(
-        default_factory=dict, json_schema_extra=MCP_HIDDEN
+        default_factory=dict, json_schema_extra=MCP_HIDDEN, fail_fast=True
     )
     # Optional caller-specified block ordering. Values are section names: skills,
     # other_namespaces, working_memory, profile, namespace_health, namespace_guide,

@@ -6496,6 +6496,21 @@ full stop covers it.
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
      mixed-version gate does not check this rule.
 
+336. **A collection of an op input stops at its first invalid item on N only** (no
+     migration, no stored form): N stops a list or object of an op input at the first
+     item it refuses where the collection states no maximum length, where it is an
+     object whose values are checked, and where it is the widest of several lists whose
+     stated maxima multiply past 20,000. A 422 `VALIDATION_FAILED`, and the MCP tool
+     error of the same call, then lists that item's errors. N answers one error of type
+     `too_many_keys` for a nested object that takes no unknown key and holds more than
+     20 keys over its fields. N-1 validates every item and names every unknown key,
+     lists the first 20 errors and counts the rest in `errors_more`. A call one build
+     accepts the other accepts, and a call one refuses the other refuses. A client reads
+     `type`, `loc` and `msg` of the errors listed, which both builds serve, and treats
+     an unknown `type` as it treats any other. No fleet gate, and a rollback leaves
+     nothing behind. `tests/unit/test_op_input_error_bound.py` checks N's answers. The
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

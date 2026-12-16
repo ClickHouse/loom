@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.input_bounds import ClosedModel
 from server.core.naming import named
 from server.memory.api.models_common import IdentityName
 
@@ -47,10 +48,8 @@ def _version_number(v: int | str, name: str) -> int:
     return v
 
 
-class KnowledgeReportSearchHit(BaseModel):
+class KnowledgeReportSearchHit(ClosedModel):
     """One hit of the search a report names."""
-
-    model_config = ConfigDict(extra="forbid")
 
     kind: HitKindWire
     key: str = Field(
@@ -68,11 +67,9 @@ class KnowledgeReportSearchHit(BaseModel):
         return _version_number(v, "version")
 
 
-class KnowledgeReportSearch(BaseModel):
+class KnowledgeReportSearch(ClosedModel):
     """What a search that found nothing usable answered, as its caller reports it: the
     request id and the verdict fields of the answer, never the query text."""
-
-    model_config = ConfigDict(extra="forbid")
 
     request_id: str = Field(
         pattern=REQUEST_ID_PATTERN,
@@ -141,9 +138,9 @@ class KnowledgeReportsSubmitInput(BaseModel):
     )
     problem: str = Field(min_length=1, max_length=2000, description="What is wrong or missing.")
     suggested_correction: str = Field(default="", max_length=4000)
-    evidence: list[str] = Field(default_factory=list, description=_EVIDENCE_HELP)
+    evidence: list[str] = Field(default_factory=list, description=_EVIDENCE_HELP, fail_fast=True)
     related: list[str] = Field(
-        default_factory=list, description="Other report ids about the same problem."
+        default_factory=list, description="Other report ids about the same problem.", fail_fast=True
     )
     search: KnowledgeReportSearch | None = Field(
         default=None,
@@ -301,8 +298,8 @@ class KnowledgeReportsListInput(BaseModel):
 
     org: str
     namespace: str
-    states: list[ReportStateWire] = Field(default_factory=list)
-    kinds: list[ReportKindWire] = Field(default_factory=list)
+    states: list[ReportStateWire] = Field(default_factory=list, fail_fast=True)
+    kinds: list[ReportKindWire] = Field(default_factory=list, fail_fast=True)
     target_kind: TargetKindWire = ""
     target_key: str = Field(default="", max_length=512)
     assignee: str = Field(default="", max_length=256)
@@ -442,7 +439,9 @@ class KnowledgeReportsUpdateInput(BaseModel):
         max_length=256,
         description="With resolution_kind memory: the agent the row is stored under.",
     )
-    related: list[str] = Field(default_factory=list, description="Report ids to link.")
+    related: list[str] = Field(
+        default_factory=list, description="Report ids to link.", fail_fast=True
+    )
     expected_version: int | None = Field(
         default=None, ge=1, description="Refuse when the report changed since this version."
     )
@@ -461,7 +460,7 @@ class KnowledgeReportsEvidenceInput(BaseModel):
     org: str
     namespace: str
     report_id: str = Field(min_length=1, max_length=64)
-    evidence: list[str] = Field(min_length=1, description=_EVIDENCE_HELP)
+    evidence: list[str] = Field(min_length=1, description=_EVIDENCE_HELP, fail_fast=True)
 
 
 class KnowledgeReportsEvidenceOutput(BaseModel):

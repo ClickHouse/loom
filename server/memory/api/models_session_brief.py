@@ -63,7 +63,7 @@ class SessionBriefSaveInput(_Identity):
     # `session_end` and `stop` store nothing while the namespace's recording is off.
     trigger: Trigger = "manual"
     # What happened since the last save (at most 4000 events), condensed into the revision.
-    events: list[BriefEvent] = Field(default_factory=list, max_length=MAX_EVENTS)
+    events: list[BriefEvent] = Field(default_factory=list, max_length=MAX_EVENTS, fail_fast=True)
     # A brief the calling agent wrote from its own context: filled sections
     # replace the stored ones, constraints and pointers merge into them, and
     # decisions, dead ends and done items append.

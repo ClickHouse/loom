@@ -10,12 +10,12 @@ from uuid import UUID
 from pydantic import (
     AwareDatetime,
     BaseModel,
-    ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
     model_serializer,
 )
 
+from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -779,10 +779,8 @@ _LINKS_DESCRIPTION = (
 )
 
 
-class KnowledgeSourceCrawlSubject(BaseModel):
+class KnowledgeSourceCrawlSubject(ClosedModel):
     """An explicitly selected Workspace person or group, resolved through Directory."""
-
-    model_config = ConfigDict(extra="forbid")
 
     type: Literal["person", "group"] = Field(
         ...,
@@ -795,10 +793,8 @@ class KnowledgeSourceCrawlSubject(BaseModel):
     )
 
 
-class KnowledgeSourceCrawlOptions(BaseModel):
+class KnowledgeSourceCrawlOptions(ClosedModel):
     """Delegation identity and the complete bounded union of selected people."""
-
-    model_config = ConfigDict(extra="forbid")
 
     directory_subject: str = Field(
         ..., max_length=512, description="The delegated Directory reader's address."
@@ -808,6 +804,7 @@ class KnowledgeSourceCrawlOptions(BaseModel):
         min_length=1,
         max_length=MAX_PEOPLE,
         description="The people and groups to expand, at most 2000 people in total.",
+        fail_fast=True,
     )
 
 
@@ -875,6 +872,7 @@ class KnowledgeSourceAddInput(BaseModel):
         None,
         description="gdrive with items or links: the file kinds read, of docs, slides, pdf, "
         "pptx, docx (default all but docx).",
+        fail_fast=True,
     )
     credential_mode: Literal["shared", "connected", "crawl"] = Field(
         "shared",
@@ -1032,6 +1030,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
         None,
         description="gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; "
         "default unchanged.",
+        fail_fast=True,
     )
     mine_decisions: bool | None = Field(
         None,

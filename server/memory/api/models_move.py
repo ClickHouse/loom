@@ -53,8 +53,12 @@ class MemoryMoveInput(_Identity):
         "text that replaces a JSON blob). Default: the source's value.",
     )
     memory_type: str | None = Field(default=None, description="Default: the source's.")
-    tags: list[str] | None = Field(default=None, description="Default: the source's.")
-    entities: list[str] | None = Field(default=None, description="Default: the source's.")
+    tags: list[str] | None = Field(
+        default=None, description="Default: the source's.", fail_fast=True
+    )
+    entities: list[str] | None = Field(
+        default=None, description="Default: the source's.", fail_fast=True
+    )
     valid_at: datetime | None = Field(default=None, description="Default: the source's.")
     source_resource_id: str = Field(default="", description="Default: the source's.")
     keep_redirect: bool = Field(

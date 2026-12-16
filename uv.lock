@@ -934,7 +934,7 @@ requires-dist = [
     { name = "opentelemetry-sdk", specifier = ">=1.45.2" },
     { name = "protobuf", marker = "extra == 'scip'", specifier = ">=7.35.1" },
     { name = "pyarrow", marker = "extra == 'extractor'", specifier = ">=26,<27" },
-    { name = "pydantic", specifier = ">=2.9" },
+    { name = "pydantic", specifier = ">=2.14" },
     { name = "pydantic-settings", specifier = ">=2.5" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15" },
     { name = "pymdown-extensions", marker = "extra == 'dev'", specifier = "==12.3" },
