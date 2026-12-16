@@ -322,7 +322,8 @@ What a client gets with and without a plugin is in
   (`Cursor` → `cursor`; absent → `claude-desktop`). A name that is blank or cannot be
   listed (the rule for a name under [Errors](#errors)) names no client: the session
   writes as the agent it already has, else the agent its id names, else the default
-  agent. The three are kept in-process and bounded.
+  agent. The kept agent, the reading-rule mark and the claimed-run check are kept
+  in-process and bounded.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
