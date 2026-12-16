@@ -5,6 +5,7 @@ import {
   type MemoryDetail,
   pinMemory,
   rowIdentity,
+  setMemory,
   unpinMemory,
   verifyMemory,
 } from "./api";
@@ -142,6 +143,42 @@ describe("pinMemory", () => {
     const kept = ["infra", "source_role:assistant", "source_role:user"];
     expect((await pinBody({ ...row, kept_tags: kept })).tags).toEqual(kept);
     expect((await pinBody({ ...row, kept_tags: [] })).tags).toEqual(["infra", "prod"]);
+  });
+});
+
+describe("setMemory", () => {
+  async function setBody(opts: Parameters<typeof setMemory>[3]): Promise<Record<string, unknown>> {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(() => null),
+      length: 0,
+    });
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        new Response(JSON.stringify({ version: 4, pinned: false }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await setMemory({ org: "dev", namespace: "local", agent: "loom-ui" }, "release/blocker", "v", opts);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("/v1/memory.set");
+    return JSON.parse(String(init?.body));
+  }
+
+  // The drawer's tag and expiry changes send the row's own recheck time back, which keeps it.
+  it("sends the recheck time and cadence it is given, and neither when it is given none", async () => {
+    expect(await setBody({ recheckAt: "2026-12-09 15:00:00", recheckAfterSeconds: 604800 })).toMatchObject({
+      recheck_at: "2026-12-09 15:00:00",
+      recheck_after_seconds: 604800,
+    });
+    const oneOff = await setBody({ recheckAt: "2026-12-09 15:00:00", recheckAfterSeconds: 0 });
+    expect(oneOff.recheck_at).toBe("2026-12-09 15:00:00");
+    expect(oneOff).not.toHaveProperty("recheck_after_seconds");
+    const none = await setBody({ recheckAt: null });
+    expect(none).not.toHaveProperty("recheck_at");
+    expect(none).not.toHaveProperty("recheck_after_seconds");
   });
 });
 
