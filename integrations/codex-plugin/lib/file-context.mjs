@@ -543,13 +543,16 @@ export function runLabelHeaders(sessionId, runIdOf = sessionRunId) {
 }
 
 /** The session primer's one line naming the trunk code namespace `ns`
- *  (teamRulesNamespace) where team file rules and team decisions go, or "". */
+ *  (teamRulesNamespace) where team file rules and team decisions go, or "".
+ *  A member may write a rule there (server/code/app/member_writes.py), but a
+ *  decision needs writer, which a member's viewer grant is not. */
 export function teamRulesLine(ns) {
   if (!ns) return "";
   return (
     `Team file rules and team decisions for this repository live in "${ns}", its trunk code ` +
     `namespace: a rule the user states for the team goes there (memory.set with files + tag ` +
-    `constraint; every member may write), and so does a choice settled for the team ` +
-    `(decision.record); anything else stays in your own namespace.`
+    `constraint; every member may write); a maintainer records a choice settled for the team ` +
+    `there (decision.record), and when that write is refused for your role the choice goes in ` +
+    `your own namespace; anything else stays in your own namespace.`
   );
 }

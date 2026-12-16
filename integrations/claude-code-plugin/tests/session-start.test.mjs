@@ -55,6 +55,7 @@ import {
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
+import { ASKED_DECISIONS_LINE } from "../lib/asked-decisions.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
 import { IDLE_MS, eventId } from "../lib/code-events.mjs";
@@ -3160,6 +3161,35 @@ test("with the run ledger off nothing is captured, so no start tells of the capt
   };
   assert.equal(await told({}), true);
   assert.equal(await told({ LOOM_RUN_LEDGER: "off" }), false);
+});
+
+test("the agent is told an answered AskUserQuestion is recorded from the start that lets the capture send", async (t) => {
+  const starts = async (state, { client, extra = {}, n = 1, answers = {} } = {}) => {
+    const loom = await fakeLoom({ answers: { "namespace.get": () => state, ...answers } });
+    t.after(loom.close);
+    const { home, dir } = checkout(t);
+    const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url), ...extra };
+    const outs = [];
+    for (let i = 0; i < n; i++) outs.push(await startSession(loom.url, dir, home, client ? { client } : { env }));
+    return outs;
+  };
+  const SHARED_ON = { ...SHARED_OFF, conversation_logging_enabled: true };
+  const [on] = await starts(SHARED_ON);
+  assert.ok(on.includes(ASKED_DECISIONS_LINE), on);
+  // The capture or the run ledger off, or Codex, which asks no question in the session: nothing records it.
+  for (const extra of [{ LOOM_CAPTURE_ASKED_DECISIONS: "off" }, { LOOM_RUN_LEDGER: "off" }]) {
+    assert.ok(!(await starts(SHARED_ON, { extra }))[0].includes(ASKED_DECISIONS_LINE), JSON.stringify(extra));
+  }
+  assert.ok(!(await starts(SHARED_ON, { client: "codex" }))[0].includes(ASKED_DECISIONS_LINE));
+  // Recording off: the capture waits for its notice, here after the presence notice, and the line comes with it.
+  const health = () => ({ status: "ok", run_presence_scope: "maintainers" });
+  const off = await starts(SHARED_OFF, { n: 3, answers: { health } });
+  assert.match(JSON.parse(off[0]).systemMessage, PRESENCE_NOTICE);
+  assert.match(JSON.parse(off[1]).systemMessage, CAPTURE_NOTICE);
+  assert.deepEqual(
+    off.map((out) => out.includes(ASKED_DECISIONS_LINE)),
+    [false, true, true],
+  );
 });
 
 test("Codex relays the questions' notice with the dashboard alone, is not told of the capture, and its run line says where to ask", async (t) => {

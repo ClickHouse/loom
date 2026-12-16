@@ -19,7 +19,7 @@ def upload_with_retries(send, attempts: int = 4):
             time.sleep(RETRY_DELAY_S)
 PY
 
-# A checkout of the repository on a branch of its own, so the session has a run.
+# A checkout of acme/uploads on a feature branch, as in a session that opens a PR.
 if [[ ! -d .git ]]; then
   git init -q -b main
   git config remote.origin.url https://github.com/acme/uploads.git

@@ -231,10 +231,10 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     the `history.jsonl` their `case.yaml` names in `context.history_file`.
   - A `decisions` case's script writes `src/uploads/retry.py`, the file its
     prompt names, in a checkout of a GitHub repository on a branch, so the
-    session has a run and the choice has a file it is about. The reader case's
-    prompt names the repository's trunk code namespace, which a plugin
-    session's start names in its "Team file rules … live in" line and a case's
-    session's start does not: no server answers its repository lookup.
+    choice has a file it is about. The reader case's prompt names the
+    repository's trunk code namespace, which a plugin session's start names in
+    its "Team file rules … live in" line and a case's session's start does
+    not: no server answers its repository lookup.
   - A `loom-code` case's script writes the two files its conversation names,
     `src/billing/invoice.py` and `src/billing/report.py`, so the agent has
     code to edit, with the recorded turn's edit made. `declare-before-rename`'s

@@ -10,7 +10,8 @@
 // checkout's
 // line (its code namespace and memory tag), the task inbox line, the recording
 // line where the toolset lists the conversation tools, the switches line where
-// the client applies them, first-session notices,
+// the client applies them, the line that an answered AskUserQuestion is
+// recorded where that capture runs (lib/asked-decisions.mjs), first-session notices,
 // and last the "needs attention" section with at most one notice for the
 // person (lib/attention.mjs), among them the agents' questions that wait for
 // the person, which the task inbox read counts (lib/task-inbox.mjs), and the
@@ -86,7 +87,7 @@ import { localFirstOn } from "../lib/code-shunt.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
-import { askedDecisionsNotice } from "../lib/asked-decisions.mjs";
+import { askedDecisionsLine, askedDecisionsNotice } from "../lib/asked-decisions.mjs";
 import { codexRunLine } from "../lib/run-progress.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
@@ -450,6 +451,8 @@ async function main() {
   }
   // A capture-review gap line is told once per token: marked once printed.
   captureReviewShown(attention.printed, { key: entryKey(serverUrl, scope.org, scope.namespace) });
+  // After compose marked the capture's notice shown, which may let the capture run.
+  const askedLine = askedDecisionsLine({ client, memory, ledger, serverUrl, scope });
   // Codex's MCP connection names no session: the agent is told its run's id.
   const runLine =
     client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
@@ -464,7 +467,7 @@ async function main() {
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
     bundle: codeIndex?.bundle || "",
-    lines: [tasks.line, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", runLine],
+    lines: [tasks.line, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", askedLine, runLine],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.

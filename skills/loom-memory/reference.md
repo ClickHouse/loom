@@ -66,16 +66,16 @@ earlier record. One `decision.record` call:
 
 ```json
 {
-  "namespace": "code-acme-uploads",
-  "category": "upload-retries",
-  "scenario": "How the upload client waits between retries after a 503",
-  "outcome": "Exponential backoff with full jitter, capped at 30 s",
-  "reasoning": "Clients on a fixed delay retry in step and hit the upstream together.",
+  "namespace": "code-acme-search",
+  "category": "search-cache",
+  "scenario": "How long the query cache keeps a page of search results",
+  "outcome": "Keep each page 60 s, and clear the cache when a reindex publishes",
+  "reasoning": "Most repeat queries arrive within seconds, and results must show a reindex at once.",
   "alternatives": [
-    "A fixed 5 s delay, because every client retries at the same moment",
-    "No retry, because most 503s from the upstream clear within seconds"
+    "No cache, because every repeat query would scan the index again",
+    "A 24 h TTL alone, because results would lag a reindex by up to a day"
   ],
-  "files": ["src/uploads/retry.py"]
+  "files": ["src/search/cache.py"]
 }
 ```
 

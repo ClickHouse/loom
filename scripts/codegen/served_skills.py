@@ -81,19 +81,16 @@ SERVED: dict[str, dict[str, Served]] = {
                     "with nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
                     "with nothing\nto read first.",
                 ),
-                (  # no capture records an AskUserQuestion answer for an MCP client, and no
-                    # session start names the trunk or, under Codex, the run
-                    "An answer picked\n"
-                    "in AskUserQuestion is already recorded. A team choice goes in the trunk code\n"
-                    "namespace (the session start names it, else `primary_namespace` on\n"
-                    "`code.repos`); if that write is refused for your role (`AUTH_INSUFFICIENT`),\n"
-                    "record it again without `namespace`, in this session's. Name `run_id` only "
-                    "when\nthe session start gives you one.\n",
-                    "A team choice goes\n"
-                    "in the trunk code namespace (`primary_namespace` on `code.repos`); if that\n"
+                (  # no session start names the trunk or, under Codex, the run
+                    "trunk code namespace (the session\n"
+                    "start names it, else `primary_namespace` on its `code.repos` entry); if that\n"
                     "write is refused for your role (`AUTH_INSUFFICIENT`), record it again "
-                    "without\n`namespace`, in this session's. Name `run_id` only for a run your "
-                    "`run.begin`\nreturned.\n",
+                    "without\n`namespace`, in this session's. Name `run_id` only when the session "
+                    "start gives\nyou one.\n",
+                    "trunk code namespace\n"
+                    "(`primary_namespace` on its `code.repos` entry); if that write is refused "
+                    "for\nyour role (`AUTH_INSUFFICIENT`), record it again without `namespace`, "
+                    "in this\nsession's. Name `run_id` only for a run your `run.begin` returned.\n",
                 ),
                 (
                     "the primer's `<namespace_guide>`",
