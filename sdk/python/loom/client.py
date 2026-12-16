@@ -339,6 +339,14 @@ class CodeOps:
             "_ops.CodeDiagramOutput", await self._agent.call("code.diagram", body, **options)
         )
 
+    async def draft_doc(
+        self, body: _ops.CodeDraftDocBody | None = None, /, **options: Any
+    ) -> _ops.CodeDraftDocOutput:
+        """`code.draft_doc`."""
+        return cast(
+            "_ops.CodeDraftDocOutput", await self._agent.call("code.draft_doc", body, **options)
+        )
+
     async def edit_context(
         self, body: _ops.CodeEditContextBody | None = None, /, **options: Any
     ) -> _ops.CodeSymbolOutput:
@@ -1217,6 +1225,15 @@ class DecisionOps:
         """`decision.review`."""
         return cast(
             "_ops.DecisionReviewOutput", await self._agent.call("decision.review", body, **options)
+        )
+
+    async def review_queue(
+        self, body: _ops.DecisionReviewQueueBody | None = None, /, **options: Any
+    ) -> _ops.DecisionReviewQueueOutput:
+        """`decision.review_queue`."""
+        return cast(
+            "_ops.DecisionReviewQueueOutput",
+            await self._agent.call("decision.review_queue", body, **options),
         )
 
 

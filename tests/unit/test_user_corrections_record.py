@@ -244,10 +244,10 @@ async def test_namespace_read_failure_writes_nothing(monkeypatch: pytest.MonkeyP
     from server.identity.app import user_corrections_switch as switch
     from server.identity.store import namespaces
 
-    async def broken(org: str, namespace: str) -> bool | None:
+    async def broken(org: str, namespace: str, column: str) -> bool | None:
         raise TimeoutError("namespaces unread")
 
-    monkeypatch.setattr(namespaces, "user_corrections_switch", broken)
+    monkeypatch.setattr(namespaces, "switch", broken)
     assert await switch.counting("o", "n") is False
     # Not asked, so no served heads either.
     assert await app.should_ask(_state()) is False
@@ -259,11 +259,12 @@ async def test_namespace_off_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> 
 
     reads: list[str] = []
 
-    async def stored(org: str, namespace: str) -> bool | None:
+    async def stored(org: str, namespace: str, column: str) -> bool | None:
+        assert column == "user_corrections"
         reads.append(namespace)
         return {"off": False, "on": True}.get(namespace)
 
-    monkeypatch.setattr(namespaces, "user_corrections_switch", stored)
+    monkeypatch.setattr(namespaces, "switch", stored)
     assert await switch.counting("o", "off") is False
     assert await switch.counting("o", "on") is True
     assert await switch.counting("o", "unset") is True  # NULL: the deployment's default

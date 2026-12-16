@@ -106,6 +106,10 @@ when the deployment indexes more than one repository.
   merged-PR history and for private remotes. On a Forgejo host the entry's
   `github_token` is that host's token, never `LOOM_CODE_GITHUB_TOKEN`
   ([PR history from Forgejo](../features/code-index/history-and-prs.md#forgejo-hosts)).
+  An entry with `forge: git` whose remote is not on github.com itself never inherits
+  `LOOM_CODE_GITHUB_TOKEN` either: a private repository needs the entry's own
+  `github_token`. Its PR history comes from the
+  mirror's git history, with no API call ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers)).
 
 ## Configure the entry
 
@@ -124,28 +128,28 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
-| Field                                | Meaning                                                                                                                                        |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `namespace`, `org`                   | where the index lives                                                                                                                          |
-| `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                                    |
-| `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                                 |
-| `git_branch`                         | the branch this namespace tracks                                                                                                               |
-| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist                            |
-| `exclude`                            | globs never indexed (list or comma-separated)                                                                                                  |
-| `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them                          |
-| `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                                                |
-| `include_contrib_paths`              | vendored `contrib/` paths to index anyway, so their definitions bind the repository's call sites                                               |
-| `depends_on`                         | other code namespaces this code calls into; a definition missing here is looked up there                                                       |
-| `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)                             |
-| `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                                 |
-| `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                                         |
-| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`, [`jvm`](#jvm-tier); unset, the tree's build files pick) and its working tree |
-| `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout                  |
-| `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                                  |
-| `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                                 |
-| `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                                   |
-| `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                     |
-| `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                     |
+| Field                                | Meaning                                                                                                                                                                                                                                       |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`, `org`                   | where the index lives                                                                                                                                                                                                                         |
+| `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host or with `forge: git`                                                                                                                                                              |
+| `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                                                                                                                                |
+| `git_branch`                         | the branch this namespace tracks                                                                                                                                                                                                              |
+| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist                                                                                                                           |
+| `exclude`                            | globs never indexed (list or comma-separated)                                                                                                                                                                                                 |
+| `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them                                                                                                                         |
+| `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                                                                                                                                               |
+| `include_contrib_paths`              | vendored `contrib/` paths to index anyway, so their definitions bind the repository's call sites                                                                                                                                              |
+| `depends_on`                         | other code namespaces this code calls into; a definition missing here is looked up there                                                                                                                                                      |
+| `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)                                                                                                                            |
+| `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                                                                                                                                |
+| `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                                                                                                                                        |
+| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`, [`jvm`](#jvm-tier); unset, the tree's build files pick) and its working tree                                                                                                |
+| `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout                                                                                                                 |
+| `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                                                                                                                                 |
+| `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                                                                                                                                |
+| `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API; `git` for a server whose `#N` names a pull request, read from the mirror ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers)) |
+| `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                                                                                                                    |
+| `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                                                                                                                    |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
@@ -456,8 +460,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   had already stopped, a cursor or watermark write, and the insert of
   `--dialect-folder-pass`.
 - `backfill-prs` loads merged-PR history from GitHub, resumable by cursor and bounded by
-  GitHub's rate limit (`LOOM_CODE_PR_BACKFILL_MONTHS`, default 12), or from a Forgejo
-  host's API. With a token the `code_pr_history` worker walks a GitHub entry's window
+  GitHub's rate limit (`LOOM_CODE_PR_BACKFILL_MONTHS`, default 12), from a Forgejo
+  host's API, or for an entry with `forge: git` from the mirror's first-parent history up
+  to the indexed head. With a token the `code_pr_history` worker walks a GitHub entry's window
   too, `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` (800) PRs an hour, so the command only fills
   it sooner; on one token the two share GitHub's 30 searches a minute, and a rate limit
   stops either until it runs again. `backfill-reviews`
@@ -534,16 +539,16 @@ preflight and prints the commands. It reads `LOOM_BASE_URL` and `LOOM_ADMIN_TOKE
 Enable the workers in `.env` on the workers container and recreate it. Every worker's
 cadence setting and default is in the [workers reference](../reference/workers.md).
 
-| Worker                 | Flag                                     | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ---------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Builds self-service first indexes.                                                              |
-| `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                                                                                            |
-| `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub or a Forgejo host, and walks a GitHub entry's history window back (`LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR`); resolves the commits runs reported to merged PRs ([commits and pull requests](../features/runs.md#commits-and-pull-requests)), counted as `links_resolved` and `links_pending` in `/v1/admin/workers.status`, beside `trailer_markers` and `trailers_ambiguous` for the runs a merged PR's `Loom-Run:` trailer named |
-| `code_graph_stats`     | `LOOM_CODE_GRAPH_STATS_ENABLED`          | weekly: PageRank over the include graph, per-file degrees, the test ↔ source map                                                                                                                                                                                                                                                                                                                                                                                  |
-| `code_summary`         | `LOOM_CODE_SUMMARY_ENABLED`              | weekly: LLM file and module cards for `code.map` (cost-capped per namespace)                                                                                                                                                                                                                                                                                                                                                                                      |
-| `code_scip_apply`      | `LOOM_CODE_SCIP_APPLY_ENABLED`           | applies compiler-tier deltas uploaded through `code.scip_ingest`                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `code_coverage_notify` | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` (on) | a task event when a watched commit's coverage is ready in every tier                                                                                                                                                                                                                                                                                                                                                                                              |
-| `code_backport_gaps`   | `LOOM_CODE_BACKPORT_GAPS_ENABLED` (on)   | the nightly backport report; runs only with `code_pr_history`                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Worker                 | Flag                                     | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Builds self-service first indexes.                                                                                                             |
+| `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub, a Forgejo host or the git history of an entry with `forge: git`, and walks a GitHub entry's history window back (`LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR`); resolves the commits runs reported to merged PRs ([commits and pull requests](../features/runs.md#commits-and-pull-requests)), counted as `links_resolved` and `links_pending` in `/v1/admin/workers.status`, beside `trailer_markers` and `trailers_ambiguous` for the runs a merged PR's `Loom-Run:` trailer named |
+| `code_graph_stats`     | `LOOM_CODE_GRAPH_STATS_ENABLED`          | weekly: PageRank over the include graph, per-file degrees, the test ↔ source map                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `code_summary`         | `LOOM_CODE_SUMMARY_ENABLED`              | weekly: LLM file and module cards for `code.map` (cost-capped per namespace)                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `code_scip_apply`      | `LOOM_CODE_SCIP_APPLY_ENABLED`           | applies compiler-tier deltas uploaded through `code.scip_ingest`                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `code_coverage_notify` | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` (on) | a task event when a watched commit's coverage is ready in every tier                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `code_backport_gaps`   | `LOOM_CODE_BACKPORT_GAPS_ENABLED` (on)   | the nightly backport report; runs only with `code_pr_history`                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 The per-language compiler-tier workers are in the next section.
 
@@ -945,22 +950,23 @@ the branch head in the entry's mirror is past `scip_commit_jvm`, a pass runs
 `run_jvm_delta.sh` in job mode as one repository job in the tier's checkout, converts the
 index to a delta of the JVM files the window touched and applies it in process. A first
 run indexes the whole tree and retires the compiler rows of every Java and Scala file it
-no longer indexes. A pass builds only a module the entry keeps a source of, by the rule an
+no longer indexes. A pass builds only a root the entry keeps a source of, by the rule an
 upload follows (_Uploads_ below): the worker lists the target commit's paths that the
 entry's `path_prefixes`, `exclude` globs and denylist keep, and passes that list to the
 harness. The watermark is dated when the fast tier reached `git_head` as the pass
 began, so a file the fast tier rewrote while the build ran reads as stale against the
-build's rows. In this release the build is the harness's Maven build: a root
-`mvn install` with every plugin the poms bind, then scip-java in each module, as
-`scripts/scip_harness/README.md` describes. A failed build moves no watermark and fails
-the entry's `jvm` record, with kind `harness` unless its output names another cause (a
-full disk, a timeout), and every pass downloads the dependencies again into a Maven
+build's rows. Each Maven root the pass touches builds once, whole (_Maven builds_
+below). A failed build moves no watermark and fails the entry's `jvm` record, with kind
+`jvm_build`, or `jvm_dependency` when a root could not download a dependency, unless its
+output names a cause that comes first (a full disk) or the pass ran out of time (_When a
+build fails_ below), and every pass downloads the dependencies again into a Maven
 repository of its own. Gradle, sbt, Bazel, Mill and Ant builds are not built
 (_Build roots_ below).
 
 **Build roots.** A pass builds by build root, read from the commit: each directory that
 holds a `pom.xml`, a Gradle settings or build script or a `build.sbt` with no such file in
-a directory above it, except under a directory named `src`. A Maven root builds. A Gradle
+a directory above it, except under a directory named `src`. A Maven root builds unless its
+default reactor holds no Java or Scala source (_Maven builds_ below). A Gradle
 or sbt root is skipped with the reason `not built by this Loom version`, on a
 `>> jvm root skipped: <dir> (<tool>: <reason>)` line of the pass's output (`./` is the
 repository root). Nothing nested inside a root builds on its own: a `pom.xml` below a
@@ -977,10 +983,70 @@ entry keeps count, so a root whose sources the entry's `path_prefixes` or denyli
 is not built and is named in no note line. When no root that builds owns a source, the
 harness prints
 `>> jvm: no build root builds this tree:` with each skipped root and its reason, and the
-sources under no root: the worker records it as the note below, and an upload exits 1 with
-nothing uploaded and the watermark where it was. When a root builds and other sources are
-left out, the harness prints `>> jvm: sources left out of the build:` with the same
-entries; the worker logs that line at info, and the entry's record reads ok.
+sources under no root: the worker records it as the `jvm_not_built` note (_Notes_
+below), and an upload exits 1 with nothing uploaded and the watermark where it was. When a
+root builds and other sources are left out, the harness prints
+`>> jvm: sources left out of the build:` with the same entries, and the worker records it
+as the `jvm_partly_built` note. A note line names up to five skipped roots in byte order,
+then the sources under no root with their count and the first one's path; each directory
+and path keeps its last 60 characters behind `…`, a root not named is counted as
+`and <N> more roots`, and fewer roots are named when the entries would pass 550
+characters, so the record, which keeps the last 600 characters, holds the whole line.
+
+**Maven builds.** A window builds each Maven root that owns a changed source, and a first
+run each root that owns a source, on a `>> jvm build: <dir> (maven)` line each. A root
+builds once and whole: its default reactor, the modules its pom reaches through
+`<modules>` (or Maven 4's `<subprojects>`), never through a profile, and never one module
+of it with `-pl`. A root's languages are those of the sources in its default reactor,
+leaving out Java under `src/<set>/resources/`, which Maven copies and never compiles. A
+root with Java runs, in its directory:
+
+```bash
+scip-java index --build-tool=Maven --targetroot <rw>/tr --output <rw>/idx.scip \
+  --aggregate-allow-empty-index \
+  -- --batch-mode --no-transfer-progress package -DskipTests <MAVEN_SKIPS>
+```
+
+scip-java runs `./mvnw` when it is executable, else `mvn`, and adds
+`-Dmaven.compiler.useIncrementalCompilation=false -Dmaven.compiler.compilerId=javac
+-Dmaven.compiler.executable=<its javac> -Dmaven.compiler.fork=true`. A root with Scala and
+no Java runs `./mvnw` or `mvn` with the arguments after `--`: the SemanticDB compiler
+plugin writes the documents, and scip-java would add none. A root with neither, such as
+Kotlin, Java only in modules a profile adds or Java only as resources, is skipped with the
+reason `no Java or Scala source in its default reactor`, and its sources are retired.
+`<rw>` is a directory of the build's own under the pass's work directory: in upload and
+offline runs, where each build is a sandboxed job of its own, it is the only directory
+the build writes besides the tree and the Maven repository. The worker's builds get a
+`MAVEN_OPTS` of `-Xmx<heap>m -Djava.io.tmpdir=<rw>/jtmp -Dmaven.repo.local=<the pass's
+Maven repository> -Dmaven.compiler.maxmem=<heap>m -Duser.home=<the build's HOME>` and, in
+the sandbox, the relay's `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost` and
+`-Dhttps.proxyPort`. The mvn launcher reads the `jvm.config` of the nearest `.mvn/`
+directory at or above the root's directory and puts it before `MAVEN_OPTS`, so when that
+file sets `-Xmx` the root keeps its own heap and the tier's `-Xmx` is left out. The
+harness looks no higher than the repository's top, and reads the file only when neither
+it nor its `.mvn/` is a link. To read a failed build's log, rerun the pass by hand
+(_When a build fails_ below).
+
+`<MAVEN_SKIPS>` turns off reports, signing, checks and the package-phase plugins that
+need Docker, a Node download or a long run, each through its plugin's documented skip
+property: `-Dmaven.javadoc.skip=true -Dmaven.source.skip=true -Dgpg.skip=true
+-Denforcer.skip=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -Dpmd.skip=true
+-Dcpd.skip=true -Djacoco.skip=true -Drat.skip=true -Dlicense.skip=true
+-Dspotless.check.skip=true -Dspotless.apply.skip=true -Danimal.sniffer.skip=true
+-Djapicmp.skip=true -Drevapi.skip=true -Dmaven.site.skip=true -Ddocker.skip=true
+-Ddockerfile.skip=true -Djib.skip=true -Dspring-boot.repackage.skip=true
+-Dspring-boot.build-image.skip=true -Dspring-boot.aot.skip=true
+-Dassembly.skipAssembly=true -Dskip.installnodenpm=true -Dskip.installyarn=true
+-Dskip.installnodepnpm=true -Dskip.npm=true -Dskip.yarn=true -Dskip.pnpm=true
+-Dquarkus.build.skip=true -Dquarkus.native.enabled=false`. Code generators (antrun,
+exec) run, since they often write sources a compile needs, and so does a package-phase
+plugin with no skip property. Java that no javac compiles (a `pom`-packaging module, test
+data, a sample) gets no document and the root still passes: the pass retires that Java's
+compiler rows. A failed root does not stop the next one, so a pass names every failed
+root: the last 40 lines of each one's log, then its fixed line, the roots whose build
+failed first and those that could not download after them, each in build order, then
+`jvm harness: a build failed — nothing written, the window retries` as the last line of
+the output, with nothing published and the watermark where it was.
 
 | Setting                                     | Default        | What it does                                                                                                 |
 | ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -1016,14 +1082,16 @@ the threads of the build's JVMs. The container needs a network with a route to t
 repositories the build resolves from: the job's relay connects from the container, so on
 `--network none` every download fails and so does the build. The CI `sandbox-profile`
 job runs the tier this way with `LOOM_CODE_SANDBOX_REQUIRED=true`: in the production
-image, `scripts/gates/docker_jvm_smoke.py` builds a Maven reactor through the worker's
-harness, moves and cleans the checkout to the next commit, and builds a one-file window.
+image, `scripts/gates/docker_jvm_smoke.py` builds a Maven reactor and a tree of four
+Maven roots through the worker's harness, moves and cleans the checkout to the next
+commit, and builds a one-file window.
 
 Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped at three
-quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info). Up to three JVMs
-run at once (Maven's, the javac it forks and scip-java's), so a pass needs about three
-heaps plus each JVM's metaspace and code cache: about 14 GiB at the default 4 GiB heap.
-A lower `LOOM_CODE_SCIP_JVM_HEAP_MB` lowers it.
+quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info), except Maven's own
+JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, which keeps the repository's.
+Up to three JVMs run at once (Maven's, the javac it forks and scip-java's), so a pass
+needs about three heaps plus each JVM's metaspace and code cache: about 14 GiB at the
+default 4 GiB heap. A lower `LOOM_CODE_SCIP_JVM_HEAP_MB` lowers it.
 
 **The tier's directory.** Each entry has a directory of its own under
 `LOOM_CODE_SCIP_JVM_CACHE`, `<root>/<org>/<namespace>`, mode 0700 like `<root>/<org>`,
@@ -1052,26 +1120,108 @@ checkout it takes, and repacks only those. The build's output, roughly the size 
 repository's build tree, stays in the checkout until the next pass cleans it, so size the
 checkout volume for it per JVM entry.
 
-**A tree no build root built.** When the harness prints that no build root of the tree
-builds, the pass moves the watermark and records a note, not a failure: the entry's `jvm`
-record reads state `unavailable` with kind `jvm_not_built`, and its text names each
-skipped root with its reason and the sources under no root. The repository card shows it
-as `<branch>: no build root built: <roots and reasons>, since <time>` with the fix. A pass
-that finds the tier current keeps the note; the first pass that builds a root clears it.
+**When a build fails.** The fixed line of a failed root reads
+`>> jvm build failed: <dir>[ (<why>)][: <cause>]`, or
+`>> jvm dependencies unavailable: <dir>: <cause>` for a root that could not download a
+dependency or plugin. `<dir>` is `./` for the repository root, else the directory, cut
+to its last 60 characters. The harness reads the root's whole log, so the cause does not
+depend on what the record keeps: Maven's first error line of its summary that is not its
+trailer, read through `Compilation failure` to the compiler's first error with its file
+and line; Gradle's first compiler error, else the line under `What went wrong`; sbt's
+first error line of its last run; else the log's last line. The tree's path is dropped
+from it, so it names files as the repository does, and the line is at most 450
+characters, the cause cut from its start. The record keeps the last 600 characters of the
+output, which hold the last fixed line, and that line without its marker is the record's
+`error_line`, which the repository card shows after the kind word
+(`<branch>: 3 failed passes (JVM build failed): app: [ERROR] app/src/main/java/com/acme/App.java:[12,9] cannot find symbol, first failed <time>. Fix: …`)
+and the problems banner shows as the line that says why. With both kinds of root in a
+pass, the last line is a download's, and the record's kind is `jvm_dependency`.
+
+`jvm_build` is the tenant's, and its fix follows the why the line carries:
+
+| Why                                                                                    | Who acts and what changes                                                                                                                                                      |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `exit 152: …`, a process used its CPU time                                             | the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` (per process), or the tenant makes the build lighter                                                                       |
+| `exit 137: …`, killed, often out of memory                                             | the operator lowers `LOOM_CODE_SCIP_JVM_HEAP_MB` or gives the host more memory; a repository that sets its own heap (`-Xmx` in `.mvn/jvm.config`) lowers it there              |
+| `a JVM ran out of heap`                                                                | a repository that sets its own heap raises it there; otherwise the operator raises `LOOM_CODE_SCIP_JVM_HEAP_MB`, held to three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`       |
+| `a JVM could not reserve its memory`                                                   | the operator raises `LOOM_CODE_SANDBOX_MEMORY_MB` or lowers `LOOM_CODE_SCIP_JVM_HEAP_MB`; a repository whose own heap is above the limit lowers it                             |
+| `a JVM the build started was killed`                                                   | a JVM such as a javac Maven forks ended without a message, most often at a sandbox limit: the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` or `LOOM_CODE_SANDBOX_MEMORY_MB` |
+| `a thread could not start`                                                             | the operator raises `LOOM_CODE_SANDBOX_MAX_PIDS`: every process and thread of the job counts                                                                                   |
+| `the build asks for a JDK the tier does not have`                                      | the tenant builds for a release from 8 to 21 without a Maven toolchain; the operator can point `LOOM_CODE_SCIP_JVM_BIN_DIR` at a newer JDK, used by every JVM entry            |
+| `semanticdb-scalac has no release for this Scala version`                              | the tenant sets the plugin's version in the pom to a scalameta release that publishes it for that Scala version                                                                |
+| `<groupId>:<artifactId> is built in this repository, not by this root's default build` | the tenant makes the root's default build include the module, or publishes the artifact to a registry: a module outside the root, or one only a profile adds                   |
+| none                                                                                   | the tenant fixes the build the line names; builds run on JDK 21 with tests skipped, in a sandbox that reaches only public hosts                                                |
+
+An artifact counts as built in the repository when a tracked `pom.xml` of the commit
+declares its groupId (or its parent's) and artifactId; an artifact of the repository's
+own group that no pom declares, such as a BOM released on its own, is a download.
+`jvm_dependency` is shared: the sandbox reaches public hosts on port 443 (and 22, for git)
+only, so a registry on a private address or another port cannot be reached; a repository
+whose `.mvn/maven.config` names its own settings file loses the tier's proxy settings; an
+operator's entry reads a registry credential from a variable
+`LOOM_CODE_TIER_ENV_PASSTHROUGH` names; otherwise the artifact is gone or the host did not
+answer. Every kind retries every pass.
+
+To read a failed build's log, rerun the pass by hand where the worker runs: on the
+workers' host, or on Helm inside the workers pod that holds the tier's checkout
+(`kubectl exec -it <workers pod> -- bash`; under the Postgres memory authority only the
+pod whose shard owns the entry has it, [entry shards](#entry-shards)). Clone the tier's
+checkout into a directory of its own on the data volume, then run the harness in the
+image:
+
+```bash
+git clone <the tier's checkout> /app/var/jvm-rerun/src
+DELTA_OUT=/app/var/jvm-rerun/delta.json JVM_LOG_DIR=/app/var/jvm-rerun/logs \
+  JVM_HEAP_MB=<heap> PATH=/opt/loom-jvm/bin:$PATH \
+  /app/scripts/scip_harness/run_jvm_delta.sh /app/var/jvm-rerun/src --full <commit>
+```
+
+The rerun is a full run without the entry's kept list (`JVM_KEPT`), so it builds every
+root that owns a source, including roots the entry's `path_prefixes` or denylist leave
+out, which the worker's pass never builds: read the log of the root that the record's
+`error_line` names. `<commit>` is the tier checkout's `HEAD`, where the failed pass moved
+it, and `<heap>` is the worker's: `LOOM_CODE_SCIP_JVM_HEAP_MB`, capped at three quarters of
+`LOOM_CODE_SANDBOX_MEMORY_MB`. The image's `python3`, first on `PATH`, is Loom's
+environment, which the converter needs; a source install runs
+`<loom checkout>/scripts/scip_harness/run_jvm_delta.sh` with
+`PYTHON=<its virtual environment>/bin/python` and `PATH=<prefix>/bin:$PATH`. With
+`JVM_HEAP_MB` set, every JVM gets the worker's heap, `maxmem` and `java.io.tmpdir`, in
+place of an inherited `MAVEN_OPTS`. The run builds each command through the repository
+sandbox, as an upload does, and downloads its dependencies into its own work directory,
+never the worker's cache. As in any upload or offline run, each root's log is the last
+MiB of its build's output, which the repository job keeps; it is then
+`/app/var/jvm-rerun/logs/build-<n>-<root, with / as _>.log` (the repository root's is
+`build-<n>-..log`). Remove `/app/var/jvm-rerun` afterwards.
+
+**Notes.** A pass that leaves sources out moves the watermark and records a note, not a
+failure: the entry's `jvm` record reads state `unavailable`, with kind `jvm_not_built`
+when no build root of the tree builds and `jvm_partly_built` when roots built and others
+were skipped, and its text names each skipped root with its reason and the sources under
+no root. Both are the tenant's. The repository card shows it as
+`<branch>: no build root built: <roots and reasons>, since <time>`, or
+`<branch>: some sources not built: …`, with the fix, which names what each skip reason
+needs. A note of the other kind starts a new `since`. A pass that finds the tier current
+keeps the note; a commit that changes a root's build files rebuilds that root at the next
+pass, and the first pass that leaves no source out clears the note.
 
 What each place shows for the tier:
 
-| State                                                  | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                                                        | Repository card                                                                                   | `code.index_status`                                                                                                                          |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Worker switched off                                    | Java and Scala `fast`, unless an upload applied                                     | an entry naming `jvm`: the jvm card, watermark unset; an inferred entry: the not-configured card, whose manifest list names `pom.xml` | nothing                                                                                           | `warnings` says the worker is off by default and asks for no switch, and, where `code_scip_apply` runs, that an uploaded index still applies |
-| On, before the first pass and during a long first pass | `fast`                                                                              | as above                                                                                                                              | nothing                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                    |
-| After a pass that applied                              | Java `compiler`; Scala `compiler` where its SemanticDB payloads applied             | the jvm card (an inferred entry gets it once the watermark is set), its watermark and lag                                             | nothing: an ok record shows nothing                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                   |
-| A failed build                                         | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                                                             | `<branch>: <n> failed passes, <lag> commits behind (indexer failed), first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `harness`, the end of the output as `error`, the `fix`; the problems banner past its thresholds         |
-| No build root built                                    | `fast`                                                                              | the watermark at the head                                                                                                             | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                     |
+| State                                                  | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                                                        | Repository card                                                                                                   | `code.index_status`                                                                                                                                                                             |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Worker switched off                                    | Java and Scala `fast`, unless an upload applied                                     | an entry naming `jvm`: the jvm card, watermark unset; an inferred entry: the not-configured card, whose manifest list names `pom.xml` | nothing                                                                                                           | `warnings` says the worker is off by default and asks for no switch, and, where `code_scip_apply` runs, that an uploaded index still applies                                                    |
+| On, before the first pass and during a long first pass | `fast`                                                                              | as above                                                                                                                              | nothing                                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                                                                       |
+| After a pass that applied                              | Java `compiler`; Scala `compiler` where its SemanticDB payloads applied             | the jvm card (an inferred entry gets it once the watermark is set), its watermark and lag                                             | nothing: an ok record shows nothing                                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                                                                      |
+| A failed build                                         | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                                                             | `<branch>: <n> failed passes, <lag> commits behind (JVM build failed): <error line>, first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `jvm_build` or `jvm_dependency`, the end of the output as `error`, its last fixed line as `error_line`, the `fix`; the problems banner past its thresholds |
+| No build root built                                    | `fast`                                                                              | the watermark at the head                                                                                                             | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                                                                        |
+| Some sources left out                                  | as after a pass that applied; the sources left out keep their `fast` rows only      | the watermark at the head                                                                                                             | `<branch>: some sources not built: <roots and reasons>, since <time>. Fix: …`                                     | `tier_health`: state `unavailable`, kind `jvm_partly_built`                                                                                                                                     |
 
 Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
-Kotlin is not indexed; modules a Maven profile adds and Java no javac compiles get no
-compiler rows; registries on private addresses and credentials for self-registered
+Kotlin is not indexed, under Maven or any other build; modules a Maven profile adds and
+Java no javac compiles get no compiler rows; a pom directory under a root that the root's
+`<modules>` (or `<subprojects>`) does not list, directly or through a listed module, is
+not built, so list it there to index it; a window that changes one source of a root
+builds the root's whole default reactor; a package-phase plugin with no skip property runs
+in every build; registries on private addresses and credentials for self-registered
 entries are not reachable; the image carries one JDK (21), so a Maven toolchain
 (`toolchains.xml`) and a build for Java 7 or older, or for a release above the tier's JDK,
 fail, and a build that runs `jlink` fails since the image's JDK has no `jmods/`; the
@@ -1084,7 +1234,8 @@ a host or CI job that has `mvn`, a JDK 17 or later and scip-java ([JVM toolchain
 `loom code entry-lock --org ORG --namespace NS --tier jvm -- <command>` so that no other
 pass runs on the entry at the same time and the run is recorded as the tier's health.
 `code_scip_apply` must be on: it applies the upload and moves `scip_commit_jvm`. Each Maven
-module builds as a repository job in a temporary worktree of the indexed commit, so the
+root builds as a repository job in a temporary worktree of the indexed commit, with a
+directory of its own as the only other path it writes beside the Maven repository, so the
 checkout's working tree (its tracked files, local edits and build output) is neither
 written nor cleaned. The pass does write to the checkout's repository: an upload fetches
 the indexed commit into it, and a pass that builds registers its worktree there (removed
@@ -1096,15 +1247,14 @@ fails. Inside the sandbox Maven reaches public repositories through the job's re
 `~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository
 that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB
 compiler plugin declared in the module's pom; the harness README has the setup and the
-module rules. An upload, like the worker, builds only a module the entry keeps a source
-of: one whose sources all lie outside its `path_prefixes` or are refused by its `exclude`
-globs, or by the built-in denylist when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on, is a
-skip line with no scip-java build of its own. The list of kept paths decides what a pass
-builds and retires, not what the build can read: a kept module's build still reads the
-whole checkout. The root `mvn install` still builds every module the root pom lists,
-so a refused module that fails there fails the pass when a kept module is
-Scala-only or resolves a sibling the install left out: take such a module out of the root
-pom's `<modules>`. A JVM upload from any other uploader
+module rules. An upload, like the worker, builds only a root the entry keeps a source
+of: a root whose sources all lie outside its `path_prefixes` or are refused by its
+`exclude` globs, or by the built-in denylist when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is
+on, gets no build and no line. The list of kept paths decides which roots a pass builds
+and what it retires, not what a build compiles: a kept root builds its whole default
+reactor, so a refused module that it lists still compiles there, and fails the pass when
+its build fails; the apply drops its rows. Take such a module out of the root pom's
+`<modules>`. A JVM upload from any other uploader
 (`scip_to_delta.py --producer scip-java` in a CI job) must name `--indexed-at`, the Unix
 second the fast tier reached the commit: `code.repos` gives it as the entry's `indexed_at`,
 the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`, UTC), which dates only the commit
@@ -1171,9 +1321,9 @@ as well.
 **Build-based tiers execute repository code.** The C/C++ tier runs the repository's own
 `cmake` configure (a `CMakeLists.txt` is a program), the Go tier runs `go mod download`
 over the repository's module graph, the TypeScript tier installs the packages its
-manifest and lockfile name, and the JVM harness runs each module's Maven build and the
-plugins its pom declares. Treat every compiler-tier run as running code the repository's
-authors wrote, on the host that runs it.
+manifest and lockfile name, and the JVM harness runs the Maven build of each root a pass
+touches and the plugins its poms declare. Treat every compiler-tier run as running code
+the repository's authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
 dependency installs and the compiler-tier harnesses) inside one boundary
@@ -2122,8 +2272,9 @@ The record is read where each reader already looks:
 
 - an agent's code answers carry it in `as_of.failing_tiers`
   ([freshness](../features/code-index/freshness.md#the-as_of-block));
-- `code.index_status` and `code.repos` return it in `tier_health`, and the dashboard's
-  repository card shows the failing tier, since when, how far behind and the fix, and
+- `code.index_status` and `code.repos` return it in `tier_health`, with the line of a
+  failing record's error that says why as `error_line`, and the dashboard's repository
+  card shows the failing tier, since when, how far behind, that line and the fix, and
   any `unavailable` tier with its fix;
 - once a tier has failed `LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
   `LOOM_CODE_TIER_FAILING_WARN_HOURS`, it is the `code_tier_failing` problem in

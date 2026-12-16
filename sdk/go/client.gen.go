@@ -500,6 +500,12 @@ type CodeDiagramInput = wire.CodeDiagramInput
 // CodeDiagramOutput is the response from code.diagram.
 type CodeDiagramOutput = wire.CodeDiagramOutput
 
+// CodeDraftDocInput is the request to code.draft_doc.
+type CodeDraftDocInput = wire.CodeDraftDocInput
+
+// CodeDraftDocOutput is the response from code.draft_doc.
+type CodeDraftDocOutput = wire.CodeDraftDocOutput
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire = wire.CodeEdgeWire
 
@@ -1379,11 +1385,17 @@ type DecisionChainInput = wire.DecisionChainInput
 // DecisionChainOutput is the response from decision.chain.
 type DecisionChainOutput = wire.DecisionChainOutput
 
+// DecisionChangeOut is a model used by Loom operations.
+type DecisionChangeOut = wire.DecisionChangeOut
+
 // DecisionOutcomeInput is the request to decision.outcome.
 type DecisionOutcomeInput = wire.DecisionOutcomeInput
 
 // DecisionOutcomeOutput is the response from decision.outcome.
 type DecisionOutcomeOutput = wire.DecisionOutcomeOutput
+
+// DecisionPartOut is a model used by Loom operations.
+type DecisionPartOut = wire.DecisionPartOut
 
 // DecisionPrBlockInput is the request to decision.pr_block.
 type DecisionPrBlockInput = wire.DecisionPrBlockInput
@@ -1408,6 +1420,12 @@ type DecisionReviewInput = wire.DecisionReviewInput
 
 // DecisionReviewOutput is the response from decision.review.
 type DecisionReviewOutput = wire.DecisionReviewOutput
+
+// DecisionReviewQueueInput is the request to decision.review_queue.
+type DecisionReviewQueueInput = wire.DecisionReviewQueueInput
+
+// DecisionReviewQueueOutput is the response from decision.review_queue.
+type DecisionReviewQueueOutput = wire.DecisionReviewQueueOutput
 
 // DecisionRow is a model used by Loom operations.
 type DecisionRow = wire.DecisionRow
@@ -1513,6 +1531,12 @@ type DocumentRulesOut = wire.DocumentRulesOut
 
 // DocumentTotals is a model used by Loom operations.
 type DocumentTotals = wire.DocumentTotals
+
+// DraftDocRejection is a model used by Loom operations.
+type DraftDocRejection = wire.DraftDocRejection
+
+// DraftDocRow is a model used by Loom operations.
+type DraftDocRow = wire.DraftDocRow
 
 // DraftOut is a model used by Loom operations.
 type DraftOut = wire.DraftOut
@@ -4373,6 +4397,15 @@ type QuestionRef = wire.QuestionRef
 // QuestionSummary is a model used by Loom operations.
 type QuestionSummary = wire.QuestionSummary
 
+// QueueItem is a model used by Loom operations.
+type QueueItem = wire.QueueItem
+
+// QueueQuote is a model used by Loom operations.
+type QueueQuote = wire.QueueQuote
+
+// QueueRow is a model used by Loom operations.
+type QueueRow = wire.QueueRow
+
 // QuoteOut is a model used by Loom operations.
 type QuoteOut = wire.QuoteOut
 
@@ -4459,6 +4492,9 @@ type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
+
+// RestsOnOut is a model used by Loom operations.
+type RestsOnOut = wire.RestsOnOut
 
 // RetentionByType is a model used by Loom operations.
 type RetentionByType = wire.RetentionByType
@@ -6318,6 +6354,19 @@ func (s CodeService) Diagram(ctx context.Context, kind string, opts ...Option[Co
 	return callOperation[CodeDiagramOutput](s.client, ctx, "code.diagram", in)
 }
 
+// DraftDoc calls code.draft_doc.
+// Use WithInput to supply additional request fields.
+func (s CodeService) DraftDoc(ctx context.Context, opts ...Option[CodeDraftDocInput]) (*CodeDraftDocOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeDraftDocOutput](s.client, ctx, "code.draft_doc", in)
+}
+
 // EditContext calls code.edit_context.
 // Use WithInput to supply additional request fields.
 func (s CodeService) EditContext(ctx context.Context, opts ...Option[CodeEditContextInput]) (*CodeEditContextOutput, error) {
@@ -7699,6 +7748,19 @@ func (s DecisionService) Review(ctx context.Context, in DecisionReviewInput) (*D
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[DecisionReviewOutput](s.client, ctx, "decision.review", in)
+}
+
+// ReviewQueue calls decision.review_queue.
+// Use WithInput to supply additional request fields.
+func (s DecisionService) ReviewQueue(ctx context.Context, opts ...Option[DecisionReviewQueueInput]) (*DecisionReviewQueueOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DecisionReviewQueueOutput](s.client, ctx, "decision.review_queue", in)
 }
 
 // Decide calls entity.decide.
@@ -13100,6 +13162,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.coverage.watch":                    {idempotent: true, readOnly: false},
 	"code.coverage_claim":                    {idempotent: true, readOnly: true},
 	"code.diagram":                           {idempotent: true, readOnly: true},
+	"code.draft_doc":                         {idempotent: false, readOnly: false},
 	"code.edit_context":                      {idempotent: true, readOnly: true},
 	"code.enclosing":                         {idempotent: true, readOnly: true},
 	"code.examples":                          {idempotent: true, readOnly: true},
@@ -13195,6 +13258,7 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.precedents":                    {idempotent: true, readOnly: true},
 	"decision.record":                        {idempotent: true, readOnly: false},
 	"decision.review":                        {idempotent: true, readOnly: false},
+	"decision.review_queue":                  {idempotent: true, readOnly: true},
 	"entity.decide":                          {idempotent: true, readOnly: false},
 	"entity.history":                         {idempotent: true, readOnly: true},
 	"erasure.export":                         {idempotent: true, readOnly: false},

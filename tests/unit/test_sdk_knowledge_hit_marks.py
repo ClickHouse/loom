@@ -1,7 +1,8 @@
 """The Python SDK's knowledge hit carries the marks a section's code changes leave (its code
 state, commits, moved and stale anchors, the note, where the text is changed and the
-guidance), and a search page the note on what those states compare. A hit or a page from
-a server that sends none of them reads as no code, no mark and no note."""
+guidance) and the decisions it rests on that changed, and a search page the note on
+what those states compare. A hit or a page from a server that sends none of them reads
+as no code, no mark and no note."""
 
 from __future__ import annotations
 
@@ -58,6 +59,22 @@ def test_a_hit_without_the_fields_reads_as_no_code() -> None:
         assert (hit.code_state, hit.code_changed_since, hit.code_rev) == ("", "", "")
         assert (hit.code_moved, hit.stale_anchors, hit.stale_note) == ([], [], "")
         assert (hit.text_owner, hit.use_guidance) == (None, None)
+
+
+def test_a_hit_carries_its_changed_decisions() -> None:
+    """Fails when `_hit` drops the decisions a hit's document rests on that changed, or
+    decodes a server that sends none as anything but none."""
+    changes = [
+        {
+            "key": "team-arch/decision:" + "a" * 16,
+            "kind": "superseded",
+            "successor": "team-arch/decision:" + "b" * 16,
+            "readable": True,
+        },
+        {"key": "", "kind": "", "successor": "", "readable": False},
+    ]
+    assert _hit(_BASE | {"decision_changes": changes}).decision_changes == changes
+    assert _hit(_BASE).decision_changes == []
 
 
 def _page(answer: dict[str, Any]) -> SearchPage:

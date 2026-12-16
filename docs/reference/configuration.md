@@ -145,8 +145,8 @@ Authentication, tokens and identity providers.
 | `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` | `float` | `30.0` |  | Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub against it, so a revocation takes effect on other processes within this TTL (at once on the one that wrote it). |
 | `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` | `float` | `600.0` |  | Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503. A subject's cached grants are trusted as long when a re-read fails. |
 | `LOOM_GRANT_CACHE_TTL_SECONDS` | `float` | `10.0` |  | Seconds a subject's grant rows are cached for the namespace gate, which caps a token's claim at the grant it holds there. The backstop: a grant change reaches other processes through the per-org grant watermark (acl_watermark_poll_seconds), and this bounds one whose watermark row was never written. SCIM and bot final decisions use this TTL from read start. A complete enforced-cell SCIM check has a separate 30-second ceiling, so its cross-process observation bound is the larger of this TTL and that check's budget; a smaller positive read timeout reduces the latter. |
-| `LOOM_ACL_WATERMARK_POLL_SECONDS` | `float` | `1.0` |  | Seconds between each process's reads of the per-org grant watermark (loom.acl_versions): a revoke on one replica is enforced on every other within about this long. |
-| `LOOM_ACL_WATERMARK_MAX_STALE_SECONDS` | `float` | `10.0` |  | Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing) cached grants are not served and every request reads its own. |
+| `LOOM_ACL_WATERMARK_POLL_SECONDS` | `float` | `1.0` |  | Seconds between each process's reads of the per-org grant watermark (loom.acl_versions): a revoke on one replica is enforced on every other within about this long. Under Postgres a change is heard at once on each web process's listen session, which sends a ping after this long without a notice, and a process with no verified session reads loom.cache_generations this often instead. |
+| `LOOM_ACL_WATERMARK_MAX_STALE_SECONDS` | `float` | `10.0` |  | Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing; under Postgres, nothing heard on the listen session or read by its poll) cached grants are not served and every request reads its own. Also the longest pause before a lost listen session is opened again. |
 | `LOOM_AUTH_ATTEMPTS_CONCURRENCY` | `int` | `8` |  | Sign-ins, sign-ups and workload-token exchanges one process counts at once (each costs ClickHouse statements, a sign-in a password hash); past it a caller waits up to a second, then gets 429 (an exchange 503), so a burst cannot take the shared connection pool. |
 | `LOOM_WORKLOAD_EXCHANGES_PER_TRUST` | `int` | `50000` |  | Workload-token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide; past it /oauth/token answers 429 until older ones age out. |
 | `LOOM_WORKLOAD_EXCHANGES_PER_AGENT` | `int` | `300` |  | Workload-token exchanges one agent of a trust (a token with an agent claim) may make in 10 minutes, so one agent's loop cannot spend the trust's. A trust without agents has only `workload_exchanges_per_trust`. |
@@ -552,15 +552,16 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_JAVA_PATH` | `str` | `'scip-java'` |  | The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path. |
 | `LOOM_CODE_SCIP_JVM_BIN_DIR` | `str` | `''` |  | Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only. |
 | `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS` | `int` | `7200` |  | Seconds the JVM delta harness may run before it is killed; also the pass deadline. |
-| `LOOM_CODE_SCIP_JVM_HEAP_MB` | `int` | `4096` |  | Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. |
+| `LOOM_CODE_SCIP_JVM_HEAP_MB` | `int` | `4096` |  | Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets. |
 | `LOOM_CODE_SCIP_JVM_CACHE` | `str` | `'var/jvmcache'` |  | Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>), marked as the tier's and never shared between repositories. What a pass downloads and writes there is removed after the pass. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache. |
 
 ### PR history
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_PR_HISTORY_ENABLED` | `bool` | `False` |  | Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host; cursor-resumable). |
+| `LOOM_CODE_PR_HISTORY_ENABLED` | `bool` | `False` |  | Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an entry with `forge: git` the mirror's first-parent history; cursor-resumable). |
 | `LOOM_CODE_PR_HISTORY_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between PR-history sync passes. |
+| `LOOM_CODE_PR_DECISIONS_MIN_CHARS` | `int` | `280` |  | Characters of a merged PR's title and description, stripped of the Loom block, HTML comments, checkbox lines and CI blocks, below which read-back calls no model. |
 
 ### The set-wide backport report
 
@@ -1539,7 +1540,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_MEMORY_DECISION_EXTRACT_KNOWN_MAX` | `int` | `30` | live | Decisions already recorded from a document that a re-run lists and judges against the text; one past this many is never flagged or retired. 0 = none. |
+| `LOOM_MEMORY_DECISION_EXTRACT_KNOWN_MAX` | `int` | `30` | live | Decisions already recorded from a document that a re-run lists and judges against the text (one past this many is never flagged or retired), and the decisions a person deleted that it lists. 0 = none. |
 | `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS` | `int` | `24000` | live | Characters one extraction read takes: a shorter document is read whole, a longer one in windows of whole sections. Sized so a dense window's reply fits the decision_extract cap. |
 | `LOOM_MEMORY_DECISION_EXTRACT_RESTATEMENT_TOP_K` | `int` | `20` | live | Closest decision keys a candidate is checked against for a pinned or attested restatement under another key (cosine only); the fetch caps at 500 rows. |
 
@@ -1829,6 +1830,7 @@ Models: which model does each job.
 | `LOOM_CODE_SEARCH_PICK_MODEL` | `str` | `''` |  | code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. After a pick it is sure of, a second call of the model reads the report and the text of the first three picks and states the cause in one sentence. The provider's smallest model is the one the pick was measured on. The coding-agent plugins ask for it on every issue-shaped prompt they search. "" = off: such a request keeps the plain ranking. |
 | `LOOM_CODE_BISECT_LLM_RERANK_MODEL` | `str` | `'gpt-6-luna'` |  | code.bisect_candidates' one-call rerank of the fused top 20. |
 | `LOOM_CODE_SUMMARY_MODEL` | `str` | `''` |  | File and module summary cards. |
+| `LOOM_CODE_DRAFT_DOC_MODEL` | `str` | `''` |  | code.draft_doc's Purpose paragraph, when no docstring or README states it. "" = the deployment's llm_model; with the fake provider or a provider without its key, no model writes a purpose and the document says it is not stated in the code. |
 
 ### Tracker
 

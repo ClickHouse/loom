@@ -45,6 +45,8 @@ KEYS = {
     "cli.label.back",
     "cli.label.back_source",
     "cli.stale_by",
+    "cli.stale_by_decision",
+    "cli.stale_by_decision_undated",
     "cli.stale_confirm",
     "cli.stale_confirm_source",
     "cli.stale_confirm_decision",
@@ -136,6 +138,23 @@ KEYS = {
     "cli.search.not_searched",
     "cli.search.not_searched_more",
     "cli.search.more",
+    "cli.search.speakers_more",
+    "cli.deleted.person",
+    "cli.deleted.moved",
+    "cli.deleted.source_retired",
+    "cli.deleted.store_retired",
+    "cli.deleted.copy_expired",
+    "cli.deleted.excluded",
+    "cli.deleted.decisions",
+    "cli.deleted.decisions_one",
+    "cli.deleted.decisions_gone",
+    "cli.deleted.note_store",
+    "cli.deleted.note_copy",
+    "cli.deleted.restore",
+    "cli.deleted.past_retention",
+    "cli.deleted.not_restorable",
+    "cli.deleted.let_in",
+    "cli.deleted.more",
     "cli.hidden.counts",
     "cli.hidden.effect",
     "cli.hidden.skipped",
@@ -254,6 +273,36 @@ KEYS = {
     "cli.review.policy_apply",
     "cli.review.policy_prompt",
     "cli.review.policy_done",
+    # Drafting a document from the code index.
+    "cli.from_code.one",
+    "cli.from_code.held",
+    "cli.from_code.review",
+    "cli.from_code.publish",
+    "cli.from_code.row",
+    "cli.from_code.label.draft",
+    "cli.from_code.label.unchanged",
+    "cli.from_code.label.skipped",
+    "cli.from_code.label.edited_since_draft",
+    "cli.from_code.detail.draft",
+    "cli.from_code.detail.cost",
+    "cli.from_code.detail.index",
+    "cli.from_code.detail.skipped",
+    "cli.from_code.detail.edited",
+    "cli.from_code.stopped.author_drafts_max",
+    "cli.from_code.stopped.namespace_drafts_max",
+    "cli.from_code.stopped_then",
+    "cli.from_code.left",
+    "cli.from_code.index_left",
+    "cli.from_code.degraded.purpose_model_skipped",
+    "cli.from_code.degraded.files_truncated",
+    "cli.from_code.degraded.called_by_unread",
+    "cli.from_code.degraded.calls_into_unread",
+    "cli.from_code.degraded.tests_unread",
+    "cli.from_code.degraded.decisions_truncated",
+    "cli.from_code.degraded.protected_skipped",
+    "cli.from_code.degraded.paths_refused_skipped",
+    "cli.from_code.degraded.other",
+    "cli.from_code.not_served",
 }
 
 
@@ -303,3 +352,22 @@ def test_every_command_answers_a_refusal_through_fail(
         "",
         f"loom docs {args[0]}: needs reader on team (FORBIDDEN)\n",
     )
+
+
+def test_from_code_purpose_words_are_the_servers() -> None:
+    from loom.cli_docs_from_code import PURPOSE_WORDS
+
+    from server.code.domain.draft_doc import PURPOSE_WORDS as SERVER_WORDS
+
+    assert dict(PURPOSE_WORDS) == dict(SERVER_WORDS)
+
+
+def test_from_code_drafts_caps_are_the_servers() -> None:
+    from loom.cli_docs_from_code import DRAFTS_MAX
+
+    from server.knowledge.domain.drafts import AUTHOR_DRAFTS_MAX, NAMESPACE_DRAFTS_MAX
+
+    assert dict(DRAFTS_MAX) == {
+        "author_drafts_max": AUTHOR_DRAFTS_MAX,
+        "namespace_drafts_max": NAMESPACE_DRAFTS_MAX,
+    }

@@ -140,17 +140,20 @@ async def test_a_cascade_draws_one_tombstone_version_and_goes_above_a_newer_head
         row = _row(mid, f"k-{mid}")
         if mid == "newer":
             return row.model_copy(update={"version": 500})
-        return row.model_copy(update={"memory_type": "decision"}) if mid == "m2" else row
+        kind = {"m1": "hypothesis", "m2": "decision"}.get(mid, row.memory_type)
+        return row.model_copy(update={"memory_type": kind})
 
     records: list[Any] = []
 
-    async def retire_records(org: str, ns: str, keys: Any, *, version: int, ch: Any) -> int:
-        records.append((sorted(keys), version))
+    async def retire_records(
+        org: str, ns: str, keys: Any, *, schema: str, version: int, ch: Any
+    ) -> int:
+        records.append((schema, sorted(keys), version))
         return len(keys)
 
     monkeypatch.setattr(lifecycle, "next_version", draw)
     monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(read))
-    monkeypatch.setattr(lifecycle, "tombstone_decision_records", retire_records)
+    monkeypatch.setattr(lifecycle, "tombstone_kind_records", retire_records)
     tombstoned = await memory_repo.tombstone_cascade_by_ids(
         "o", ["m1", "newer", "m2"], when=datetime(2026, 9, 12), ch=object(), namespace="ns"
     )
@@ -161,7 +164,8 @@ async def test_a_cascade_draws_one_tombstone_version_and_goes_above_a_newer_head
         ("m2", 100),
     ]
     assert cascade_spy["versions"] == ["m1", "newer", "m2"]
-    assert records == [(["k-m2"], 100)]  # the decision's records retire at the rows' version
+    # Each kind's records retire under its schema, at the rows' version.
+    assert records == [("decision", ["k-m2"], 100), ("hypothesis", ["k-m1"], 100)]
 
 
 @pytest.mark.asyncio

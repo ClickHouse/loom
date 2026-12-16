@@ -14,6 +14,7 @@ Off by default (`LOOM_OBSERVE_EXTRACT_ENABLED`); requires LLM credentials.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -446,9 +447,10 @@ async def run_pass(
     cfg: ObserveExtractConfig | None = None,
 ) -> ObserveExtractResult:
     """One scan-and-distill pass. Picks up READY observation sessions and
-    runs the deferred extraction for each. Returns the result for
-    logging/metrics."""
+    runs the deferred extraction for each, taking none past half of the pass
+    deadline. Returns the result for logging/metrics."""
     from server.core.ch import get_client
+    from server.workers.registry import pass_deadline_seconds
 
     cfg = cfg or ObserveExtractConfig()
     result = ObserveExtractResult()
@@ -458,7 +460,12 @@ async def run_pass(
         refused = await org_registry.work_refused()
         # None: a shut cell gate, nothing may be taken.
         sessions = [] if refused is None else await find_ready_sessions(cfg, ch=ch, refused=refused)
+        # No session starts in the second half of the deadline, which leaves the one in
+        # flight that half to finish: a cut session is distilled again from the start.
+        stop_at = time.monotonic() + pass_deadline_seconds("observe_extract") / 2
         for session in sessions:
+            if time.monotonic() >= stop_at:
+                break
             if not org_registry.takes_work(str(session["org"]), refused):
                 continue
             try:

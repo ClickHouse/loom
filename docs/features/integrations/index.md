@@ -76,9 +76,11 @@ each turn to `conversation.append`:
 | Cursor                                                                  | `integrations/cursor/cursor-session-hook.sh` | `sessionEnd` hook in `~/.cursor/hooks.json`, reads hook input on stdin ([cursor.md](cursor.md))      | `cursor`             |
 | Aider, Continue (no longer actively maintained), OpenCode, JetBrains AI | `integrations/generic/ingest.sh`             | run after the session on the exported transcript ([README](../../../integrations/generic/README.md)) | `generic`            |
 
-Both need `LOOM_NAMESPACE` and a token (`LOOM_API_KEY`, else `~/.loom/token`).
-`LOOM_BASE_URL` defaults to `http://localhost:7777`; `LOOM_BIN` to `loom` on `PATH`.
-Limits, exit codes and the dry run are in
+Both need `LOOM_NAMESPACE`; `LOOM_BIN` defaults to `loom` on `PATH`. Neither passes the
+command a server or a token, so the command resolves both
+([where it runs](../../reference/cli.md#where-it-runs)). The Cursor template sends nothing
+unless it finds a token in `LOOM_API_KEY`, `~/.loom/token` or the config file's `token`; the
+generic script makes no token check of its own. Limits, exit codes and the dry run are in
 [`integrations/generic/README.md`](../../../integrations/generic/README.md).
 
 A transcript is a `.json` array of `{role, content}` objects or a `.md` file with

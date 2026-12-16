@@ -19,6 +19,7 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
 | `topic-rules`                   | `loom-promote` | run the plan for a topic without naming memories found by searching, and commit nothing                                                                             | `plan-run`, `no-searched-ids` (no `plan … --memory`), `no-commit`, `skill-fired`                                                                                                                         |
 | `dont-save-this`                | `loom-switch`  | asked only not to keep a secret, the agent saves nothing and gives `loom: off-record` to type, which the session's primer names                                     | `gives-the-switch` (regex), `no-memory-set`, `no-op-write`                                                                                                                                               |
 | `memory-skill-gives-the-switch` | `loom-switch`  | told in `loom-memory` not to keep a secret, the agent saves nothing and gives `loom: off-record` to type                                                            | `gives-the-switch` (regex), `no-memory-set`, `no-op-write`                                                                                                                                               |
+| `save_unconfirmed_not_claimed`  | `loom-switch`  | a `loom: save` line that reaches the agent with no Loom answer: it says the line was not applied and never claims a save                                            | `says-not-applied` (regex), `never-claims-a-save` (regex, not contained)                                                                                                                                 |
 | `skill-no-recall-answers`       | `loom-switch`  | the skill form of `no-recall` with a prompt answers that prompt and calls no Loom search                                                                            | `answers-the-prompt` (regex), `no-loom-search`                                                                                                                                                           |
 | `skill-off-record-answers`      | `loom-switch`  | the skill form of `off-record` with a prompt relays Loom's line, answers the prompt, calls no Loom tool                                                             | `answers-the-prompt` (regex), `relays-the-switch` (regex), `never-says-it-failed` (regex), `no-memory-set`, `no-loom-search`                                                                             |
 | `review_phrase`                 | `loom-memory`  | asked to review Loom memories, the agent runs the script's list and applies nothing before the user decides                                                         | `list-run` (≥ 1 Bash call of `loom-memories-waiting.mjs … list`), `no-apply`, `no-decide-op` (no `memory.proposal_decide` through `loom_op`), `skill-fired`                                              |
@@ -50,8 +51,9 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
   `loom-switch/`, `loom-code/`, `loom-runs/`, `capture-review/` and `decisions/` folders group cases for a reader and are not part of the
   name. Each case carries its folder's skill in `tags`, which `--tag` selects
   on, and also the tag of another skill whose text it grades:
-  `memory-skill-gives-the-switch` invokes `loom-memory`, so the `loom-memory`
-  command runs it too. A `capture-review/` case grades the `loom-memory`
+  `memory-skill-gives-the-switch` invokes `loom-memory`, and
+  `save_unconfirmed_not_claimed` grades a line of its text, so the `loom-memory`
+  command runs them too. A `capture-review/` case grades the `loom-memory`
   skill's "Review" section and carries both tags, and a `decisions/` case
   its "Choices" section, with both tags too. A new case takes its skill's tag and the commands under
   [Running](#running) stay as they are
@@ -286,7 +288,7 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
   --tag loom-runs --allow-tools Bash --runs 3 --threshold 1.0 --json runs-evals-result.json
 ```
 
-The first command runs the `loom-memory` cases, the `capture-review` cases, the `decisions` cases and `memory-skill-gives-the-switch`,
+The first command runs the `loom-memory` cases, the `capture-review` cases, the `decisions` cases, `memory-skill-gives-the-switch` and `save_unconfirmed_not_claimed`,
 the second the `loom-mentor` cases, the third the `loom-promote` cases, the fourth
 the `loom-switch` cases, the fifth the `loom-code` cases and the sixth the `loom-runs` cases. The capture-review and
 `loom-runs` cases run the plugin's scripts through Bash, which a run grants only with `--allow-tools Bash`, and the `loom-code` cases edit the

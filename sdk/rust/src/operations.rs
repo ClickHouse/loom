@@ -4423,6 +4423,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::DecisionReviewOutput>, crate::CallFailure> {
         self.call("decision.review", &request, options).await
     }
+    /// Call `decision.review_queue`.
+    pub async fn decision_review_queue(
+        &self,
+        request: crate::DecisionReviewQueueInput,
+    ) -> Result<crate::DecisionReviewQueueOutput, crate::Error> {
+        self.decision_review_queue_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `decision.review_queue` with per-request options and metadata.
+    pub async fn decision_review_queue_with_options(
+        &self,
+        request: crate::DecisionReviewQueueInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DecisionReviewQueueOutput>, crate::CallFailure> {
+        self.call("decision.review_queue", &request, options).await
+    }
     /// Call `decision.pr_block`.
     pub async fn decision_pr_block(
         &self,
@@ -8129,6 +8147,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeRenamePlanOutput>, crate::CallFailure> {
         self.call("code.rename_plan", &request, options).await
+    }
+    /// Call `code.draft_doc`.
+    pub async fn code_draft_doc(
+        &self,
+        request: crate::CodeDraftDocInput,
+    ) -> Result<crate::CodeDraftDocOutput, crate::Error> {
+        self.code_draft_doc_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.draft_doc` with per-request options and metadata.
+    pub async fn code_draft_doc_with_options(
+        &self,
+        request: crate::CodeDraftDocInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeDraftDocOutput>, crate::CallFailure> {
+        self.call("code.draft_doc", &request, options).await
     }
     /// Call `policy.set`.
     pub async fn policy_set(

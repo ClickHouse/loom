@@ -10,8 +10,9 @@ namespace their handler authorizes.
 and `blacklist.remove` carry no `namespace` field: the id names the row, and
 the handler finds the row's namespace and checks it (`row_in_scope`);
 `memory.apply_everywhere` and `memory.verify` read their `namespace` only with
-a key. The transport's gate must not answer a scoped (ns_roles) token
-IDENTITY_INCOMPLETE before the handler runs — these are the ops the MCP core
+a key, and `decision.review` names a decision by id alone. The transport's
+gate must not answer a scoped (ns_roles) token IDENTITY_INCOMPLETE before the
+handler runs — these are the ops the MCP core
 roster hands a conflict-resolution flow (`loom_memory_update_by_id`). A
 scoped token must reach the handler, and the
 handler's check must stay the only thing that decides: a token scoped to
@@ -49,6 +50,7 @@ _ROW_SCOPED = [
     "blacklist.remove",
     "code.catch_up",
     "code.why",
+    "decision.review",
     "erasure.list",
     "erasure.status",
     "extraction_policy.get",
@@ -74,6 +76,10 @@ _ID_OR_KEY = {"memory.apply_everywhere"}
 # namespace check: a transport may fill `namespace` on a call by id, so the handler
 # authorizes the named namespace for a key and the id's own namespace for an id.
 _ID_OR_KEY_HANDLER_DECIDES = {"memory.verify"}
+# Row-scoped ops that name a row by id alone and carry the `namespace` the caller works
+# in: the handler authorizes the namespace of the row the id names, so the op skips the
+# transport's namespace check.
+_ID_HANDLER_DECIDES = {"decision.review"}
 # Row-scoped ops that list rows of every namespace the caller reads: the transport has no
 # one namespace to check, so the op skips its namespace check. `audit.list` authorizes a
 # namespace the call names, and both scope the read that names none. Such an op is
@@ -167,6 +173,10 @@ def test_exactly_the_id_addressed_ops_are_row_scoped() -> None:
         elif name in _ID_OR_KEY_HANDLER_DECIDES:
             assert {"memory_id", "namespace", "memory_key"} <= op.input_model.model_fields.keys()
             assert op.skip_namespace_authz, name
+        elif name in _ID_HANDLER_DECIDES:
+            assert {"memory_id", "namespace"} <= op.input_model.model_fields.keys(), name
+            assert "memory_key" not in op.input_model.model_fields, name
+            assert op.skip_namespace_authz, name
         elif name in _LISTS_ACROSS_NAMESPACES:
             assert op.skip_namespace_authz and op.read_only, name
             assert "memory_id" not in op.input_model.model_fields, name
@@ -207,10 +217,14 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "_list_scope",
         "requested_repository",
     )
-    # memory.apply_everywhere authorizes where it resolves the head it revises.
-    from server.memory.app import apply_everywhere
+    # memory.apply_everywhere authorizes where it resolves the head it revises, and
+    # decision.review where it finds the decision its id names.
+    from server.memory.app import apply_everywhere, decision_review
 
-    gated_in = {"memory.apply_everywhere": apply_everywhere._resolve}
+    gated_in = {
+        "memory.apply_everywhere": apply_everywhere._resolve,
+        "decision.review": decision_review._reviewed_row,
+    }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
         assert any(g in src for g in gates), name

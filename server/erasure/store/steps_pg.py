@@ -978,6 +978,7 @@ async def scrub_pg_document_people(
 
 # The learnings queue (`pg_learnings.delete`): the most rows a transaction deletes or
 # blanks in one table.
+# not a setting: each page's transaction holds the org's learnings lock, which every writer waits on
 _LEARNINGS_BATCH = 1000
 
 
@@ -1419,6 +1420,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "no tenant data; swept a day after the process stops reading."
     ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
+    "loom.cache_generations": (
+        "a change counter per (org, kind) the process caches listen for; an org, a kind and "
+        "a number, no content."
+    ),
     "loom.namespace_write_stamps": (
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
         "content; erasure raises and deletes none."
@@ -1429,6 +1434,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
+    "loom.cell_heartbeats": (
+        "each running process's cell, tenancy mode and configuration fingerprint, by instance "
+        "id; no tenant data, and the leader deletes a row an hour past its last beat."
+    ),
     "loom.budget_warning_claims": (
         "the event id and UTC day of each budget warning sent; no content; a claim deletes "
         "its org's rows from before the previous day, and the org's go with it."

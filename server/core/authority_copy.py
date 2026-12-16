@@ -28,6 +28,7 @@ from server.settings import settings
 TABLE_CLASSES: Mapping[str, str] = {
     "authority": "mover record",
     "scope_generations": "derived at the switch",
+    "cache_generations": "empty by design",
     "memory_current": "copied, scope unit",
     "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",
@@ -43,6 +44,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "graph_writes": "empty by design",
     "org_scan_slots": "empty by design",
     "leases": "empty by design",
+    "cell_heartbeats": "empty by design",
     "budget_warning_claims": "empty by design",
     "run_claims": "empty by design",
     "suite_revisions": "empty by design",

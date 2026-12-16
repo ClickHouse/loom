@@ -1697,6 +1697,7 @@ jobs:
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
           tests/integration/test_decision_review.py
+          tests/integration/test_review_queue.py
           tests/integration/test_consolidation_run_ids.py
           tests/integration/test_run_summary.py
           tests/integration/test_decision_provenance.py
@@ -1782,6 +1783,7 @@ jobs:
           tests/integration/test_lease_rows_pg.py
           tests/integration/test_supervisor_election_pg.py
           tests/integration/test_election_fence_pg.py
+          tests/integration/test_cache_generations_pg.py
           tests/integration/test_jobs_pg.py
           tests/integration/test_delete_version_jobs_pg.py
           tests/integration/test_pg_publish_jobs.py

@@ -96,6 +96,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.draft_doc": ("sdk_method",),
     "code.edit_context": ("sdk_method",),
     "code.enclosing": (
         "sdk_method",
@@ -403,7 +404,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
-    "decision.pr_block": ("sdk_method",),
+    "decision.pr_block": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "decision.precedents": (
         "sdk_method",
         "dashboard",
@@ -414,6 +418,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "decision.review": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "decision.review_queue": (
         "sdk_method",
         "dashboard",
     ),

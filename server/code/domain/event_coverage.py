@@ -137,7 +137,7 @@ def coverage_cause(cfg: RepoConfig | None, *, has_head: bool) -> CoverageCause:
     if cfg.source != "registry" and not has_head:
         return "awaiting_first_index"
     if cfg.pr_source != "github":
-        return "forge_merged_only"  # a Forgejo host: merged PRs, no issues
+        return "forge_merged_only"  # a Forgejo host or git history: merged PRs, no issues
     if not cfg.github_token:
         # A self-service entry takes only the token given when it was added, never
         # LOOM_CODE_GITHUB_TOKEN, so telling the operator to set that would change nothing.

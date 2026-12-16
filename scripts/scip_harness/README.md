@@ -274,17 +274,48 @@ packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.
 ONE delta under producer `scip-jvm`; the watermark is `scip_commit_jvm`, and
 it advances only when the whole window's batch applied — a partial
 application cannot strand an un-indexed module. The tree's build roots (below)
-decide what builds. scip-java drives a single
-module's Maven build (from a multi-module root it builds the reactor but
-writes no index), so the pass runs it once per `pom.xml` directory under a
-Maven root that builds, outside a directory named `src`, and writes each
-module's output to a part of the pass index of its own through
-`semanticdb_to_scip.py --merge-from --prefix <dir>`, the module's directory
-prefixed onto every document path; one `--merge-from` run over every part
-builds the pass index at the end. A root `mvn install -DskipTests` first
-puts sibling artifacts in the local repository where a module's own build
-resolves them. mvn, scip-java and the git checkout never see
-`LOOM_API_KEY` — the writer credential stays with the uploader.
+decide what builds: a window builds each Maven root that owns a changed source, a
+full run each root that owns a source, each once and whole, on a
+`>> jvm build: <dir> (maven)` line. A root builds its default reactor, the poms its
+own pom reaches through `<modules>` and Maven 4's `<subprojects>`, never through a
+profile, and never one module of it with `-pl`. A root with Java runs scip-java over
+Maven's `package`:
+
+```bash
+scip-java index --build-tool=Maven --targetroot <rw>/tr --output <rw>/idx.scip \
+  --aggregate-allow-empty-index \
+  -- --batch-mode --no-transfer-progress package -DskipTests <MAVEN_SKIPS>
+```
+
+Its index documents the Java of every module in the reactor, relative to the root,
+and goes to a part of the pass index of its own through
+`semanticdb_to_scip.py --merge-from --prefix <dir>`, the root's directory prefixed
+onto every document path. A root with Scala and no Java runs `./mvnw` (when it is
+executable) or `mvn` with the arguments after `--`, since scip-java would add no
+document; the SemanticDB payloads that a root's build writes into its modules'
+`target/` are converted after every root has built. A root's languages leave out
+Java under `src/<set>/resources/`, which Maven copies and never compiles, and a root
+whose default reactor holds neither language (Kotlin, Java only in modules a profile
+adds or no `<modules>` lists) is skipped with
+`no Java or Scala source in its default reactor`. One `--merge-from` run over every
+part builds the pass index at the end. `MAVEN_SKIPS` turns off reports, signing,
+checks and the package-phase plugins that need Docker, a Node download or a long
+run, each through its plugin's documented skip property; code generators (antrun,
+exec) run, since they often write sources a compile needs. `package` resolves
+reactor siblings in the reactor, so no build installs an artifact. mvn, scip-java
+and the git checkout never see `LOOM_API_KEY` — the writer credential stays with the
+uploader.
+
+Each root build gets a directory of its own, `<rw>` (`mktemp -d` under the pass's
+temporary directory), which holds its targetroot, its index and, in job mode, its
+JVMs' temporary files, and which is removed when the build ends. In upload and
+`DELTA_OUT` modes, where each build is a sandboxed job of its own, `<rw>` is the
+only directory it writes besides the worktree and the Maven cache, so no build
+reaches the pass's lists, its parts or another root's index. The harness takes the
+index out of `<rw>` only as a regular file, never through a link: a link, or no
+index after scip-java exited 0, fails the root with `(scip-java wrote no index)`. In
+job mode the whole pass is one repository job, and the sandbox around the pass is
+the boundary.
 
 In upload and `DELTA_OUT` modes every build runs in a worktree of the indexed
 commit under the pass's temp directory (`git worktree add --detach`), removed
@@ -315,7 +346,7 @@ A pom without the plugin is simply Java-only. Declaring it takes a
 `provided`-scope dependency on `org.scalameta:semanticdb-scalac_<scala>`,
 a copy of the plugin jar into `target` (the maven-dependency-plugin), and
 scalac args
-`-Yrangepos -P:semanticdb:sourceroot:${project.basedir} -Xplugin-require:semanticdb -Xplugin:<the jar>` — the sourceroot is the MODULE's own root, so the emitted document paths are module-relative like scip-java's and the merge's `--prefix` applies the module directory exactly once;
+`-Yrangepos -P:semanticdb:sourceroot:${project.basedir} -Xplugin-require:semanticdb -Xplugin:<the jar>` — the sourceroot is the MODULE's own root, so the emitted document paths are module-relative and merge under the module's directory, which the merge's `--prefix` applies exactly once, while scip-java's documents are relative to the root and merge under the root's;
 `tests/fixtures/scip_jvm/` in this repository wires all of it (its poms are
 named `pom.xml.template` so a test fixture is not mistaken for a build
 manifest by repository-wide scans; copy the tree and name them `pom.xml`
@@ -407,10 +438,11 @@ mode (below). In upload and `DELTA_OUT` modes every build goes through `jvm_buil
 Loom root so the deployment's settings (its `.env`, `LOOM_SETTINGS_FILE`) apply
 wherever the harness was started, and an operator's
 `LOOM_CODE_SANDBOX_REQUIRED` is honoured. The build sees only an allowlist of the
-harness's environment (`PATH`, `HOME`, `JAVA_HOME`, `MAVEN_OPTS`, `LANG`,
-`TMPDIR` and the proxy variables). Inside the sandbox it may write only the
-worktree, its own temporary directory and the Maven cache, never the pass's
-lists or index, and its one route out is the job's relay, which the command
+harness's environment (`PATH`, `HOME`, `JAVA_HOME`, `MAVEN_OPTS`, `SCIP_JAVA_OPTS`,
+`JVM_TMP`, `JVM_HEAP_MB`, `LANG`, `TMPDIR` and the proxy variables), and the last MiB
+of its output (the job's output tail) is the root's log. Inside the sandbox it may
+write only the worktree, its own temporary directory and the Maven cache, never the
+pass's lists or index, and its one route out is the job's relay, which the command
 reaches behind `jvm_env.sh`. Maven reads no proxy variable, so `jvm_env.sh`
 writes the relay into a `settings.xml` of the job's own `HOME` and points
 `user.home` there; the JVM's own downloads (the Maven wrapper's downloader) read
@@ -427,8 +459,14 @@ mirror or a repository that needs credentials fails, and nothing uploads. A
 host without the sandbox, where `LOOM_CODE_SANDBOX_REQUIRED` is not set, runs
 the build as a plain child process of the harness's user, which sees only that
 allowlist. `JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
-job may run (default 7200). Every build installs into `JVM_M2` when it is set
-(default: a directory under the pass's temporary directory).
+job may run (default 7200); a job past it is stopped, and its root's log is one line
+that names the limit. Every build resolves its dependencies into `JVM_M2` when
+it is set (default: a directory under the pass's temporary directory). With
+`JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
+temporary directory inside its root build's own directory, as job mode does (below),
+so a rerun by hand builds within the worker's limits. In these modes each root's log
+is the last MiB of its build's output; `JVM_LOG_DIR` keeps each there as
+`build-<n>-<root, with / as _>.log` when the run ends. Job mode ignores it.
 
 Job mode (`JVM_JOB=1`, which needs `DELTA_OUT`; without it the harness exits 2)
 is the worker's: it runs the whole harness as one repository job, and every build
@@ -438,12 +476,18 @@ tree is the tier's own checkout, which the worker moves to `<head>` with a force
 checkout and `git clean -ffdxq` before the job; the harness exits 2 when the
 checkout is at another commit, and only reads git there, since the job cannot
 write its `.git`. Every JVM gets `-Xmx<JVM_HEAP_MB>m` (default 4096) and a
-`java.io.tmpdir` inside the pass's work directory: JVMs read neither `TMPDIR`
+`java.io.tmpdir` inside its root build's own directory: JVMs read neither `TMPDIR`
 nor the job's memory limit. Maven gets
 both through `MAVEN_OPTS`, with `-Dmaven.compiler.maxmem` for the javac it
 forks, and scip-java through `SCIP_JAVA_OPTS`; an inherited `MAVEN_OPTS` is
-replaced. The builds see the job's environment, so `JVM_OWN_HOME=1` belongs
-only in a job whose `HOME` is the pass's own.
+replaced. A root whose nearest `.mvn/jvm.config` sets `-Xmx` keeps the repository's
+heap: the mvn launcher reads the `jvm.config` of the nearest `.mvn/` at or above the
+directory it builds in and puts it before `MAVEN_OPTS`, where the tier's `-Xmx`, its
+first word, would win, so the harness leaves that word out of the root's build and
+keeps the rest. The harness walks no higher than the tree's top, and reads the file
+only when neither it nor its `.mvn/` is a link. The builds see the job's
+environment, so `JVM_OWN_HOME=1` belongs only in a job whose `HOME` is the pass's
+own.
 
 `scip_to_delta.py` writes `delta_version` 3 for
 any JVM producer (`scip-jvm`, `scip-java`, `jvm`), whoever runs it: a server
@@ -468,53 +512,71 @@ whose source the root does not hold carries no call edges, and the converter
 prints one warning with their count and the root it read.
 The path lists are NUL-separated, as every harness's are (`git_paths`).
 
-A module's producer failure (scip-java nonzero, a merge failure) fails the
-pass BEFORE anything uploads — nothing advances, the next pass retries the
-whole window. The root `mvn install` failing fails a Scala-only module
-unconditionally: the root build is its only payload producer, and the payloads
-it left, if any, cover part of the module — a mixed module's payloads come
-from scip-java's own build. A module without semanticdb
-payloads after a successful build simply indexes Java-only (the plugin is
-not declared). A window of deletions only emits the tombstones without a
-rebuild; a window with no JVM change at all uploads one empty delta so the
-watermark still advances. A window that changes or deletes a build file carries
-every source of its root, and a pom every source of every Maven root that builds
-(_Build roots_ below). A full backfill emits only the tracked JVM files
-— scip-java also indexes what javac compiles out of untracked derived
-sources, and those rows would never be re-emitted or tombstoned. Each
-`pom.xml` directory under a Maven root that builds, outside a directory named `src`, is a
-module; a module of `pom` packaging (a reactor's root,
-a parent) compiles nothing, so it claims no source and the harness runs no
-build there. A pass builds only a module the entry keeps a source of: one
-whose sources all lie outside the entry's `path_prefixes` or are refused by its
-path denylist (`exclude` globs, and the built-in `vendor/` and `build/` rules
-when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on) is a skip line, since the apply
-drops every row of those paths, and gets no scip-java build of its own. The
-rule reads one list of the tracked paths the entry keeps, NUL-separated: an
-upload takes it over every tracked path at the head, the worker writes it from
-its mirror and passes it as `JVM_KEPT`, and an offline run reads `JVM_KEPT`
-when it is set and keeps every source when it is not. The harness sorts the
-list it is given, so a list written by hand need not be in byte order; a
-`JVM_KEPT` that names no readable file exits 2 before any build. The list
-decides what a pass builds and retires, not what a build can read: a kept
-module's build reads the whole tree. The
-root `mvn install` still builds every module the root pom's `<modules>` lists,
-refused or not: when a refused one fails there (an IT fixture's pom Maven
-cannot resolve), the failed install fails every kept Scala-only module, and a
-kept module that resolves a sibling the install left out fails its own build.
-Such a module belongs outside the root pom's `<modules>`.
-One rule retires compiler rows: a Java or Scala source of the pass's change
-list (every tracked source in a full run) that the pass index holds no
-document for (its pom deleted, a source outside every module, a source under a
-skipped root or under none, compiler excludes, a moved source directory, a module
-without the SemanticDB plugin) is retired: the delta lists it as deleted, which
-tombstones its compiler rows and leaves the fast tier's. With a kept list, only a
-listed source is retired: one the list leaves out is in no change list. A source a
-deleted pom left outside every module is retired by every pass whose change list
-holds it.
-scip-java writes its own Java payloads to `--targetroot` in the build's
-temporary directory, so the payload scan of a module's `target/` reads only
-what the Scala plugin (or a declared `semanticdb-javac`) wrote there.
+A root whose build fails (scip-java or Maven nonzero, or no index) does not stop the
+next root, so a pass names every failed root; the pass then fails BEFORE any payload
+conversion, merge or upload — nothing advances, the next pass retries the whole
+window, and a payload a failed build left is converted by no one. The output ends
+with each failed root's last 40 log lines and its fixed line, which
+`jvm_roots.py failure` writes from the root's exit, its recorded why or its whole
+log: `>> jvm build failed: <dir>[ (<why>)][: <cause>]`, or
+`>> jvm dependencies unavailable: <dir>: <cause>` for a root that could not download
+a dependency or plugin. The why is
+`exit 152: a process used its CPU time limit, LOOM_CODE_SANDBOX_CPU_SECONDS`,
+`exit 137: killed, often out of memory; LOOM_CODE_SCIP_JVM_HEAP_MB, LOOM_CODE_SANDBOX_MEMORY_MB`,
+`scip-java wrote no index`, or the words a log line gives (a thread, the heap, a JVM's
+reserve, a JDK the tier does not have, a killed JVM, semanticdb-scalac with no release,
+an artifact a tracked pom of the commit declares); the cause is the log line that says
+why, by each tool's rule (Maven's summary through `Compilation failure` to the
+compiler's first error, Gradle's first compiler error or the line under
+`What went wrong`, sbt's last error run, else the last line), with the tree's path
+dropped, cut from its start so the line is at most 450 characters. The build lines
+come first and the dependency lines after them, each in build order, so the last line
+has the kind the worker records. Only the closing line,
+`jvm harness: a build failed — nothing written, the window retries`, follows the
+last of them, so it stays inside the output tail the worker classifies, and inside
+the 600 characters its record keeps, however many roots and modules built. A merge
+failure fails the pass too. A module without semanticdb payloads after a successful
+build simply indexes Java-only (the plugin is not declared). A window of deletions
+only emits the tombstones without a rebuild; a window with no JVM change at all
+uploads one empty delta so the watermark still advances. A window that changes or
+deletes a build file carries every source of its root, and a pom every source of every
+Maven root that builds (_Build roots_ below).
+A full backfill emits only the tracked JVM files — scip-java also indexes what javac
+compiles out of untracked derived sources, and those rows would never be re-emitted
+or tombstoned. Each `pom.xml` directory under a Maven root that built, outside a
+directory named `src`, is a module whose payloads the scan reads; a module of `pom`
+packaging (a reactor's root, a parent) compiles nothing, so it claims no source.
+Java that no javac compiles (a `pom`-packaging module, test data, a sample) gets no
+document: scip-java writes an index with fewer documents or none, which
+`--aggregate-allow-empty-index` allows, the root passes, and the retirement rule
+retires that Java. A pass builds only a root the entry keeps a source of: one whose
+sources all lie outside the entry's `path_prefixes` or are refused by its path
+denylist (`exclude` globs, and the built-in `vendor/` and `build/` rules when
+`LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on) gets no build and no line, since the
+apply drops every row of those paths. The rule reads one list of the tracked paths
+the entry keeps, NUL-separated: an upload takes it over every tracked path at the
+head, the worker writes it from its mirror and passes it as `JVM_KEPT`, and an
+offline run reads `JVM_KEPT` when it is set and keeps every source when it is not.
+The harness sorts the list it is given, so a list written by hand need not be in
+byte order; a `JVM_KEPT` that names no readable file exits 2 before any build. The
+list decides which roots a pass builds and what it retires, not what a build
+compiles: a kept root's build reads the whole tree and compiles its whole default
+reactor, refused modules included, so a refused module that fails there (an IT
+fixture's pom Maven cannot resolve) fails the root and the pass. Such a module
+belongs outside the root pom's `<modules>`.
+One rule retires compiler rows: a Java or Scala source of the pass's change list
+(every tracked source in a full run; the suffix in any case) that the pass index
+holds no document for (its pom deleted, a source outside every module, a source
+under a skipped root or under none, compiler excludes, a moved source directory, a
+module without the SemanticDB plugin, Java no javac compiled, a source no source set
+includes, a module the default reactor does not list) is retired: the delta lists it
+as deleted, which tombstones its compiler rows and leaves the fast tier's. With a
+kept list, only a listed source is retired: one the list leaves out is in no change
+list. A source a deleted pom left outside every module is retired by every pass
+whose change list holds it.
+scip-java writes its own Java payloads to `--targetroot` in the root build's own
+directory, so the payload scan of a module's `target/` reads only what the Scala
+plugin (or a declared `semanticdb-javac`) wrote there.
 To rebuild part of a tree offline, list the tracked paths of the part and pass
 the list as `JVM_KEPT`:
 
@@ -524,46 +586,48 @@ JVM_KEPT=kept.txt DELTA_OUT=/tmp/delta.json \
   scripts/scip_harness/run_jvm_delta.sh <checkout> --full $(git -C <checkout> rev-parse HEAD)
 ```
 
-The run builds only a module holding a listed source and retires nothing
+The run builds only a root holding a listed source, whole, and retires nothing
 outside the list.
 
 **Build roots.** `jvm_roots.py` reads the indexed commit through git, before any
 tree exists, and finds the tree's build roots: each directory that holds a
-`pom.xml`, a `settings.gradle(.kts)` or `build.gradle(.kts)`, or a `build.sbt`,
-with no such file in any directory above it. A directory with a path segment
-named `src` is never a root, so a test project or a sample kept as data is never
-built. A directory holding root files of several tools takes the first of Maven,
-Gradle and sbt as its tool, whether that one builds or is skipped, and the other
-tool's file gets a line such as
-`>> jvm root skipped: ./ (gradle: maven takes this directory)`. A Maven root
-builds; a Gradle or sbt root is skipped, each skipped root on a line of its own,
-`>> jvm root skipped: <dir> (<tool>: not built by this Loom version)`, with `./`
-for the repository root. A source belongs to the deepest root above it, or to
-none, and nothing nested under a root builds on its own: a `pom.xml` below a Maven
-root, outside a directory named `src`, is one of its modules, and a build below a
-skipped Gradle or sbt root, Maven poms included, is skipped with it. Only the sources the entry keeps count (`JVM_KEPT`, or an upload's list):
-a source the list lacks belongs to no root, re-reads none and counts in no note
-line, so a root whose sources the entry's prefixes or denylist refuse is not
+`pom.xml`, a `settings.gradle(.kts)` or `build.gradle(.kts)`, or a `build.sbt`, with
+no such file in any directory above it. A directory with a path segment named `src`
+is never a root, so a test project or a sample kept as data is never built. A
+directory holding root files of several tools takes the first of Maven, Gradle and
+sbt as its tool, whether that one builds or is skipped, and the other tool's file
+gets a line such as `>> jvm root skipped: ./ (gradle: maven takes this directory)`.
+A Maven root builds unless its default reactor holds no Java or Scala source; a
+Gradle or sbt root is skipped. Each skipped root gets a line of its own,
+`>> jvm root skipped: <dir> (<tool>: <reason>)`, with `./` for the repository root:
+the reason is `no Java or Scala source in its default reactor` for such a Maven root
+and `not built by this Loom version` for a Gradle or sbt root. A source belongs to
+the deepest root above it, or to none, and nothing nested under a root builds on its
+own: a `pom.xml` below a Maven root builds only as a module of the root's default
+reactor, and a build below a skipped Gradle or sbt root, Maven poms included, is
+skipped with it. Only the sources the entry keeps count (`JVM_KEPT`, or an upload's
+list): a source the list lacks belongs to no root, re-reads none and counts in no
+note line, so a root whose sources the entry's prefixes or denylist refuse is not
 built and is named in no note line. Build files count whether kept or not, so a
 refused `pom.xml` still decides which directory is the root.
 
 A window re-reads by root. A changed or deleted build file of a Maven root (a `mvnw`
-or file under a `.mvn/` directory below it: a module builds in its own directory, where
-Maven finds that directory's `.mvn/` and scip-java its `mvnw`) puts every source of that
-root in the change list, so each document is re-emitted
-and the retirement rule retires a source no build documents any more. So does a changed or deleted root
-file of any tool in the root's own directory, which can change the root's tool (a
-`pom.xml` deleted beside a `build.gradle`) or make it the root of sources another
-root built (a `settings.gradle` added above a Maven root): the sources of a root
-that is now skipped retire. A deleted root file that no
-root at the head holds took its build away: every source under its directory is
-re-read, so a root below it builds its own sources from the new top, and a source
-no building root owns is retired. A changed or deleted `pom.xml` anywhere puts every
-source of every Maven root that builds in the change list, since a module of any root
-can name it as its parent by `<relativePath>`; so does a `mvnw` or `.mvn/` file outside
-every root, which the launcher finds by walking up from the directory it builds in.
-Which builds read such a file shows only in their poms, and the roots step reads none.
-A changed source under a skipped root or under no root moves to the deletions.
+or file under a `.mvn/` directory below it: a root builds in its own directory,
+where Maven finds the nearest `.mvn/` and scip-java the root's `mvnw`) puts every
+source of that root in the change list, so each document is re-emitted and the
+retirement rule retires a source no build documents any more. So does a changed or
+deleted root file of any tool in the root's own directory, which can change the
+root's tool (a `pom.xml` deleted beside a `build.gradle`) or make it the root of
+sources another root built (a `settings.gradle` added above a Maven root): the
+sources of a root that is now skipped retire. A deleted root file that no root at
+the head holds took its build away: every source under its directory is re-read, so
+a root below it builds its own sources from the new top, and a source no building
+root owns is retired. A changed or deleted `pom.xml` anywhere puts every source of
+every Maven root that builds in the change list, since a module of any root can name
+it as its parent by `<relativePath>`; so does a `mvnw` or `.mvn/` file outside every
+root, which the launcher finds by walking up from the directory it builds in. Which
+builds read such a file shows only in their poms, and the roots step reads none. A
+changed source under a skipped root or under no root moves to the deletions.
 
 After its skip lines the roots step prints at most one note line, naming what no
 build covers:
@@ -573,15 +637,19 @@ other sources are left out. The entries are each skipped root that owns a source
 `<dir> (<tool>: <reason>)` in directory order (the first five, then
 `and <N> more roots`), then the sources under no root as one entry:
 `<N> sources in no build root (no pom.xml, Gradle or sbt build file above them; first: <path>)`.
-Those sources are retired. A directory or path on the roots step's lines, and a
-module's directory on its skip and fail lines, prints each character that is not
-printable as its escape (`\n`), so no name breaks its line. A tree with no Java or Scala source prints neither note line, and neither
-does one whose every source a root that builds owns. In the `DELTA_OUT` modes a
-tree no root builds converts its retirements and exits 0, and the worker records
-the nothing-built line as the entry's `jvm_not_built` note. An upload exits 1 on
-that line before reading the window, so nothing uploads and the watermark holds:
-an upload has no note to record, and its health record would read ok. The worker
-logs the left-out line at info, and the entry's record reads ok.
+Each directory and path keeps its last 60 characters behind `…`, and fewer roots are
+named when the entries would pass 550 characters, so the worker's record, which keeps
+600, holds the whole line.
+Those sources are retired. A directory or path on the roots step's lines, a root's
+directory on its build and failure lines, and a module's directory on its skip and
+fail lines print each character that is not printable as its escape (`\n`), so no
+name breaks its line. A tree with no Java or Scala source prints neither note line,
+and neither does one whose every source a root that builds owns. In the `DELTA_OUT`
+modes a tree no root builds converts its retirements and exits 0, and the worker
+records the nothing-built line as the entry's `jvm_not_built` note. An upload exits
+1 on that line before reading the window, so nothing uploads and the watermark
+holds: an upload has no note to record, and its health record would read ok. The
+worker records the left-out line as the entry's `jvm_partly_built` note.
 
 A 431-file Scala module converts its 293,714 occurrences in about 3 s. The
 pass needs `mvn`, a JDK 17+ (scip-java 0.14's class files), and the protobuf

@@ -34,7 +34,6 @@ import hashlib
 import logging
 import math
 import time
-from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -47,6 +46,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import sha256_text
+from server.core.ttl_cache import TtlCache
 from server.knowledge.app import (
     discussion_writes,
     document_removals,
@@ -108,10 +108,11 @@ _ROUND_KEYS: dict[str, Any] = {
 }
 
 # The members whose names this process read: (team, member, whether the token held
-# users:read.email) -> (when, the person). An entry read without the email scope never
-# stands in for one with it, nor the reverse.
-_CACHE: OrderedDict[tuple[str, str, bool], tuple[float, Person]] = OrderedDict()
-_clock = time.monotonic
+# users:read.email) -> the person. An entry read without the email scope never stands
+# in for one with it, nor the reverse.
+_CACHE: TtlCache[tuple[str, str, bool], Person] = TtlCache(
+    USER_CACHE_TTL_S, name="knowledge.slack_people", maxsize=USER_CACHE_MAX
+)
 
 
 def lane_of(src: KnowledgeSource) -> str:
@@ -146,9 +147,8 @@ class _Users:
     async def _one(self, member: str) -> Person:
         key = (self.team_id, member, self.with_email)
         hit = _CACHE.get(key)
-        if hit is not None and _clock() - hit[0] < USER_CACHE_TTL_S:
-            _CACHE.move_to_end(key)
-            return hit[1]
+        if hit is not None:
+            return hit
         try:
             user = await slack.user_info(self._token, member)
             person = Person(member, user.name or member, user.email if self.with_email else "")
@@ -159,10 +159,7 @@ class _Users:
         except slack.VendorError:
             self.failed.add(member)
             return Person(member, member)
-        _CACHE[key] = (_clock(), person)
-        _CACHE.move_to_end(key)
-        while len(_CACHE) > USER_CACHE_MAX:
-            _CACHE.popitem(last=False)
+        _CACHE.put(key, person)
         return person
 
 

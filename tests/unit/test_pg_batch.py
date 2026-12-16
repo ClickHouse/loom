@@ -162,7 +162,7 @@ class _Batching:
         monkeypatch.setattr("server.memory.store.inserts.insert_embedding_rows", _documents)
         monkeypatch.setattr(pg_publish, "insert_audit_rows", _audits)
         monkeypatch.setattr(pg_publish, "retire_old_vectors", _retire)
-        monkeypatch.setattr(pg_publish, "retire_decision_records", _records)
+        monkeypatch.setattr(pg_publish, "retire_kind_records", _records)
         monkeypatch.setattr(pg_memory, "complete_each", _landed)
         monkeypatch.setattr(pg_memory, "heads_owing", _heads)
         monkeypatch.setattr(pg_memory, "hand_over", _hand_over)
@@ -1289,3 +1289,34 @@ async def test_a_flush_that_fails_logs_stage_flush_failed(
         "CancelledError",
         "1",
     )
+
+
+async def test_a_flush_owes_the_record_of_each_deleted_kind_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every kind's deleted row owes its record's retirement, with its type for the
+    retirement to group by; a deleted row of no kind and a live kind row owe none."""
+    owed: list[Any] = []
+
+    async def _records(owing: Any, **_: Any) -> None:
+        owed.extend(owing)
+
+    monkeypatch.setattr(pg_publish, "retire_kind_records", _records)
+    gone = "2026-12-01 00:00:00"
+    rows = [
+        {"memory_key": "h", "memory_type": "hypothesis", "tombstoned_at": gone},
+        {"memory_key": "d", "memory_type": "decision", "tombstoned_at": gone},
+        {"memory_key": "f", "memory_type": "semantic", "tombstoned_at": gone},
+        {"memory_key": "r", "memory_type": "requirement", "tombstoned_at": None},
+    ]
+    committed = SimpleNamespace(
+        rows=rows,
+        seqs=[("o", "n", i) for i in range(len(rows))],
+        targets=[MEMORY_ROW] * len(rows),
+        deadline=time.monotonic() + 30,
+    )
+    await pg_batch._publish_owed([SimpleNamespace(committed=committed)], ch=object())  # type: ignore[list-item, arg-type]
+    assert [(o.row["memory_key"], o.row["memory_type"], o.delivery) for o in owed] == [
+        ("h", "hypothesis", ("o", "n", 0)),
+        ("d", "decision", ("o", "n", 1)),
+    ]

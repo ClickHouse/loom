@@ -61,6 +61,7 @@ from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests, row_content_sha256
@@ -651,8 +652,11 @@ def revised_tags(tags: Iterable[Any]) -> list[str]:
 
 
 def _revised_tags(input: Any, existing: MemoryRow) -> list[str]:
-    """The revision's tags; the row's own when the input leaves them None."""
-    return list(existing.tags or []) if input.tags is None else revised_tags(input.tags)
+    """The revision's tags; the row's own when the input leaves them None. New tags keep
+    the head's kind status and set-aside tags (`carry_state`), in their case."""
+    if input.tags is None:
+        return list(existing.tags or [])
+    return carry_state(revised_tags(input.tags), existing.tags or ())
 
 
 def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:

@@ -92,6 +92,7 @@ from server.memory.domain.review_state import (
     DECISION_REVIEW_MIGRATION,
     FIELDS,
     HASH,
+    HASHED_ACTIONS,
     KEY_CHANGE,
     MARKED_WRONG,
     NO_CHANGE,
@@ -155,8 +156,6 @@ _REVIEW: Final = "decision.review"
 _ROLLOUT: Final = "not every replica records decision reviews yet; retry once the rollout is done"
 _NOT_FOUND: Final = "no decision with that id"
 _NO_RECORD: Final = "the decision has no live record to correct; read it again"
-# The actions taken only over the content the caller read (`if_match_sha256`).
-_HASHED: Final = ("confirm", "correct", "reject")
 # The tags the server works out again on every write.
 _SERVER_LABELS: Final = (SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
@@ -642,7 +641,7 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise AuthInsufficientError(
             refusal_text(input.action, reason, origin="recorded"), reason=reason
         )
-    if input.action in _HASHED:
+    if input.action in HASHED_ACTIONS:
         _check_hash(row, input.if_match_sha256)  # refused early; decided under the lease
         _check_lock(row, input.action)
     if input.fields is not None and input.action != "correct":
@@ -721,7 +720,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     if head is None:
         raise _not_found(input.memory_id)
     action = input.action
-    if action in _HASHED:
+    if action in HASHED_ACTIONS:
         sha = _check_hash(head, input.if_match_sha256)
         _check_lock(head, action)
     else:

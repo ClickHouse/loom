@@ -1,10 +1,12 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { getMemoryById } from "../api";
 import type { DecisionConfirmation, DecisionConfirmer, DecisionOrigin, DecisionQuote, DecisionReview } from "../api";
 import { goToText } from "../lib/discussion";
+import { isModifiedClick } from "../lib/graphLink";
+import { navigationHref, useStore } from "../lib/state";
 import { ORIGIN_WORDS, REOPENED_WORDS, REVIEW_ACTION_WORDS, TEXT_NOT_KEPT } from "../lib/decisionWords";
 import { parseChTime } from "../lib/chTime";
 import { listTimeTitle, utcDate } from "../lib/format";
@@ -174,25 +176,91 @@ export function reviewNotice(degraded: readonly string[] | undefined): { line: s
   return null;
 }
 
+/** Where a decision waits in the Review queue: its namespace and memory_key. */
+export interface QueuePlace {
+  namespace: string;
+  memoryKey: string;
+}
+
+/** What decides whether the Review queue lists a decision. */
+export interface QueueFacts {
+  origin?: DecisionOrigin;
+  confirmation?: DecisionConfirmation;
+  status?: string | null;
+  source_gone?: boolean;
+}
+
+/** The decision waits in the Review queue's Meetings and chat tab, as decision.review_queue
+ *  lists it: an active meeting or chat decision that no person confirmed or marked wrong,
+ *  whose meeting or conversation is still there. The list holds no other decision, so a
+ *  link to one of them opens an empty list. */
+export function waitsInQueue({ origin, confirmation, status, source_gone }: QueueFacts): boolean {
+  return (
+    (origin === "meeting" || origin === "chat") &&
+    confirmation?.state === "unconfirmed" &&
+    !confirmation.marked_wrong &&
+    !source_gone &&
+    (!status || status === "active")
+  );
+}
+
+/** The Review queue's query for one decision: the Meetings and chat tab pinned to its key,
+ *  which lists it at every date. */
+export function queueQuery(memoryKey: string): Record<string, string> {
+  return { tab: "meetings_chat", key: memoryKey };
+}
+
 /** A meeting or chat decision's confirmation, beside its origin; none on a rejected row,
  *  whose lifecycle badge says it, and none from a server a release behind. A read whose
- *  review records went unread says so instead of "Unconfirmed". */
+ *  review records went unread says so instead of "Unconfirmed". With `queue`, the label of
+ *  a decision that waits links to it in the Review queue's Meetings and chat tab of its
+ *  namespace. */
 export function ConfirmationLabel({
   origin,
   confirmation,
   status,
+  sourceGone,
   degraded,
+  queue,
 }: {
   origin: DecisionOrigin;
   confirmation: DecisionConfirmation | undefined;
   status?: string | null;
+  sourceGone?: boolean;
   degraded?: readonly string[];
+  queue?: QueuePlace;
 }) {
   if (!confirmation || status === "rejected" || (origin !== "meeting" && origin !== "chat")) return null;
   if (reviewsUnread(degraded)) return <Badge size="sm" state="warning" text="Reviews could not be read" />;
   const stands = confirmation.state !== "unconfirmed" && !confirmation.marked_wrong;
   const state = confirmation.marked_wrong ? "warning" : stands ? "success" : "neutral";
-  return <Badge size="sm" state={state} text={confirmationText(origin, confirmation)} />;
+  const badge = <Badge size="sm" state={state} text={confirmationText(origin, confirmation)} />;
+  if (!queue || !waitsInQueue({ origin, confirmation, status, source_gone: sourceGone })) return badge;
+  return <QueueLink place={queue}>{badge}</QueueLink>;
+}
+
+/** The decision in the Review queue's Meetings and chat tab of its namespace, at every
+ *  date: a plain click opens it here, switching to that namespace first (the queue lists
+ *  the page's namespace), and a modified one is the browser's. */
+function QueueLink({ place, children }: { place: QueuePlace; children: ReactNode }) {
+  const query = queueQuery(place.memoryKey);
+  return (
+    <a
+      href={navigationHref("admin:review_queue", query, place.namespace)}
+      aria-label="Unconfirmed: review it in the Review queue"
+      className="rounded no-underline"
+      onClick={(e: MouseEvent) => {
+        if (isModifiedClick(e)) return;
+        e.preventDefault();
+        const s = useStore.getState();
+        if (s.identity && s.identity.namespace !== place.namespace)
+          s.setIdentity({ ...s.identity, namespace: place.namespace });
+        s.navigate("admin:review_queue", { query });
+      }}
+    >
+      {children}
+    </a>
+  );
 }
 
 function reviewWords(r: DecisionReview, actions: Map<string, string>): string {

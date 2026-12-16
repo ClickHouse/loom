@@ -26,12 +26,9 @@ from server.core.errors import (
     LoomServerError,
     NotFoundError,
     PreconditionFailedError,
-    ValidationError,
 )
 from server.core.naming import SENTINEL, named
-from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_decision import (
@@ -46,16 +43,13 @@ from server.memory.api.models_decision import (
     DecisionRecordOutput,
     DecisionRow,
 )
-from server.memory.api.models_graph import MemoryLinkInput
-from server.memory.api.models_records import (
-    MemoryRecordWriteInput,
-    MemorySchemaRegisterInput,
-    SchemaFieldInput,
-)
+from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import decisions as svc
 from server.memory.app import upstream_settle
 from server.memory.app.answer_provenance import record_provenance
+from server.memory.app.kind_edges import edge_input, edge_keys, link_structural
+from server.memory.app.kind_records import ensure_kind_schema, writer_heads
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, count_write
 from server.memory.app.upstream import RowRef
@@ -65,12 +59,12 @@ from server.memory.domain.decision_schema import (
     FAILURE_TAG,
     OUTCOME_KNOWN_TAG,
     PROPOSED_TAG,
-    SCHEMA_FIELDS,
     SCHEMA_NAME,
     SUCCESS_TAG,
 )
 from server.memory.domain.decision_statement import alternatives, memory_value
 from server.memory.domain.provenance import DeclaredSourceClass, is_declarable
+from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.sensitivity import (
     ATTRIBUTE_TAG_PREFIX,
     SENSITIVITY_TAG_PREFIX,
@@ -88,70 +82,12 @@ from server.memory.store import (
     decision_record_versions,
     get_by_key,
     live_writer_record,
-    memory_rows_by_identity_keys,
     next_version,
-    tombstone_decision_records,
+    tombstone_kind_records,
 )
 from server.observability.budget_shape import note_budget_shape
 
 log = logging.getLogger(__name__)
-
-
-# ------------------------------------------------------------------ schema
-
-
-# The active `decision` schemas that hold every optional SCHEMA_FIELDS name, after any
-# missing ones were added, by (org, namespace, schema_id): their fields are not read again
-# for ten minutes.
-_COMPLETE: TtlCache[tuple[str, str, str], bool] = TtlCache(
-    600.0, name="memory.decision_schema_fields", maxsize=10_000
-)
-
-
-async def ensure_schema(org: str, namespace: str) -> None:
-    """Register the built-in `decision` schema the first time a namespace records one, or
-    add to its active schema the optional SCHEMA_FIELDS it lacks (a build that predates
-    them registered it). Never by registering the schema again: a re-registration mints a
-    new schema_id that replaces the old one, and until its field rows land a record write
-    reads a schema with no fields. A caller that writes a record next reads under
-    `own_write_reads()`, so the record write's schema read sees the rows this call
-    inserted."""
-    from server.memory.app.records import (
-        _schema_by_name,
-        _schema_fields,
-        add_schema_fields,
-        handle_memory_schema_register,
-    )
-
-    existing = await _schema_by_name(org, namespace, SCHEMA_NAME)
-    if existing and str(existing.get("status")) == "active":
-        sid = str(existing["schema_id"])
-        if _COMPLETE.get((org, namespace, sid)):
-            return
-        stored = {str(f["field_name"]) for f in await _schema_fields(org, namespace, sid)}
-        # Optional fields only: a schema that lacks a required one was registered by hand
-        # under the name, and the record write refuses its decisions as it always has.
-        missing = [
-            SchemaFieldInput(**f)
-            for f in SCHEMA_FIELDS
-            if f["name"] not in stored and not (f.get("required") or f.get("identity"))
-        ]
-        if missing:
-            await add_schema_fields(org, namespace, sid, missing)
-        _COMPLETE.put((org, namespace, sid), True)
-        return
-    registered = await handle_memory_schema_register(
-        MemorySchemaRegisterInput(
-            org=org,
-            namespace=namespace,
-            name=SCHEMA_NAME,
-            description="Built-in: a decision as a first-class record.",
-            fields=[SchemaFieldInput(**f) for f in SCHEMA_FIELDS],
-            created_by="loom:decision",
-            status="active",
-        )
-    )
-    _COMPLETE.put((org, namespace, registered.schema_id), True)
 
 
 # -------------------------------------------------------------------- reads
@@ -177,20 +113,6 @@ async def _decision_records(
     return out
 
 
-async def _writer_heads(
-    org: str, namespace: str, recs: Mapping[str, dict[str, Any]]
-) -> dict[str, MemoryRow]:
-    """The live row of each record's writer, by memory key, in one read. A record whose
-    writer's row is gone, or lies outside the read scope, is absent: that row is never
-    read, since its id would tell of it."""
-    idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
-    scope = request_scope()
-    found = await memory_rows_by_identity_keys(
-        [i for i in idents.values() if row_in_read_scope(scope, i[3], i[4])]
-    )
-    return {key: found[i] for key, i in idents.items() if i in found}
-
-
 async def _decision_rows(
     org: str,
     namespace: str,
@@ -199,14 +121,14 @@ async def _decision_rows(
     heads: Mapping[str, MemoryRow] | None = None,
 ) -> dict[str, DecisionRow]:
     """The decisions read from `recs` with their writers' live rows' ids and trust fields:
-    one `trust_fields` call for the page, over `heads` (`_writer_heads` of `recs`, read
+    one `trust_fields` call for the page, over `heads` (`writer_heads` of `recs`, read
     here when None). A record with no head serves `memory_id` '', and its origin from its
     edges when the extractor wrote it."""
     from server.memory.app.decision_trust import apply_trust, trust_fields, unread_row_origins
     from server.memory.app.write import served_sha256
 
     if heads is None:
-        heads = await _writer_heads(org, namespace, recs)
+        heads = await writer_heads(org, namespace, recs)
     headless = {k: (namespace, *rec["_identity"], k) for k, rec in recs.items() if k not in heads}
     trust, unread = await asyncio.gather(
         trust_fields(org, [heads[key] for key in recs if key in heads], with_links=True),
@@ -388,7 +310,7 @@ async def _write_decision(
     from server.memory.app.write import handle_memory_set
 
     with own_write_reads():
-        await ensure_schema(org, namespace)
+        await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
     statement, sensitivity, added = await _checked_statement(org, namespace, payload, tags)
 
     async def check_revised() -> None:
@@ -443,7 +365,9 @@ async def _write_decision(
         )
     # Retire the record if the writer's row was deleted before the record landed.
     try:
-        await tombstone_decision_records(org, namespace, [key], version=next_version())
+        await tombstone_kind_records(
+            org, namespace, [key], schema=SCHEMA_NAME, version=next_version()
+        )
     except Exception as e:  # noqa: BLE001 — the decision is written
         log.warning("decision: closing record check failed for %s: %s", key, e)
     return str(rec_out.record_id)
@@ -479,26 +403,6 @@ async def _checked_statement(
     return statement, sensitivity, added
 
 
-# not a setting: the longest depends_on key decision.record takes
-DEPENDS_ON_KEY_CHARS = 1024
-
-
-def _depends_on_keys(raw: Sequence[str], key: str) -> list[str]:
-    """The depends_on keys stripped and each once; an empty or over-long key, or the
-    decision's own, refuses the call before anything is written."""
-    keys = list(dict.fromkeys(k.strip() for k in raw))
-    bad = [k for k in keys if not k or len(k) > DEPENDS_ON_KEY_CHARS or k == key]
-    if bad:
-        raise ValidationError(
-            "depends_on takes memory keys of other memories, each 1 to "
-            f"{DEPENDS_ON_KEY_CHARS} characters; nothing was written",
-            reason="field_invalid",
-            field="depends_on",
-            keys=bad,
-        )
-    return keys
-
-
 def _write_status(e: BaseException) -> int:
     """The status a failed edge write answers under: a server error's own, 503 when
     ClickHouse did not answer or timed out, else 500; never a 4xx, which would read as the
@@ -510,46 +414,12 @@ def _write_status(e: BaseException) -> int:
     return 500
 
 
-def _edge_input(
-    input: DecisionRecordInput,
-    from_key: str,
-    to_key: str,
-    relation: str,
-    explanation: str,
-    evidence: list[str],
-) -> MemoryLinkInput:
-    """A decision's edge, with the call as its evidence."""
-    return MemoryLinkInput(
-        org=input.org,
-        namespace=input.namespace,
-        from_key=from_key,
-        to_key=to_key,
-        relation=relation,
-        explanation=explanation,
-        evidence=evidence,
-        confidence=float(input.confidence) if input.confidence > 0 else 1.0,
-        run_id=named(input.run_id) or SENTINEL,
-    )
-
-
-async def _link_depends_on(
-    input: DecisionRecordInput, key: str, keys: Sequence[str], outcome: str, evidence: list[str]
-) -> dict[str, BaseException]:
-    """Write a `depends_on` edge from the decision to each of `keys`; the failed ones, each
-    with its error."""
-    from server.memory.app.ops import edge_author, edge_row, link_edge
-
-    author = edge_author()
-    failed: dict[str, BaseException] = {}
-    for dep in keys:
-        why = f"the decision {outcome[:120]!r} rests on {dep}"
-        link = _edge_input(input, key, dep, "depends_on", why, evidence)
-        try:
-            await link_edge(edge_row(link, key, dep, "depends_on", author))
-        except Exception as e:  # noqa: BLE001 — every premise is tried; the call fails after
-            log.warning("decision.record: edge %s -depends_on-> %s failed: %s", key, dep, e)
-            failed[dep] = e
-    return failed
+def _edge_options(input: DecisionRecordInput) -> dict[str, Any]:
+    """The confidence and run of a decision's edges: the call's."""
+    return {
+        "confidence": float(input.confidence) if input.confidence > 0 else 1.0,
+        "run_id": named(input.run_id) or SENTINEL,
+    }
 
 
 async def _link_causes(
@@ -565,8 +435,18 @@ async def _link_causes(
             if src == key:
                 continue
             why = f"{src} {rel} the decision {outcome[:120]!r}"
+            link = edge_input(
+                input.org,
+                input.namespace,
+                from_key=src,
+                to_key=key,
+                relation=rel,
+                explanation=why,
+                evidence=evidence,
+                **_edge_options(input),
+            )
             try:
-                await handle_memory_link(_edge_input(input, src, key, rel, why, evidence))
+                await handle_memory_link(link)
                 edges += 1
             except Exception as e:  # noqa: BLE001 — an edge never fails the record
                 log.warning("decision.record: edge %s -%s-> %s failed: %s", src, rel, key, e)
@@ -604,7 +484,7 @@ async def handle_decision_record(
             },
         )
     key = svc.decision_key(input.category, input.scenario)
-    depends_on = _depends_on_keys(input.depends_on, key)
+    depends_on = edge_keys(input.depends_on, key, field="depends_on")
     not_applied: list[str] = []
     if provenance is None:
         provenance, not_applied = await record_provenance(
@@ -641,7 +521,19 @@ async def handle_decision_record(
     check = await upstream_settle.check_depends_on(input.org, writer, depends_on, statement)
     record_id = await _record(input, key, payload, tags)
     evidence = [f"decision.record: {payload['scenario'][:200]}"]
-    failed = await _link_depends_on(input, key, depends_on, payload["outcome"], evidence)
+    outcome = payload["outcome"][:120]
+    failed = await link_structural(
+        input.org,
+        input.namespace,
+        key,
+        depends_on,
+        "depends_on",
+        op="decision.record",
+        explanation=lambda dep: f"the decision {outcome!r} rests on {dep}",
+        evidence=evidence,
+        live=check.live,
+        **_edge_options(input),
+    )
     edges = await _link_causes(input, key, payload["outcome"], evidence)
     if failed:
         raise _not_linked(failed, key, record_id)
@@ -753,7 +645,7 @@ async def _precedents_in(
         for key in sims
         if key in records and (records[key].get("realized_outcome") or not input.with_outcome_only)
     }
-    heads = await _writer_heads(input.org, namespace, kept)
+    heads = await writer_heads(input.org, namespace, kept)
     # A record whose writer's row is gone is no precedent to act on. The trust read, with
     # its links, is made for the served `top_k` alone.
     served = [key for key in kept if key in heads][: input.top_k]

@@ -52,6 +52,11 @@ TRANSIENT_TABLES = {
     "document_mark_events": "the opens and closes of section marks that precision counts over",
     "run_state": "a run's live state, rewritten on every report; the run row keeps its record",
     "run_intents": "advisory intents of active runs, expire 30 days after last seen",
+    "memory_suggestion_jobs": "the suggestion pass's queue of captures (ids only)",
+    "memory_suggestions": (
+        "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
+        " memory_suggestion_rejections"
+    ),
 }
 
 # Objects that are gone and must not come back.
@@ -312,6 +317,8 @@ def test_the_journal_files() -> None:
         "254_knowledge_source_controls.sql",
         "255_decision_mark_cause.sql",
         "256_session_brief_workstreams.sql",
+        "257_operator_edges_declared_at.sql",
+        "258_memory_suggestions.sql",
     ]
 
 

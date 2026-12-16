@@ -4788,6 +4788,11 @@ fn knowledge_get() {
         "knowledge.get:replaces"
     );
     assert_eq!(
+        encoded["rests_on"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:rests_on"
+    );
+    assert_eq!(
         encoded["protected"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:protected"
@@ -8964,6 +8969,32 @@ fn decision_review() {
     );
 }
 #[test]
+fn decision_review_queue() {
+    let value: clickhouse_loom::DecisionReviewQueueInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DecisionReviewQueueOutput =
+        serde_json::from_str("{\"rows\":[],\"total\":1,\"participant_items\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["older_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "decision.review_queue:older_total"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.review_queue:next_cursor"
+    );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.review_queue:degraded"
+    );
+}
+#[test]
 fn decision_pr_block() {
     let value: clickhouse_loom::DecisionPrBlockInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
@@ -9284,6 +9315,11 @@ fn namespace_get() {
         encoded["user_corrections"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:user_corrections"
+    );
+    assert_eq!(
+        encoded["link_suggestions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:link_suggestions"
     );
     assert_eq!(
         encoded["consolidation_enabled"],
@@ -17028,6 +17064,56 @@ fn code_rename_plan() {
         encoded["local_check"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.rename_plan:local_check"
+    );
+}
+#[test]
+fn code_draft_doc() {
+    let value: clickhouse_loom::CodeDraftDocInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeDraftDocOutput =
+        serde_json::from_str("{\"namespace\":\"sample\",\"repo\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["documents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.draft_doc:documents"
+    );
+    assert_eq!(
+        encoded["as_of"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.draft_doc:as_of"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.draft_doc:next_cursor"
+    );
+    assert_eq!(
+        encoded["remaining"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.draft_doc:remaining"
+    );
+    assert_eq!(
+        encoded["remaining_lower_bound"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.draft_doc:remaining_lower_bound"
+    );
+    assert_eq!(
+        encoded["stopped"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.draft_doc:stopped"
+    );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.draft_doc:degraded"
+    );
+    assert_eq!(
+        encoded["cost_usd"],
+        serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
+        "code.draft_doc:cost_usd"
     );
 }
 #[test]

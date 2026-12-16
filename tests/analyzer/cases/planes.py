@@ -1120,10 +1120,10 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
-    # A redacted decision version's records: the two reads, then each purge and its count.
+    # A redacted kind version's records: the two reads, then each purge and its count.
     await R.key_versions(key, [_UUID], ch=ch)
-    await R.decision_records(key, ch=ch)
-    record_scrubs = R.decision_record_scrubs(ORG, NS, "k1", [_UUID])
+    await R.kind_records(key, ["decision", "hypothesis"], ch=ch)
+    record_scrubs = R.kind_record_scrubs(ORG, NS, "k1", [_UUID], ["decision", "hypothesis"])
     await R.run_scrubs(record_scrubs, apply=False, ch=ch)
     for s in record_scrubs:
         await ch.execute(s.update_sql(), params=s.params)
@@ -1459,7 +1459,8 @@ async def _user_correction_reads(ch: RecordingCH, v: dict[str, Any]) -> None:
     )
     # A person's catch-up position in a code namespace (code.catch_up)
     await read_receipts.cursor_watermark(ORG, NS, "code_catch_up", "prefix:src/", "alice", ch=ch)
-    await namespaces.user_corrections_switch(ORG, NS, ch=ch)
+    await namespaces.switch(ORG, NS, "user_corrections", ch=ch)
+    await namespaces.switch(ORG, NS, "link_suggestions", ch=ch)
     await user_corrections.corrections(
         ORG,
         NS,
@@ -1695,6 +1696,16 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await upstream_reads.decision_lapses_since(
         ORG, NS, LapseCursor(at, keys[0]), until=at + _dt.timedelta(minutes=10), limit=2_000, ch=ch
     )
+
+
+async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The decisions a document drafted from code lists and counts for its scope, each on
+    its own statement (`scope_decided`, `scope_undecided_count`)."""
+    from server.memory.store import code_plane_reads
+
+    where = {"path": "svc", "exact": "", "prefix": "svc/"}
+    await code_plane_reads.scope_decided(ORG, NS, **where, limit=200, ch=ch)
+    await code_plane_reads.scope_undecided_count(ORG, NS, **where, ch=ch)
 
 
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2295,6 +2306,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.extractor_namespaces(refused=["x"], ch=ch)
     await store.unbacked_keys(ORG, NS, 500, after="k0", ch=ch)
     await store.unbacked_keys(ORG, NS, 500, doc=(NS, "a.md"), ch=ch)
+    await store.unbacked_keys(ORG, NS, 100, doc=(NS, "pr:github.com/a/b#7"), exact=True, ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
@@ -2302,6 +2314,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.cascade_counts(ORG, NS, source_name="drive", ch=ch)
     await store.source_decisions(ORG, NS, "drive", ch=ch)
     await store.orphans(ORG, ch=ch)
+    await store.last_versions(ORG, NS, ["k1"], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
 
@@ -2330,6 +2343,34 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.leg_state(ORG, ch=ch)
     identity = Identity(org=ORG, namespace=NS, agent=AGENT, user_id="-", session_id="-")
     await history.versions_by_hashes(identity, "k1", ["a" * 64, "b" * 64], ch=ch)
+
+
+async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The review queue's keyset reads (`server.memory.store.review_queue`): S-Q1's waiting
+    keys with the default filters, then with every filter and a cursor, and its counts alone;
+    then S-Q2's marked keys, with and without a key and a cursor."""
+    from server.memory.store import review_queue as store
+
+    since = _dt.datetime(2026, 1, 2, 3, 4, 5)
+    after = (_dt.datetime(2026, 2, 1), "decision:k1")
+    bare = store.QueueFilters(origins=("meeting", "chat"), since=since)
+    every = store.QueueFilters(
+        origins=("meeting",),
+        since=since,
+        source="zoom",
+        source_uri="zoom://weekly",
+        memory_key="decision:k1",
+        has_check_flags=True,
+        needs_evidence=True,
+        participant_mine=True,
+    )
+    aliases = ("ana@example.com",)
+    await store.queue_keys(ORG, NS, bare, aliases=aliases, after=None, limit=25, ch=ch)
+    await store.queue_keys(ORG, NS, every, aliases=aliases, after=after, limit=25, ch=ch)
+    unflagged = replace(bare, since=None, has_check_flags=False)
+    await store.queue_keys(ORG, NS, unflagged, aliases=(), after=None, limit=0, ch=ch)
+    await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
+    await store.marked_keys(ORG, NS, memory_key="decision:k1", after=after, limit=25, ch=ch)
 
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3208,6 +3249,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "scope_decisions.reads",
+            "server.memory.store.code_plane_reads",
+            _scope_decision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "user_corrections.reads",
             "server.memory.store.user_corrections",
             _user_correction_reads,
@@ -3279,6 +3328,7 @@ def cases() -> list[Case]:
     out.append(
         Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
     )
+    out.append(Case("review_queue", "server.memory.store.review_queue", _review_queue, {}))
     out.append(
         Case("deleted_documents", "server.knowledge.store.deletions", _deleted_documents, {})
     )

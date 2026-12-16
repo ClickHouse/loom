@@ -196,4 +196,36 @@ Confirm, correct or mark wrong a decision, or withdraw your own confirmation or 
 | `reopened` | `bool` | True when this withdraw reopened a decision marked wrong. |
 | `as_admin` | `bool` | True when a namespace admin's withdraw undid another person's mark. |
 
+## `decision.review_queue`
+
+The discussion decisions of `namespace` that wait for a person, newest item first; with marked_wrong, the decisions whose mark stands, newest mark first.
+
+`POST /v1/decision.review_queue` · MCP `loom_decision_review_queue` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `origin` | `Literal['meeting', 'chat'] \| None` | `None` | meeting or chat; unset lists both (with marked_wrong, every origin). |
+| `source` | `str` | `''` | Only decisions mined from this source's documents (its name); '' lists every source. |
+| `has_check_flags` | `bool \| None` | `None` | true: only decisions with check flags not yet checked; false: only those with none. |
+| `needs_evidence` | `bool \| None` | `None` | true: only decisions a steward asked evidence for; false: only those without. |
+| `participant_mine` | `bool` | `False` | Only decisions from meetings and Slack conversations whose recorded emails of the people in them include one of your verified emails. |
+| `window_days` | `int` | `30` | Days back from now by the meeting's or conversation's time (0 lists every one; default 30). |
+| `source_uri` | `str` | `''` | Only decisions mined from the document at this address (a meeting's or a Slack conversation's source_uri); '' lists every one. |
+| `memory_key` | `str` | `''` | Only the decision under this memory_key (its one row; send window_days 0 to find it at any date); '' lists every one. |
+| `marked_wrong` | `bool` | `False` | true: the decisions marked wrong whose mark stands, newest mark first, from every origin (meetings, Slack, documents, recorded decisions), instead of those waiting for review; only `origin`, `memory_key`, `include_quotes`, `limit` and… |
+| `include_quotes` | `bool` | `False` | Also answer up to 5 other supporting quotes of each decision. |
+| `limit` | `int` | `20` | Decisions per page (1-100, default 20). |
+| `cursor` | `str` | `''` | The `next_cursor` of the page before; '' reads the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rows` | `list[QueueRow]` | Newest meeting or conversation first; with marked_wrong, newest mark first. |
+| `total` | `int` | About how many decisions the filters select, all pages: an upper bound, since a page drops the rows it finds confirmed or changed since the count was read. |
+| `participant_items` | `int` | Of `total`, those from meetings and Slack conversations you took part in (matched by your verified emails); 0 with marked_wrong. |
+| `older_total` | `int` | When a window is set and the first page holds nothing: about how many decisions the same filters select outside the window (window_days 0 lists them); 0 otherwise. |
+| `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
+| `degraded` | `list[str]` | Reads that failed and what they left out, as "<plane>: <effect>" notes. |
+
 <!-- prettier-ignore-end -->

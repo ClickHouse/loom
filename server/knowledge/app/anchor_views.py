@@ -44,7 +44,11 @@ from server.knowledge.domain.anchor_grammar import (
 from server.knowledge.domain.anchor_plan import derived
 from server.knowledge.domain.anchor_rows import AnchorRow
 from server.knowledge.domain.chunking import Chunk
-from server.knowledge.domain.document_links import LinkWarning
+from server.knowledge.domain.document_links import (
+    LinkWarning,
+    ReplacesKey,
+    ReplacesWarningCode,
+)
 from server.knowledge.domain.sections import (
     DOCUMENT_KEY,
     DocSection,
@@ -159,10 +163,11 @@ def warning_out(w: AnchorWarning) -> AnchorWarningOut:
 
 
 def link_warning_out(w: LinkWarning) -> LinkWarningOut:
-    """`w` on the wire, with its sentence."""
+    """A frontmatter replaces warning `w` on the wire, with its sentence; a `decisions`
+    warning is no such warning and fails validation."""
     return LinkWarningOut(
-        code=w.code,
-        key=w.key,
+        code=cast(ReplacesWarningCode, w.code),
+        key=cast(ReplacesKey, w.key),
         declared=w.declared,
         detail=w.detail,
         message=mark_notes.link_warning_text(w),

@@ -68,12 +68,21 @@ Commands fall into three kinds:
     holds, the command refuses (exit 2) before it reads a session or sends a request; a run
     that resolves no server, the `--dry-run` or `--list` of `ingest-transcript --file`, is
     not refused. A session's token is sent only to the server it signed in to, and is
-    refreshed once when that server answers 401. A stored session that cannot give a token
-    ends the command (exit 1): no saved token stands in for it. The session is read through
-    the Python SDK (`pip install clickhouse-loom`); without it these commands resolve in
-    the hooks' order and refuse `--profile`. `memory-search` and the `knowledge source`,
-    `knowledge vector-search`, `knowledge schema-checks` and `knowledge query-history`
-    commands print after their text, on standard error,
+    refreshed once when that server answers 401. It is sent without the white space at its
+    ends. When the token a command reads as it starts holds a character outside printable
+    ASCII, the command ends (exit 1) before a request is built, with the reason the SDK's
+    commands print, which names `login:<profile>` and holds no part of the token. When that
+    token is only white space it is no token: the command goes on as one that found none (it
+    sends no `Authorization` header, or refuses with `not signed in` and a `loom login` line,
+    exit 2), and no saved
+    token stands in for it. A token a refresh answers that holds a character outside printable
+    ASCII is not sent: its reason is printed and the 401 stands. A stored session that cannot
+    give a token ends the command (exit 1): no saved token stands in for it. The session is
+    read through the Python SDK (`pip install clickhouse-loom`), which must be of the same
+    release as the server package (from a clone, `pip install ./sdk/python`); without the SDK these
+    commands resolve in the hooks' order and refuse `--profile`. `memory-search` and the
+    `knowledge source`, `knowledge vector-search`, `knowledge schema-checks` and
+    `knowledge query-history` commands print after their text, on standard error,
     `not applied by the server: <field>, ...` for a field the server served the call without
     and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
     answer printed holds both, and `knowledge source search --json`, which prints the `live`
@@ -361,6 +370,46 @@ The exit code:
   handed to gh, a refusal of the server, a server out of reach, or a server that does not
   serve `decision.pr_block`.
 
+### Draft a document from code
+
+```bash
+loom docs from-code services/upload --repo acme/shop
+loom docs from-code services --tree --repo acme/shop
+loom docs from-code src --repo acme/shop --namespace team-arch
+```
+
+`loom docs from-code` drafts a cited document of a directory or a file from the code
+index with [`code.draft_doc`](../features/code-index/operations.md#draft-a-document-from-code),
+held as a draft until a person publishes it. The repository is `--repo`, else the
+checkout's origin; the path defaults to the root. The draft goes in the repository's
+trunk code namespace, where a maintainer publishes it, unless `--namespace` names a
+namespace you write.
+
+```text
+$ loom docs from-code services/upload --repo acme/shop
+code-doc:services/upload in code-shop  draft 7f3a9c1e  41 facts, 41 citations checked, 0 dropped, purpose from README
+Held as a draft; nobody's search returns it until a maintainer of acme/shop publishes it.
+Review:  loom docs diff 7f3a9c1e --uri knowledge:code-shop/code-doc:services/upload
+Publish: loom docs publish 7f3a9c1e --uri knowledge:code-shop/code-doc:services/upload
+```
+
+`--tree` drafts one document per module under the path, 10 a call, then an index page,
+and prints a row a document: `drafted`, `unchanged` (nothing changed since its last
+draft), `skipped` (a person rejected a draft at the same inputs) or `not drafted` (people
+edited it since its last draft). A skipped or edited row prints the command that drafts
+that one path anyway, with `--again` or `--replace-edits`; each acts on every document of
+a call, and an index page's command runs the whole tree again. The last line is the
+command that goes on, with `--resume` and the `--namespace`, `--again` and
+`--replace-edits` given, after how many modules are left (the count ends in `+` past 2,000
+modules) or why the call stopped: a drafts cap. One line follows for each part left out,
+such as a purpose no model wrote over the namespace's daily cost cap. `--json` prints the
+server's answer.
+
+The command exits 0 when the server answered, whatever it drafted, and 2 when it could
+not run: no repository named outside a checkout, a refusal of the server (the server's
+sentence names what to pass or whom to ask), or a server that does not serve
+`code.draft_doc`.
+
 ### Export and import
 
 ```bash
@@ -510,7 +559,7 @@ python scripts/codegen/docs_reference.py
 | `loom code crossref` | SQL/shell test -> implementing C++ reference pass (writes code_test_map method=content_reference; idempotent). | `--org`, `--namespace` |
 | `loom code coverage-import` | Import the newest per-test line coverage run of the configured source (writes code_test_map method=coverage and code_coverage_files). | `--org`, `--namespace`, `--dry-run` |
 | `loom code export-pairs` | Export (query -> acted-on unit, hard negatives) retrieval pairs from real traffic (trace x outcome join) for embedder/reranker fine-tuning. | `--org`, `--namespace`, `--days`, `--out` |
-| `loom code backfill-prs` | Merged-PR history from GitHub or a Forgejo host. | `--org`, `--namespace`, `--months`, `--max-prs` |
+| `loom code backfill-prs` | Merged-PR history from GitHub, a Forgejo host or the git history. | `--org`, `--namespace`, `--months`, `--max-prs` |
 | `loom code repack` | Regenerate context packs for recently merged PRs in the current pack shape. | `--org`, `--namespace`, `--days`, `--limit`, `--dry-run` |
 | `loom code describe` | LLM contextual one-liners for top-PageRank chunks. | `--org`, `--namespace`, `--top-pct`, `--limit`, `--max-usd`, `--suffix`, `--prefix`, `--concurrency` |
 | `loom code answers-purge` | Tombstone stored code.ask answers. | `--llm-model`, `--all`, `--apply`, `--dry-run`, `--org`, `--namespace` |
@@ -530,13 +579,14 @@ python scripts/codegen/docs_reference.py
 | `loom code lint-instructions` | Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/.md, skills) whose path or symbol references no longer resolve at the clone's head, and copies `loom instructions sync`… | `--org`, `--namespace`, `--file`, `--glob`, `--symbols`, `--all`, `--json`, `--fail-on-stale` |
 | `loom decisions` | Decision records mined from documents. |  |
 | `loom decisions extract` | Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and… | `--org`, `--namespace`, `--source-uri`, `--repo`, `--into`, `--max-per-section`, `--window-chars`, `--apply`, `--dry-run` |
+| `loom decisions extract-pr` | Read one merged pull request's description into decision records, as read-back would: its title and description without the Loom decisions block, HTML comments, checkbox lines and CI blocks, at most… | `--org`, `--namespace`, `--pr`, `--apply`, `--dry-run` |
 | `loom knowledge` | Knowledge documents, their sources and their schema checks (`loom docs` reaches a server from any terminal with your stored session). |  |
 | `loom knowledge sync` | Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no… | `--org`, `--namespace`, `--source`, `--full` |
 | `loom knowledge source` | A namespace's document sources, over a running server. |  |
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
 | `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list and its mined decisions (knowledge.source.inspect). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
-| `loom knowledge source add` | Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--meeting-id`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified` |
+| `loom knowledge source add` | Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--meeting-id`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--retention-days`, `--retention-scope`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified` |
 | `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item-json`, `--include`, `--remove-link`, `--remove-item-json`, `--read-again`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified` |
 | `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file` |
 | `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
@@ -745,7 +795,8 @@ python scripts/codegen/docs_reference.py
 | `loom proposals reject` | reject one key by its hash, or each line of a batch file | `--namespace`, `<KEY>`, `--sha256`, `--from`, `--reason`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
 | `loom proposals reopen` | reopen one key by its hash, or each line of a batch file | `--namespace`, `<KEY>`, `--sha256`, `--from`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
 | `loom proposals review-policy` | print the namespace's review rule, or set it | `--namespace`, `<value>`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom review` | Read a meeting or chat decision with the quote it was mined from, and confirm, edit, mark wrong or withdraw by the hash of the text you read (`loom review --help`). |  |
+| `loom review` | List the meeting and Slack decisions that wait for review, read one with the quote it was mined from, and confirm, edit, mark wrong or withdraw by the hash of the text you read (`loom review --help`). |  |
+| `loom review list` | list the meeting and Slack decisions that wait for a person, newest first | `--namespace`, `--origin`, `--source`, `--source-uri`, `--key`, `--mine`, `--with-check-flags`, `--needs-evidence`, `--window-days`, `--all-dates`, `--marked-wrong`, `--quotes`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
 | `loom review show` | print a decision with its quote, check flags, confirmation and content_sha256 | `<MEMORY_ID>`, `--namespace`, `--save`, `--history`, `--json`, `--org`, `--server`, `--profile` |
 | `loom review confirm` | confirm a decision as written, by the hash of the text you read | `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
 | `loom review correct` | edit a decision's outcome, reasoning or alternatives and confirm it, by the hash of the text you read | `--outcome`, `--reasoning`, `--alternative`, `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
@@ -825,6 +876,7 @@ python scripts/codegen/docs_reference.py
 | `loom docs confirm` | record that a section still holds after the change you read | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--section`, `--document`, `--seen`, `--seen-revision`, `--seen-decision`, `--mark`, `--row`, `--commit`, `--moved`, `--body`, `--returned`, `--note` |
 | `loom docs covering` | list the document sections that describe a file or a symbol, nearest first | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<path>`, `--symbol`, `--changed`, `--repo`, `--in`, `--limit` |
 | `loom docs check` | check stored documents, or the Markdown files of this checkout before they merge | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--changed`, `--local`, `--codes` |
+| `loom docs from-code` | draft a document of a directory or file from the code index (a person publishes it) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<path>`, `--repo`, `--tree`, `--resume`, `--again`, `--replace-edits` |
 | `loom docs enable` | turn a repository's Markdown files into documents (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--repo`, `--paths` |
 | `loom docs recheck-hidden` | re-extract documents from their stored originals to check them for hidden text | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--apply`, `--resume` |
 | `loom docs drafts` | list the agents' document drafts waiting for review | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--mine` |

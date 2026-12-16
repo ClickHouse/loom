@@ -18,13 +18,15 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertMode, hostEnv, withTmpdir } from "./host-env.mjs";
 import { removeSandbox } from "./hook-sandbox.mjs";
-import { RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
+import { PROMPT_HOOK_ANSWER_MS, RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
 import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
 import { appendChecks } from "../lib/run-checks.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import { takeLease } from "../lib/cursor-lease.mjs";
+import { noticesPath, readNotices } from "../lib/save-report.mjs";
 import { JOURNAL_MAX_CHARS, appendTurn, journalPath } from "../lib/turn-journal.mjs";
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
@@ -2844,6 +2846,187 @@ test("an off session reports only its turn and wait", async () => {
         ["", false],
       ],
     );
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+// --- loom: save ------------------------------------------------------------
+
+const started = (n) =>
+  `Loom: saving this session's last ${n} turns now. Loom reports what was kept at your next prompt.`;
+const KEPT = "Loom kept 1 memory from your save: Use one header a line.";
+const PENDING = "Loom: your save is still being processed; the result comes with a later prompt.";
+
+/** Write `events` to the sandbox session's notices file, as hand-offs and flushers do. */
+function notices(box, events) {
+  const file = noticesPath(SESSION, { tmp: box.tmp });
+  for (const ev of events) fs.appendFileSync(file, `${JSON.stringify(ev)}\n`, { mode: 0o600 });
+}
+
+/** A save `id` sent a minute ago, its flusher running for ten more, and, unless `outcome` is null, what it kept. */
+function savedEarlier(box, id = "aaaaaaaaaaaa", outcome = { n: 1, proposed: 0 }) {
+  const at = Date.now() - 60_000;
+  notices(box, [
+    { e: "sent", id, trigger: "save", n: 4, at, exit_at: at + 600_000 },
+    ...(outcome
+      ? [{ e: "done", id, ...outcome, titles: [{ t: "Use one header a line", scope: "" }], keys: ["k1"], at }]
+      : []),
+  ]);
+}
+
+const prompt = (box, url, text, extra) =>
+  runLauncher(["UserPromptSubmit"], env(box, url, extra), payload("UserPromptSubmit", box, { prompt: text }));
+
+/** The window a save posted: its body. */
+const savedWindow = (loom) =>
+  JSON.parse(
+    loom.bodies.find((b) => b.op === "memory.set_from_messages" && JSON.parse(b.raw).defer === false)?.raw ?? "null",
+  );
+
+test("a bare save is blocked with its line and starts no recorder copy", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const r = await prompt(box, loom.url, "loom: save");
+    assert.equal(r.code, 0, r.stderr);
+    await arrived(loom, ["memory.set_from_messages"]);
+    const body = savedWindow(loom);
+    const [{ id }] = withTmpdir(box.tmp, () => readNotices(SESSION));
+    assert.ok(body.extra_tags.includes(`save:${id}`));
+    assert.deepEqual(JSON.parse(r.stdout), { decision: "block", reason: started(body.messages.length) });
+    assert.equal(
+      body.messages.some((m) => m.content.includes("loom: save")),
+      false,
+      "the switch line is not sent",
+    );
+    await quiet(box);
+    assert.deepEqual(
+      loom.ops.filter((op) => op.startsWith("run.")),
+      [],
+      "a blocked prompt starts no copy",
+    );
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("due notices ride on the next prompt that reaches the model", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    savedEarlier(box);
+    const r = await prompt(box, loom.url, "fix the bug");
+    const answer = JSON.parse(r.stdout);
+    assert.equal(answer.systemMessage, KEPT);
+    assert.ok(answer.hookSpecificOutput.additionalContext.startsWith(`${KEPT} Memory keys: k1.`));
+    // Told once.
+    assert.equal((await prompt(box, loom.url, "and the next")).stdout.includes("Loom kept"), false);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a blocked prompt delivers no notice", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    savedEarlier(box);
+    const help = JSON.parse((await prompt(box, loom.url, "loom: help")).stdout);
+    assert.equal(help.decision, "block");
+    assert.equal(help.reason.includes("Loom kept"), false);
+    assert.equal(JSON.parse((await prompt(box, loom.url, "fix the bug")).stdout).systemMessage, KEPT);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("Claude Code: a save with lines after it gets no pending line on its own prompt", async () => {
+  const box = sandbox();
+  // The save is refused at once: its outcome may be written before the hook answers, and still waits.
+  const loom = await heldLoom({
+    refuse: (op) => (op === "memory.set_from_messages" ? { status: 422, body: { detail: { code: "X" } } } : null),
+  });
+  loom.release();
+  try {
+    const r = await prompt(box, loom.url, "loom: save\nfix the bug");
+    await arrived(loom, ["memory.set_from_messages"]);
+    const answer = JSON.parse(r.stdout);
+    const line = started(savedWindow(loom).messages.length);
+    assert.equal(answer.systemMessage, line);
+    assert.ok(answer.hookSpecificOutput.additionalContext.startsWith(line));
+    await until(() => withTmpdir(box.tmp, () => readNotices(SESSION)).some((ev) => ev.e === "failed"));
+    const next = JSON.parse((await prompt(box, loom.url, "next")).stdout);
+    assert.match(next.systemMessage, /^Loom: the save failed \(X\)\./);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("the next prompt says the save is pending once", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    savedEarlier(box, "bbbbbbbbbbbb", null);
+    const first = JSON.parse((await prompt(box, loom.url, "fix the bug")).stdout);
+    assert.equal(first.systemMessage, PENDING);
+    assert.equal((await prompt(box, loom.url, "and the next")).stdout.includes(PENDING), false);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a save with lines after it answers within 28 s when every waited script runs past its wait", async () => {
+  const box = sandbox();
+  indexed(box);
+  // The lookups are held; the save's post and its report answer.
+  const loom = await heldLoom({ now: ["memory.set_from_messages", "memory.list", "session.brief_save"] });
+  try {
+    // At this bound each lookup holds past 30 s, and so would each wait (2 bounds + 9 s) uncapped.
+    const t0 = Date.now();
+    const r = await prompt(box, loom.url, "loom: save\nwhere are merges scheduled?", {
+      ...POINTERS,
+      LOOM_HOOK_TIMEOUT_MS: "40000",
+    });
+    const took = Date.now() - t0;
+    assert.ok(took < 30_000 && took >= PROMPT_HOOK_ANSWER_MS - 3000, `answered after ${took} ms`);
+    await arrived(loom, ["memory.set_from_messages"]);
+    assert.equal(JSON.parse(r.stdout).systemMessage, started(savedWindow(loom).messages.length));
+    loom.release();
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("the closing exit does not cut a switch action", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    // Another hand-off holds the memory lease: the save waits 2 s for it.
+    takeLease("memory", SESSION, { trigger: "Stop", holdMs: 600_000, now: Date.now() - 5 * 60_000, tmp: box.tmp });
+    const r = await prompt(box, loom.url, "loom: save\nfix the bug", { LOOM_HOOK_EXIT_MS: "500" });
+    assert.equal(
+      JSON.parse(r.stdout).systemMessage,
+      "Loom: nothing to save. Loom took this session's turns 5 minutes ago; they can take a minute to be findable.",
+    );
+    await quiet(box);
   } finally {
     await loom.close();
     await removeSandbox(box);
