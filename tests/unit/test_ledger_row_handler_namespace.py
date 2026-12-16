@@ -413,8 +413,9 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
     checked and that is not addressed by a row's id; or when it does not name the row of
     a call the gate admitted under no namespace, or of `memory.verify` and
     `memory.apply_everywhere`, whose `namespace` the handler reads only with a key, or of
-    `decision.review`, whose `namespace` is the one the caller works in; or when a note
-    changes the org of a row."""
+    `decision.review`, whose `namespace` is the one the caller works in; or when the row
+    of a `decision.review` mark holds its `reason` before a note names the decision's
+    namespace, or leaves it out once one does; or when a note changes the org of a row."""
 
     def no_namespace_admitted() -> None:
         assert _namespace("memory.update_by_id") == "-"
@@ -445,11 +446,17 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
     _in_request(("o", "-"), no_namespace_admitted)
 
     def a_namespace_admitted() -> None:
-        request_work.note_row_namespace("o", "n")
         body = {"org": "o", "namespace": "default-ns", "memory_id": _MID}
+        mark = {**body, "action": "reject", "reason": _TEXT}
+        # Until its lookup names the decision's namespace, a mark's row holds no reason.
+        assert ledger_arguments("decision.review", mark, failed=False) == {
+            k: v for k, v in mark.items() if k != "reason"
+        }
+        request_work.note_row_namespace("o", "n")
         for name in ("memory.verify", "memory.apply_everywhere", "decision.review"):
             assert _namespace(name, body) == "n", name
         assert _namespace("stewardship.review", body) == "default-ns"
+        assert ledger_arguments("decision.review", mark, failed=False) == mark
 
     _in_request(("o", "default-ns"), a_namespace_admitted)
 
@@ -1069,6 +1076,60 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     assert left == [None]
 
 
+@pytest.mark.parametrize("write", ["a correction", "a mark"])
+def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_noted(
+    monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """Fails when `decision.review`, whose lookup noted the namespace that holds the
+    decision, reads the head again after the write of a correction or of a mark, finds it
+    gone, and leaves that namespace noted for its ledger row: the call answers with the
+    not-found error of an id no namespace holds, and its row is filed as that one's."""
+    head = _held_row(**_DECISION)
+    sha = "0" * 64
+
+    async def _gone(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _writer(*_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(
+            agent=head.agent,
+            user_id=head.user_id,
+            session_id=head.session_id,
+            record_json=json.dumps({"outcome": "as recorded"}),
+            created_at=head.created_at,
+        )
+
+    async def _unwritten(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(decision_review, "_head", _gone)
+    monkeypatch.setattr(decision_review, "live_writer_record", _writer)
+    monkeypatch.setattr(decision_review, "rewrite_decision", _gone)
+    monkeypatch.setattr(decision_review, "reject_by_identity", _unwritten)
+
+    async def reviewed() -> tuple[str, str] | None:
+        request_work.begin()
+        request_work.note_row_namespace("o", "n")  # as the lookup of the decision does
+        if write == "a correction":
+            review = DecisionReviewInput(
+                org="o",
+                namespace="mine",
+                memory_id=_MID,
+                action="correct",
+                if_match_sha256=sha,
+                fields={"outcome": "as corrected"},
+            )
+            written = decision_review._correct(review, head, [], "human:reviewer", sha, False)
+        else:
+            mark = SimpleNamespace(review_id="r1")
+            written = decision_review._write_reject(head, [], mark, sha, undo=False)
+        with pytest.raises(NotFoundError, match=decision_review._NOT_FOUND):
+            await written
+        return request_work.row_namespace()
+
+    assert asyncio.run(reviewed()) is None
+
+
 def _filed_as(row: Any, memory_id: str) -> tuple[Any, ...]:
     """A row's identity and its arguments, but for the id it names and the call's digest."""
     assert row.args["memory_id"] == memory_id
@@ -1139,12 +1200,21 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     }
 
 
+# The function of its handler's module in which an op finds the namespace of the row it
+# acts on, where that is not the handler itself.
+_FINDS_THE_ROW_IN = {"decision.review": "_reviewed_row"}
+
+
 def test_every_op_by_id_that_takes_text_files_its_row_through_its_handlers_check() -> None:
     """Fails when an op addressed by a row's id that takes a text-class argument has a
-    handler that neither finds the row's namespace through `namespace_for_id` nor passes
-    `files_row=True` to its check, so its served row would hold no text; or when such an
-    op's input has a `namespace` field, whose row the gate places and whose call by key
-    would then lose its text: whoever adds one decides where its row is filed."""
+    handler that neither finds the row's namespace through `namespace_for_id` (itself, or
+    in the lookup `_FINDS_THE_ROW_IN` names) nor passes `files_row=True` to its check, so
+    its served row would hold no text; or when such an op's input has a `namespace` field
+    the gate checks, or one beside a `memory_id` it does not require, so a call by key is
+    filed where the gate placed it and would lose its text: whoever adds one decides where
+    its row is filed. `decision.review` has a `namespace` the gate does not check, the one
+    the caller works in, and requires `memory_id`: each served call is filed where the
+    decision is."""
     takes_text = [
         op
         for op in ALL_OPERATIONS
@@ -1152,10 +1222,17 @@ def test_every_op_by_id_that_takes_text_files_its_row_through_its_handlers_check
     ]
     assert sorted(op.name for op in takes_text) == [
         "blacklist.remove",
+        "decision.review",
         "memory.redact",
         "memory.update_by_id",
     ]
     for op in takes_text:
-        source = inspect.getsource(inspect.unwrap(op.handler))
+        handler = inspect.unwrap(op.handler)
+        source = inspect.getsource(handler)
+        if lookup := _FINDS_THE_ROW_IN.get(op.name):
+            assert f"await {lookup}(" in source, op.name
+            source = inspect.getsource(getattr(inspect.getmodule(handler), lookup))
         assert "namespace_for_id(" in source or "files_row=True" in source, op.name
-        assert "namespace" not in op.input_model.model_fields, op.name
+        fields = op.input_model.model_fields
+        by_id_alone = "memory_id" in fields and fields["memory_id"].is_required()
+        assert "namespace" not in fields or (op.skip_namespace_authz and by_id_alone), op.name

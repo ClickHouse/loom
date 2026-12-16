@@ -984,7 +984,7 @@ async def _correct(
         raise _changed(await _head(head.org, head.namespace, str(head.memory_id))) from None
     new = await _head(head.org, head.namespace, str(head.memory_id))
     if new is None:
-        raise NotFoundError(_NOT_FOUND, memory_id=str(head.memory_id))
+        raise _not_found(str(head.memory_id))
     record = _new_record(
         new,
         records,
@@ -1034,7 +1034,7 @@ async def _write_reject(
     if undo:
         await _not_applied(head, records, record, "gone" if fresh is None else "changed")
     if fresh is None:
-        raise NotFoundError(_NOT_FOUND, memory_id=mid)
+        raise _not_found(mid)
     raise _changed(fresh)
 
 

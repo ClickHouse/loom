@@ -188,9 +188,10 @@ namespace of such a row and never its org, and only in the org the row is filed 
 call answered as for an id no namespace holds (a row outside the caller's read scope, past
 its retention or gone) is filed as the gate admitted it. Until a handler has named that
 namespace, the row of an op addressed by a row's id holds no text-class argument (the
-`value` of `memory.update_by_id`, the `reason` of `memory.redact` and `blacklist.remove`):
-whether the namespace is restricted is not known there, and a restricted namespace's row
-holds none. Before admission the row takes an `org` or a `namespace` only where the
+`value` of `memory.update_by_id`, the `reason` of `memory.redact`, `decision.review` and
+`blacklist.remove`): whether the namespace is restricted is not known there, and a
+restricted namespace's row holds none. Before admission the row takes an `org` or a
+`namespace` only where the
 op's input has the field, and takes no org the token may not act in; a namespace sent with
 an org the row does not take names nothing either. An org that stays absent is the token's
 own, or with no token the install's own on a single-user server. A row whose org is still
