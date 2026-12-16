@@ -247,7 +247,7 @@ class StatusMixin(CodeRepoBase):
         )
         # A text file's extension rides the join (`lang_text._ext` lower-cases), so the
         # scan that counts each language's symbols also names, on the text row of a tier,
-        # the extensions whose files hold its symbols: Scala's, once a JVM upload applied.
+        # the extensions whose files hold its symbols: Scala's, once a JVM delta applied.
         symbols = await self._ch.query_all(
             """
             SELECT f.lang AS lang, toString(s.tier) AS tier, count() AS symbols,

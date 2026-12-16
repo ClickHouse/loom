@@ -24,6 +24,7 @@ const TIER_NAME: Record<string, string> = {
   typescript: "TypeScript compiler tier",
   go: "Go compiler tier",
   python: "Python compiler tier",
+  jvm: "JVM compiler tier",
   clang_full: "C++ full re-index",
 };
 
@@ -42,6 +43,7 @@ const KIND_WORD: Record<string, string> = {
   harness: "indexer failed",
   module: "module failed to build",
   dependency_unavailable: "dependency unavailable",
+  jvm_not_built: "no build root built",
   unknown: "unclassified error",
 };
 
@@ -54,8 +56,9 @@ export function kindWord(kind: string): string {
   return KIND_WORD[kind] ?? (kind || "unclassified error");
 }
 
-/** The tiers that left out a part they cannot fetch on this host (`unavailable`): a
- *  note with its fix, not a failure. */
+/** The tiers that left out a part they could not build (`unavailable`: a dependency
+ *  they cannot fetch on this host, or no build root built): a note with its fix, not a
+ *  failure. */
 export function unavailableTiers(rows: TierHealth[] | undefined): TierHealth[] {
   return (rows ?? []).filter((t) => t.state === "unavailable");
 }

@@ -1346,8 +1346,9 @@ def _delta_out_build(tmp_path: Path):
 
 
 def test_a_standalone_offline_run_still_sandboxes_its_build(tmp_path: Path) -> None:
-    """DELTA_OUT is offline output: no worker of this deployment runs the harness
-    inside a repository job, so every build goes through jvm_build.py."""
+    """DELTA_OUT without JVM_JOB is offline output: no worker runs the harness inside a
+    repository job there (the worker sets JVM_JOB), so every build goes through
+    jvm_build.py."""
     assert "JVM BUILD JOB" in _delta_out_build(tmp_path)
 
 

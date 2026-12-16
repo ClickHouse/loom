@@ -1686,6 +1686,30 @@ class CodeSettings(BaseModel):
     # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
     # without the proxy or checksum database (a vanity import host). Empty = none.
     code_scip_go_private: str = ""
+    # JVM compiler-tier deltas: the repository's Maven build as one repository job
+    # (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for
+    # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a
+    # root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
+    # scip-java (scripts/install-jvm-toolchain.sh; in the image).
+    code_scip_jvm_delta_enabled: bool = False
+    # Seconds between JVM delta passes.
+    code_scip_jvm_delta_interval_seconds: int = 900
+    # The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path.
+    code_scip_java_path: str = "scip-java"
+    # Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only.
+    code_scip_jvm_bin_dir: str = ""
+    # Seconds the JVM delta harness may run before it is killed; also the pass deadline.
+    code_scip_jvm_delta_timeout_seconds: int = 7200
+    # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's.
+    # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's
+    # data memory.
+    code_scip_jvm_heap_mb: int = Field(default=4096, ge=512)
+    # Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>),
+    # marked as the tier's and never shared between repositories. What a pass downloads and
+    # writes there is removed after the pass. Give it its own directory, not one that holds
+    # HOME, the Loom install or Loom's data, nor one that is, holds or sits in
+    # code_scip_go_modcache.
+    code_scip_jvm_cache: str = "var/jvmcache"
 
     # --- PR history ---
     # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;

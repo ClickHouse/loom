@@ -72,8 +72,7 @@ class RepoConfig:
     scip_checkout_dir: str = ""
     # Which compiler-tier producer indexes this entry's checkout: "clang", "typescript",
     # "go", "python" or "jvm". One per entry, like the checkout. '' reads it from the
-    # tree's build manifests (producer_inference), which never infer "jvm": that tier is
-    # only named, and fed by uploads (`run_jvm_delta.sh`).
+    # tree's build manifests (producer_inference).
     scip_producer: str = ""
     # Further compiler tiers over the same tree, each in its own checkout
     # (`checkout_for`) so two producers never move one working tree under each other:

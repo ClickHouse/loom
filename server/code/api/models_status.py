@@ -121,10 +121,12 @@ class CodeTierHealth(BaseModel):
 
     # fetch | ingest | clang | typescript | go | python | jvm | clang_full (the weekly C++ full run)
     tier: str
-    state: str = "ok"  # ok | failing | unavailable (left out for a dependency it cannot fetch)
+    # ok | failing | unavailable (a note: left out for a dependency it cannot fetch, or no
+    # build root built)
+    state: str = "ok"
     # credential | pin_missing | submodule_url | egress | network | timeout | file_refused |
     # disk | git_lock | permission | harness | module | dependency_unavailable | cmake |
-    # unknown
+    # jvm_not_built | unknown
     kind: str = ""
     error: str = ""  # the end of the error output, credentials redacted
     fix: str = ""

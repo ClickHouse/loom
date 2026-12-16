@@ -130,7 +130,7 @@ pods that can lead the workers (loom.container). Mirrors COMPILER_TIER_SWITCHES 
 server/observability/problems.py; scripts/gates/helm_compiler_tiers.py fails when the
 two differ. A JSON array. */}}
 {{- define "loom.compilerTierNames" -}}
-["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
+["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_JVM_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
 {{- end -}}
 
 {{- /* Where a setting the chart guards is set instead: the root secret and its previous
