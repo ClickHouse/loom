@@ -525,7 +525,7 @@ def test_scip_java_found_in_bin_dir(
     tools, why = w._tools()
     assert tools is not None, why
     assert tools.scip_java == bin_dir / "scip-java"
-    dirs = w.JvmDirs(*(tmp_path / n for n in ("e", "e/work", "e/work/home", "m2", "m2u")))
+    dirs = w.JvmDirs(*(tmp_path / n for n in ("e", "e/work", "e/work/home", "m2", "m2u", "g")))
     env = w._harness_env(dirs, tools, repo_config(), None)
     assert env["SCIP_JAVA"] == str(bin_dir / "scip-java")
     (bin_dir / "scip-java").unlink()
@@ -829,8 +829,8 @@ async def test_full_run_empties_entry(host: _Host) -> None:
     host.on_harness = lambda co, b, h, dirs: seen.append(sorted(os.listdir(dirs.entry)))
     res = await _pass(_Repo(git_head=HEAD))
     assert not res.errors, res.errors
-    assert seen == [[tier_caches.MARKER, "m2", "m2-user", "work"]]
-    assert sorted(os.listdir(entry)) == [tier_caches.MARKER, "m2", "m2-user"]
+    assert seen == [[tier_caches.MARKER, "gradle", "m2", "m2-user", "work"]]
+    assert sorted(os.listdir(entry)) == [tier_caches.MARKER, "gradle", "m2", "m2-user"]
     assert os.listdir(entry / "m2") == []  # the caches start empty again
     assert tier_caches.marker_tier(entry) == "jvm"
 
@@ -953,7 +953,7 @@ async def test_entry_and_org_dir_modes(host: _Host) -> None:
 def _dirs(tmp_path: Path) -> w.JvmDirs:
     entry = tmp_path / "cache" / "org" / "code-jvm"
     work = entry / "work"
-    return w.JvmDirs(entry, work, work / "home", entry / "m2", entry / "m2-user")
+    return w.JvmDirs(entry, work, work / "home", entry / "m2", entry / "m2-user", entry / "gradle")
 
 
 def test_harness_env_holds_no_secret(
@@ -971,6 +971,7 @@ def test_harness_env_holds_no_secret(
     assert env["JVM_JOB"] == "1" and env["JVM_OWN_HOME"] == "1"
     assert Path(env["DELTA_OUT"]).parent == dirs.work
     assert env["JVM_M2"] == str(dirs.m2) and env["MAVEN_USER_HOME"] == str(dirs.m2_user)
+    assert env["JVM_GRADLE_HOME"] == str(dirs.gradle) == str(dirs.entry / "gradle")
     assert env["JAVA_HOME"] == str(host.tools.java_home)
     assert env["PATH"] == host.tools.path and env["MAVEN"] == "mvn"
 
@@ -1029,7 +1030,7 @@ async def test_caches_are_their_own_mounts(
     assert seen["timeout_s"] == 1234
     assert seen["readonly"] == host.tools.mounts
     # each cache a mount of its own; the entry, which holds the marker, in no list
-    assert seen["writable"] == [dirs.entry / "m2", dirs.entry / "m2-user"]
+    assert seen["writable"] == [dirs.entry / n for n in ("m2", "m2-user", "gradle")]
     assert dirs.entry not in seen["readonly"] and dirs.entry not in seen["writable"]
 
 
@@ -1662,6 +1663,74 @@ async def test_a_failure_after_the_note_still_rebuilds_on_higher_rules(
     assert repo.state[_KEY] == ""
 
 
+# The harness's lines for a Gradle root without its wrapper beside a Maven root that builds
+_NO_WRAPPER = "g (gradle: no gradlew wrapper; Gradle is not installed for the tier)"
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_root_beside_a_built_one_counts_on_the_pass(host: _Host) -> None:
+    """Each skip line is counted on the pass and logged, never a skip of the entry; the
+    left-out line gives the partly built note."""
+    host.out = f"{w.ROOT_SKIPPED}{_NO_WRAPPER}\n{w.LEFT_OUT}{_NO_WRAPPER}\n"
+    _delta_out(host, ["svc/src/main/java/A.java"])
+    repo = _Repo(git_head=HEAD)
+    res = await _pass(repo)
+    assert not res.errors, res.errors
+    assert res.roots_skipped == [f"code-jvm: {_NO_WRAPPER}"] and res.skipped == []
+    assert w._extras(res) == {"roots_skipped": 1}
+    note = repo.record()
+    assert (note.kind, note.error) == ("jvm_partly_built", _NO_WRAPPER)
+
+
+@pytest.mark.asyncio
+async def test_gradle_note_rebuilt_by_the_release_that_builds_gradle(host: _Host) -> None:
+    """A note written before Gradle roots built, under rules 1, at the current target: this
+    release's harness counts rules 2, so its first pass runs in full, and the Gradle root's
+    documents apply with no note line: the note and its key are gone."""
+    assert w._root_rules() == 2  # the harness's own, not a patched value
+    repo = _noted(_inputs(1, "mvn"))
+    assert repo.record().error == NOT_BUILT
+    gradle = ["app/src/main/kotlin/com/acme/Item.kt", "app/src/main/java/com/acme/Legacy.java"]
+    _delta_out(host, gradle)
+    res = await _pass(repo)
+    assert not res.errors, res.errors
+    assert host.harness == [("--full", HEAD)]
+    assert sorted(host.applied[-1][0].paths) == sorted(gradle)
+    assert repo.record().state == "ok" and repo.state[_KEY] == ""
+    assert repo.state["scip_commit_jvm"] == HEAD
+
+
+@pytest.mark.asyncio
+async def test_gradle_note_rebuilt_after_a_failure_at_the_upgrade(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under rules 1, C1 builds `svc` and notes `g`; C2 fails (`svc` broken), so a failing
+    record stands at the upgrade and the watermark stays at C1. This release's first pass,
+    at C3, clears the watermark and runs in full, not the window C1..C3 that would build
+    `svc` alone: `g`'s unchanged files get their documents."""
+    with monkeypatch.context() as earlier:
+        _rules(earlier, 1)
+        repo = _Repo(git_head=C1)
+        host.out = f"{w.LEFT_OUT}{LEFT_OUT}\n"
+        _delta_out(host, ["svc/src/main/java/A.java"])
+        assert not (await _pass(repo)).errors
+        assert repo.state[_KEY] == _inputs(1, "mvn")
+        host.on_harness, host.out = _fail, ""
+        repo.state["git_head"] = C2
+        assert (await _pass(repo)).errors
+    assert repo.record().failing and repo.state["scip_commit_jvm"] == C1
+    assert w._root_rules() == 2
+    repo.state["git_head"] = C3
+    rebuilt = ["svc/src/main/java/A.java", "g/src/main/java/G.java", "g/src/main/kotlin/K.kt"]
+    _delta_out(host, rebuilt)
+    res = await _pass(repo)
+    assert not res.errors, res.errors
+    assert host.harness[-1] == ("--full", C3)
+    assert sorted(host.applied[-1][0].paths) == sorted(rebuilt)
+    assert repo.state["scip_commit_jvm"] == C3 and repo.record().state == "ok"
+    assert repo.state[_KEY] == ""
+
+
 @pytest.mark.asyncio
 async def test_a_skip_after_the_rebuild_clears_nothing_again(
     host: _Host, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -1792,7 +1861,13 @@ async def test_an_entry_never_builds_a_root_its_prefixes_exclude(
         ">> jvm build: app (maven)"
     ]
     assert [line for line in lines if "tools2" in line] == [
-        ">> jvm root skipped: tools2 (gradle: not built by this Loom version)"
+        ">> jvm root skipped: tools2 (gradle: no gradlew wrapper; Gradle is not installed for "
+        "the tier)"
     ]
+    # a skipped root is counted on the pass, never a skip of the entry
+    assert res.roots_skipped == [
+        "code-jvm: tools2 (gradle: no gradlew wrapper; Gradle is not installed for the tier)"
+    ]
+    assert res.skipped == []
     assert w._note(out) is None
     assert repo.record().state == "ok"

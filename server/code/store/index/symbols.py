@@ -619,7 +619,7 @@ class SymbolsMixin(CodeRepoBase):
         """Paths a compiler-tier edge may not be read from as current: the fast tier
         wrote the file's row after the compiler tier last ran (the `.py` watermark,
         `scip_commit_py`, for a Python file when there is one, `scip_commit_jvm` for
-        `.java` / `.scala` when there is one, `scip_commit` otherwise), deleted the
+        `.java` / `.kt` / `.scala` when there is one, `scip_commit` otherwise), deleted the
         file, or holds no row for it, or the compiler tier's last delta for it skipped
         its document (a `SCIP_STALE_PREFIX` row). The fast tier writes a file row when
         the file's bytes change, so a row newer than the watermark is content the
@@ -630,8 +630,8 @@ class SymbolsMixin(CodeRepoBase):
         under every tier cut together (`_stale_read_groups`).
 
         The JVM watermark's time is when the fast tier reached the commit the build
-        indexed (the delta's `indexed_at`), not when its delta applied, and a Java or
-        Scala row is current for it when written before that second or at that commit
+        indexed (the delta's `indexed_at`), not when its delta applied, and a Java, Kotlin
+        or Scala row is current for it when written before that second or at that commit
         (`indexed_commit`): a row the fast tier wrote for a later commit while the
         build ran, in that same second too, is stale."""
         if not paths:
@@ -660,7 +660,8 @@ class SymbolsMixin(CodeRepoBase):
                 FROM loom.code_files FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-                  AND if((endsWith(path, '.java') OR endsWith(path, '.scala'))
+                  AND if((endsWith(path, '.java') OR endsWith(path, '.kt')
+                          OR endsWith(path, '.scala'))
                          AND t_jvm > toDateTime(0),
                          created_at < t_jvm OR (c_jvm != '' AND indexed_commit = c_jvm),
                          created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0),

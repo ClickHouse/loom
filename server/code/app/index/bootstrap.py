@@ -152,13 +152,15 @@ def restrict_dir(path: str) -> None:
     if not path:
         return
     with _chmod_failures(path):
-        st = os.stat(path)
+        st = os.lstat(Path(path))
+        if not stat.S_ISDIR(st.st_mode):
+            return
         mode, want = stat.S_IMODE(st.st_mode), repo_dir_mode(st.st_gid)
         # A private directory only needs fixing when its group or others can use it; a
         # setgid bit or owner bits alone give nobody anything.
         if mode != want and (want != PRIVATE_DIR_MODE or mode & 0o077):
-            os.chmod(path, want)
-            _log_restricted(path, mode, want)
+            applied = set_repo_dir_mode(path)
+            _log_restricted(path, mode, applied)
 
 
 def restrict_entry(cfg: Any) -> None:

@@ -1753,7 +1753,8 @@ export function AddRepositoryDialog({
                 </Select>
                 <div className="text-xs text-text-muted mt-1">
                   A parser indexes the repository's files; a compiler tier adds exact cross-file calls on top. Left to
-                  the tree, the tier is detected from go.mod, tsconfig, CMakeLists, pyproject or pom.xml.
+                  the tree, the tier is detected from go.mod, tsconfig, CMakeLists, pyproject, pom.xml or a Gradle build
+                  file.
                 </div>
               </div>
             </div>

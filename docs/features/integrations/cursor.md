@@ -1,7 +1,7 @@
 ---
 description: Connect Cursor to Loom over MCP. Share project decisions across sessions, use indexed code, and choose a local or team MCP setup.
 seo:
-  title: Shared agent memory for Cursor with MCP
+  title: "Memory MCP for Cursor: shared project memory with ClickHouse Loom"
 ---
 
 # Cursor

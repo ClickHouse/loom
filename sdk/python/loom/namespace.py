@@ -20,9 +20,11 @@ if TYPE_CHECKING:
 class NamespaceRows(list[dict[str, Any]]):
     """One page of `NamespaceClient.list`: the registry rows in namespace-name order
     (it IS a ``list`` of rows), plus ``next_cursor``, which reads the next page and
-    is None when this page is the last."""
+    is None when this page is the last, and ``degraded``, what the listing left out
+    or could not read; empty when nothing was noted."""
 
     next_cursor: str | None = None
+    degraded: tuple[str, ...] = ()
 
 
 class NamespaceClient:
@@ -174,7 +176,9 @@ class NamespaceClient:
         """One page of the org's registry rows, `limit` at most. While the answer's
         `next_cursor` is set, call again with the same filters and
         `cursor=rows.next_cursor`. Raises `LoomError` when the server names `cursor`
-        in `ignored_args`: it answered the first page."""
+        in `ignored_args`: it answered the first page. A page whose `degraded` names
+        `identity: restricted_unread` holds no row because the restricted set could
+        not be read: it is not an empty org and not the end of a walk."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "active_only": active_only,
@@ -188,6 +192,7 @@ class NamespaceClient:
             raise LoomError("namespace.list: this server does not page; it answered the first page")
         rows = NamespaceRows(result["rows"])
         rows.next_cursor = result.get("next_cursor")
+        rows.degraded = tuple(str(x) for x in (result.get("degraded") or ()))
         return rows
 
     async def delete(self, *, namespace: str | None = None) -> dict[str, Any]:

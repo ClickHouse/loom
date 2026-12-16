@@ -1248,7 +1248,7 @@ async def test_the_block_and_the_hit_name_moved_code_only_from_current_readable_
     async def for_paths(*a: Any, **k: Any) -> list[dict[str, Any]]:
         return [link]
 
-    async def heads(org: str, memories: list[Any]) -> list[dict[str, Any]]:
+    async def heads(org: str, memories: list[Any], *, scope: Any) -> list[dict[str, Any]]:
         return [head]
 
     async def readable(org: str, nss: set[str]) -> set[str]:
@@ -1827,7 +1827,7 @@ async def test_the_served_block_names_the_definition_a_fix_record_is_linked_to(
     async def for_paths(*a: Any, **k: Any) -> list[dict[str, Any]]:
         return [link]
 
-    async def heads(org: str, memories: list[Any]) -> list[dict[str, Any]]:
+    async def heads(org: str, memories: list[Any], *, scope: Any) -> list[dict[str, Any]]:
         return [head]
 
     async def readable(org: str, nss: set[str]) -> set[str]:

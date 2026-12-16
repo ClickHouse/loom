@@ -37,7 +37,7 @@ import datetime
 import enum
 import types
 import typing
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -315,7 +315,9 @@ def _app() -> Iterator[_Env]:
         yield from _patched_app(monkeypatch)
 
 
-def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
+def _patched_app(monkeypatch: pytest.MonkeyPatch, *, real: Collection[str] = ()) -> Iterator[_Env]:
+    """The router and the MCP dispatch over every op, each with a stub handler but the ops
+    `real` names, which keep their own."""
     import server.auth.authz as authz
     import server.auth.bearer as bearer_mod
     import server.code.app.member_writes as member_writes
@@ -331,7 +333,7 @@ def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
 
         return dataclasses.replace(op, handler=_handler)
 
-    ops = [_stub(op) for op in ALL_OPERATIONS]
+    ops = [op if op.name in real else _stub(op) for op in ALL_OPERATIONS]
 
     def _verify(token: str) -> AuthInfo:
         if token not in _TOKENS:

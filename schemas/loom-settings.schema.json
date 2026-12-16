@@ -2146,7 +2146,7 @@
         "code_scip_jvm_delta_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "JVM compiler-tier deltas: the repository's Maven build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image)."
+          "description": "JVM compiler-tier deltas: the repository's Maven or Gradle build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml, settings.gradle(.kts) or build.gradle(.kts)). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image)."
         },
         "code_scip_jvm_delta_interval_seconds": {
           "default": 900,
@@ -2162,7 +2162,7 @@
           "default": 4096,
           "minimum": 512,
           "type": "integer",
-          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets."
+          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets."
         },
         "code_scip_lock_dir": {
           "default": "var/cron/locks",
@@ -7155,7 +7155,7 @@
           "default": 1.0,
           "minimum": 0,
           "type": "number",
-          "description": "Seconds before its lease ends that a publisher stops sending, for clock drift and the time a send takes to leave the process; under Postgres, shorter than both leases (`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`)."
+          "description": "Seconds before its lease ends that a publisher stops sending, for clock drift and the time a send takes to leave the process; under Postgres, shorter than both leases (`LOOM_PG_PUBLISH_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`)."
         },
         "pg_payload_clear_enabled": {
           "default": false,
@@ -7221,19 +7221,13 @@
           "default": 5,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them."
-        },
-        "pg_request_lease_seconds": {
-          "default": 5,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Seconds a request that sends rows to ClickHouse itself holds their delivery, past which it sends nothing more; a memory write also waits this long for the publication lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING."
+          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery and a session digest its delivery rows. At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
         },
         "pg_restore_batch_rows": {
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Memories one Postgres commit of a `namespace.restore` writes; each batch commits within a request's lease (`pg_request_lease_seconds`)."
+          "description": "Memories one Postgres commit of a `namespace.restore` writes; each batch commits within a writer's lease (`pg_publish_lease_seconds`)."
         },
         "pg_statement_timeout_ms": {
           "default": 5000,
