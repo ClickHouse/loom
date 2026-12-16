@@ -3477,10 +3477,15 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     closes that run's start; one of another run closes a start only with a census later
     than it by more than the clocks' skew, so two overlapping runs and one delayed receipt
     leave the later run's start open. One that names no run, an apply's or an older
-    build's, closes a start no later than its census. A start row as a request writes it
-    is read the same way."""
+    build's, closes a start no later than its census. The recovery worker's run closes the
+    request's start: the worker resumes a saga once its last checkpoint, written after the
+    start, is `stale_threshold_seconds` old on the server's clock, so the run's census is
+    at least that less twice the clocks' skew after the start. A start row as a request
+    writes it is read the same way."""
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import saga
+    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+    from server.erasure.workers.recovery import RecoveryConfig
     from server.observability.audit import audit_row
     from tests.unit import clickhouse_local
 
@@ -3503,6 +3508,8 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         row = audit_row(event, org, "n", "human:a", subject, ts=when)
         return _insert("audit_log", json.dumps(row | {"ts": at}, default=str))
 
+    stale = RecoveryConfig().stale_threshold_seconds - 2 * LEDGER_CLOCK_MARGIN_S
+    soonest = datetime(2026, 1, 2) + timedelta(seconds=stale)
     setup = [
         clickhouse_local.ddl("audit_log"),
         # Completed, with its receipt.
@@ -3619,6 +3626,18 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
             "s20",
             run="",
             verified_at="2026-01-02T00:00:05+00:00",
+        ),
+        # The request's run stops; the recovery worker's run takes its census as soon as
+        # the clocks let it.
+        audit("erasure.started", "e-29", "2026-01-02 00:00:00", "s21", run="e-29"),
+        audit("erasure.started", "e-29", f"{soonest:%Y-%m-%d %H:%M:%S}", "s21", run="r"),
+        audit(
+            "erasure.completed",
+            "e-29",
+            f"{soonest + timedelta(seconds=5):%Y-%m-%d %H:%M:%S}",
+            "s21",
+            run="r",
+            verified_at=f"{soonest:%Y-%m-%dT%H:%M:%S}+00:00",
         ),
     ]
     setup.append(audit("erasure.started", "e-11", "2025-12-01 00:00:00", "s8"))

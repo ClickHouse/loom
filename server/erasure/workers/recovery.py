@@ -34,7 +34,9 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class RecoveryConfig:
-    # No checkpoint for this long ⇒ stuck. Well past worst-case step duration.
+    # No checkpoint for this long ⇒ stuck. Well past worst-case step duration, and over
+    # three times the ledger's clock bound, so a run this worker resumes takes its census
+    # late enough to close the start of the run before it (`restore_carry._SESSIONS_OPEN`).
     stale_threshold_seconds: int = 300
     max_attempts: int = 5
     # Cap per pass so a backlog doesn't monopolize the CH connection.
