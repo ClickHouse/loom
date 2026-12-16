@@ -941,6 +941,64 @@ async def test_release_waits_for_the_renewal_in_flight_before_it_deletes(
         await lease.release()
 
 
+async def test_a_hung_renewal_loses_the_lease_without_holding_the_loop(
+    keeper: _BlockingKeeper,
+) -> None:
+    """A renewal hung on a statement is the usual reason the deadline just fired: the
+    discard that finds the lease lost must not `join` that thread on the event loop —
+    the loop keeps running and the holder is cancelled at the deadline, not when the
+    hang ends — while the release's delete still waits for the renewal in flight."""
+    lease = await leases.take("job", ttl_s=0.6)
+    assert lease is not None
+    keeper.slow_s = 0.8  # the first renewal is being sent for 0.8 s: past half the TTL
+    lost: list[bool] = []
+    lease.keep_renewed(on_lost=lambda: lost.append(True))
+    table = keeper.table
+    release_inflight: list[int] = []
+    real_execute = table.execute
+
+    async def execute_while_renewing(sql: str, params: Any = None, **kw: Any) -> None:
+        if sql == leases.LOCK_RELEASE:
+            release_inflight.append(keeper.inflight)
+        await real_execute(sql, params, **kw)
+
+    table.execute = execute_while_renewing  # type: ignore[method-assign]
+    gaps: list[float] = []
+
+    async def heartbeat() -> None:
+        while True:
+            tick = time.monotonic()
+            await asyncio.sleep(0.01)
+            gaps.append(time.monotonic() - tick)
+
+    beat = asyncio.create_task(heartbeat())
+    started = time.monotonic()
+    try:
+        for _ in range(100):
+            if keeper.inflight:
+                break
+            await asyncio.sleep(0.01)
+        assert keeper.inflight == 1  # the renewal thread is hung on a statement
+        for _ in range(500):
+            if lost:
+                break
+            await asyncio.sleep(0.01)
+        lost_after = time.monotonic() - started
+        assert lost and lease.lost
+        max_gap = max(gaps)
+        # The hung renewal ends at 0.8 s while the deadline fired near half the TTL:
+        # a loop held by the old on-loop join could not tick through that wait, and
+        # the holder was cancelled only once that wait ended.
+        assert max_gap < 0.15 and lost_after < 0.7
+        await asyncio.wait_for(lease.release(), 5)
+        assert release_inflight == [0]  # the delete never raced the renewal
+        assert table.keys == {}
+    finally:
+        beat.cancel()
+        table.execute = real_execute  # type: ignore[method-assign]
+        await lease.release()
+
+
 async def test_a_renewal_thread_that_fails_to_start_leaves_no_key_and_no_registration(
     keeper: _BlockingKeeper, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -311,15 +311,26 @@ class _ThreadRenewal:
     def start(self) -> None:
         self._thread.start()
 
+    def request_stop(self) -> None:
+        """Tell the worker to end, without waiting: a renewal hung on a statement ends
+        on its own statement bound, so waking the thread costs the caller nothing."""
+        self._stop.set()
+
     def stop(self) -> None:
         """End the worker and wait for it: a release sent while its renewal is still
         being sent races it for the key's version, and under strict mode that conflict
         can fail the delete and leave the key held until its TTL. The wait is bounded by
         the renewal's own statement bound plus a margin: a client that never answers must
-        not hold the release past the lease's deadline."""
-        self._stop.set()
+        not hold the release past the lease's deadline. A caller on the event loop uses
+        `astop` instead, so a renewal hung on a statement never holds the loop."""
+        self.request_stop()
         if self._thread.is_alive():
             self._thread.join(self.timeout_s + 1.0)
+
+    async def astop(self) -> None:
+        """`stop` with its bounded join on a worker thread: the event loop keeps running
+        while a hung renewal ends on its own statement bound."""
+        await asyncio.to_thread(self.stop)
 
     def _run(self) -> None:
         try:
@@ -371,14 +382,25 @@ class _ThreadRenewals:
             self.discard(lease)
             raise
 
-    def discard(self, lease: Lease) -> None:
+    def request_stop(self, lease: Lease) -> _ThreadRenewal | None:
+        """Unregister `lease` and wake its worker, without waiting for it: the answer is
+        the worker whose bounded join the caller runs where it holds no event loop."""
         with self._mutex:
             worker = self._held.pop(lease, None)
+        if worker is not None:
+            worker.request_stop()
+        return worker
+
+    def discard(self, lease: Lease) -> None:
+        worker = self.request_stop(lease)
         if worker is not None:
             worker.stop()
 
 
 _thread_renewals = _ThreadRenewals()
+
+# The off-loop bounded joins of stopped renewal workers, held until each ends.
+_renewal_stops = TaskSet()
 
 
 class Lease:
@@ -415,6 +437,8 @@ class Lease:
         # Whether a statement that may have written my key was sent.
         self._sent = False
         self._renewer: asyncio.Task[None] | None = None
+        # The bounded off-loop join of this lease's stopped renewal worker, once asked.
+        self._renewal_stop: asyncio.Task[None] | None = None
         # The leases taken with this one in one insert (`take_free`): releasing any of
         # them releases them all, in one statement.
         self.wave: list[Lease] | None = None
@@ -478,11 +502,35 @@ class Lease:
     def _stop_renewing(self) -> None:
         if self._renewer is not None:
             self._renewer.cancel()
-        _thread_renewals.discard(self)
+        self._request_renewal_stop()
+
+    def _request_renewal_stop(self) -> None:
+        """Wake this lease's renewal worker and keep its bounded join running off-loop,
+        so a deadline that fired on a hung renewal neither holds the event loop nor
+        delays the loss: the join ends when the renewal ends or when its bound passes."""
+        if self._renewal_stop is not None:
+            return
+        worker = _thread_renewals.request_stop(self)
+        if worker is None:
+            return
+        try:
+            self._renewal_stop = _renewal_stops.spawn(
+                worker.astop(), name=f"lease {self.name} renewal stop"
+            )
+        except RuntimeError:
+            # No loop left to run the join on: wait for the worker here, bounded.
+            worker.stop()
+
+    async def _await_renewal_stop(self) -> None:
+        """Wait (off-loop, bounded) for the renewal worker to end: a release sent while
+        its renewal is still being sent races it for the key's version."""
+        if self._renewal_stop is not None:
+            await asyncio.shield(self._renewal_stop)
 
     async def release(self) -> None:
         """Give the lease up; never raises (an unreleased lease expires by its TTL)."""
         self._stop_renewing()
+        await self._await_renewal_stop()  # the delete never races the renewal in flight
         if self.wave is not None:
             await release_wave(self.wave)  # the first of the wave releases it all
             return
@@ -578,7 +626,10 @@ class Lease:
                 )
                 pause = self.ttl_s / 12
         self.lost = True
-        _thread_renewals.discard(self)
+        # Waking the worker is enough here: a renewal hung on a statement is the usual
+        # reason this deadline just fired, and the holder must be cancelled now, not
+        # when that renewal ends. The bounded join runs off-loop for the release's sake.
+        self._request_renewal_stop()
         log.error("lease %s lost: another process may hold it now", log_value(self.name))
         if on_lost is not None:
             on_lost()
