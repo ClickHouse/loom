@@ -586,7 +586,7 @@ quote's edges and the attestation. When a later write fails, a retry finishes it
 repeat writes no record), and so does the `decision_cascade` worker's next pass, which
 reconciles every decision with a new record, and every six hours every decision with a
 mark. Each write the worker makes leaves an audit row `decision.review.reconcile` by
-`process:loom-review-reconcile`, naming the decision, its status, the deciding record and
+`system:loom-review-reconcile`, naming the decision, its status, the deciding record and
 the cause (`reject_unapplied`, `reopen_unapplied`, `edges_refused`, `edges_live` or
 `projection`).
 
