@@ -299,8 +299,9 @@ Each request row also carries its service-level columns:
   successful request slow.
 
 A request's `latency_ms` is its end-to-end time: it runs from the outermost ASGI layer,
-where the server first holds the request, to the handler's return, and middleware, the body
-read, the gates and the handler all count. Its budget judges its Loom time: `latency_ms`
+where the server first holds the request, to the handler's return, and past the
+restricted-access audit row a handler's check left to write: middleware, the body read, the
+gates and the handler all count. Its budget judges its Loom time: `latency_ms`
 less its waits on model providers (embedders, LLMs, rerankers and a namespace's classifier):
 the time at least one of its model calls was in flight, so calls that overlap count once.
 The local embedder runs in Loom's own process, so its inference is Loom time. An assistant

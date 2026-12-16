@@ -137,7 +137,7 @@ from the injected success response do not transfer to an error response.
 | Admitted             | `gates.admitted`                                  | None. Writes the `namespace.restricted_access` audit row of a restricted namespace and registers a namespace on its first write.                                                                                                                            |
 | Bind context, policy | `_bind_context_and_policy`                        | Sets the auth context and the ledger run (`X-Loom-Run-Id`); 403 `POLICY_FORBIDDEN` when a history policy denies in `enforce` mode.                                                                                                                          |
 | Idempotency          | `_idempotency_gate`                               | Replays a stored answer (`X-Idempotent-Replay: true`), or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body.                                                                                                                           |
-| Handler              | `_run_handler` → `gates.handled`                  | The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`. Then the `namespace.restricted_access` audit row of a restricted namespace the handler's own check admitted the caller on.                                   |
+| Handler              | `_run_handler` → `gates.handled`                  | The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`. Then the `namespace.restricted_access` audit row of a restricted namespace the handler's check named, where the gate wrote none (**After the handler**).     |
 | After success        | `_finish_success`, `post_handler_rows`            | None. Ledger row, metrics, the body with `ignored_args`, then budget-violation, audit and idempotency rows.                                                                                                                                                 |
 
 Why this order:
@@ -243,9 +243,11 @@ when it does not take an identity field the call sent.
 The trace row of a `code.*` call refused at validation names the org, namespace, agent and
 user its ledger row names, and is built from the arguments that row is built from.
 Latency runs from the outermost ASGI layer (`HTTPApplication`, whose entry stamps the
-request in `request_work.http_owner`) to the handler's return, so the middleware and the
+request in `request_work.http_owner`) to the handler's return, and past the
+restricted-access audit row a handler's check left to write, so the middleware and the
 gates above count against the budget; `Server-Timing` carries it as `app` and the handler's
-part as `handler`. The budget judges Loom time (`budgets.loom_ms`): latency less the waits
+part, with that row's write, as `handler`. The budget judges Loom time
+(`budgets.loom_ms`): latency less the waits
 on model providers, which the provider clients note on the request
 (`request_work.provider_wait`) and `Server-Timing` carries as `provider`. A gate's wait that
 depends on the caller or the namespace rather than on the op

@@ -671,8 +671,10 @@ classification cannot be read, access is denied.
   `memory.cross_promote` write one for the namespace they write to. Of the ops whose
   namespace only their handler checks, `memory.verify` by key and `audit.list` write one
   for the namespace they name, and `code.why`, `code.catch_up` and `code.draft_targets`
-  for the code namespace they read. Such a call writes one row for a namespace, and one
-  answered as for an id no namespace holds writes none.
+  for the code namespace they read. Such a call writes one row for each of these
+  namespaces it was admitted on, never two for one, and one answered as for an id no
+  namespace holds writes none. A call answered from a stored idempotent result runs no
+  handler and writes none from a handler's check.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller
   who passes the four checks at `admin`.
