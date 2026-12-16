@@ -1032,6 +1032,25 @@ async def test_a_retry_that_builds_its_module_marks_a_file_whose_row_the_target_
 
 
 @pytest.mark.asyncio
+async def test_the_module_listing_leaves_out_a_directory_that_is_not_utf8(tmp_path: Path):
+    """The harness's own listing drops a module whose directory is not UTF-8, and no tier
+    holds rows under it. Read with a replacement character, it was a module a window named:
+    the harness could not enter the directory so spelled and failed on every pass. A name
+    that holds U+FFFD itself is UTF-8, and a module like any other."""
+    import os
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    for raw in (b"svc", "svc/caf\u00e9".encode(), "svc/m\ufffd".encode(), b"svc/n\xff"):
+        (tmp_path / os.fsdecode(raw)).mkdir(parents=True)
+        (tmp_path / os.fsdecode(raw) / "go.mod").write_text("module example.com/m\n")
+    git("add", "-A")
+    assert await w._module_dirs(tmp_path) == ["svc", "svc/caf\u00e9", "svc/m\ufffd"]
+
+
+@pytest.mark.asyncio
 async def test_a_module_listing_git_fails_raises(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="git ls-files exit"):
         await w._module_dirs(tmp_path / "missing")  # git cannot change to it: exit 128

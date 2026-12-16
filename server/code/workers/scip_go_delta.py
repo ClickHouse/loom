@@ -218,9 +218,11 @@ def _module_of(path: str, dirs: list[str]) -> str | None:
 
 
 async def _module_dirs(checkout: Path) -> list[str]:
-    """The directories of the `go.mod` files the checkout tracks, '' for the root. A git
-    failure raises: an empty answer would place no file in a module, so a module that did
-    not build would mark none of its files (`_mark_unbuilt`)."""
+    """The directories of the `go.mod` files the checkout tracks, '' for the root, but one
+    whose name is not UTF-8: the harness's own listing drops it and no tier holds rows
+    under it, and read with a replacement character it would be a directory a run named
+    could not enter. A git failure raises: an empty answer would place no file in a module,
+    so a module that did not build would mark none of its files (`_mark_unbuilt`)."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,
@@ -238,7 +240,11 @@ async def _module_dirs(checkout: Path) -> list[str]:
     out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
     if proc.returncode != 0:
         raise RuntimeError(f"git ls-files exit {proc.returncode}")
-    return sorted({posixpath.dirname(p) for p in nul_fields(out.decode("utf-8", "replace"))})
+    dirs: set[str] = set()
+    for raw in filter(None, out.split(b"\0")):
+        with contextlib.suppress(UnicodeDecodeError):
+            dirs.add(posixpath.dirname(raw.decode()))
+    return sorted(dirs)
 
 
 async def _tracked_files(checkout: Path, modules: set[str]) -> list[str]:
