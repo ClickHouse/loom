@@ -129,3 +129,47 @@ def test_leave_and_part_cut_the_time_left_from_now(monkeypatch: pytest.MonkeyPat
     assert b.part(0).stop_after == 1400.0 and b.part(1).stop_after == 1400.0
     clock.now = 1500.0  # past it: nothing left, and no negative time
     assert b.leave(0.5).stop_after == 1500.0 and b.part(2).stop_after == 1500.0
+
+
+def test_a_bootstrap_plan_dropped_after_a_newer_head_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delayed bootstrap plan for H1 reaches the fallback after another refresh
+    published H2: a DONE document makes `build_step` return None, and the old plan's
+    `index_slice` at H1 would clear the inherited seed and replace H2. The fallback
+    rechecks the watermark under target ownership (the leg runs under the entry's
+    lease) and is refused when the watermark moved past the plan's own head."""
+    import contextlib
+
+    from server.code.app.index import bootstrap as bs
+    from server.code.app.index import pass_budget
+    from server.code.app.index import seed as seed_mod
+
+    h1, h2 = "a" * 40, "b" * 40
+    cfg = _cfg("code-boot", source="registry")
+
+    class _State:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            if key == "git_head":
+                return h2
+            return ""
+
+    plan = pass_budget.RepoPass(cfg, _State(), h1, "", True, bootstrap=True)
+    ran: list[str] = []
+
+    async def no_step(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def slice_(cfg_: Any, repo_: Any, head: str, **_k: Any) -> dict[str, Any]:
+        ran.append(head)
+        return {"done": 0, "total": 0, "stage": "indexing"}
+
+    monkeypatch.setattr(seed_mod, "build_step", no_step)
+    monkeypatch.setattr(bs, "index_slice", slice_)
+    monkeypatch.setattr(w, "git_text_source", lambda *a, **k: contextlib.nullcontext(object()))
+    result = pass_budget.CodeIngestResult()
+    asyncio.run(
+        w._bootstrap_leg(plan, result, pass_budget.PassBudget(started=0.0, stop_after=1e18))
+    )
+    assert ran == [], "the plan at the old head indexed no slice"
+    assert result.files_planned == 0

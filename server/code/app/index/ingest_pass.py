@@ -478,6 +478,20 @@ async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
             plan.cfg, plan.repo, plan.head, result=result, stop_after=budget.stop_after
         )
         if progress is None:
+            # A delayed plan rechecks the watermark under target ownership (this runs
+            # under the entry's lease) before starting the fallback: a document that
+            # reached `done` makes `build_step` return None, and if another refresh
+            # published a newer head while this plan waited, the old plan's slice at
+            # its own head would clear the inherited seed and replace that build.
+            published = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, "git_head")
+            if published and published != plan.head:
+                logger.info(
+                    "code_ingest: %s: a newer build published while this plan waited; "
+                    "the slice at %s is dropped",
+                    plan.cfg.label,
+                    plan.head[:12],
+                )
+                return
             progress = await index_slice(
                 plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after
             )
