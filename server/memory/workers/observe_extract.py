@@ -89,8 +89,10 @@ async def find_ready_sessions(
     refused: Sequence[str],
 ) -> list[dict[str, Any]]:
     """Return the (org, namespace, agent, user_id, session_id) tuples that
-    have at least one READY-but-not-DONE episodic observation, newest
-    activity first. One tuple = one extraction batch.
+    have at least one READY-but-not-DONE episodic observation, fewest pending
+    observations first, then newest activity. One tuple = one extraction batch.
+    A session that writes faster than a pass distils would otherwise hold every
+    slot by its newest activity, and a short session that ended never be reached.
 
     FINAL collapses the RMT so the tag state read is the latest version.
     """
@@ -126,7 +128,7 @@ async def find_ready_sessions(
           AND tombstoned_at IS NULL
           {scope}
         GROUP BY org, namespace, agent, user_id, session_id
-        ORDER BY last_at DESC
+        ORDER BY n, last_at DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,
