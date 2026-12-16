@@ -853,7 +853,7 @@ paths; a repository with no indexed head answers 409 with `reason: index_not_rea
 caller who may not write the target answers 403 with `reason: namespace_role`, in
 maintainer words on a trunk. Until every replica runs a build that reads drafts of new
 documents, the op answers 503 with `retry_after_s`
-([rolling upgrades](../../architecture/rolling-upgrades.md), rule 347).
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 350).
 
 ## Structure and change
 

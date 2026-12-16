@@ -6196,13 +6196,13 @@ full stop covers it.
      the op that drafts documents from code answers, and that op waits until every
      replica runs a build that holds migration `CODE_DRAFT_READER_MIGRATION`
      (`server/knowledge/app/code_drafts.py`), the first migration merged after this
-     reader, so every replica it counts reads such a draft as open (rule 347). N serves
-     `DraftOut.creates`, `DraftOut.drafted_from` and
-     `OpenDraftOut.drafted_from`, which N-1 leaves out: a dashboard page from N reading
-     N-1's answer lists no new document's drafts and reads one as building on revision
-     0 until the upgrade completes. N-1 answers a trunk reader's read of a code draft
-     `draft: null`. The stored draft row is one N-1 reads, and nothing new is stored.
-     The mixed-version gate does not check this rule.
+     reader, so every replica it counts reads such a draft as open (rule 350). N serves
+     `DraftOut.creates`, `DraftOut.drafted_from` and `OpenDraftOut.drafted_from`, which
+     N-1 leaves out: a dashboard page from N reading N-1's answer lists no new
+     document's drafts and reads one as building on revision 0 until the upgrade
+     completes. N-1 answers a trunk reader's read of a code draft `draft: null`. The
+     stored draft row is one N-1 reads, and nothing new is stored. The mixed-version
+     gate does not check this rule.
 
 320. **The decision cascade, the deleted list and the decisions a restore brings back**
      (no migration): N's `decision_cascade` worker retires, purges, keeps and revives
