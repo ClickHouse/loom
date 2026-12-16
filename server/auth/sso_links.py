@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.auth import aliases
-from server.core import grant_cache, pg_mirrors, pg_registry
+from server.core import grant_cache, pg, pg_registry
 from server.core.ch import get_client
 from server.core.versions import next_version
 
@@ -194,7 +194,16 @@ async def link_live(
     async with AsyncExitStack() as held:
         for org, namespace in sorted(set(accounts)):
             await held.enter_async_context(account_change(org, namespace))
-        with pg_mirrors.reading(pg_mirrors.orgs({org for org, _ in accounts})):
+        if pg.enabled():
+            rows = await pg_registry.select(
+                ("org", "namespace"),
+                "active AND contact_email = $1 "
+                "AND (org, namespace) IN (SELECT * FROM unnest($2::text[], $3::text[]))",
+                email.strip().lower(),
+                [org for org, _ in accounts],
+                [namespace for _, namespace in accounts],
+            )
+        else:
             rows = await get_client().query_all(
                 "SELECT org, namespace FROM loom.namespaces FINAL WHERE active = 1 "
                 "AND contact_email = {email:String} "
@@ -218,6 +227,12 @@ def hosted_domain(claim: object) -> str:
     return domain
 
 
+# The head's active passwordless accounts of an owner under an email.
+_PASSWORDLESS = (
+    "org = $1 AND owner_email = $2 AND contact_email = $3 AND active AND password_hash = ''"
+)
+
+
 async def attest_domain(email: str, org: str, owner: str, claims: dict[str, Any]) -> None:
     """Record verified sign-in evidence only while the same passwordless owner holds it."""
     from server.auth.grant_claims import account_change
@@ -230,18 +245,26 @@ async def attest_domain(email: str, org: str, owner: str, claims: dict[str, Any]
     )
     params = {"org": org, "owner": owner, "email": email.strip().lower()}
     query = "SELECT namespace FROM loom.namespaces FINAL WHERE " + where
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
-        candidates = await ch.query_all(query, params=params)
+    head = (org, owner, params["email"])
+    with own_write_reads():
+        if pg.enabled():
+            candidates = await pg_registry.select(("namespace",), _PASSWORDLESS, *head)
+        else:
+            candidates = await ch.query_all(query, params=params)
         if not candidates:
             return
         names = sorted({r["namespace"] for r in candidates})
         async with AsyncExitStack() as held:
             for namespace in names:
                 await held.enter_async_context(account_change(org, namespace))
-            rows = await ch.query_all(
-                query + " AND namespace IN {names:Array(String)}",
-                params={**params, "names": names},
-            )
+            if pg.enabled():
+                where_named = _PASSWORDLESS + " AND namespace = ANY($4::text[])"
+                rows = await pg_registry.select(("namespace",), where_named, *head, names)
+            else:
+                rows = await ch.query_all(
+                    query + " AND namespace IN {names:Array(String)}",
+                    params={**params, "names": names},
+                )
             if not rows:
                 return
             issuer = claims.get("iss")

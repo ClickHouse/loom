@@ -245,11 +245,16 @@ async def select(
 ) -> list[dict[str, Any]]:
     """`columns` of the head rows matching `where` (a predicate on the head's columns, its
     arguments `$1`...), sorted by the columns `order` names and at most `limit` of them, as
-    a mirror read returns them."""
+    a mirror read returns them. No row holds text Postgres cannot store (`head_values`):
+    a list argument leaves such an element out, and a text argument holding it, which every
+    caller matches for equality or a prefix, matches no row."""
+    args = _storable(args)
+    if args is None:
+        return []
     names = ", ".join(_column(c) for c in columns)
     sql = f"SELECT {names} FROM loom.namespaces WHERE {where}"
     if order:
-        sql += " ORDER BY " + ", ".join(_column(c) for c in order)
+        sql += " ORDER BY " + ", ".join(_sort_key(c) for c in order)
     if limit is not None:
         args = (*args, limit)
         sql += f" LIMIT ${len(args)}"
@@ -260,6 +265,53 @@ async def orgs() -> list[str]:
     """Every org holding a head row, whatever its state, in order, by a skip scan of the
     primary key."""
     return [str(r["org"]) for r in await pg.fetch(pg.skip_scan_sql(TABLE))]
+
+
+async def count(where: str, *args: Any) -> int:
+    """How many head rows match `where`, its arguments read as `select` reads them."""
+    args = _storable(args)
+    if args is None:
+        return 0
+    return int(await pg.fetchval(f"SELECT count(*) FROM loom.namespaces WHERE {where}", *args))
+
+
+async def count_first(
+    column: str, where: str, *args: Any, limit: int
+) -> tuple[int, list[dict[str, Any]]]:
+    """How many head rows match `where`, and `column` of the first `limit` of them in its
+    order, from one statement (one snapshot); arguments as `select` reads them."""
+    args = _storable(args)
+    if args is None:
+        return 0, []
+    name = _column(column)
+    sql = (
+        f"SELECT {name}, count(*) OVER () AS n FROM loom.namespaces WHERE {where} "
+        f"ORDER BY {_sort_key(name)} LIMIT ${len(args) + 1}"
+    )
+    rows = await pg.fetch(sql, *args, limit)
+    return (int(rows[0]["n"]) if rows else 0), [as_row(r) for r in rows]
+
+
+async def matches(where: str, *args: Any) -> bool:
+    """Whether any head row matches `where`, its arguments read as `select` reads them."""
+    args = _storable(args)
+    if args is None:
+        return False
+    sql = f"SELECT EXISTS (SELECT 1 FROM loom.namespaces WHERE {where})"
+    return bool(await pg.fetchval(sql, *args))
+
+
+def _storable(args: tuple[Any, ...]) -> tuple[Any, ...] | None:
+    """A read's arguments without the list elements Postgres cannot store; None when a
+    text argument holds such text."""
+    out = []
+    for arg in args:
+        if isinstance(arg, (list, tuple)):
+            arg = [v for v in arg if not pg.unstorable(v)]
+        elif pg.unstorable(arg):
+            return None
+        out.append(arg)
+    return tuple(out)
 
 
 async def walk(
@@ -283,9 +335,23 @@ async def walk(
         after = (str(rows[-1]["org"]), str(rows[-1]["namespace"]))
 
 
+def folded(expr: str) -> str:
+    """`expr` lower-cased as ClickHouse's lower() does, ASCII letters alone: Postgres folds
+    so under the "C" collation, whatever the database's locale."""
+    return f'lower({expr} COLLATE "C")'
+
+
 def _column(name: str) -> str:
     if name not in TYPES:
         raise ValueError(f"loom.namespaces has no column {name!r}")
+    return name
+
+
+def _sort_key(name: str) -> str:
+    """`name` sorted as ClickHouse sorts it: text by its bytes, as the "C" collation does,
+    which the key columns already have."""
+    if _kind(_column(name)) == "text" and name not in ("org", "namespace"):
+        return f'{name} COLLATE "C"'
     return name
 
 

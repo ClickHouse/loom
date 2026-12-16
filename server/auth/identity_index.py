@@ -27,7 +27,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.core import cell_router, mail_domains, pg_mirrors, shielded
+from server.core import cell_router, mail_domains, pg, pg_registry, shielded
 from server.core.hashing import index_email
 from server.settings import settings
 
@@ -144,7 +144,16 @@ async def named(org: str, email: str) -> bool:
     (`hashing.index_email`), read past every write that landed."""
     from server.core.ch import get_client, own_write_reads
 
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        # Compared here, as the router keys an address: Postgres's lower() folds by the
+        # database's locale. Only a release, a delete or an unlink asks, so reading the
+        # org's addresses is rare.
+        key = index_email(email)
+        rows = await pg_registry.select(
+            ("contact_email",), "org = $1 AND active AND contact_email <> ''", org
+        )
+        return any(index_email(str(r["contact_email"])) == key for r in rows)
+    with own_write_reads():
         row = await get_client().query_one(
             "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
             "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(contact_email))) = {email:String} "
@@ -160,12 +169,13 @@ async def holds_registry_rows(org: str) -> bool:
     active."""
     from server.core.ch import get_client
 
+    if pg.enabled():
+        return await pg_registry.matches("org = $1", org)
     # Any version of a row will do, so no FINAL.
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespaces WHERE org = {org:String} LIMIT 1",
-            params={"org": org},
-        )
+    row = await get_client().query_one(
+        "SELECT 1 AS x FROM loom.namespaces WHERE org = {org:String} LIMIT 1",
+        params={"org": org},
+    )
     return row is not None
 
 

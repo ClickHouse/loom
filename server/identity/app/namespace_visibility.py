@@ -22,13 +22,18 @@ it could not read. With no answer at all, a search is the flat concurrent
 fan-out, which searches everything; otherwise a namespace without an answer
 counts as private and is read in the first pass. Under the all_mine fan-out
 cap a failed lookup cuts in plain order.
+
+Under the Postgres authority the misses are read from the registry's Postgres head, and
+a registry notice drops the entry of the namespace it names, or every entry of the org
+for a move that names none (`grant_cache.on_namespace`), so a change made in another
+process is not served once its notice arrived.
 """
 
 from __future__ import annotations
 
 import logging
 
-from server.core import pg_mirrors
+from server.core import grant_cache, pg, pg_registry
 from server.core.ttl_cache import TtlCache
 
 log = logging.getLogger(__name__)
@@ -45,6 +50,22 @@ _cache: TtlCache[tuple[str, str], str] = TtlCache(_TTL_S, name="identity.visibil
 def reset() -> None:
     """Drop every entry. For tests, and for an operator-facing cache flush."""
     _cache.clear()
+
+
+# The registry notices heard of each org under the Postgres authority: a read that heard one
+# while it ran keeps nothing, since it may have read the row before that change committed.
+_heard_of: dict[str, int] = {}
+
+
+def _heard(org: str, namespace: str | None) -> None:
+    _heard_of[org] = _heard_of.get(org, 0) + 1
+    if namespace is None:
+        _cache.pop_where(lambda key, _: key[0] == org)
+    else:
+        _cache.pop((org, namespace))
+
+
+grant_cache.on_namespace(_heard)
 
 
 async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
@@ -69,13 +90,21 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
     from server.core.ch import get_client
     from server.observability.otel import traced
 
+    heard = _heard_of.get(org, 0)
     try:
         with traced(
             "ch.query.namespace_visibility",
             namespaces=len(missing),
             cached=len(out),
         ):
-            with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            if pg.enabled():
+                rows = await pg_registry.select(
+                    ("namespace", "visibility"),
+                    "org = $1 AND namespace = ANY($2::text[])",
+                    org,
+                    missing,
+                )
+            else:
                 rows = await get_client().query_all(
                     """
                     SELECT namespace, toString(visibility) AS visibility
@@ -88,9 +117,11 @@ async def visibility_map(org: str, namespaces: list[str]) -> dict[str, str]:
         log.warning("namespace visibility lookup failed (non-fatal): %s", e)
         return out
 
+    keep = _heard_of.get(org, 0) == heard
     for r in rows:
         ns = str(r["namespace"])
         vis = str(r.get("visibility") or "private")
-        _cache.put((org, ns), vis)
+        if keep:
+            _cache.put((org, ns), vis)
         out[ns] = vis
     return out

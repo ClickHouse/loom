@@ -178,19 +178,20 @@ async def _verified_elsewhere(org: str, namespace: str, email: str) -> bool:
 
 
 async def _account_naming(email: str) -> dict[str, Any] | None:
-    """An active account of any org whose contact email is `email`. Every org's accounts:
-    one that owes the mirror its row is read from the head."""
+    """An active account of any org whose contact email is `email`, read from the Postgres
+    head under the Postgres authority."""
     from server.core.ch import get_client
 
-    columns = ("org", "namespace", "contact_email", "active")
-    with pg_registry.patching(columns, "contact_email = $2 AND active", email) as patch:
-        params: dict[str, Any] = {"email": email}
-        source = await patch.source(params)
-        return await get_client().query_one(
-            f"SELECT org, namespace FROM {source} "
-            "WHERE contact_email = {email:String} AND active = 1 LIMIT 1",
-            params=params,
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("org", "namespace"), "contact_email = $1 AND active LIMIT 1", email
         )
+        return rows[0] if rows else None
+    return await get_client().query_one(
+        "SELECT org, namespace FROM loom.namespaces FINAL "
+        "WHERE contact_email = {email:String} AND active = 1 LIMIT 1",
+        params={"email": email},
+    )
 
 
 async def link_plan(

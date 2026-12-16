@@ -2,6 +2,10 @@
 
 ReplacingMergeTree(updated_at) keyed on (org, namespace): a writer that re-inserts a row
 must carry every column forward, so the rewrite paths read the whole row here first.
+
+Under the Postgres authority each read here that names the registry alone reads its
+Postgres head (`server.core.pg_registry`), which answers for every write committed;
+`login_emails` reads the mirror beside `loom.sso_links` until that table moves.
 """
 
 from __future__ import annotations
@@ -9,13 +13,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from server.core import pg_mirrors
+from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
+from server.core.pg_registry import folded
 from server.core.repo_base import _CHClient, _default_client
 
 # The namespace switches a capture reads: nullable Bool columns, NULL when never set.
 SwitchColumn = Literal["user_corrections", "link_suggestions"]
+# The head's active row of (org, namespace).
+_ACTIVE = "org = $1 AND namespace = $2 AND active"
 
 
 async def fetch_row(
@@ -23,16 +30,17 @@ async def fetch_row(
 ) -> dict[str, Any] | None:
     """The directory row of (org, namespace), every column, active or soft-deleted; None when
     the name was never registered."""
+    if pg.enabled():
+        return await pg_registry.row(org, namespace)
     ch = ch or _default_client()
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await ch.query_one(
-            """
-            SELECT * FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+    row = await ch.query_one(
+        """
+        SELECT * FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
     return dict(row) if row else None
 
 
@@ -55,17 +63,24 @@ async def classifications(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
     """The classification of each of `namespaces` that has a directory row."""
-    ch = ch or _default_client()
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        rows = await ch.query_all(
-            """
-            SELECT namespace, toString(classification) AS classification
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace IN {ns:Array(String)}
-            LIMIT {n:UInt32}
-            """,
-            params={"org": org, "ns": list(namespaces), "n": len(namespaces)},
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "classification"),
+            "org = $1 AND namespace = ANY($2::text[])",
+            org,
+            list(namespaces),
         )
+        return {str(r["namespace"]): str(r["classification"]) for r in rows}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT namespace, toString(classification) AS classification
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "ns": list(namespaces), "n": len(namespaces)},
+    )
     return {str(r["namespace"]): str(r["classification"]) for r in rows}
 
 
@@ -103,23 +118,27 @@ def claimed_row(
 
 async def is_active(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
     """Is (org, namespace) a registered, active namespace? A soft-deleted one is not."""
+    if pg.enabled():
+        return await pg_registry.matches(_ACTIVE, org, namespace)
     ch = ch or _default_client()
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await ch.query_one(
-            """
-            SELECT 1 AS one FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND active
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+    row = await ch.query_one(
+        """
+        SELECT 1 AS one FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND active
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
     return row is not None
 
 
 async def active_kind(org: str, namespace: str, *, ch: _CHClient | None = None) -> str | None:
     """The kind of (org, namespace) when it is registered and active (`memory` for a row
     whose kind is empty); None otherwise. Read past a namespace another replica just registered."""
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        rows = await pg_registry.select(("kind",), _ACTIVE, org, namespace)
+        return str(rows[0]["kind"] or "memory") if rows else None
+    with own_write_reads():
         row = await (ch or _default_client()).query_one(
             """
             SELECT kind FROM loom.namespaces FINAL
@@ -135,7 +154,17 @@ async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None)
     """The owner, as stored, of an active row of `org` owned under `subject` in any case
     (an account's own row, or a namespace registered for that owner); None when none is.
     Read past a row another replica just made."""
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("owner_email",),
+            f"org = $1 AND active AND {folded('owner_email')} = {folded('$2::text')}",
+            org,
+            subject,
+            order=("owner_email",),
+            limit=1,
+        )
+        return str(rows[0]["owner_email"]) if rows else None
+    with own_write_reads():
         row = await (ch or _default_client()).query_one(
             """
             SELECT owner_email FROM loom.namespaces FINAL
@@ -151,7 +180,14 @@ async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None)
 async def holds_login_email(org: str, email: str, *, ch: _CHClient | None = None) -> bool:
     """Whether a password account of `org` signs in with `email` (its `contact_email`, one
     per account in the org), in any case. Read past an account another replica just made."""
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        return await pg_registry.matches(
+            "org = $1 AND active AND password_hash <> '' "
+            f"AND {folded('contact_email')} = {folded('$2::text')}",
+            org,
+            email,
+        )
+    with own_write_reads():
         row = await (ch or _default_client()).query_one(
             """
             SELECT 1 AS held FROM loom.namespaces FINAL
@@ -192,8 +228,15 @@ async def labels(
     """The directory title and description of each of `namespaces` that has either."""
     if not namespaces:
         return {}
-    ch = ch or _default_client()
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "title", "description"),
+            "org = $1 AND namespace = ANY($2::text[]) AND (title <> '' OR description <> '')",
+            org,
+            namespaces,
+        )
+    else:
+        ch = ch or _default_client()
         rows = await ch.query_all(
             """
             SELECT namespace, title, description FROM loom.namespaces FINAL
@@ -235,7 +278,10 @@ async def switch(
 ) -> bool | None:
     """The namespace's `column` switch: None when it was never set or the name is not
     registered."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        rows = await pg_registry.select((column,), "org = $1 AND namespace = $2", org, namespace)
+        row = rows[0] if rows else None
+    else:
         row = await (ch or _default_client()).query_one(
             f"""
             SELECT {column} FROM loom.namespaces FINAL

@@ -23,7 +23,7 @@ import asyncio
 import logging
 from typing import Any
 
-from server.core import pg_mirrors
+from server.core import pg, pg_registry
 
 log = logging.getLogger(__name__)
 
@@ -70,7 +70,9 @@ async def _warn_on_stranded_namespaces(ch: Any, org: str, namespace: str) -> Non
     excluded: those are per-subject namespaces from auth-on sessions, not
     strays.
     """
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        n, sample = await _stranded_in_head(org, namespace)
+    else:
         row = await ch.query_one(
             f"""
             SELECT count() AS n, groupArray({_WARN_SAMPLE})(namespace) AS sample
@@ -82,10 +84,10 @@ async def _warn_on_stranded_namespaces(ch: Any, org: str, namespace: str) -> Non
             """,
             params={"org": org, "ns": namespace},
         )
-    n = int(row.get("n") or 0) if row else 0
+        n = int(row.get("n") or 0) if row else 0
+        sample = [str(s) for s in (row.get("sample") or [])] if row else []
     if not n:
         return
-    sample = [str(s) for s in (row.get("sample") or [])] if row else []
     shown = ", ".join(sorted(sample))
     if n > len(sample):
         shown += f", … (+{n - len(sample)} more)"
@@ -101,6 +103,17 @@ async def _warn_on_stranded_namespaces(ch: Any, org: str, namespace: str) -> Non
         shown,
         namespace,
     )
+
+
+async def _stranded_in_head(org: str, namespace: str) -> tuple[int, list[str]]:
+    """How many active namespaces of `org` but `namespace` and the personal ones the head
+    holds, and the first `_WARN_SAMPLE` of them."""
+    where = "org = $1 AND namespace <> $2 AND namespace NOT LIKE 'personal-%' AND active"
+    n = await pg_registry.count(where, org, namespace)
+    rows = await pg_registry.select(
+        ("namespace",), f"{where} ORDER BY namespace LIMIT {_WARN_SAMPLE}", org, namespace
+    )
+    return n, [str(r["namespace"]) for r in rows]
 
 
 async def ensure_default_namespace_cached() -> None:
@@ -125,7 +138,9 @@ async def ensure_default_namespace_cached() -> None:
             namespace = settings.default_namespace
             org = settings.self_signup_org
             ch = get_client()
-            with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            if pg.enabled():
+                existing = await pg_registry.row(org, namespace)
+            else:
                 existing = await ch.query_one(
                     "SELECT active FROM loom.namespaces FINAL "
                     "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
