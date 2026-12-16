@@ -1402,9 +1402,13 @@ def _told(
 def test_a_call_whose_namespace_the_gate_did_not_check_is_told_nothing_and_holds_no_state(
     transport: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The gate checks no namespace for `memory.verify`, so the mentor is handed none for
-    it: whatever namespace the call names, it is told nothing, holds no session state,
-    marks no profile hint said and starts no profile read."""
+    """The gate admits `memory.verify` under no namespace, so until its handler's check
+    notes one the mentor is handed none for it: whatever namespace the call names, it is
+    told nothing, holds no session state, marks no profile hint said and starts no
+    profile read."""
+    import contextvars
+
+    from server.core import request_work
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME["memory.verify"]
@@ -1413,15 +1417,17 @@ def test_a_call_whose_namespace_the_gate_did_not_check_is_told_nothing_and_holds
     monkeypatch.setattr(m, "warm_profile", lambda *identity: warmed.append(identity))
     m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
     by_id = {"org": "o", "namespace": "ns", "agent": "a", "memory_id": "m1"}
-    try:
+
+    def admitted_under_no_namespace() -> tuple[list[tuple[str, str] | None], str]:
+        request_work.begin().admitted = ("o", "-")
         # The agent whose profile is cached, then one with no profile cached.
         told = [
             _told(transport, op.name, {**by_id, "agent": agent}, {"found": False})
             for agent in ("a", "b")
         ]
-        published = ledger.current_hint_code()
-    finally:
-        ledger.set_hint_context("")
+        return told, ledger.current_hint_code()
+
+    told, published = contextvars.copy_context().run(admitted_under_no_namespace)
     kept = m._kept("o", "ns", "a")
     assert kept is not None
     assert (told, published, len(m._sessions), kept.shown, warmed) == (

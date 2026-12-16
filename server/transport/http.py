@@ -1029,9 +1029,8 @@ def _mentor_headers(
         from server.insights.app import mentor as _mentor
 
         # The tenant the call's ledger row names. The mentor is handed that row's
-        # namespace, which the gate checked or, for a call addressed by a row's id, a
-        # handler's check noted: none for an op that skips the gate's namespace check,
-        # which is then told nothing.
+        # namespace, which the gate checked or a handler's check noted: none for a call
+        # no check admitted on a namespace, which is then told nothing.
         tenant = ledger_identity(op.name, raw_body)
         hint = _mentor.call_hint(
             op.name,
@@ -1039,7 +1038,7 @@ def _mentor_headers(
             result,
             session_key=_mentor.session_key_for("", {**raw_body, **tenant}),
             org=present(tenant["org"]) or "",
-            namespace="" if op.skip_namespace_authz else present(tenant["namespace"]) or "",
+            namespace=present(tenant["namespace"]) or "",
             agent=tenant["agent"] or "-",
             user_id=tenant["user_id"] or "-",
         )

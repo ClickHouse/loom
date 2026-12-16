@@ -320,9 +320,15 @@ the outermost layer, while the event loop is busy, is `loom.event_loop.lag_ms`.
 A call is recorded under the org and namespace the gate admitted it against, so the row is
 that tenant's: its SLIs, the cost rollup and `subject_last_seen` see it there, and so do the
 history policy's counts and the namespace's cost cap. A call that names no namespace is
-admitted against `-`, or against the deployment's code namespace when it is a code op, and
-so is every call to an op whose input has no `namespace` field. The history policy and a
-namespace's cost cap read no row filed under namespace `-`. A call addressed by a row's id
+admitted against `-`, or against the deployment's code namespace when it is a code op whose
+namespace the gate checks, and so is every call to an op whose input has no `namespace`
+field. A call to an op that skips the gate's namespace check is recorded under `-` unless
+its handler admitted the caller on the namespace (`memory.verify` by key, `audit.list`,
+`code.why` and `code.catch_up`); so is a code op of that kind that names none (`code.repos`,
+`code.repo.add`, the repository-group ops), and a call of such an op answered from a stored
+result. A namespace's counts and cost cap include only the rows recorded under it: the
+history policy and a namespace's cost cap read no row filed under namespace `-`. A call
+addressed by a row's id
 (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by
 id, `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern,
 `erasure.status` of the erasure of a namespace or of a session, read with a token) is
@@ -332,7 +338,8 @@ that namespace's counts and cost cap include them. A call the handler admitted o
 namespace, one answered as for an id no namespace holds (a row outside the caller's read
 scope, past its retention or gone), one answered from a stored result, and the row of a call
 that ended with no answer (`REQUEST_INTERRUPTED`) are recorded where the gate admitted them:
-under `-` for an op whose input has no `namespace` field. An `org` or a `namespace` in the
+under `-` for an op whose input has no `namespace` field or that skips the gate's namespace
+check. An `org` or a `namespace` in the
 body of an op whose input has no such field names nothing on the row. A call that names no
 org and is refused before the gate is recorded under the token's org, or with no token under
 the install's own org on a single-user server, so `cost.summary`, the connected-agents view

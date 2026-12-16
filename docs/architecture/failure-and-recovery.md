@@ -425,8 +425,9 @@ A call draws its buckets in two charges:
   server-side wait.
 - **Late, after authorization.** The namespace and actor buckets, drawn before the
   `namespace.restricted_access` audit row and the first-write registration, so a call the
-  namespace tier refuses leaves neither. An op that names no namespace draws nothing late,
-  except the org bucket of a wildcard-org token (below).
+  namespace tier refuses leaves neither. An op that names no namespace, or names one the
+  gate does not check, draws nothing late, except the org bucket of a wildcard-org token
+  (below).
 
 A call refused before its handler starts gets its org token back; the subject token stays
 spent, paying for the gate work the call caused. A token that earns only refusals

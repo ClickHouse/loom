@@ -129,12 +129,14 @@ class Target:
     """Where one call is authorized and what it names.
 
     `org` / `namespace`: the authorization target (`namespace` is None for
-    an op that skips the namespace check or names none). `named_namespace`:
-    the namespace the request itself names — the rate limiter's namespace
-    tier keys on it, so a call that names none never draws a plane's shared
-    bucket. `register_namespace`: the namespace the call acts in, named or the
-    plane's default, authorized or not (the reserved-name refusal, the policy
-    gate and the ledger read it; a first write registers `namespace`)."""
+    an op that skips the namespace check or names none), which is the scope the
+    call is admitted under and its ledger row is filed in until a handler's check
+    names another. `named_namespace`: the namespace the request itself names — the
+    rate limiter's namespace tier keys on it where the gate authorized it, so a
+    call that names none never draws a plane's shared bucket. `register_namespace`:
+    the namespace the call acts in, named or the plane's default, authorized or not
+    (the reserved-name refusal and the policy gate read it; a first write registers
+    `namespace`)."""
 
     org: str | None
     namespace: str | None
@@ -521,11 +523,15 @@ async def handler_refusal[E: BaseException](
 
 
 def _note_admitted(target: Target) -> None:
+    """Keep the scope the gate authorized the call in: a namespace only where the gate
+    checked the caller's role on it. For an op that skips that check, a reader of the
+    admitted scope (the ledger row, the mentor) names a namespace only once a handler's
+    check has noted one (`request_work.note_row_namespace`)."""
     from server.core import request_work
 
     bag = request_work.current()
     if bag is not None:
-        bag.admitted = (target.org or "-", target.register_namespace or "-")
+        bag.admitted = (target.org or "-", target.namespace or "-")
 
 
 async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, transport: str) -> None:
@@ -710,14 +716,15 @@ def rate_limit(
 ) -> CheckResult | None:
     """The namespace tier's answer for this call (and the org tier's with the calling
     agent's trust-domain share, when the early charge did not draw them), or None when
-    it does not apply or the limiter itself failed (FAILS OPEN). A call that names no
-    namespace draws only the org tier here, and only for a wildcard-org token, whose
-    early charge cannot draw it."""
+    it does not apply or the limiter itself failed (FAILS OPEN). The namespace and actor
+    buckets are drawn only for a namespace the gate authorized: a call that names no
+    namespace, or names one the gate does not check, draws only the org tier here, and
+    only for a wildcard-org token, whose early charge cannot draw it."""
     from server.core.ratelimit import caller_org, get_limiter, org_charged
 
     org = _rate_limit_org(auth, target)
     try:
-        if target.named_namespace is None:
+        if target.named_namespace is None or target.namespace is None:
             # `charge_call` drew a named org's bucket; a `*` token's (its org
             # host's, else the target's) is drawn here.
             if auth is None or not org or caller_org(auth):
@@ -857,7 +864,8 @@ def retry_after_s(rl: CheckResult) -> int:
 
 
 def rate_limited_message(op: Operation, target: Target) -> str:
-    """What a refusal by `rate_limit` says: the namespace it names, else the org."""
-    if target.named_namespace is None:
+    """What a refusal by `rate_limit` says: the namespace whose bucket the call drew,
+    else the org."""
+    if target.named_namespace is None or target.namespace is None:
         return f"org {target.org!r} exceeded {op.name} rate limit"
     return f"namespace {target.named_namespace!r} exceeded {op.name} rate limit"

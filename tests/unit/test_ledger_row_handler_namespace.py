@@ -30,6 +30,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from pydantic import BaseModel
 
 import server.auth.bearer as bearer_mod
@@ -411,13 +412,31 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
     """Fails when the namespace a handler's check noted names the row of a call outside
     the org the gate admitted it in, or of a call to an op whose namespace the gate
     checked and that is not addressed by a row's id; or when it does not name the row of
-    a call the gate admitted under no namespace, or of `memory.verify` and
-    `memory.apply_everywhere`, whose `namespace` the handler reads only with a key, or of
-    `decision.review`, whose `namespace` is the one the caller works in; or when the row
-    of a `decision.review` mark holds its `reason` before a note names the decision's
-    namespace, or leaves it out once one does; or when a note changes the org of a row."""
+    a call the gate admitted under no namespace, as it admits `memory.verify`, whose
+    `namespace` the handler reads only with a key, and `decision.review`, whose
+    `namespace` is the one the caller works in, or of `memory.apply_everywhere`, which the
+    gate admits in the namespace it names; or when the row of `namespace.register` names
+    the namespace the call sent or holds its `description`, no check having noted one; or
+    when the row of a `decision.review` mark holds its `reason` before a note names the
+    decision's namespace, or leaves it out once one does; or when a note changes the org
+    of a row."""
+    body = {"org": "o", "namespace": "default-ns", "memory_id": _MID}
+    mark = {**body, "action": "reject", "reason": _TEXT}
 
     def no_namespace_admitted() -> None:
+        # The gate admits an op that names a namespace it does not check under none:
+        # until a check notes one, the row names none and holds no text-class argument.
+        register = {"org": "o", "namespace": "n", "owner_email": "owner", "description": _TEXT}
+        assert _namespace("namespace.register", register) == "-"
+        assert ledger_arguments("namespace.register", register, failed=False) == {
+            k: v for k, v in register.items() if k != "description"
+        }
+        for name in ("memory.verify", "decision.review"):
+            assert _namespace(name, body) == "-", name
+        # Until its lookup names the decision's namespace, a mark's row holds no reason.
+        assert ledger_arguments("decision.review", mark, failed=False) == {
+            k: v for k, v in mark.items() if k != "reason"
+        }
         assert _namespace("memory.update_by_id") == "-"
         request_work.note_row_namespace("elsewhere", "n")
         assert _namespace("memory.update_by_id") == "-"
@@ -434,6 +453,9 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
         ):
             assert ledger_identity(name, {})["org"] == "o", name
             assert _namespace(name) == "n", name
+        for name in ("memory.verify", "decision.review"):
+            assert _namespace(name, body) == "n", name
+        assert ledger_arguments("decision.review", mark, failed=False) == mark
         assert ledger_arguments("memory.update_by_id", _UPDATE, failed=False) == _UPDATE
         # A noted name that is blank or padded names nothing: no gate admits such a name.
         for name in ("", "  ", " n", "n "):
@@ -446,17 +468,9 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
     _in_request(("o", "-"), no_namespace_admitted)
 
     def a_namespace_admitted() -> None:
-        body = {"org": "o", "namespace": "default-ns", "memory_id": _MID}
-        mark = {**body, "action": "reject", "reason": _TEXT}
-        # Until its lookup names the decision's namespace, a mark's row holds no reason.
-        assert ledger_arguments("decision.review", mark, failed=False) == {
-            k: v for k, v in mark.items() if k != "reason"
-        }
         request_work.note_row_namespace("o", "n")
-        for name in ("memory.verify", "memory.apply_everywhere", "decision.review"):
-            assert _namespace(name, body) == "n", name
+        assert _namespace("memory.apply_everywhere", body) == "n"
         assert _namespace("stewardship.review", body) == "default-ns"
-        assert ledger_arguments("decision.review", mark, failed=False) == mark
 
     _in_request(("o", "default-ns"), a_namespace_admitted)
 
@@ -1076,6 +1090,45 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     assert left == [None]
 
 
+@pytest.mark.parametrize("admitted", [True, False])
+def test_a_verify_by_key_that_finds_no_row_is_filed_in_the_namespace_its_check_admitted(
+    monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """Fails when `memory.verify` by key, whose check admitted the caller as a writer of
+    the namespace the call names and which then found no row under the key, leaves no
+    namespace noted for its ledger row or another one: by key the answer is the same
+    whether or not the key exists there, so the row stays in that namespace. Or when a
+    call the check refuses leaves a namespace noted."""
+    left: list[tuple[str, str] | None] = []
+
+    async def _reach(*_a: Any, **_k: Any) -> bool:
+        return admitted
+
+    async def _absent(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _unnoted(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    monkeypatch.setattr(memory_verify, "wielding_admits_read", _unnoted)
+    monkeypatch.setattr(memory_repo, "get_by_key", _absent)
+
+    async def answered() -> MemoryVerifyOutput | int:
+        set_current_auth(_EVERY_ORG)  # in the task's own context
+        request_work.begin()
+        by_key = MemoryVerifyInput(org="o", namespace="n", memory_key="k")
+        try:
+            return await memory_verify.handle_memory_verify(by_key)
+        except HTTPException as refused:
+            return refused.status_code
+        finally:
+            left.append(request_work.row_namespace())
+
+    assert asyncio.run(answered()) == (MemoryVerifyOutput(found=False) if admitted else 403)
+    assert left == [("o", "n") if admitted else None]
+
+
 @pytest.mark.parametrize("write", ["a correction", "a mark"])
 def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_noted(
     monkeypatch: pytest.MonkeyPatch, write: str
@@ -1171,8 +1224,9 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
     by the three checks that note the namespace they admitted the caller on, once each.
-    `files_row` is passed by the checks of the four handlers that decide the namespace of
-    the row their call acts on, and by no other check of those files. And
+    `files_row` is passed by the checks of the nine functions listed, which decide the
+    namespace of the row their call acts on (`readable_repository` passes on what its
+    caller chose), and by no other check of those files. And
     `request_work.drop_row_namespace` is called where a call by id answers that the row
     is not there. A site outside the list would file a ledger row in a namespace no check
     admitted its caller on, or in the namespace that holds an id the call answered as
@@ -1186,11 +1240,15 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
         ("note_row_namespace", "server/memory/app/handlers.py", "_history_namespace_of_id"): 1,
         ("note_row_namespace", "server/memory/app/id_namespace.py", "namespace_for_id"): 1,
+        ("files_row", "server/code/app/repo_scope.py", "readable_repository"): 1,
+        ("files_row", "server/code/app/repo_scope.py", "requested_repository"): 1,
         ("files_row", "server/erasure/app/handlers.py", "_authorize_status_read"): 3,
+        ("files_row", "server/insights/app/audit.py", "handle_audit_list"): 1,
         ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_remove"): 1,
         ("files_row", "server/memory/app/copy_ops.py", "handle_memory_copy_to"): 1,
         ("files_row", "server/memory/app/copy_ops.py", "handle_memory_cross_promote"): 1,
         ("files_row", "server/memory/app/curation.py", "handle_memory_redact"): 1,
+        ("files_row", "server/memory/app/verify.py", "handle_memory_verify"): 1,
         ("drop_row_namespace", "server/memory/app/apply_everywhere.py", "_not_found"): 1,
         ("drop_row_namespace", "server/memory/app/decision_review.py", "_not_found"): 1,
         ("drop_row_namespace", "server/memory/app/handlers.py", "_memory_get_by_id_at.missing"): 1,
@@ -1202,7 +1260,22 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
 
 # The function of its handler's module in which an op finds the namespace of the row it
 # acts on, where that is not the handler itself.
-_FINDS_THE_ROW_IN = {"decision.review": "_reviewed_row"}
+_FINDS_THE_ROW_IN = {
+    "code.catch_up": "requested_repository",
+    "code.why": "requested_repository",
+    "decision.review": "_reviewed_row",
+}
+
+
+def _source_that_finds_the_row(op: Operation) -> str:
+    """The source of the function in which `op` finds the namespace of the row it acts
+    on: its handler, or the lookup `_FINDS_THE_ROW_IN` names, which the handler awaits."""
+    handler = inspect.unwrap(op.handler)
+    source = inspect.getsource(handler)
+    if lookup := _FINDS_THE_ROW_IN.get(op.name):
+        assert f"await {lookup}(" in source, op.name
+        source = inspect.getsource(getattr(inspect.getmodule(handler), lookup))
+    return source
 
 
 def test_every_op_by_id_that_takes_text_files_its_row_through_its_handlers_check() -> None:
@@ -1227,12 +1300,75 @@ def test_every_op_by_id_that_takes_text_files_its_row_through_its_handlers_check
         "memory.update_by_id",
     ]
     for op in takes_text:
-        handler = inspect.unwrap(op.handler)
-        source = inspect.getsource(handler)
-        if lookup := _FINDS_THE_ROW_IN.get(op.name):
-            assert f"await {lookup}(" in source, op.name
-            source = inspect.getsource(getattr(inspect.getmodule(handler), lookup))
+        source = _source_that_finds_the_row(op)
         assert "namespace_for_id(" in source or "files_row=True" in source, op.name
         fields = op.input_model.model_fields
         by_id_alone = "memory_id" in fields and fields["memory_id"].is_required()
         assert "namespace" not in fields or (op.skip_namespace_authz and by_id_alone), op.name
+
+
+# The ops that name a namespace the gate does not check whose handler's check files the
+# row in that namespace once it has admitted the caller on it.
+_FILED_BY_THE_HANDLERS_CHECK = (
+    "audit.list",
+    "code.catch_up",
+    "code.why",
+    "decision.review",
+    "memory.verify",
+)
+
+_ORG_ADMIN_ONLY = "the gate requires the org's admin, and no handler checks a role on the namespace"
+_SEVERAL_CODE_NAMESPACES = "the handler resolves the code namespaces the caller reads, not one"
+_NO_ROLE_NEEDED = "the call acts on a namespace the caller need hold no role on"
+_GROUP_MEMBERS = "a group names several namespaces and the handler checks each member"
+
+# Those whose row is filed under no namespace, each with the reason.
+_FILED_UNDER_NO_NAMESPACE = {
+    "admin.users": _ORG_ADMIN_ONLY,
+    "extraction_policy.clear": _ORG_ADMIN_ONLY,
+    "extraction_policy.set": _ORG_ADMIN_ONLY,
+    "ops.health": _ORG_ADMIN_ONLY,
+    "ops.projection_failures.list": _ORG_ADMIN_ONLY,
+    "ops.projection_failures.retry": _ORG_ADMIN_ONLY,
+    "extraction_policy.get": "the org's admin reads either scope with no check on the namespace",
+    "code.agent_sessions": _SEVERAL_CODE_NAMESPACES,
+    "code.agent_use": _SEVERAL_CODE_NAMESPACES,
+    "code.repos": _SEVERAL_CODE_NAMESPACES,
+    "code.session_timeline": _SEVERAL_CODE_NAMESPACES,
+    "collection.create": _NO_ROLE_NEEDED,
+    "grants.accept_invite": _NO_ROLE_NEEDED,
+    "namespace.cancel_request": _NO_ROLE_NEEDED,
+    "namespace.join": _NO_ROLE_NEEDED,
+    "namespace.leave": _NO_ROLE_NEEDED,
+    "namespace.mark_seen": _NO_ROLE_NEEDED,
+    "namespace.register": _NO_ROLE_NEEDED,
+    "code.repo.add": "the call is the org's: it makes a namespace",
+    "code.repo.remote_branches": "a read of a remote, before a repository is added",
+    "code.repo_group.delete": _GROUP_MEMBERS,
+    "code.repo_group.list": _GROUP_MEMBERS,
+    "code.repo_group.set": _GROUP_MEMBERS,
+}
+
+
+def test_every_op_that_names_a_namespace_the_gate_does_not_check_decides_where_its_row_is_filed() -> (
+    None
+):
+    """Fails when an op for which the gate resolves a namespace it does not check is in
+    neither list above, or in both: an op that skips the gate's namespace check and
+    declares `namespace`, or a code op that skips it, which takes the deployment's code
+    namespace when it names none. Such a call is admitted under no namespace, so its row
+    is filed in one only where the handler's check notes it (through `namespace_for_id`,
+    or `files_row=True` on its check, in the handler or in the lookup `_FINDS_THE_ROW_IN`
+    names), and holds no text-class argument until then. Whoever adds such an op decides
+    which, and gives the reason for a row under no namespace."""
+    unchecked = {
+        op.name: op
+        for op in ALL_OPERATIONS
+        if op.skip_namespace_authz
+        and ("namespace" in op.input_model.model_fields or op.name.startswith("code."))
+    }
+    assert set(_FILED_BY_THE_HANDLERS_CHECK).isdisjoint(_FILED_UNDER_NO_NAMESPACE)
+    assert sorted(unchecked) == sorted([*_FILED_BY_THE_HANDLERS_CHECK, *_FILED_UNDER_NO_NAMESPACE])
+    for name in _FILED_BY_THE_HANDLERS_CHECK:
+        source = _source_that_finds_the_row(unchecked[name])
+        assert "namespace_for_id(" in source or "files_row=True" in source, name

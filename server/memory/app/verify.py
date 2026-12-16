@@ -170,11 +170,13 @@ def _matched_sha(row: MemoryRow, if_match_sha256: str) -> str:
     return sha
 
 
-def _not_found() -> MemoryVerifyOutput:
-    """memory.verify's answer for a row that is not there. By id it is the answer for an
-    id no namespace holds, so the call's ledger row names no namespace the lookup noted
-    (`request_work.drop_row_namespace`)."""
-    request_work.drop_row_namespace()
+def _not_found(by_id: bool) -> MemoryVerifyOutput:
+    """memory.verify's answer for a row that is not there. `by_id` it is the answer for
+    an id no namespace holds, so the call's ledger row names no namespace the lookup
+    noted (`request_work.drop_row_namespace`). By key the row stays in the namespace the
+    handler's check admitted the caller on, whether or not the key exists there."""
+    if by_id:
+        request_work.drop_row_namespace()
     return MemoryVerifyOutput(found=False)
 
 
@@ -186,7 +188,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     if (
         not input.memory_id
         and input.namespace
-        and not await row_in_scope(input.org, input.namespace, Role.WRITER)
+        and not await row_in_scope(input.org, input.namespace, Role.WRITER, files_row=True)
     ):
         raise HTTPException(
             status_code=403,
@@ -203,7 +205,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         )
     row = await _resolve_row(input)
     if row is None:
-        return _not_found()
+        return _not_found(bool(input.memory_id))
 
     sha = _matched_sha(row, input.if_match_sha256)
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
@@ -226,7 +228,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             # under it.
             row = await id_namespace.live_head_by_id(row.org, row.namespace, str(row.memory_id))
             if row is None:
-                return _not_found()
+                return _not_found(bool(input.memory_id))
             sha = _matched_sha(row, input.if_match_sha256)
             before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
             plan = await decision_review.on_verify(row, actor=caller, revoke=input.revoke, sha=sha)

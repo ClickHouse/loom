@@ -191,7 +191,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         from server.auth.context import current_auth
         from server.identity.app.restricted_access import note_restricted_access
 
-        if not await row_in_scope(input.org, input.namespace):
+        if not await row_in_scope(input.org, input.namespace, files_row=True):
             return AuditListOutput(rows=[], next_cursor=None)
         await note_restricted_access(
             current_auth(),

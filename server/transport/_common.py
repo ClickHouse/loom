@@ -174,12 +174,12 @@ def _filed(named: dict[str, str], admitted: tuple[str, str] | None) -> dict[str,
 def _held_namespace(op_name: str) -> str | None:
     """The namespace that holds the row the call acts on, once a handler's check admitted
     the caller on it (`request_work.row_namespace`) in the org the row is filed under
-    (`_tenant`). It names the row of a call the gate admitted under no namespace, and of a
-    call to an op that skips the gate's namespace check or is addressed by a row's id
-    (`row_scoped`), whose handler reads a `namespace` in the body only with a key. None
-    otherwise: the namespace the gate checked for any other op is not replaced, a row
-    under no org names no namespace, and neither does a noted name that is blank or
-    padded, which no gate admits as it is written."""
+    (`_tenant`). It names the row of a call the gate admitted under no namespace, which
+    every call to an op that skips the gate's namespace check is, and of a call to an op
+    addressed by a row's id (`row_scoped`), whose handler reads a `namespace` in the body
+    only with a key. None otherwise: the namespace the gate checked for any other op is
+    not replaced, a row under no org names no namespace, and neither does a noted name
+    that is blank or padded, which no gate admits as it is written."""
     from server.core import request_work
     from server.core.naming import SENTINEL, present
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -192,7 +192,7 @@ def _held_namespace(op_name: str) -> str | None:
     if org == SENTINEL or held[0] != org:
         return None
     op = OPERATIONS_BY_NAME.get(op_name)
-    by_row = op is not None and (op.skip_namespace_authz or op.row_scoped)
+    by_row = op is not None and op.row_scoped
     return held[1] if by_row or admitted[1] == SENTINEL else None
 
 
@@ -212,7 +212,9 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     Once a handler's check has admitted the caller on the namespace that holds the row
     the call acts on, the row is filed in that namespace (`_held_namespace`), unless the
     call then answers as for an id no namespace holds (`request_work.drop_row_namespace`).
-    The check never names the org of the row.
+    The check never names the org of the row. The gate admits a call to an op that skips
+    its namespace check under no namespace, so the row of such a call names the namespace
+    the call sent only once a handler's check has admitted the caller on it.
 
     An `agent`, `user_id` or `session_id` the op's input declares is what the call sent,
     in its string form. One the input does not declare was validated by no model and is
@@ -245,18 +247,24 @@ def connection_identity(defaults: dict[str, Any]) -> dict[str, str]:
 
 def _unplaced_text(op_name: str, args: dict[str, Any]) -> list[str]:
     """The text-class entries of `args` a row leaves out: those of a call to an op whose
-    handler finds the namespace of the row it acts on (`row_scoped`), on a row filed
-    before a handler's check named that namespace. Whether the namespace is restricted
-    is unknown there, and a restricted namespace's row holds no text-class entry
-    (`event_args.redact_args`). No row-scoped op whose namespace the gate checks takes
-    a text-class argument (a test holds that)."""
+    handler decides the namespace of its row, on a row filed before a handler's check
+    named that namespace. Such an op is addressed by a row's id (`row_scoped`), or the
+    gate resolves a namespace for it that it does not check: the one the call names, or
+    the deployment's code namespace for a code op that names none. Whether the namespace
+    is restricted is unknown there, and a restricted namespace's row holds no text-class
+    entry (`event_args.redact_args`). No row-scoped op whose namespace the gate checks
+    takes a text-class argument (a test holds that)."""
     from server.observability.event_args import TEXT_KEYS
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME.get(op_name)
-    if op is None or not op.row_scoped or _held_namespace(op_name) is not None:
+    if op is None or _held_namespace(op_name) is not None:
         return []
-    return [k for k in args if k in TEXT_KEYS]
+    placed_by_handler = op.row_scoped or (
+        op.skip_namespace_authz
+        and ("namespace" in op.input_model.model_fields or op.name.startswith("code."))
+    )
+    return [k for k in args if k in TEXT_KEYS] if placed_by_handler else []
 
 
 def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dict[str, Any]:
@@ -281,8 +289,9 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     A `memory_key` the column does not take is left out: a value that is not a string on
     every row, and on the row of a call that `failed` a string `row_takes` refuses.
 
-    The row of an op addressed by a row's id that is filed before a handler's check named
-    the namespace of that row holds no text-class argument (`_unplaced_text`)."""
+    The row of an op addressed by a row's id, or of an op that names a namespace the gate
+    does not check, that is filed before a handler's check named the namespace of that
+    row holds no text-class argument (`_unplaced_text`)."""
     from server.core import request_work
     from server.core.naming import SENTINEL
 

@@ -148,9 +148,11 @@ Why this order:
 - **The early charge before any store read.** It is drawn from the verified token and
   the parsed body alone, before any gate reads a store, so a call it refuses costs no
   read ([rate limits](failure-and-recovery.md#rate-limits)).
-- **The namespace tier after authorization.** It is drawn from the verified token's org
-  (`gates._rate_limit_org`), never from a body value alone, and before the audit row and
-  the registration of an admitted call, so a call it refuses leaves neither.
+- **The namespace tier after authorization.** It is drawn for a namespace the gate checked
+  the caller's role on, from the verified token's org (`gates._rate_limit_org`), never from
+  a body value alone, and before the audit row and the registration of an admitted call, so
+  a call it refuses leaves neither. A call to an op that skips the gate's namespace check
+  draws the org's and the credential's buckets only, whatever namespace it names.
 - **Idempotency after admission.** The replay key is scoped to the caller's org, subject
   and op (`server/core/idempotency.py`, `scoped_key`). A replay never reaches an anonymous
   caller, another tenant or another op.
@@ -183,13 +185,21 @@ row once the handler has admitted the caller on it: `memory.get_by_id`,
 `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
 `decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
 erasure of a namespace or of a session, read with a token. `memory.copy_to` and
-`memory.cross_promote` are filed in the namespace they write to. The check names the
+`memory.cross_promote` are filed in the namespace they write to. An op that names a
+namespace the gate does not check is admitted under `-`, and its row is filed in that
+namespace once its handler has admitted the caller on it: `memory.verify` by key,
+`audit.list`, and `code.why` and `code.catch_up` in the code namespace they read. A code op
+that skips the gate's namespace check and names no namespace is admitted under `-` too, not
+under the deployment's code namespace. The check names the
 namespace of such a row and never its org, and only in the org the row is filed under. A
 call answered as for an id no namespace holds (a row outside the caller's read scope, past
 its retention or gone) is filed as the gate admitted it. Until a handler has named that
-namespace, the row of an op addressed by a row's id holds no text-class argument (the
+namespace, the row of an op addressed by a row's id, or of an op that names a namespace the
+gate does not check, holds no text-class argument (the
 `value` of `memory.update_by_id`, the `reason` of `memory.redact`, `decision.review` and
-`blacklist.remove`): whether the namespace is restricted is not known there, and a
+`blacklist.remove`, the `description` of `namespace.register`, the `title` and `description`
+of `collection.create`, the `description` of `code.repo_group.set` and the `query` of
+`code.repo.remote_branches`): whether the namespace is restricted is not known there, and a
 restricted namespace's row holds none. Before admission the row takes an `org` or a
 `namespace` only where the
 op's input has the field, and takes no org the token may not act in; a namespace sent with

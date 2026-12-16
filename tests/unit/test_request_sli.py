@@ -1867,10 +1867,10 @@ def test_the_member_scoped_org_rollups_mark_a_scope_emptied_by_a_failed_read(
 
 
 def test_a_call_served_on_its_default_namespace_counts_in_that_tenant(monkeypatch) -> None:
-    """A code op naming no org or namespace (absent or empty) runs in the
-    deployment's code namespace; its ledger row names that tenant on both
-    transports, so the per-org rollup counts it there. One the gate refuses
-    is the token's own org's row."""
+    """A code op whose namespace the gate checks, naming no org or namespace
+    (absent or empty), runs in the deployment's code namespace; its ledger row
+    names that tenant on both transports, so the per-org rollup counts it
+    there. One the gate refuses is the token's own org's row."""
     import dataclasses
 
     from fastapi import FastAPI
@@ -1898,7 +1898,10 @@ def test_a_call_served_on_its_default_namespace_counts_in_that_tenant(monkeypatc
         return None
 
     op = dataclasses.replace(
-        OPERATIONS_BY_NAME["code.repos"], input_model=_In, output_model=_Out, handler=_handler
+        OPERATIONS_BY_NAME["code.index_status"],
+        input_model=_In,
+        output_model=_Out,
+        handler=_handler,
     )
     rows: list[dict[str, str]] = []
     monkeypatch.setattr(settings, "code_org", "acme")
@@ -1916,11 +1919,11 @@ def test_a_call_served_on_its_default_namespace_counts_in_that_tenant(monkeypatc
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     app = FastAPI()
     app.include_router(http_mod.build_router())
-    r = TestClient(app).post("/v1/code.repos", json={})
+    r = TestClient(app).post("/v1/code.index_status", json={})
     assert r.status_code == 200, r.text
 
     # MCP, a token admitted by the gate.
-    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_code_repos", op)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_code_index_status", op)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _noop)
     monkeypatch.setattr(member_writes, "authorize_op", _noop)
     monkeypatch.setattr("server.transport.gates.admitted", _noop)
@@ -1933,7 +1936,7 @@ def test_a_call_served_on_its_default_namespace_counts_in_that_tenant(monkeypatc
         is_service_account=True,
     )
     for arguments in ({}, {"org": "", "namespace": ""}):
-        params = {"name": "loom_code_repos", "arguments": arguments}
+        params = {"name": "loom_code_index_status", "arguments": arguments}
         asyncio.run(mcp_call._call_tool(1, params, auth=eve))
     assert len(rows) == 3, rows
     assert all((row["org"], row["namespace"]) == ("acme", "code-acme") for row in rows), rows
@@ -1943,7 +1946,9 @@ def test_a_call_served_on_its_default_namespace_counts_in_that_tenant(monkeypatc
 
     rows.clear()
     monkeypatch.setattr(member_writes, "authorize_op", _refuse)
-    asyncio.run(mcp_call._call_tool(1, {"name": "loom_code_repos", "arguments": {}}, auth=eve))
+    asyncio.run(
+        mcp_call._call_tool(1, {"name": "loom_code_index_status", "arguments": {}}, auth=eve)
+    )
     assert [(row["org"], row["namespace"]) for row in rows] == [("eve-org", "-")]
 
     # HTTP with a token, through the endpoint: refused while its body is
@@ -1951,9 +1956,9 @@ def test_a_call_served_on_its_default_namespace_counts_in_that_tenant(monkeypatc
     rows.clear()
     monkeypatch.setattr(http_mod, "_extract_auth", AsyncMock(side_effect=lambda request: eve))
     client = TestClient(app)
-    assert client.post("/v1/code.repos", json={"org": None}).status_code == 422
+    assert client.post("/v1/code.index_status", json={"org": None}).status_code == 422
     for body in ({}, {"org": "", "namespace": ""}, {"org": " "}, {"org": "-", "namespace": "n"}):
-        assert client.post("/v1/code.repos", json=body).status_code == 403
+        assert client.post("/v1/code.index_status", json=body).status_code == 403
     got = [(row["org"], row["namespace"]) for row in rows]
     # An absent org is the token's; a namespace the body named is kept.
     assert got == [("eve-org", "-")] * 4 + [("eve-org", "n")]

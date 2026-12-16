@@ -3052,6 +3052,47 @@ async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learn
     assert not [v for v in args.values() if "@" in str(v)], args
 
 
+def test_a_call_naming_a_namespace_the_caller_holds_no_role_on_is_filed_under_no_namespace(
+    control_plane_url, seed, tokens, ch_client
+) -> None:
+    """The ledger row of a call to an op that names a namespace the gate does not check is
+    filed in that namespace only once the handler has admitted the caller on it. A writer
+    of namespace B that names namespace A to `audit.list`, `namespace.mark_seen` and
+    `memory.verify` by key leaves each row under no namespace, whatever the call answered;
+    A's own writer leaves the row of the same `memory.verify` in namespace A."""
+    named = {"org": seed.org, "namespace": seed.ns_a}
+    # A revoke of a row nobody attested writes nothing: the seeded row stays as it is.
+    by_key = {**named, "agent": "a", "memory_key": seed.keys[0], "revoke": True}
+
+    def filed(response: httpx.Response, op: str) -> tuple[str, dict[str, str]]:
+        def row() -> tuple[str, dict[str, str]] | None:
+            rows = ch_client.query(
+                "SELECT namespace, args FROM loom.agent_events WHERE org = {org:String}"
+                " AND operation = {op:String} AND request_id = {rid:String}",
+                parameters={"org": seed.org, "op": op, "rid": response.headers["X-Request-Id"]},
+            ).result_rows
+            return (rows[0][0], dict(rows[0][1])) if rows else None
+
+        return wait_until(row, max_wait=30, description=f"the ledger row of {op}")
+
+    for op, body, status in (
+        ("audit.list", named, 200),
+        ("namespace.mark_seen", named, 200),
+        ("memory.verify", by_key, 403),
+    ):
+        r = _post(control_plane_url, tokens["b_writer"], op, body)
+        assert r.status_code == status, (op, r.text)
+        assert not seed.leaked(r.text), op
+        namespace, _args = filed(r, op)
+        assert namespace == "-", op
+
+    r = _post(control_plane_url, tokens["a_writer"], "memory.verify", by_key)
+    assert r.status_code == 200 and r.json()["found"] is True, r.text
+    namespace, args = filed(r, "memory.verify")
+    assert namespace == seed.ns_a
+    assert "memory_key" in args, args
+
+
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     control_plane_url, seed, tokens
 ) -> None:
