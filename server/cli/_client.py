@@ -420,10 +420,11 @@ def _held(sent: str, url: str) -> _Session | None:
 
 def _current(sent: str, url: str) -> str:
     """The session's current token for an earlier one of it bound for its server; any
-    other token as it is."""
+    other token as it is, and an earlier one too while the session's current token is
+    only white space: an empty bearer never goes out in a token's place."""
     with _session_lock:
         held = _held(sent, url)
-        return sent if held is None else held.current
+        return held.current if held is not None and held.current else sent
 
 
 def renewed(sent: str, url: str) -> str:

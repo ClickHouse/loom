@@ -796,6 +796,26 @@ def test_a_refresh_that_answers_white_space_only_leaves_the_401_standing(
     assert _client.renewed("", _GET) == "" and len(asked) == 1
 
 
+@pytest.mark.parametrize("left_by", ["a refresh", "a later connect"])
+def test_an_earlier_token_is_never_replaced_by_an_empty_bearer(
+    home: Path, monkeypatch: pytest.MonkeyPatch, left_by: str
+) -> None:
+    """Fails when a call that carries a token `connect` gave goes out with an empty
+    bearer in its place once the session's current token is only white space, whether a
+    refresh answered it or a later `connect` read it, or when that call's 401 asks a
+    refresh."""
+    args, token = _connected(home)
+    asked = refreshes(monkeypatch, "  ")
+    if left_by == "a refresh":
+        assert _client.renewed(token, _GET) == ""
+    else:
+        sign_in(home, default=(SESSION, " \n "))  # as another process left the file
+        assert _client.connect(args) == ("", _client.SESSION_SOURCE)
+    before, seen = len(asked), bearer_server(monkeypatch, set())
+    assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 401
+    assert seen == [(_GET, "T1")] and len(asked) == before
+
+
 # ---- the three flags, on every client command -----------------------------------------
 
 
