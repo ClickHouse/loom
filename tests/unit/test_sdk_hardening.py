@@ -787,7 +787,7 @@ async def test_a_header_value_a_request_cannot_carry_raises_one_error_and_nothin
 ) -> None:
     """Fails when a header value that is not printable ASCII text with no space at either
     end, in `str` or in `bytes`, is sent, raises another error than the SDK's refusal, or
-    when the refusal, its printed traceback or a log record holds a part of a header."""
+    when a text of the refusal or a log record holds a part of a header."""
     given = {"X-Auth-Token": "made-up-token-0002", "X-Api-Key": value}
     said = await _refusal(entry, given, caplog)
     assert said == f"{entry[1]}: not sent: a header value of {entry[2]} {_VALUE_RULE}"
@@ -799,8 +799,8 @@ async def test_a_header_name_a_request_cannot_carry_raises_one_error_and_nothing
     entry: tuple[Any, str, str], name: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a header whose name is not an HTTP token, in `str` or in `bytes`, is
-    sent, raises another error than the SDK's refusal, or when the refusal, its printed
-    traceback or a log record holds a part of a header."""
+    sent, raises another error than the SDK's refusal, or when a text of the refusal or a
+    log record holds a part of a header."""
     given = {"X-Auth-Token": "made-up-token-0002", name: "made-up-team"}
     said = await _refusal(entry, given, caplog)
     assert said == f"{entry[1]}: not sent: a header name of {entry[2]} is not an HTTP token"

@@ -3,8 +3,9 @@
 A message, a repr, a printed line and a printed command that name a server show its
 address through `server_shown`: without any `user:password@`, query or fragment, where
 a credential can ride. `sendable` is the check a transport makes of its base address,
-and `op_path` the check a call by name makes of its op name. A refusal repeats an op
-name or a route only as `op_name_shown` and `path_shown` show it.
+and `op_path` the check a call by name makes of its op name. The refusal of a value
+that is no op name repeats it only as `op_name_shown` shows it, and the refusal of a
+route that is no path on the server only as `path_shown` does.
 
 The module imports no other module of the package, so the transport, the sign-in and
 the command line read the one rule.
@@ -30,7 +31,8 @@ _CREDENTIAL_MARKS = "@?#"
 # a part it has read, whatever the number of parts.
 _OP_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*+(?:\.[A-Za-z][A-Za-z0-9_]*+)++")
 
-# The longest op name or route a refusal repeats: a line of a log holds it whole.
+# The longest op name, or route that is no path, its refusal repeats: a line of a log
+# holds it whole.
 _MAX_OP_NAME_SHOWN = 64
 
 # A value a refusal repeats: 1 to `_MAX_OP_NAME_SHOWN` characters of printable ASCII.
