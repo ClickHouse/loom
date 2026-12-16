@@ -11,7 +11,7 @@ from contextlib import contextmanager
 import httpx
 from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential
 
-from server.clients._http_errors import status_text
+from server.clients._http_errors import configuration_refusal, permanent_refusal, status_text
 from server.core.errors import ProviderUnavailableError
 
 # 408 request timeout, 409 conflict, 425 too early, 429 rate limited, the
@@ -47,11 +47,16 @@ def unavailable_after_retries(provider: str, model: str) -> Iterator[None]:
     (`is_retryable`, or the client's own timeout) is raised as ProviderUnavailableError,
     the original as its cause, so an op that needed the answer refuses with a 503 of
     category `dependency` instead of a 500. Any other failure is raised as it was: a
-    request or key the provider refused is not the provider being down."""
+    request or key the provider refused is not the provider being down, and keeps its own
+    error: one a 401, 403 or 404 answered is tagged with the call (`ConfigurationRefused`)
+    for the transports to answer as PROVIDER_REFUSED, unless the next call can succeed
+    with no operator step (`permanent_refusal`)."""
     try:
         yield
     except Exception as exc:
         if not (isinstance(exc, TimeoutError) or is_retryable(exc)):
+            if isinstance(exc, httpx.HTTPStatusError) and permanent_refusal(exc):
+                raise configuration_refusal(exc, provider, model) from exc.__cause__
             raise
         # Unquoted, so the request ledger's row keeps the model and the failure.
         raise ProviderUnavailableError(

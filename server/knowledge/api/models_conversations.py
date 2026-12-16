@@ -568,7 +568,7 @@ class ConversationSearchInput(BaseModel):
     # At most this many hits (1-200).
     top_k: int = Field(default=20, ge=1, le=200)
     # "all_mine" also reads the caller's own namespaces, up to
-    # `memory_search_fanout_max_namespaces`, as knowledge.search does.
+    # `memory_search_fanout_max_namespaces`.
     namespace_scope: Literal["this", "all_mine"] = "all_mine"
     # Weight of the words ranking in hybrid fusion (0-1); the meaning ranking weighs 1.
     lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)

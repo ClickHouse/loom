@@ -7,7 +7,9 @@ set, and a failed date read drops every row."""
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -27,6 +29,7 @@ from server.observability import degradations
 from tests.unit._memory_search_pkg import patch_handler_name
 from tests.unit.memory_search_fakes import _FakeCH, install_search_fakes
 
+ROOT = Path(__file__).resolve().parents[2]
 HOME = "ns"
 TODAY = datetime(2026, 11, 12, 10, 0)
 # The meeting was held last week; its decision was mined today.
@@ -452,3 +455,12 @@ async def test_search_query_passes_the_window_to_memory_knowledge_and_repo_decis
         )
     # Refused before any leg runs.
     assert seen == {}
+
+
+def test_the_mcp_reference_names_the_window_among_what_a_document_search_gets() -> None:
+    """Fails when the MCP reference says `loom_search` passes a document search no date
+    window: its knowledge leg takes both bounds (the test above)."""
+    text = " ".join((ROOT / "docs/reference/mcp.md").read_text().split())
+    found = re.search(r"`loom_search` passes a document search (.*?)(?:; |\. )", text)
+    assert found, "docs/reference/mcp.md no longer says what loom_search passes a document search"
+    assert {"since", "until"} <= set(re.findall(r"`(\w+)`", found.group(1)))

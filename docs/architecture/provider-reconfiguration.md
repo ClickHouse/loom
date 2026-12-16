@@ -30,7 +30,13 @@ participant to acknowledge the same configuration ID after requests, worker
 passes, registered finite child tasks and buffered writes have drained. A newborn
 loads either the pending closed gate or the committed replacement before serving.
 
-Each participant writes its row every 10 s from a thread of its own, and every
+On [Loom Lite](loom-lite.md#process-model) chDB holds the data directory exclusively.
+Only the current process can write to its engine. The transition and the health
+check therefore count only that process. It must have registered and acknowledged
+the same configuration ID. A registration copied from another directory or left
+by a stopped process stays in the ledger until certified retirement and pruning.
+
+On a shared server, each participant writes its row every 10 s from a thread of its own, and every
 ClickHouse client it opens names its id in the User-Agent. A participant counts as
 stopped only once it retired itself (a graceful shutdown), a later process on its
 host proved it gone, or an operator retired it. An expired heartbeat is no proof: a
@@ -65,9 +71,9 @@ process's start), or under ClickHouse storage authority before the deployment ha
 recorded that authority (a boot with `LOOM_BOOT_MIGRATE` on records it). The process can
 supply neither itself, so it stops retrying once its writes have settled: a `loom`
 command logs one warning and exits with the status of its work, a server's shutdown logs
-the reason, and the row stays nonretired, so a transition waits for it. No command can
+the reason, and the row stays nonretired. A transition on a shared server waits for it. No command can
 retire a row written without a process identity, because nothing proves its process
-stopped, and Loom has no other recovery for that row. A deployment that will run a
+stopped, and Loom has no other recovery for that row. A shared deployment that will run a
 transition runs its servers and native commands only on Linux hosts with a readable
 `/proc` or on macOS. A command that returned, and whose writes or retirement then do not
 settle within `LOOM_NATIVE_COMMAND_DRAIN_TIMEOUT_S`, exits 1 with one line that names its
