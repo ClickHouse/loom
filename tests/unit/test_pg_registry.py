@@ -214,6 +214,22 @@ async def test_a_select_sorts_text_by_its_bytes_as_clickhouse_does(
     monkeypatch.setattr(pg, "fetch", fetch)
     await pg_registry.select(("owner_email",), "org = $1", "o", order=("owner_email", "namespace"))
     assert seen[0].endswith('ORDER BY owner_email COLLATE "C", namespace')
+    # ClickHouse sorts an Enum by its number, the head by its text.
+    with pytest.raises(ValueError, match="join_policy"):
+        await pg_registry.select(("namespace",), "org = $1", "o", order=("join_policy",))
+    assert len(seen) == 1
+
+
+async def test_a_read_of_some_columns_returns_those_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+        assert sql.startswith("SELECT active FROM")
+        return {"active": True}
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    assert await pg_registry.row("o", "ns", ("active",)) == {"active": True}
+    assert pg_registry.as_row({"tags": None}) == {"tags": []}
 
 
 async def test_text_postgres_cannot_store_matches_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
