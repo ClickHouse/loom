@@ -49,7 +49,8 @@ class TierHealth:
 
     tier: str
     # ok | failing | unavailable (a note, not a failure: a dependency the tier cannot
-    # fetch on this host, or no build root built; the next run without it clears it)
+    # fetch on this host, no build root built, or some sources left out; the next run
+    # without it clears it)
     state: str = "ok"
     kind: str = ""
     error: str = ""
@@ -136,7 +137,8 @@ def unavailable(
     """The record when the run finished but left out what it could not build: a note of
     `kind`, not a failure, that keeps no count of passes. `dependency_unavailable` for
     what it cannot fetch on this host (a Go module whose dependencies are private);
-    `jvm_not_built` when no build root of the tree built. A note of another kind than
+    `jvm_not_built` when no build root of the tree built; `jvm_partly_built` when some
+    built and the tier left the sources of others out. A note of another kind than
     `prev`'s starts a new `failing_since`."""
     text = redact(error)
     at = _iso(now)
@@ -247,6 +249,24 @@ def refused_connect_status(text: str) -> str:
     return "".join(ch for ch in found.group(0) if ch.isdigit()) if found else ""
 
 
+# The JVM harness's fixed line for a failed root: its marker, then `<root>[ (<why>)][:
+# <cause>]`, the root's why and the line of its whole log that says it (`jvm_roots.py
+# failure`).
+_JVM_MARKER = re.compile(r"^>> jvm (build failed|dependencies unavailable): (.*)$", re.MULTILINE)
+
+
+def _jvm_kind(text: str) -> str:
+    """The kind of the last JVM fixed line in `text`, which holds one: its marker's."""
+    marker, _ = _JVM_MARKER.findall(text)[-1]
+    return "jvm_dependency" if marker == "dependencies unavailable" else "jvm_build"
+
+
+def _jvm_line(text: str) -> str:
+    """The text after the marker of the last JVM fixed line in `text`; '' when none."""
+    found = _JVM_MARKER.findall(text or "")
+    return found[-1][1].strip() if found else ""
+
+
 # First match wins: a missing credential also makes the submodule pin look missing
 # ("did not contain <sha>"), so the credential test comes before the pin test.
 _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -263,6 +283,12 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # the C/C++ harness's CMake configure failed: CMake's own last lines come before
     # its line, and can read as any later kind
     ("cmake", re.compile(r"^>> cmake configure failed$", re.MULTILINE)),
+    # The JVM harness prints its fixed lines after every root has built, those of roots
+    # that could not download last. The last line's marker gives the kind, `jvm_build` or
+    # `jvm_dependency` (`_jvm_kind`), as that line gives the error line and the fix: a pass
+    # with both reads as a dependency failure. The builds' log tails come first and can
+    # read as any later kind, or hold a marker line of their own.
+    ("jvm_build", _JVM_MARKER),
     # Another git process holds a lock file in the entry's checkout (often index.lock).
     # After cmake: a configure step's own git fetch that hits a lock is the build's,
     # not the checkout's. No later kind's pattern matches git's lock message.
@@ -365,10 +391,11 @@ def without_module_failures(text: str) -> str:
 
 
 def classify(text: str) -> str:
-    """The kind of a tier failure from its error output."""
+    """The kind of a tier failure from its error output: the first kind whose pattern
+    matches, the JVM harness's by its last fixed line."""
     for kind, pattern in _KINDS:
         if pattern.search(text or ""):
-            return kind
+            return _jvm_kind(text) if pattern is _JVM_MARKER else kind
     return "unknown"
 
 
@@ -416,9 +443,131 @@ _JVM_ROOT_NEEDS = (
 )
 
 
+# A failed JVM build's fix by the why its fixed line carries, `(<why>)` right after the
+# root, in the words `jvm_roots.py failure` writes. Only a why at the line's first ` (`,
+# before any `: `, counts: the cause after it is the build's own text, and a root whose
+# directory holds either gets the build's fix.
+_JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\(exit 152: "),
+        "A process of the JVM build used its CPU time limit (LOOM_CODE_SANDBOX_CPU_SECONDS, "
+        "per process). The operator raises it for this host, or the tenant makes the build "
+        "lighter. The tier retries every pass.",
+    ),
+    (
+        re.compile(r"\(exit 137: "),
+        "A process of the JVM build was killed, most often because the host or its "
+        "container ran out of memory. The operator lowers LOOM_CODE_SCIP_JVM_HEAP_MB or "
+        "gives the host more memory: a pass can run several JVMs with that heap at once. A "
+        "repository that sets its own heap (-Xmx in .mvn/jvm.config) lowers it there. The "
+        "tier retries every pass.",
+    ),
+    (
+        re.compile(r"\(a JVM ran out of heap\)"),
+        "A JVM of the build ran out of heap. A repository that sets its own heap (-Xmx in "
+        ".mvn/jvm.config) raises it there; otherwise the operator raises "
+        "LOOM_CODE_SCIP_JVM_HEAP_MB, which the tier holds to three quarters of "
+        "LOOM_CODE_SANDBOX_MEMORY_MB. The tier retries every pass.",
+    ),
+    (
+        re.compile(r"\(a JVM could not reserve its memory\)"),
+        "A JVM of the build could not reserve its memory within LOOM_CODE_SANDBOX_MEMORY_MB, "
+        "the data limit of each process in the repository sandbox. The operator raises that "
+        "limit or lowers LOOM_CODE_SCIP_JVM_HEAP_MB; a repository whose own heap (-Xmx in "
+        ".mvn/jvm.config) is above the limit lowers it. The tier retries every pass.",
+    ),
+    (
+        re.compile(r"\(a JVM the build started was killed\)"),
+        "A JVM the build started, such as the javac Maven forks, ended without a message, "
+        "most often at a limit of the repository sandbox: CPU time "
+        "(LOOM_CODE_SANDBOX_CPU_SECONDS) or memory (LOOM_CODE_SANDBOX_MEMORY_MB, with "
+        "LOOM_CODE_SCIP_JVM_HEAP_MB below it). The operator raises the limit for this host; "
+        "the tier retries every pass.",
+    ),
+    (
+        re.compile(r"\(a thread could not start\)"),
+        "The JVM build could not start a thread: each process and thread of the job counts "
+        "toward LOOM_CODE_SANDBOX_MAX_PIDS, and a JVM sizes its thread pools from the "
+        "host's CPUs. The operator raises it for this host. The tier retries every pass.",
+    ),
+    (
+        re.compile(r"\(the build asks for a JDK the tier does not have\)"),
+        "The build asks for a JDK other than the tier's JDK 21: a Maven toolchain "
+        "(toolchains.xml), or a release that javac 21 does not compile for (above 21, or 7 "
+        "and older). The tenant builds for a release from 8 to 21 without a toolchain; the "
+        "operator can point LOOM_CODE_SCIP_JVM_BIN_DIR at a newer JDK, which every JVM "
+        "entry of the host then uses. The tier retries every pass.",
+    ),
+    (
+        re.compile(r"\(semanticdb-scalac has no release for this Scala version\)"),
+        "The build's semanticdb-scalac compiler plugin has no release for its Scala "
+        "version: set the plugin's version in the pom to a scalameta release that "
+        "publishes semanticdb-scalac for that Scala version. The tier retries every pass.",
+    ),
+    (
+        re.compile(r"\([^()]* is built in this repository, not by this root's default build\)"),
+        "The build needs an artifact that this repository builds, but the root's default "
+        "build does not: a module outside this root, or one that only a Maven profile "
+        "adds. Make the root's default build include it, or make the artifact available "
+        "from a registry. The tier retries every pass.",
+    ),
+)
+
+
+def _jvm_fix(kind: str, text: str) -> str:
+    """The fix for a JVM kind: a failed build's by the why of its last fixed line, the
+    others' by the kind alone."""
+    if kind == "jvm_build":
+        line = _jvm_line(text)
+        paren, colon = line.find(" ("), line.find(": ")
+        if paren != -1 and (colon == -1 or paren < colon):
+            for pattern, fix in _JVM_FIX_BY_WHY:
+                if pattern.match(line, paren + 1):
+                    return fix
+        return (
+            "The repository's build failed: the error names the root and the line of its "
+            "build log that says why. Builds run on JDK 21 with tests skipped, inside the "
+            "repository sandbox, which reaches only public hosts; a build step that needs a "
+            "service on a private network fails here. Fix the build; the tier retries every "
+            "pass."
+        )
+    if kind == "jvm_dependency":
+        return (
+            "The build could not download a dependency or plugin; the error names it. The "
+            "repository sandbox reaches public hosts on port 443 only (and 22, for git), so "
+            "a registry on a private address or on another port cannot be reached. A "
+            "repository whose .mvn/maven.config names its own settings file loses the "
+            "tier's proxy settings. For an operator's entry, a public registry that needs a "
+            "credential reads it from a variable LOOM_CODE_TIER_ENV_PASSTHROUGH names. "
+            "Otherwise the artifact is gone or the host did not answer; the tier retries "
+            "every pass."
+        )
+    if kind == "jvm_partly_built":
+        return (
+            "Part of this repository was not built: the note's text names each skipped root "
+            "with its reason, and the sources in no build root, which get no compiler rows; "
+            f"the built roots are indexed. {_JVM_ROOT_NEEDS} A commit that changes a root's "
+            "build files rebuilds that root at the next pass. The note clears at the first "
+            "pass that leaves no source out."
+        )
+    return (
+        "No build root of this repository built, so its Java and Scala files get no "
+        "compiler rows; the note's text names each skipped root with its reason, and "
+        f"the sources in no build root. {_JVM_ROOT_NEEDS} A commit that changes a "
+        "root's build files rebuilds that root at the next pass. The note clears at the "
+        "first pass that builds a root."
+    )
+
+
+# The kinds `_jvm_fix` answers for.
+_JVM_KINDS = frozenset({"jvm_build", "jvm_dependency", "jvm_partly_built", "jvm_not_built"})
+
+
 def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     """The one fix for a failure of `kind`, naming what the error names; with
     `name_where=False` the same fix without the host, repository or submodule."""
+    if kind in _JVM_KINDS:
+        return _jvm_fix(kind, text)
     where = _where(text) if name_where else ""
     at = f" ({where})" if where else ""
     if kind == "credential" and _SSH_REFUSED.search(text):
@@ -489,14 +638,6 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "credential for its host (a credential helper or ~/.netrc in its HOME). Go "
             "says the same of a required module path or version that is wrong or gone: "
             "check the path first if the module is not private."
-        )
-    if kind == "jvm_not_built":
-        return (
-            "No build root of this repository built, so its Java and Scala files get no "
-            "compiler rows; the note's text names each skipped root with its reason, and "
-            f"the sources in no build root. {_JVM_ROOT_NEEDS} A commit that changes a "
-            "root's build files rebuilds that root at the next pass. The note clears at the "
-            "first pass that builds a root."
         )
     if kind == "file_refused" and "(code_scip_delta_max_nodes)" in text:
         return (
@@ -623,6 +764,9 @@ REASONS: dict[str, str] = {
     "module": "module failed to build",
     "dependency_unavailable": "dependency unavailable",
     "jvm_not_built": "no build root built",
+    "jvm_partly_built": "some sources not built",
+    "jvm_build": "JVM build failed",
+    "jvm_dependency": "JVM dependency unavailable",
     "unknown": "unclassified error",
 }
 # Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own
@@ -640,6 +784,8 @@ OWNER_BY_KIND: dict[str, str] = {
     "file_refused": "tenant",
     "dependency_unavailable": "tenant",
     "jvm_not_built": "tenant",
+    "jvm_partly_built": "tenant",
+    "jvm_build": "tenant",
     "disk": "operator",
     "egress": "operator",
     "git_lock": "operator",
@@ -648,6 +794,8 @@ OWNER_BY_KIND: dict[str, str] = {
     "network": "shared",
     "timeout": "shared",
     "harness": "shared",
+    # a registry the sandbox cannot reach, or a host that did not answer
+    "jvm_dependency": "shared",
     "unknown": "shared",
 }
 
@@ -673,9 +821,13 @@ def reason(kind: str) -> str:
 
 def error_line(kind: str, error: str) -> str:
     """The line of a (redacted) recorded error that says why, its last
-    `ERROR_LINE_CHARS` kept: the line the kind's pattern matched (for `cmake`, CMake's
-    own error line), else the last line, where git's `fatal:` and the exception sit (also
-    for `harness`, whose marker leads the record)."""
+    `ERROR_LINE_CHARS` kept: for a failed JVM build or download, the last fixed line after
+    its marker (the root, the why and the cause the harness read from the whole log); the
+    line the kind's pattern matched (for `cmake`, CMake's own error line), else the last
+    line, where git's `fatal:` and the exception sit (also for `harness`, whose marker
+    leads the record)."""
+    if kind in ("jvm_build", "jvm_dependency") and (jvm := _jvm_line(error)):
+        return _cut_line(jvm)
     lines = [s.strip() for s in error.splitlines() if s.strip()]
     patterns = [pattern for k, pattern in _KINDS if k == kind]
     at = next((i for i, s in enumerate(lines) if any(p.search(s) for p in patterns)), None)
@@ -696,8 +848,11 @@ def error_line(kind: str, error: str) -> str:
             at = error_at
     elif kind == "harness":
         at = None  # its marker leads the record; the tool's own output, cause last, follows
-    line = lines[-1 if at is None else at] if lines else ""
-    # a long line keeps its end, where a tool's message puts the cause
+    return _cut_line(lines[-1 if at is None else at] if lines else "")
+
+
+def _cut_line(line: str) -> str:
+    """`line`, a long one cut to its end, where a tool's message puts the cause."""
     return line if len(line) <= ERROR_LINE_CHARS else "…" + line[-(ERROR_LINE_CHARS - 1) :]
 
 
