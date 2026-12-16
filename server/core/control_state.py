@@ -32,13 +32,13 @@ One contract, two backends, chosen once by the storage authority (`pg.enabled()`
 `server/knowledge/store/documents.py` picks `pg_documents`; `control_state()`):
 
 - ClickHouse authority: `KeeperControlState`, a key of the KeeperMap table
-  `loom.control_state` (migration 253) under `keeper_map_strict_mode = 1`, the way
+  `loom.control_state` (migration 259) under `keeper_map_strict_mode = 1`, the way
   `server/core/leases.py` takes a lease and `KeeperLeases.try_claim`
   (`server/tasks/store/repo.py`) raises `fence`: Keeper checks the znode version in the same
   multi-op as the write. ClickHouse-only and Lite (chDB embeds a Keeper, `server/core/chdb.py`)
   run it, and a ClickHouse-authority server opens no Postgres connection.
 - Postgres authority: `pg_control_state.PgControlState`, a row of `loom.control_state`
-  (pg migration 054) with `UPDATE … WHERE rev = $n AND gen = $m`, imported only under
+  (pg migration 062) with `UPDATE … WHERE rev = $n AND gen = $m`, imported only under
   `pg.enabled()`.
 
 Both promise what `ControlStore` says; everything above (`mutate`, the features) is written
