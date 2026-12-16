@@ -1199,12 +1199,15 @@ class _Skips:
     them stale) and counts all of them. With `stop` the failure fails the run instead.
     So does one with no path at all in a run over every document (`whole`): the server
     reads a file such a delta does not name as gone and retires its rows. A document
-    whose path is not UTF-8 is dropped, not skipped (`name`)."""
+    whose path is not UTF-8 is dropped, not skipped (`name`). `paths` are the skipped files
+    whose definitions the index lost; `unindexed` those it lists without reading their
+    definitions as lost (`add`)."""
 
     def __init__(self, stop: bool = False, whole: bool = False) -> None:
         self.stop, self.whole = stop, whole
         self.labels: set[str] = set()
         self.paths: set[str] = set()
+        self.unindexed: set[str] = set()
         self.failures = 0  # every skip, repeats included: a pass can tell it missed one
         self.dropped: set[bytes] = set()
 
@@ -1222,7 +1225,10 @@ class _Skips:
             self.dropped.add(raw)
         return name
 
-    def add(self, path: str, err: Exception, index: int) -> None:
+    def add(self, path: str, err: Exception, index: int, *, lost: bool = True) -> None:
+        """Skip `path`. Without `lost` the file is listed as skipped all the same, but no
+        reader takes its definitions for ones the index lost (`_ts_needs_failed_kind`):
+        no build may ever have indexed it."""
         if self.stop:
             raise err
         self.failures += 1
@@ -1234,7 +1240,7 @@ class _Skips:
             return  # several passes read the index; the warning is printed once
         self.labels.add(label)
         if path:
-            self.paths.add(path)
+            (self.paths if lost else self.unindexed).add(path)
         print(f"{SKIPPED_WARNING} {label!r}: {err!r}", file=sys.stderr)
 
 
@@ -1880,7 +1886,8 @@ class DeltaStream:
     delta lists it as deleted, as a full run's apply retires a document its index does not
     emit (`gone_documents`). `failed_unless_indexed` names files a project the indexer
     skipped may own (a config that did not load, which scip-typescript reports without
-    failing): one the index holds no document for is read as one of `failed`."""
+    failing): one the index holds no document for is skipped as one of `failed` is, but
+    no reference into it is read as one into a definition the index lost."""
 
     def __init__(
         self,
@@ -1911,13 +1918,21 @@ class DeltaStream:
         # The delta's own are warned about and counted as skipped documents; the rest
         # tell `_ts_needs_failed_kind` which definitions the index lacks.
         self._failed = set(failed or ())
-        left_out = unindexed - self._held - self._failed
         failure = RuntimeError("its indexer run failed")
-        unloaded = RuntimeError("the index lacks it and a project's config did not load")
-        for path in sorted(self._failed | left_out):
+        for path in sorted(self._failed):
             if changed is None or path in changed:
-                self._skips.add(path, unloaded if path in left_out else failure, -1)
-        self._failed |= left_out
+                self._skips.add(path, failure, -1)
+        # files the index lacks once a project's config did not load: their rows stay,
+        # marked stale, the delta's own listed as skipped. Nothing tells the broken
+        # project's from those no build indexes (one an `exclude` drops that an import
+        # still reads, one of a package with no tsconfig), so none of them is read as a
+        # file whose definitions the index lost: a reference into one is held on the
+        # store's kind of its target, as for a member a delta does not index.
+        self._left_out = unindexed - self._held - self._failed
+        unloaded = RuntimeError("the index lacks it and a project's config did not load")
+        for path in sorted(self._left_out):
+            if changed is None or path in changed:
+                self._skips.add(path, unloaded, -1, lost=False)
         self._changed = changed
         self._run = _prepare(
             data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
@@ -1967,7 +1982,7 @@ class DeltaStream:
         that the run did not skip, repository-relative."""
         if not self._rebuilt:
             return set()
-        present = self._held | self._skips.paths | self._failed
+        present = self._held | self._skips.paths | self._failed | self._left_out
         if self._prefix:
             present = {f"{self._prefix}/{p}" for p in present}
         return self._rebuilt - present
@@ -1985,7 +2000,7 @@ class DeltaStream:
         # the window's files only, the server marks them; repository-relative
         skipped = sorted(
             f"{self._prefix}/{p}" if self._prefix else p
-            for p in self._skips.paths
+            for p in self._skips.paths | self._skips.unindexed
             if self._changed is None or p in self._changed
         )
         out: dict = {
@@ -2268,7 +2283,7 @@ def main() -> int:
         "--failed-unless-indexed",
         help="NUL-separated list of files a project the indexer skipped without failing may "
         "own (a TypeScript config that did not load): one the index holds no document for "
-        "is read as in --failed-files",
+        "is listed as skipped, as in --failed-files, without its definitions read as lost",
     )
     ap.add_argument(
         "--source-root",

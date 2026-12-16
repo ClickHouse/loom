@@ -1756,7 +1756,9 @@ def test_a_member_directory_holding_a_tab_is_indexed_whole(tmp_path: Path) -> No
 # targets each `packages/*` directory with a tsconfig.json. A config with the option
 # `strictt`, or one that extends a missing file, does not load: as `loadConfigFile` does,
 # its diagnostic goes to stdout and neither the project nor its references are indexed,
-# and the process still exits 0 once another project wrote a document.
+# and the process still exits 0 once another project wrote a document. An `exclude`
+# entry drops the files under it, and `SCIP_OCCURRENCES` names a JSON file that maps a
+# document's path to the occurrences it holds (`range`, `symbol`, `roles`, `enclosing`).
 _FILES_WRITER = """
 import glob, json, os, sys
 sys.path.insert(0, os.environ["SCIP_VENDOR"])
@@ -1791,10 +1793,27 @@ def roots(config, data):
     base = os.path.dirname(config)
     for name in data.get("files", []):
         yield os.path.join(base, name)
+    excluded = [os.path.normpath(os.path.join(base, e)) for e in data.get("exclude", [])]
     for entry in data.get("include", [] if "files" in data else ["."]):
         for top, dirs, names in os.walk(os.path.join(base, entry)):
             dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
+            dirs[:] = [d for d in dirs if os.path.normpath(os.path.join(top, d)) not in excluded]
             yield from (os.path.join(top, n) for n in sorted(names) if n.endswith(SUFFIXES))
+
+OCCURRENCES = json.load(open(os.environ["SCIP_OCCURRENCES"])) if os.environ.get("SCIP_OCCURRENCES") else {}
+
+def document(path):
+    doc = index.documents.add()
+    doc.relative_path = path
+    for occ in OCCURRENCES.get(path, []):
+        doc.occurrences.add(
+            range=occ["range"],
+            symbol=occ["symbol"],
+            symbol_roles=occ.get("roles", 0),
+            enclosing_range=occ.get("enclosing", []),
+        )
+        if occ.get("roles", 0) & 1:
+            doc.symbols.add(symbol=occ["symbol"])
 
 def walk(root):
     path = os.path.abspath(root)
@@ -1810,7 +1829,7 @@ def walk(root):
     for ref in data.get("references", []):
         walk(os.path.join(os.path.dirname(config), ref["path"]))
     for file in roots(config, data):
-        index.documents.add().relative_path = os.path.relpath(file)
+        document(os.path.relpath(file))
 
 for target in targets:
     walk(target)
@@ -2142,3 +2161,66 @@ def test_a_root_pass_keeps_the_rows_of_a_project_whose_config_does_not_load(
         assert delta["skipped_files"] == []
         assert delta["deleted_files"] == (["packages/b/b.ts"] if window == "config" else [])
         assert gone == ["packages/b/b.ts"]
+
+
+def test_a_loaded_projects_call_into_a_file_it_excludes_converts_beside_an_unloadable_one(
+    tmp_path: Path,
+) -> None:
+    """packages/a excludes src/gen, and src/a.ts calls the arrow constant `client` that
+    src/gen/client.ts exports: no index holds client.ts, and a clean pass converts a.ts
+    with its call held on the store's kind of `client`. packages/b's config then stops
+    loading. client.ts and b.ts, which the index lacks, keep their rows, marked stale,
+    yet neither is read as a file whose definitions the index lost: a.ts converts as in
+    the clean pass instead of being skipped for as long as b's config does not load."""
+    run = "scip-typescript npm a 0.0.0 src/`a.ts`/run()."
+    client = "scip-typescript npm a 0.0.0 src/gen/`client.ts`/client."
+    occurrences = tmp_path / "occurrences.json"
+    occurrences.write_text(
+        json.dumps(
+            {
+                "packages/a/src/a.ts": [
+                    {"range": [1, 16, 19], "symbol": run, "roles": 1, "enclosing": [1, 0, 3, 1]},
+                    {"range": [2, 9, 15], "symbol": client},
+                ]
+            }
+        )
+    )
+    repo, base = _layout(
+        tmp_path,
+        {
+            "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+            "package.json": '{"name": "root", "private": true}\n',
+            "packages/a/package.json": '{"name": "a", "version": "0.0.0"}\n',
+            "packages/a/tsconfig.json": json.dumps({"include": ["src"], "exclude": ["src/gen"]}),
+            "packages/a/src/a.ts": (
+                'import { client } from "./gen/client";\n'
+                "export function run() {\n  return client();\n}\n"
+            ),
+            "packages/a/src/gen/client.ts": "export const client = () => 1;\n",
+            "packages/b/package.json": '{"name": "b", "version": "0.0.0"}\n',
+            "packages/b/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/b/b.ts": "export function b() {}\n",
+        },
+    )
+    env = {"SCIP_OCCURRENCES": str(occurrences)}
+
+    def held(delta: dict[str, Any]) -> list[tuple[str, str, str]]:
+        return [
+            (f["path"], e["edge_kind"], e["to_qualified_name"])
+            for f in delta["files"]
+            for e in f.get("held_edges", [])
+        ]
+
+    clean = _compiled_delta(tmp_path, repo, "--full", base, env)
+    assert held(clean) == [("packages/a/src/a.ts", "calls", "packages.a.src.gen.client::client")]
+    assert clean["skipped_files"] == []
+    (repo / "packages/b/tsconfig.json").write_text(
+        json.dumps({"compilerOptions": {"strictt": True}, "include": ["."]})
+    )
+    head = _commit(repo, "b's config does not load")
+    for window in (base, "--full"):
+        delta = _compiled_delta(tmp_path, repo, window, head, env)
+        assert [f["path"] for f in delta["files"]] == ["packages/a/src/a.ts"]
+        assert held(delta) == held(clean)
+        assert delta["skipped_files"] == ["packages/a/src/gen/client.ts", "packages/b/b.ts"]
+        assert delta["deleted_files"] == []

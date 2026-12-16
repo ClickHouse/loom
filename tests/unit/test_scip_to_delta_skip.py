@@ -388,6 +388,33 @@ def test_a_document_that_calls_into_a_failed_member_is_skipped_too(tmp_path: Pat
     assert plain["files"][0]["edges"] == []
 
 
+def test_a_document_that_calls_into_a_file_the_index_lacks_after_a_config_failed_converts(
+    tmp_path: Path,
+) -> None:
+    """A file the index lacks once a project's config did not load may be the broken
+    project's, or one no build indexes (an excluded file an import reads, a package with
+    no tsconfig): it is skipped, so its rows stay, but pkg/a/a.ts, which calls its arrow
+    constant `helper`, converts, its call held on the store's kind of `helper`, as a
+    delta holds a call into a member it did not index. A failed member's file still skips
+    a.ts (`test_a_document_that_calls_into_a_failed_member_is_skipped_too`)."""
+    conv = _converter()
+    index, root = _ts_index(tmp_path, with_b=False)
+    for changed in (None, {"pkg/a/a.ts", "pkg/b/b.ts"}):
+        delta = conv.convert(
+            str(index),
+            changed,
+            [],
+            "h" * 40,
+            "b" * 40,
+            source_root=str(root),
+            failed_unless_indexed=["pkg/a/a.ts", "pkg/b/b.ts"],
+        )
+        assert [f["path"] for f in delta["files"]] == ["pkg/a/a.ts"]
+        held = [e["to_qualified_name"] for e in delta["files"][0]["held_edges"]]
+        assert held == ["pkg.b.b::helper"]
+        assert delta["skipped_files"] == ["pkg/b/b.ts"]
+
+
 def _ts_index_with_undecodable_b(tmp_path: Path) -> tuple[Path, Path]:
     """`_ts_index` with b's document in the index, but one string of it not UTF-8: it is
     skipped at parse time and defines nothing, so `helper`'s kind is unknown."""

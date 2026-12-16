@@ -896,8 +896,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   rarely names the project, so the pass lists each tracked file the index lacks as a
   failed file instead of retiring it: the file keeps its rows, marked stale, as a failed
   member's do (in a window, the window's files; in a full run or a config rebuild, every
-  such file, excluded tests and scripts included), and the other projects move on. A
-  config window that loads every project ends those marks again.
+  such file, excluded tests and scripts included), and the other projects move on. Unlike
+  a failed member's, those files do not hold back the files that refer to them: a call
+  into one of their arrow constants is kept when the target's stored compiler row is a
+  function, as in a window that indexes one member, so while the config does not load a
+  call into a constant the broken project added or changed reads that project's last
+  build. A config window that loads every project ends those marks again.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its exit

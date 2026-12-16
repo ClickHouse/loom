@@ -263,9 +263,10 @@ JSONEOF
       if config_not_loaded "$WORK/index.log"; then
         # One process indexed every project of the tree and left out one whose config
         # does not load. Nothing tells which tracked files the index lacks are that
-        # project's, so each is listed as failed, as a failed member's files are: its
-        # rows stay, marked stale, where the delta would retire them (`--rebuilt-files`
-        # here, `gone_documents` on a first run), and the other projects move on.
+        # project's, so each keeps its rows, marked stale, where the delta would retire
+        # them (`--rebuilt-files` here, `gone_documents` on a first run), and the other
+        # projects move on. Unlike a failed member's files, none of them holds back a
+        # file that refers to it: most were never indexed (`--failed-unless-indexed`).
         echo ">> a project's config did not load: the files the index lacks keep their" \
           "rows, marked stale" >&2
         git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/unindexed.txt"
