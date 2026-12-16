@@ -1294,7 +1294,8 @@ def _projected(
     """The entries and results the graph projections see: only entries that wrote a
     live row that may hold graph facts. An entry that wrote nothing (refused, pinned,
     locked, a byte-identical restatement, an identity duplicate, a merge, a pinned
-    reject), or whose row is 'high' projects nothing, and so records nothing for a
+    reject), one that only confirmed its stored row (`state.confirmed`), or one whose row
+    is 'high' projects nothing, and so records nothing for a
     replay; a re-ingest of a fact already stored no longer re-counts its edges.
     `declared_high` (the edges leg): a 'high' entry stays with only the entities its
     writer declared and no facet nodes, as memory.set projects a high row."""
@@ -1306,7 +1307,7 @@ def _projected(
     }
     kept = []
     for entry, res in zip(input.entries, state.results, strict=True):
-        if not res.version:
+        if not res.version or (res.memory_id, res.version) in state.confirmed:
             continue
         if (res.memory_id, res.version) not in high:
             kept.append((entry, res))
@@ -1400,14 +1401,18 @@ async def _bulk_run_projections(
         _legs.append(lambda: _write_types(ch, p_input, p_results, state))
     await asyncio.gather(*(leg() for leg in _legs))
     # A revised value drops the walks remembered before it, as memory.set does.
-    for row in state.memory_rows:
+    for row in _revisions(state):
         previous = state.existing_rows.get(str(row["memory_key"]))
         if previous is not None:
             graph_write_marks.note_revision(previous, row, str(row["content_sha256"]))
     # A row revised in place keeps its id: what it held before is judged against its
     # new value, once its new links are in ('high' and judged-superseded included: it
     # now holds none). A brand-new row held nothing, unless this batch wrote it twice.
-    written = Counter(r.memory_id for r in state.results if r.version)
+    written = Counter(
+        r.memory_id
+        for r in state.results
+        if r.version and (r.memory_id, r.version) not in state.confirmed
+    )
     existed = set(state.existing_ids.values())
     revised = [m for m, n in written.items() if m in existed or n > 1]
     if revised:
@@ -1898,14 +1903,24 @@ async def _bulk_follow_ups(
     await restates.flag_bulk(input, state, plan, embedder, clock, same_key_pairs)
 
 
+def _revisions(state: _BulkWriteState) -> list[dict[str, Any]]:
+    """The rows the batch writes, without those a restatement only confirms
+    (`state.confirmed`): they hold the stored row's columns again."""
+    return [
+        r
+        for r in state.memory_rows
+        if (str(r["memory_id"]), int(r["version"])) not in state.confirmed
+    ]
+
+
 async def _bulk_announce(state: _BulkWriteState) -> None:
     """The written rows, to the namespace's webhooks: a key that was live, or
     that an earlier entry of this batch wrote, is revised; any other is
     written. An unchanged restatement writes no row and sends nothing, and neither
-    does a proposal, as on memory.set."""
+    does one that only confirms the row or a proposal, as on memory.set."""
     seen = set(state.existing_ids)
     changes: list[tuple[EventType, dict[str, Any]]] = []
-    for row in state.memory_rows:
+    for row in _revisions(state):
         if row.get("status") == "proposed":
             continue
         key = str(row["memory_key"])

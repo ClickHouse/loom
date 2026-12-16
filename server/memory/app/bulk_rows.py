@@ -208,6 +208,9 @@ class _BulkWriteState:
     # A byte-identical restatement of the SAME key is the frequency signal: it reinforces the
     # live row instead of vanishing. These are the rows to reinforce.
     restated_ids: list[str] = field(default_factory=list)
+    # (memory_id, version) of the rows a restatement only confirms (`_confirm_stored_row`):
+    # they land the stored row's columns again, and project, announce and revise nothing.
+    confirmed: set[tuple[str, int]] = field(default_factory=set)
     # One per entry that reaches the replay, in entry order, and each key's latest built step.
     steps: list[_Step] = field(default_factory=list)
     built: dict[str, _Step] = field(default_factory=dict)
@@ -709,6 +712,7 @@ def _settle_step(
         if not held.confirms:
             return StepOutcome.UNCHANGED
         _confirm_stored_row(state, step)
+        return StepOutcome.RELABEL
     if held.pinned and not same_bytes and not row["pinned"]:
         return StepOutcome.PINNED
     sha, expires_at = str(row["content_sha256"]), row.get("expires_at")
@@ -750,7 +754,9 @@ def _confirm_stored_row(state: _BulkWriteState, step: _Step) -> None:
     """A restatement that only confirms the stored row writes that row again with its
     recheck time moved and every other column carried, as `memory.verify` confirms: with
     no time to move the unchanged skip keeps the row, so the entry's own tags, files,
-    validity or confidence do not replace it. Its vector takes the same columns."""
+    validity or confidence do not replace it. Its vector takes the same columns. Like
+    the attestation it takes no verdict, and the graph projections, the webhooks and the
+    revision legs pass it by (`state.confirmed`), as they pass an unchanged one."""
     import server.memory.store as memory_repo
 
     row = step.row
@@ -759,6 +765,10 @@ def _confirm_stored_row(state: _BulkWriteState, step: _Step) -> None:
     row.update(memory_repo.build_memory_version_row(live, **moved))
     if step.embedding is not None:
         step.embedding.update({c: row[c] for c in _VECTOR_FACT_COLUMNS})
+    step.verdict = None
+    res = step.result
+    res.conflict_verdict, res.peers, res.next = "clear", [], set_next("clear", [])
+    state.confirmed.add((str(row["memory_id"]), int(row["version"])))
 
 
 def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) -> StepOutcome:

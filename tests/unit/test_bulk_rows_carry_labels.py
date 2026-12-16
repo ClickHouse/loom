@@ -328,6 +328,7 @@ async def test_a_repeat_that_only_confirms_writes_the_stored_row_with_its_time_m
 ) -> None:
     # Without the recheck time the repeat writes nothing, so the stored row stays; the
     # confirmation lands that row again, its vector too, with only the time moved.
+    from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import StepOutcome
 
     value = "Alice lives in Berlin"
@@ -359,10 +360,30 @@ async def test_a_repeat_that_only_confirms_writes_the_stored_row_with_its_time_m
     (vector,) = plan.embedding_rows
     assert row["recheck_at"] is None and row["version"] > stored.version
     assert {c: row[c] for c in kept} == kept
-    assert {c: vector[c] for c in kept if c in vector} == {
-        c: v for c, v in kept.items() if c in vector
-    }
+    assert {c: vector[c] for c in kept} == kept
     assert row["source_trace"] == stored.source_trace
+    # Like the attestation, it takes no verdict, and the graph projections, the webhooks
+    # and the revision legs pass it by, as they pass an unchanged restatement.
+    assert state.results[0].conflict_verdict == "clear"
+    inp = MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=[entry])
+    projected, results = bulk_set._projected(inp, state)
+    assert (projected.entries, results) == ([], [])
+    assert bulk_set._revisions(state) == []
+
+
+async def test_a_confirmation_lands_whatever_the_conflict_check_says(monkeypatch) -> None:
+    # A merge verdict keeps a new value out; a restatement that only confirms its own
+    # stored row takes no verdict, as memory.verify takes none.
+    from server.memory.app.bulk_rows import StepOutcome
+
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    merge = {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")}
+    state, plan = await _settled(monkeypatch, stored, merge, {"memory_key": "k", "value": value})
+    assert [s.outcome for s in state.steps] == [StepOutcome.RELABEL]
+    (row,) = plan.memory_rows
+    assert row["status"] == "active" and row["recheck_at"] is None
+    assert plan.merged == []
 
 
 async def test_a_reviewed_batch_leaves_a_due_fact_it_restates_unchanged(monkeypatch) -> None:
