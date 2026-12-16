@@ -292,5 +292,5 @@ See [working memory and profiles](features/memory/working-memory-and-profiles.md
 
 **Workstream** — named work that spans sessions, branches and clients: one session brief at
 `work/<name>`, which every session bound to it saves to. Only the person binds a session to
-one, with `loom: work <name>`; `loom: work new <name>` starts one and `loom: work close`
-closes it. See [workstreams](features/plans-and-handoffs.md#workstreams).
+one, with `loom: work <name>`; `loom: work new <name>` starts one, `loom: work close`
+closes it and `loom: work` lists the open ones. See [workstreams](features/plans-and-handoffs.md#workstreams).
