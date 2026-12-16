@@ -10364,6 +10364,24 @@ pub struct AuditListInput {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document_source: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document_day: Option<Option<String>>,
 }
 impl Default for AuditListInput {
     fn default() -> Self {
@@ -10381,6 +10399,9 @@ impl AuditListInput {
             limit: None,
             cursor: None,
             fields: None,
+            document: None,
+            document_source: None,
+            document_day: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -10437,6 +10458,30 @@ impl AuditListInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn document(mut self, document: impl Into<String>) -> Self {
+        self.document = Some(Some(document.into()));
+        self
+    }
+    pub fn document_null(mut self) -> Self {
+        self.document = Some(None);
+        self
+    }
+    pub fn document_source(mut self, document_source: impl Into<String>) -> Self {
+        self.document_source = Some(Some(document_source.into()));
+        self
+    }
+    pub fn document_source_null(mut self) -> Self {
+        self.document_source = Some(None);
+        self
+    }
+    pub fn document_day(mut self, document_day: impl Into<String>) -> Self {
+        self.document_day = Some(Some(document_day.into()));
+        self
+    }
+    pub fn document_day_null(mut self) -> Self {
+        self.document_day = Some(None);
         self
     }
     pub async fn send(

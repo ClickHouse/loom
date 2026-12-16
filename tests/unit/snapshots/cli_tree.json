@@ -42371,7 +42371,7 @@
     "holds": {
      "prog": "loom holds",
      "usage": null,
-     "description": "`loom holds`: a namespace's legal holds.\n\n  loom holds place --namespace eng --reason \"Matter 2026-14\" --source weekly-planning [--document ADDRESS]... [--dry-run]\n  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-document ADDRESS]... [--remove-document ADDRESS]... [--reason \"...\"] [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-document ADDRESS]... [--limit N] [--cursor C]\n  loom holds list --namespace eng [--all-namespaces] [--include-released] [--limit N] [--cursor C]\n\nA legal hold keeps a source's documents, or named documents, from being deleted or moved\nuntil a namespace admin releases it. Releasing it, or removing a target, lets deletions and\nerasures that waited start within 15 minutes, and they cannot be undone. When something\nwaits, --dry-run prints what would run and the exact command that applies it, with the hold\nid and the preview's hash; at a terminal the command previews and asks for the hold id\ninstead. When nothing waits, update and release apply at once. show --waiting lists the\ndocuments whose deletion or erasure waits on a hold, and with --if-removed-source or\n--if-removed-document, those that removing these targets lets go.\nThe sources a hold can name, and adding one, are the server CLI's `loom knowledge source`\n(`loom knowledge source list --namespace eng`).\n--json prints the operation's answer on stdout and every other line (a preview, the\nprompt) on stderr. Exit 0 on success, 1 when the server refuses or a change needs a\nconfirmation, 2 on a usage error.\n",
+     "description": "`loom holds`: a namespace's legal holds.\n\n  loom holds place --namespace eng --reason \"Matter 2026-14\" --source weekly-planning [--document ADDRESS_OR_LINK]... [--dry-run]\n  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason \"...\"] [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]\n  loom holds list --namespace eng [--all-namespaces] [--include-released] [--limit N] [--cursor C]\n\nA legal hold keeps a source's documents, or named documents, from being deleted or moved\nuntil a namespace admin releases it. Releasing it, or removing a target, lets deletions and\nerasures that waited start within 15 minutes, and they cannot be undone. When something\nwaits, --dry-run prints what would run and the exact command that applies it, with the hold\nid and the preview's hash; at a terminal the command previews and asks for the hold id\ninstead. When nothing waits, update and release apply at once. show --waiting lists the\ndocuments whose deletion or erasure waits on a hold, and with --if-removed-source or\n--if-removed-document, those that removing these targets lets go.\nThe sources a hold can name, and adding one, are the server CLI's `loom knowledge source`\n(`loom knowledge source list --namespace eng`).\n--json prints the operation's answer on stdout and every other line (a preview, the\nprompt) on stderr. Exit 0 on success, 1 when the server refuses or a change needs a\nconfirmation, 2 on a usage error.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -42591,8 +42591,8 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "hold this document, by its address (repeatable)",
-           "metavar": "ADDRESS"
+           "help": "hold this document, by its address or a Slack or Drive link to it (repeatable)",
+           "metavar": "ADDRESS_OR_LINK"
           },
           {
            "option_strings": [
@@ -42797,8 +42797,8 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "add this document, by its address (repeatable)",
-           "metavar": "ADDRESS"
+           "help": "add this document, by its address or a Slack or Drive link to it (repeatable)",
+           "metavar": "ADDRESS_OR_LINK"
           },
           {
            "option_strings": [
@@ -42812,8 +42812,8 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "remove this document, by its address (repeatable)",
-           "metavar": "ADDRESS"
+           "help": "remove this document, by its address or a Slack or Drive link to it (repeatable)",
+           "metavar": "ADDRESS_OR_LINK"
           },
           {
            "option_strings": [
@@ -43262,8 +43262,8 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "list what removing this document from the hold lets go (repeatable)",
-           "metavar": "ADDRESS"
+           "help": "list what removing this document, by its address or a Slack or Drive link to it, from the hold lets go (repeatable)",
+           "metavar": "ADDRESS_OR_LINK"
           },
           {
            "option_strings": [
@@ -43517,6 +43517,246 @@
          "dest": "list",
          "help": "the namespace's legal holds",
          "metavar": "list"
+        }
+       ]
+      }
+     ]
+    },
+    "audit": {
+     "prog": "loom audit",
+     "usage": null,
+     "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 when the server refused the call or does not check documents yet.\n",
+     "epilog": null,
+     "formatter_class": "argparse:RawDescriptionHelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "audit_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "audit_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "document": {
+         "prog": "loom audit document",
+         "usage": null,
+         "description": "`loom audit document`: whether and why one document was deleted, from the audit log.\n\n  loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal\n  loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng\n  loom audit document --source board-calls --day 2026-11-04 --namespace legal\n\nTakes the document's address, or a Drive or Slack link to it. Prints one sentence (the\nnewest deletion, move, exclusion or restore recorded for it) and then each matching\naudit row, newest first. Zoom links cannot be matched to a stored transcript: for a\nrecording source's transcripts give --source and --day (the meeting's start, a UTC day)\ninstead, and each transcript of that day deleted for good gets its own sentence, headed\nby its meeting time. Needs a namespace admin.\n\nExit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\");\n2 when the server refused the call or does not check documents yet.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "value"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "source",
+            "day",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "value",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "?",
+           "type": null,
+           "required": false,
+           "help": "the document's address, or a Drive or Slack link to it",
+           "metavar": "ADDRESS_OR_LINK"
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the namespace the document lives in",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "source",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "with --day: the recording source of the transcripts",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--day"
+           ],
+           "dest": "day",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli_audit:_day",
+           "required": false,
+           "help": "with --source: the UTC day the meetings started on",
+           "metavar": "YYYY-MM-DD"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the matching audit rows",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "document": "loom audit document"
+       },
+       "choices_help": [
+        {
+         "dest": "document",
+         "help": "whether and why one document was deleted",
+         "metavar": "document"
         }
        ]
       }
@@ -62171,6 +62411,7 @@
     "reports": "loom reports",
     "worklist": "loom worklist",
     "holds": "loom holds",
+    "audit": "loom audit",
     "sources": "loom sources",
     "memory": "loom memory",
     "namespace": "loom namespace",
@@ -62652,6 +62893,11 @@
      "dest": "holds",
      "help": "Place, change, list, read and release a namespace's legal holds, with what each covers and what a release lets run (`loom holds --help`).",
      "metavar": "holds"
+    },
+    {
+     "dest": "audit",
+     "help": "Check whether and why one document was deleted (`loom audit --help`).",
+     "metavar": "audit"
     },
     {
      "dest": "sources",

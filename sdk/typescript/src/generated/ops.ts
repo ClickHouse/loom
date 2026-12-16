@@ -107,6 +107,12 @@ export interface AuditListInput {
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
+  /** Only the rows about one document: its address, or a Drive or Slack link to it; needs `namespace` and a namespace admin; default all rows. */
+  document?: string | null;
+  /** With document_day: only the rows about this source's documents whose item time (a meeting's start) falls on that UTC day, at most 100 documents; needs `namespac */
+  document_source?: string | null;
+  /** The UTC day document_source's documents started on, YYYY-MM-DD; default none. */
+  document_day?: string | null;
 }
 
 export interface AuditListRow {

@@ -352,14 +352,17 @@ type AssistantMessage struct {
 
 // AuditListInput is the request to audit.list.
 type AuditListInput struct {
-	Org       string             `json:"org"`
-	Namespace Optional[string]   `json:"namespace,omitempty"`
-	EventType Optional[string]   `json:"event_type,omitempty"`
-	Actor     Optional[[]string] `json:"actor,omitempty"`
-	Since     Optional[string]   `json:"since,omitempty"`
-	Limit     *int64             `json:"limit,omitempty"`
-	Cursor    Optional[string]   `json:"cursor,omitempty"`
-	Fields    Optional[[]string] `json:"fields,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      Optional[string]   `json:"namespace,omitempty"`
+	EventType      Optional[string]   `json:"event_type,omitempty"`
+	Actor          Optional[[]string] `json:"actor,omitempty"`
+	Since          Optional[string]   `json:"since,omitempty"`
+	Limit          *int64             `json:"limit,omitempty"`
+	Cursor         Optional[string]   `json:"cursor,omitempty"`
+	Fields         Optional[[]string] `json:"fields,omitempty"`
+	Document       Optional[string]   `json:"document,omitempty"`
+	DocumentSource Optional[string]   `json:"document_source,omitempty"`
+	DocumentDay    Optional[string]   `json:"document_day,omitempty"`
 }
 
 // AuditListOutput is the response from audit.list.

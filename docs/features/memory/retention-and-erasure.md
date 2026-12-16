@@ -1009,11 +1009,61 @@ A new table that can hold memory content needs a saga step and a census entry (o
 `server/erasure/app/saga.py` (`run_saga`), the backends `server/erasure/app/backends.py`,
 the worker `server/erasure/workers/recovery.py`.
 
+## Checking whether a document was deleted
+
+Every document deleted for privacy, by its source's retention, after deletion at its
+store, by an exclusion rule, a Slack channel change, the opt-out reaction or an erasure,
+leaves one `knowledge.document.removed` audit row, and its purge a
+`knowledge.document.purged` row. A removal a legal hold defers leaves
+`knowledge.document.deferred` instead. Each names the document by the sha256 of its
+address (`address_sha256`), with the cause and the pass id, and the first and last add
+the item type, the item time (a meeting's start) and the source's name. No row holds a
+title, an address or an upstream id, so the trail outlives the document without keeping
+what was removed.
+
+`audit.list` with `document` answers the rows about one document: a namespace admin names
+the namespace and gives the document's address, or a Google Drive or Slack link to it.
+The server matches each form the value can take (as typed, without its query, a Docs or
+Drive link's `/edit` and `/view` forms, a Slack permalink's thread and channel day in
+each workspace the namespace's Slack sources read) against the rows' address hashes, and
+against the clear addresses of person deletes, moves, restores and source retirements. A
+delete by a person, a move, an exclusion from a source and its letting back in, a restore,
+the delete a released hold lets run and an erasure that waited for a hold are found the
+same way. **Check a document** in the dashboard's audit log and the SDK's
+`loom audit document` print the newest of them as one sentence, then each row, newest
+first:
+
+```text
+$ loom audit document https://drive.google.com/file/d/1AbC/view?usp=sharing --namespace legal
+Deleted for good by the source's retention on 2026-12-03 14:12 UTC, pass p_9f2c41d07a3e.
+  2026-12-03 14:12 UTC · Purged · worker:knowledge-document-purge · retention passed · document · 2026-11-04 15:00 UTC
+  2026-12-02 02:00 UTC · Deleted for good · worker:knowledge-source-sync · retention passed · document · 2026-11-04 15:00 UTC
+```
+
+The command exits 0 when it found a row, 1 when it found none ("No deletion recorded for
+this document."), and 2 when the server refused the call. A server a release behind
+ignores the field, names it in `ignored_args` and answers every row: both clients then say
+"This server can't check documents yet." and print no sentence.
+
+A Zoom link cannot be matched. A recording source stores a transcript at its meeting
+instance's API address, which no share or join link holds, and the log keeps no meeting
+id. A recording source's transcripts are checked by meeting day instead: `audit.list` with
+`document_source` and `document_day` (a UTC day, YYYY-MM-DD) answers the rows of each
+transcript of that source whose meeting started that day and that was removed or
+deferred, at most 100 transcripts, with their purge and release rows. The clients print
+one sentence per transcript, headed by its meeting time
+(`loom audit document --source board-calls --day 2026-11-04 --namespace legal`, or
+**Meeting date** in the dashboard's dialog). A transcript excluded with a restorable copy
+leaves no removal row; Source details lists it under **Excluded** with its title.
+
 ## Legal holds
 
 A legal hold keeps a namespace's documents from being deleted or moved while a matter is
 open. It names a source, whose documents it covers by their `source:<name>` tag, or single
-documents by address. While a hold covers a document, `knowledge.delete`,
+documents by address. A document target, an `if_removed` one and a removed one may also be
+a Google Drive or Slack link to a stored document: the hold stores and answers the
+document's address, and a link that names no live document, nor one deleted within the
+89-day restore window, is refused as `unknown_document`. While a hold covers a document, `knowledge.delete`,
 `knowledge.bulk_delete`, `knowledge.move` and `knowledge.source.exclude` answer 423
 `LEGAL_HOLD`, and so does a write that would drop its `source:<name>` tag. The document
 stays searchable. How it is built, and why a hold refuses a table TTL:

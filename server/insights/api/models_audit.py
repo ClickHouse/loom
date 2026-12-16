@@ -12,7 +12,7 @@ see org-wide; everyone else only their accessible namespaces).
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated
 
 from pydantic import BaseModel, Field
@@ -47,6 +47,23 @@ class AuditListInput(BaseModel):
     # resolved against the row model; an unknown name is a 422); unset, every
     # field. Every list operation is projectable.
     fields: list[str] | None = None
+    document: str | None = Field(
+        None,
+        max_length=2048,
+        description="Only the rows about one document: its address, or a Drive or Slack link"
+        " to it; needs `namespace` and a namespace admin; default all rows.",
+    )
+    document_source: str | None = Field(
+        None,
+        max_length=32,
+        description="With document_day: only the rows about this source's documents whose"
+        " item time (a meeting's start) falls on that UTC day, at most 100 documents; needs"
+        " `namespace` and a namespace admin; not with `document`; default none.",
+    )
+    document_day: date | None = Field(
+        None,
+        description="The UTC day document_source's documents started on, YYYY-MM-DD; default none.",
+    )
 
 
 class AuditListRow(ProjectedRow):

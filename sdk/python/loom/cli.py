@@ -204,6 +204,7 @@ from urllib.parse import parse_qsl, urlsplit
 from loom import (
     _person_only,
     cli_agent_use,
+    cli_audit,
     cli_catch_up,
     cli_copy_rule,
     cli_corrections,
@@ -267,6 +268,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("reports", cli_reports),
     ("worklist", cli_worklist),
     ("holds", cli_holds),
+    ("audit", cli_audit),
     ("sources", cli_sources),
     ("memory", cli_memory),
     ("namespace", cli_namespace),

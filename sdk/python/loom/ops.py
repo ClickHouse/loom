@@ -7794,6 +7794,9 @@ class AuditListInput(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
+    document: NotRequired[Optional[str]]
+    document_source: NotRequired[Optional[str]]
+    document_day: NotRequired[Optional[str]]
 
 
 class AuditListBody(TypedDict, total=False):
@@ -7805,6 +7808,9 @@ class AuditListBody(TypedDict, total=False):
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
+    document: NotRequired[Optional[str]]
+    document_source: NotRequired[Optional[str]]
+    document_day: NotRequired[Optional[str]]
 
 
 class AuditListOutput(TypedDict, total=False):

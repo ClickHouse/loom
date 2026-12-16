@@ -34,7 +34,7 @@ import dataclasses
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Container, Iterator
+from collections.abc import AsyncIterator, Container, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -100,6 +100,7 @@ from server.knowledge.app import (
     copy_bounds,
     copy_freshness,
     document_rules,
+    document_state,
     legal_holds,
     source_access,
     source_probes,
@@ -126,7 +127,11 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     encode_worker_source,
 )
-from server.knowledge.domain.source_links import parse_links
+from server.knowledge.domain.source_links import (
+    document_addresses,
+    is_slack_message_link,
+    parse_links,
+)
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_source_lock
 from server.knowledge.store import source_controls as controls_store
@@ -1038,6 +1043,48 @@ async def failing_sources(
     failure first. A mirrored source is not counted. The caller decides who may read
     them: they span every namespace of the org."""
     return await store.failing_sources(org, sample=sample, scope=scope, scope_params=scope_params)
+
+
+async def slack_team_ids(org: str, namespace: str) -> tuple[str, ...]:
+    """The team ids of the namespace's Slack sources, active or removed, sorted: each
+    source's in `slack_sources.config_of`'s places (its row's config, else its sync
+    state's copy), a source with neither left out; `source_links.MAX_SLACK_TEAMS` at most."""
+    return await store.slack_team_ids(org, namespace)
+
+
+async def document_address(org: str, namespace: str, value: str) -> str | None:
+    """The address of the stored document `value` names (`document_addresses_in`); None
+    when it names none."""
+    return (await document_addresses_in(org, namespace, [value]))[value]
+
+
+async def document_addresses_in(
+    org: str, namespace: str, values: Sequence[str]
+) -> dict[str, str | None]:
+    """For each of `values`, keyed as given, the address of the stored document of the
+    namespace it names, live or a tombstone still in its restore window: the first of
+    its `source_links.document_addresses` that is one, else None. One value names one
+    document, and its forms come most likely first (the thread a Slack link points at
+    before its channel-day). One team-id read, only when a value is a Slack message link,
+    and one head read over every candidate."""
+    # in-body: restore's own imports reach this module
+    from server.knowledge.app import restore
+
+    teams = await slack_team_ids(org, namespace) if any(map(is_slack_message_link, values)) else ()
+    candidates = {v: document_addresses(v, slack_team_ids=teams) for v in values}
+    heads = await document_state.head_facts(
+        org, namespace, {a for found in candidates.values() for a in found}
+    )
+    floor = utc_now() - restore.RESTORE_WINDOW
+
+    def stored(address: str) -> bool:
+        head = heads.get(address)
+        if head is None or not head.deleted:
+            return head is not None
+        deleted_at = as_aware_utc(head.superseded_at)
+        return deleted_at is not None and deleted_at >= floor
+
+    return {v: next(filter(stored, found), None) for v, found in candidates.items()}
 
 
 async def handle_knowledge_source_inspect(
@@ -2721,11 +2768,14 @@ def source_rotate_audit_subject(input: KnowledgeSourceRotateInput, response: Any
 __all__ = [
     "credential_of",
     "deactivate_namespace_sources",
+    "document_address",
+    "document_addresses_in",
     "failing_sources",
     "retire_sources_of",
     "request_full_sync",
     "assigned_interval",
     "erasure_open",
+    "slack_team_ids",
     "sources_lease",
     "start_soon",
     "handle_knowledge_source_add",

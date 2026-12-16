@@ -1,0 +1,180 @@
+import { describe, expect, it } from "vitest";
+import type { AuditEntry } from "../../api";
+import { repositoryText } from "../../test/opNames";
+import {
+  dayGroups,
+  documentVerdict,
+  eventLabel,
+  groupLabel,
+  groupRows,
+  isPreview,
+  isZoomLink,
+  timeline,
+  type AuditItem,
+  type SourceKinds,
+} from "./auditGroups";
+
+// tests/fixtures/document_verdicts.json: audit rows in their writers' subject shapes, and
+// the sentence `loom audit document` (sdk/python/loom/cli_audit.py) prints for them too.
+type FixtureRow = Omit<AuditEntry, "subject" | "request_id"> & { subject: Record<string, unknown> };
+type Line = { label: string; cause: string; item_type: string; item_time: string };
+type Case = {
+  name: string;
+  rows: FixtureRow[];
+  kinds?: SourceKinds;
+  sentence: string | null;
+  verdict_ts?: string;
+  timeline: Line[];
+};
+type Fixture = {
+  kinds: SourceKinds;
+  cases: Case[];
+  day: {
+    rows: FixtureRow[];
+    groups: { address_sha256: string; item_time: string; sentence: string; timeline: Line[] }[];
+  };
+  zoom_links: [string, boolean][];
+};
+// null in a frontend-only checkout, which has no tests tree.
+const text = await repositoryText("tests/fixtures", "document_verdicts.json");
+const fixture = text === null ? null : (JSON.parse(text) as Fixture);
+
+/** The rows as `audit.list` serves them: each subject as JSON text. */
+const wire = (rows: FixtureRow[]): AuditEntry[] =>
+  rows.map((r) => ({ ...r, subject: JSON.stringify(r.subject), request_id: "" }));
+const lines = (rows: AuditEntry[], kinds: SourceKinds): Line[] =>
+  timeline(rows, kinds).map(({ label, cause, item_type, item_time }) => ({ label, cause, item_type, item_time }));
+const WHEN = () => "{when}";
+
+describe("documentVerdict over the shared fixtures", () => {
+  it("words each case as loom audit document does", () => {
+    if (fixture === null) return;
+    for (const c of fixture.cases) {
+      const rows = wire(c.rows);
+      const kinds = c.kinds ?? fixture.kinds;
+      const verdict = documentVerdict(rows, kinds, WHEN);
+      expect(verdict?.sentence ?? null, c.name).toBe(c.sentence);
+      if (verdict) expect(verdict.row.ts, c.name).toBe(c.verdict_ts ?? rows[0].ts);
+      expect(lines(rows, kinds), c.name).toEqual(c.timeline);
+    }
+  });
+
+  it("groups a day's rows by transcript in meeting order", () => {
+    if (fixture === null) return;
+    const groups = dayGroups(wire(fixture.day.rows));
+    expect(groups.map((g) => [g.address, g.itemTime])).toEqual(
+      fixture.day.groups.map((g) => [g.address_sha256, g.item_time]),
+    );
+    groups.forEach((g, i) => {
+      expect(documentVerdict(g.rows, fixture.kinds, WHEN)?.sentence).toBe(fixture.day.groups[i].sentence);
+      expect(lines(g.rows, fixture.kinds)).toEqual(fixture.day.groups[i].timeline);
+    });
+  });
+
+  it("tells a Zoom link apart from the stored recording address", () => {
+    if (fixture === null) return;
+    for (const [link, zoom] of fixture.zoom_links) expect(isZoomLink(link), link).toBe(zoom);
+  });
+});
+
+let at = 0;
+const row = (event_type: string, subject: Record<string, unknown>, namespace = "ns1"): AuditEntry => ({
+  // Newest first: each row a minute older than the one before.
+  ts: new Date(Date.UTC(2026, 11, 3, 14, 0) - 60_000 * at++).toISOString(),
+  event_type,
+  actor: "worker:knowledge-source-retention",
+  subject: JSON.stringify(subject),
+  request_id: "",
+  namespace,
+});
+const removed = (cause: string, pass_id = "p_1", source = "weekly-planning") =>
+  row("knowledge.document.removed", {
+    address_sha256: `h${at}`,
+    item_time: "2026-11-04T15:00:00",
+    item_type: "meeting_transcript",
+    cause,
+    pass_id,
+    source,
+  });
+const labelText = (item: AuditItem, kinds: SourceKinds = {}) => {
+  if (item.kind !== "group") throw new Error("not a group");
+  const l = groupLabel(item, kinds);
+  return `${l.lead}${l.source}${l.tail}`;
+};
+
+describe("groupRows", () => {
+  it("makes one group per cause of a pass", () => {
+    const rows = [removed("retention"), removed("rule"), removed("retention"), removed("rule"), removed("retention")];
+    const items = groupRows(rows, false);
+    expect(items.map((i) => labelText(i))).toEqual([
+      "3 meeting transcripts deleted for good from weekly-planning by the source's retention",
+      "2 meeting transcripts deleted for good from weekly-planning by an exclusion rule",
+    ]);
+  });
+
+  it("merges a pass across loaded pages and marks the group that may hold more", () => {
+    const first = [removed("retention"), row("namespace.register", { namespace: "x" })];
+    const second = [removed("retention"), removed("retention")];
+    const items = groupRows([...first, ...second], true);
+    expect(items).toHaveLength(2);
+    expect(labelText(items[0])).toBe(
+      "3+ meeting transcripts deleted for good from weekly-planning by the source's retention",
+    );
+    expect(items[1]).toMatchObject({ kind: "row" });
+  });
+
+  it("names the store from the source's kind, else the source", () => {
+    const items = groupRows([removed("store_deleted", "p_2", "board-calls")], false);
+    expect(labelText(items[0], { "board-calls": "recording" })).toBe(
+      "1 meeting transcript deleted for good from board-calls after deletion at Zoom",
+    );
+    expect(labelText(items[0])).toBe(
+      "1 meeting transcript deleted for good from board-calls after deletion at the source",
+    );
+    const unknown = groupRows([removed("mystery", "p_3")], false);
+    expect(labelText(unknown[0])).toBe("1 meeting transcript deleted for good from weekly-planning for privacy");
+  });
+
+  it("labels deferrals, purges and decision cascades", () => {
+    const deferred = [1, 2, 3].map(() =>
+      row("knowledge.document.deferred", { address_sha256: "h", cause: "retention", pass_id: "p_4", source: "a" }),
+    );
+    const purged = [1, 2].map(() =>
+      row("knowledge.document.purged", { address_sha256: "h", purge_cause: "retention", pass_id: "p_5" }),
+    );
+    const cascade = [row("decision.cascade", { memory_id: "m", action: "retired", pass_id: "p_6" })];
+    expect(groupRows([...deferred, ...purged, ...cascade], false).map((i) => labelText(i))).toEqual([
+      "3 deletions deferred by a legal hold",
+      "Purged 2 documents",
+      "1 decision retired after their document was removed",
+    ]);
+  });
+
+  it("leaves a row of no pass as it is", () => {
+    const items = groupRows([row("knowledge.delete", { source_uri: "docs://a.md" })], false);
+    expect(items).toEqual([expect.objectContaining({ kind: "row" })]);
+  });
+});
+
+describe("isPreview", () => {
+  it("is true for a dry run and a preview action", () => {
+    expect(isPreview(row("knowledge.legal_hold.place", { dry_run: true }))).toBe(true);
+    expect(isPreview(row("knowledge.source.set_retention", { action: "preview" }))).toBe(true);
+    expect(isPreview(row("knowledge.source.set_retention", { action: "set" }))).toBe(false);
+  });
+
+  it("keeps a preview newer than a removal out of the verdict", () => {
+    const rows = [row("knowledge.source.set_retention", { action: "preview" }), removed("retention")];
+    expect(documentVerdict(rows, {}, WHEN)?.sentence).toBe(
+      "Deleted for good by the source's retention on {when}, pass p_1.",
+    );
+  });
+});
+
+describe("eventLabel", () => {
+  it("names the document rows in words", () => {
+    expect(eventLabel("knowledge.document.removed")).toBe("Deleted for good");
+    expect(eventLabel("knowledge.document.purged")).toBe("Purged");
+    expect(eventLabel("knowledge.restore")).toBe("Library restore");
+  });
+});

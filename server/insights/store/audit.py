@@ -13,7 +13,7 @@ through `window_stats`; its progress and requeue rows are audit rows (`audit.emi
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -81,6 +81,69 @@ def _ts_sql(ts: datetime) -> str:
     return f"toDateTime64('{literal}', 3, 'UTC')"
 
 
+# The rows about one document: removed, deferred, purged or rewritten by Loom, a legal
+# hold's wait for it ended, and deleted, moved, restored or excluded by a person or a
+# sync. The first five and the exclusions name it by the sha256 of its address
+# (`removal_audit.address_sha256`), the person's rows by the address itself.
+DOCUMENT_EVENTS = (
+    "knowledge.delete",
+    "knowledge.bulk_delete",
+    "knowledge.move",
+    "knowledge.restore",
+    "knowledge.source.exclude",
+    "knowledge.document.removed",
+    "knowledge.document.deferred",
+    "knowledge.document.purged",
+    "knowledge.document.rewritten",
+    "erasure.hold_wait.finished",
+)
+_DOCUMENT_MATCH = (
+    " AND event_type IN {doc_events:Array(String)}"
+    " AND (JSONExtractString(subject, 'address_sha256') IN {doc_h:Array(String)}"
+    " OR hasAny(JSONExtract(subject, 'address_sha256s', 'Array(String)'), {doc_h:Array(String)})"
+    " OR hasAny(JSONExtract(subject, 'released_sha256s', 'Array(String)'), {doc_h:Array(String)})"
+    " OR JSONExtractString(subject, 'source_uri') IN {doc_u:Array(String)}"
+    " OR hasAny(JSONExtract(subject, 'source_uris', 'Array(String)'), {doc_u:Array(String)}))"
+)
+# The rows that name a source's documents with their item time.
+_DAY_EVENTS = ("knowledge.document.removed", "knowledge.document.deferred")
+_ITEM_TIME = "parseDateTime64BestEffortOrNull(JSONExtractString(subject, 'item_time'), 3, 'UTC')"
+
+
+async def removed_on_day(
+    org: str, namespace: str, source: str, day: date, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The address hashes, sorted, `limit` at most, of the `source` documents whose item
+    time (a meeting's start) falls on the UTC `day` and that a `.removed` or `.deferred`
+    row names. Such a row is written after the document, so after its item time: the `ts`
+    bound an hour before the day (a store's clock ahead of the server's) drops none of
+    them and lets the primary key skip every older granule."""
+    start = datetime.combine(day, time(), UTC)
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT DISTINCT JSONExtractString(subject, 'address_sha256') AS h
+        FROM loom.audit_log
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND event_type IN {{types:Array(String)}}
+          AND ts >= {_ts_sql(start - timedelta(hours=1))}
+          AND JSONExtractString(subject, 'source') = {{source:String}}
+          AND {_ITEM_TIME} >= {_ts_sql(start)}
+          AND {_ITEM_TIME} < {_ts_sql(start + timedelta(days=1))}
+          AND h != ''
+        ORDER BY h
+        LIMIT {{lim:UInt32}}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "types": list(_DAY_EVENTS),
+            "source": source,
+            "lim": int(limit),
+        },
+    )
+    return [str(r["h"]) for r in rows]
+
+
 async def list_page(
     org: str,
     *,
@@ -91,6 +154,7 @@ async def list_page(
     since: datetime | None = None,
     before: tuple[datetime, str, str | None] | None = None,
     write: tuple[datetime, str] | None = None,
+    document: tuple[list[str], list[str]] | None = None,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[AuditRow]:
@@ -102,7 +166,10 @@ async def list_page(
     a millisecond and a request id (one write's several audit rows), so the per-row
     hash breaks the tie; a cursor without the hash (row_hash None) keysets on
     (ts, request_id), and the handler then never ends a page inside one write.
-    `write` = (ts, request_id) keeps only that one write's rows."""
+    `write` = (ts, request_id) keeps only that one write's rows. `document` =
+    (address hashes, addresses) keeps only the DOCUMENT_EVENTS rows that name one of
+    them: a hash in `address_sha256`, `address_sha256s` or `released_sha256s`, an
+    address in `source_uri` or `source_uris`."""
     ch = ch or _default_client()
     where = scope_where
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
@@ -132,6 +199,9 @@ async def list_page(
     if write is not None:
         where += f" AND ts = {_ts_sql(write[0])} AND request_id = {{w_rid:String}}"
         params["w_rid"] = write[1]
+    if document is not None:
+        where += _DOCUMENT_MATCH
+        params.update(doc_events=list(DOCUMENT_EVENTS), doc_h=document[0], doc_u=document[1])
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject,
