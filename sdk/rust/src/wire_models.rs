@@ -1771,6 +1771,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["agent", "run_id", "session_id", "user_id"],
     ),
     (
+        "session.brief_close",
+        true,
+        false,
+        &["namespace", "org"],
+        &["agent", "run_id", "session_id", "user_id"],
+    ),
+    (
         "procedure.add",
         false,
         false,
@@ -87634,6 +87641,124 @@ impl SearchInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SessionBriefCloseOutputState {
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SessionBriefCloseOutput {
+    pub brief_key: String,
+    pub state: SessionBriefCloseOutputState,
+    pub at: String,
+    #[serde(default = "default_session_brief_close_output_by")]
+    pub by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SessionBriefCloseInputState {
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "open")]
+    Open,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SessionBriefCloseInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    pub brief_key: String,
+    pub state: SessionBriefCloseInputState,
+}
+impl SessionBriefCloseInput {
+    pub fn new(brief_key: impl Into<String>, state: SessionBriefCloseInputState) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            session_id: None,
+            run_id: None,
+            brief_key: brief_key.into(),
+            state,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SessionBriefCloseOutput>, crate::CallFailure> {
+        client.call("session.brief_close", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SessionBriefDeleteOutput {
@@ -87840,6 +87965,14 @@ pub struct SessionBriefGetOutput {
     pub brief_chars: Integer,
     #[serde(default = "default_session_brief_get_output_deleted")]
     pub deleted: bool,
+    #[serde(default = "default_session_brief_get_output_closed_at")]
+    pub closed_at: Option<String>,
+    #[serde(default = "default_session_brief_get_output_closed_by")]
+    pub closed_by: String,
+    #[serde(default = "default_session_brief_get_output_branches")]
+    pub branches: Vec<String>,
+    #[serde(default = "default_session_brief_get_output_repos")]
+    pub repos: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110580,6 +110713,9 @@ fn default_search_output_withheld() -> Option<std::collections::HashMap<String, 
 fn default_search_output_namespaces_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_session_brief_close_output_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_session_brief_delete_output_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -110705,6 +110841,18 @@ fn default_session_brief_get_output_brief_chars() -> Integer {
 }
 fn default_session_brief_get_output_deleted() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_session_brief_get_output_closed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_session_brief_get_output_closed_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_session_brief_get_output_branches() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_session_brief_get_output_repos() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_session_brief_summary_project() -> String {
     serde_json::from_str("\"\"").expect("schema default")

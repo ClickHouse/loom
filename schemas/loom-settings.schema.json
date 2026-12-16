@@ -2144,7 +2144,7 @@
           "default": 4096,
           "minimum": 512,
           "type": "integer",
-          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory."
+          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets."
         },
         "code_scip_lock_dir": {
           "default": "var/cron/locks",

@@ -1702,7 +1702,7 @@ class CodeSettings(BaseModel):
     code_scip_jvm_delta_timeout_seconds: int = 7200
     # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's.
     # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's
-    # data memory.
+    # data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets.
     code_scip_jvm_heap_mb: int = Field(default=4096, ge=512)
     # Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>),
     # marked as the tier's and never shared between repositories. What a pass downloads and
@@ -8235,6 +8235,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.revision_runs": 500,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,
+    # A close or reopen: a point read of the brief, the fleet's schema versions (`fleet_at`
+    # reads `instances.read_live` over every deployment, which is never cached) and one
+    # committed insert. namespace.register's `review_policy` shape prices the same fleet
+    # read and waited insert at 150. On a machine shared with other load (load average 20
+    # to 37 on 32 cores), runs of 200 calls measured p50 52-58 ms and p99 95-253 ms under
+    # the ClickHouse authority, p50 46-52 ms and p99 76-447 ms under Postgres, the three
+    # statements' own p99 32, 48 and 74 ms. The tail moved with the load, so the priced
+    # 150 stays until a run on an idle machine re-prices it.
+    "session.brief_close": 150,
     # One read and one insert + the tombstone row's wait.
     "session.brief_delete": 250,
     "session.brief_get": 200,

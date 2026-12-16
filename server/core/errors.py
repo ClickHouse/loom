@@ -1125,7 +1125,9 @@ class OverloadedError(LoomServerError):
     a namespace erasure runs or the erasure ledger cannot be read when an attestation no
     record explains must be recorded first (`retry_after_s` 2; nothing was written);
     `session.brief_save` while another save of the same session brief held its claim past
-    the 10 s wait (`retry_after_s` 2; nothing was written).
+    the 10 s wait (`retry_after_s` 2; nothing was written); the fleet gate of a workstream
+    brief's close (`session.brief_close`) while a live replica lacks the workstream marks
+    table (`retry_after_s` 30).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

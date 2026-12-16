@@ -839,6 +839,10 @@ Raised in `server/tracker/app/sources.py`.
 
 Raised in `server/code/app/repo_admin.py`.
 
+#### `NOT_A_WORKSTREAM`
+
+Raised in `server/memory/app/session_brief.py`.
+
 #### `NOT_FOUND`
 
 Raised in `server/identity/app/me_service_accounts.py`, `server/knowledge/app/download_routes.py`, `server/knowledge/app/source_downloads.py`, `server/knowledge/app/writes.py`, `server/memory/app/blacklist.py`.

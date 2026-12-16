@@ -454,6 +454,12 @@ _CENSUS: tuple[Substrate, ...] = (
         "session_briefs.delete",
     ),
     Substrate(
+        "loom.session_brief_marks",
+        UID,
+        "session_briefs.delete",
+        "session_briefs.delete",
+    ),
+    Substrate(
         "loom.memory_exposures",
         UID,
         "memory_exposures.delete",

@@ -141,8 +141,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     assert set(out) == set(erasure_census.census_tables("namespace"))
     # every namespace-scoped substrate, entity, identity, cache, chunk-link and code table,
     # the spelling counts, the org's instance transfers, the lineage edges of mined
-    # decisions, their review records, and the turn maps of meeting and chat documents
-    assert len(out) == 142 and sum(out.values()) == 0
+    # decisions, their review records, the turn maps of meeting and chat documents, and the
+    # close marks of workstream briefs
+    assert len(out) == 143 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -256,7 +257,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     } <= set(out)
     # the review records that name the user as a decision's reviewer
     assert "loom.decision_reviews" in out
-    assert len(out) == 91
+    # the close and reopen marks on the user's workstream briefs
+    assert "loom.session_brief_marks" in out
+    assert len(out) == 92
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

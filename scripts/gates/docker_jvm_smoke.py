@@ -2,9 +2,9 @@
 operations page documents (the shipped seccomp and AppArmor profiles, a network): the
 worker's own steps on each fixture, with no ClickHouse. A full pass through the
 worker's harness call, the worker's checkout-and-clean to the next commit, then a
-one-file window, each read back from its delta. It prints one `jvm-smoke` line per
-pass and the checkout's time apart, and on the first failed check prints
-`FAIL <fixture> <full|window>: <message>` and exits 1.
+one-file window, each read back from its delta and checked for the roots it built. It
+prints one `jvm-smoke` line per pass and the checkout's time apart, and on the first
+failed check prints `FAIL <fixture> <full|window>: <message>` and exits 1.
 
     python scripts/gates/docker_jvm_smoke.py --fixtures DIR [--only NAME]
 
@@ -58,6 +58,8 @@ class Fixture:
     full: dict[str, str]  # a path the full pass's delta holds: a qualified name there
     edit: str  # the Java file the window edits
     extra: str  # the qualified name the edit adds
+    roots: tuple[str, str]  # what `roots=` reads after the full pass and after the window
+    retired: tuple[str, ...] = ()  # paths in the full pass's deleted_files
 
 
 FIXTURES = {
@@ -72,6 +74,28 @@ FIXTURES = {
         },
         edit="java-mod/src/main/java/example/Greeter.java",
         extra="java-mod.src.main.java.example.Greeter::Greeter.extra",
+        # one build of the whole reactor, from the root
+        roots=("./", "./"),
+    ),
+    # Four roots: `lib` builds only with its assembly execution skipped, `doc` (pom
+    # packaging) only with an empty index allowed, and `scl` (Scala alone) through the
+    # plain Maven build; the window builds `svc` alone.
+    "two-roots": Fixture(
+        full={
+            "svc/src/main/java/com/acme/svc/Api.java": (
+                "svc.src.main.java.com.acme.svc.Api::Api.name"
+            ),
+            "lib/src/main/java/com/acme/lib/Util.java": (
+                "lib.src.main.java.com.acme.lib.Util::Util.join"
+            ),
+            "scl/src/main/scala/com/acme/scl/Tag.scala": (
+                "scl.src.main.scala.com.acme.scl.Tag::Tag.label"
+            ),
+        },
+        edit="svc/src/main/java/com/acme/svc/Api.java",
+        extra="svc.src.main.java.com.acme.svc.Api::Api.extra",
+        roots=("doc,lib,scl,svc", "svc"),
+        retired=("doc/examples/Example.java",),
     ),
 }
 
@@ -128,10 +152,13 @@ async def _smoke(run: _Run, fx: Fixture, source: Path) -> None:
     tools, missing = await asyncio.to_thread(w._tools)
     if tools is None:
         raise Failed(f"no JVM toolchain: {missing}")
-    files = await _pass(run, cfg, src, "--full", head1, tools)
+    files, retired = await _pass(run, cfg, src, "--full", head1, tools, fx.roots[0])
     for path, name in fx.full.items():
         if name not in files.get(path, set()):
             raise Failed(f"{name} not in the delta at {path}")
+    for path in fx.retired:
+        if path not in retired:
+            raise Failed(f"{path} not in the delta's deleted_files")
 
     run.stage = "window"
     head2 = await asyncio.to_thread(_edit, upstream, fx.edit)
@@ -142,7 +169,7 @@ async def _smoke(run: _Run, fx: Fixture, source: Path) -> None:
     if left := await asyncio.to_thread(_git, src, "status", "--porcelain", "--ignored"):
         raise Failed(f"the checkout is not clean after move_checkout:\n{left}")
     print(f"jvm-smoke {run.fixture} checkout checkout_s={checkout_s:.1f}", flush=True)
-    files = await _pass(run, cfg, src, head1, head2, tools)
+    files, _ = await _pass(run, cfg, src, head1, head2, tools, fx.roots[1])
     if set(files) != {fx.edit}:
         raise Failed(f"the window's delta holds {sorted(files)}, not {fx.edit} alone")
     if fx.extra not in files[fx.edit]:
@@ -150,11 +177,12 @@ async def _smoke(run: _Run, fx: Fixture, source: Path) -> None:
 
 
 async def _pass(
-    run: _Run, cfg: RepoConfig, src: Path, base: str, head: str, tools: w._Tools
-) -> dict[str, set[str]]:
+    run: _Run, cfg: RepoConfig, src: Path, base: str, head: str, tools: w._Tools, roots: str
+) -> tuple[dict[str, set[str]], set[str]]:
     """One pass as the worker runs it, without a kept list: the entry's directories,
     the harness, the delta read back, then the worker's cleanup. Prints the pass's
-    line and returns each document's qualified names."""
+    line, fails when the harness built other roots than `roots`, and returns each
+    document's qualified names and the deleted paths."""
     dirs = await asyncio.to_thread(w.prepare_jvm_dirs, cfg, full=base == "--full")
     try:
         cpu_before, start = _cgroup_cpu_s(), time.monotonic()
@@ -163,21 +191,24 @@ async def _pass(
         delta = await asyncio.to_thread(
             open_delta, dirs.work / "delta.json", versions=w.JVM_DELTA_VERSIONS
         )
-        files = await asyncio.to_thread(_names, delta)
+        files, retired = await asyncio.to_thread(_names, delta)
     finally:
         await asyncio.to_thread(w._after_pass, dirs, src, cfg)
     cpu = "-1" if cpu_before is None or cpu_after is None else f"{cpu_after - cpu_before:.1f}"
+    built = ",".join(_BUILT.findall(out))
     fields = {
         "wall_s": f"{wall_s:.1f}",
         "cpu_s": cpu,
         "cgroup_peak_mb": _cgroup_peak_mb(),
         "cache_mb": await asyncio.to_thread(_size_mb, dirs.entry),
         "documents": len(delta.paths),
-        "roots": ",".join(_BUILT.findall(out)),
+        "roots": built,
     }
     line = " ".join(f"{k}={v}" for k, v in fields.items())
     print(f"jvm-smoke {run.fixture} {run.stage} {line}", flush=True)
-    return files
+    if built != roots:
+        raise Failed(f"the pass built {built or 'no root'}, not {roots}")
+    return files, retired
 
 
 def _repository(source: Path, base: Path) -> tuple[Path, Path, str]:
@@ -222,13 +253,16 @@ def _git(cwd: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-def _names(delta: DeltaFile) -> dict[str, set[str]]:
-    return {
-        f.path: {s.qualified_name for s in f.symbols}
-        for batch in delta.rounds(100, lambda _: True)
-        for f in batch
-        if not f.deleted
-    }
+def _names(delta: DeltaFile) -> tuple[dict[str, set[str]], set[str]]:
+    files: dict[str, set[str]] = {}
+    retired: set[str] = set()
+    for batch in delta.rounds(100, lambda _: True):
+        for f in batch:
+            if f.deleted:
+                retired.add(f.path)
+            else:
+                files[f.path] = {s.qualified_name for s in f.symbols}
+    return files, retired
 
 
 def _cgroup_cpu_s() -> float | None:

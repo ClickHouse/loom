@@ -506,6 +506,7 @@ OpName = Literal[
     "run.retract_credit",
     "run.revision_runs",
     "search.query",
+    "session.brief_close",
     "session.brief_delete",
     "session.brief_get",
     "session.brief_list",
@@ -1039,6 +1040,7 @@ OP_NAMES: tuple[str, ...] = (
     "run.retract_credit",
     "run.revision_runs",
     "search.query",
+    "session.brief_close",
     "session.brief_delete",
     "session.brief_get",
     "session.brief_list",
@@ -6662,6 +6664,18 @@ OPS: dict[str, OpSpec] = {
         3500,
         False,
         True,
+    ),
+    "session.brief_close": OpSpec(
+        "session.brief_close",
+        "SessionBriefCloseInput",
+        "SessionBriefCloseBody",
+        "SessionBriefCloseOutput",
+        True,
+        "writer",
+        "experimental",
+        150,
+        True,
+        False,
     ),
     "session.brief_delete": OpSpec(
         "session.brief_delete",
@@ -32228,6 +32242,39 @@ class LiveSearchHit(TypedDict, total=False):
 SearchSection = dict[str, Any]
 
 
+class SessionBriefCloseInput(TypedDict, total=False):
+    "Close a workstream brief (`work/<name>`) or reopen it. A person's act: MCP refuses it."
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    brief_key: Required[str]
+    state: Required[Literal["closed", "open"]]
+
+
+class SessionBriefCloseBody(TypedDict, total=False):
+    "Close a workstream brief (`work/<name>`) or reopen it. A person's act: MCP refuses it."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    brief_key: Required[str]
+    state: Required[Literal["closed", "open"]]
+
+
+class SessionBriefCloseOutput(TypedDict, total=False):
+    brief_key: Required[str]
+    state: Required[Literal["closed", "open"]]
+    at: Required[str]  # date-time as ISO-8601 text
+    by: NotRequired[str]
+
+
 class SessionBriefDeleteInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -32312,6 +32359,10 @@ class SessionBriefGetOutput(TypedDict, total=False):
     source_chars: NotRequired[int]
     brief_chars: NotRequired[int]
     deleted: NotRequired[bool]
+    closed_at: NotRequired[Optional[str]]
+    closed_by: NotRequired[str]
+    branches: NotRequired[list[str]]
+    repos: NotRequired[list[str]]
 
 
 class BriefSections(TypedDict, total=False):

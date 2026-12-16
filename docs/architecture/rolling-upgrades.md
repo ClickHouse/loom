@@ -6687,7 +6687,26 @@ full stop covers it.
      `tests/integration/test_run_begin_claims.py` check them on a live Postgres; the
      mixed-version gate does not check this rule.
 
-344. **An MCP message with no `id`, a session id header, a client name and a refused
+344. **Workstream marks and branch history** (`loom.session_brief_marks`, migration
+     `256_session_brief_workstreams.sql`): the migration adds `repo` and `branch` to
+     `loom.session_brief_revisions`, which `session_brief_revisions_mv` fills from the head
+     row every build writes, so N-1's saves fill them too; a revision written before it
+     reads `''`, and N's `session.brief_get` adds the head's own branch and repository. N
+     serves `branches`, `repos`, `closed_at` and `closed_by` on `session.brief_get`, and a
+     first line on a workstream brief; N-1 serves none of them. N writes a mark with
+     `session.brief_close` only once every server is at `BRIEF_MARKS_MIGRATION`
+     (`machines.fleet_at`), since N-1's erasure has no step for the table and would leave a
+     mark behind: before, the op answers 503 `OVERLOADED` `retry_after_s` 30, and N-1
+     answers it 404. N-1 neither reads nor writes marks, so a workstream closed through N
+     reads as open on an N-1 replica. A rollback to N-1 after marks exist leaves them in
+     place, and an erasure N-1 runs then leaves a user's or namespace's marks too, since N-1
+     has no step or census row for the table: run that erasure again once N serves. The
+     revision columns stay unread. The file follows rule 295's numbers rule.
+     `tests/unit/test_brief_marks_migration_constant.py` ties the gate to the file, and the
+     mixed-version gate checks that a save by either build records its branch and that N
+     refuses a close while N-1 serves.
+
+345. **An MCP message with no `id`, a session id header, a client name and a refused
      namespace follow N's rules on N only** (`POST /mcp`, `DELETE /mcp`; no migration,
      no stored form): N runs nothing and sends no answer for a message with no `id`
      member, whatever its method; N-1 runs most such messages and answers them under a
