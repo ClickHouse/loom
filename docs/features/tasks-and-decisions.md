@@ -886,16 +886,18 @@ when the list may miss some), its `branch`, a run (`run_id`), more namespaces to
 description (`body`). It writes nothing: with `body` it answers the description with the block replaced, or appended
 after a blank line, and `changed`; the client writes that to the forge. Without `body` it answers the block alone.
 
-- **Runs.** The runs linked to the PR whose namespace the caller reads (the first five by namespace and run id), the run
-  the call names, and the runs the sent block's `Loom-Run:` lines name. Only when no run is linked or named, the
-  caller's own runs on `branch` in the call's namespaces, active or closed in the last 14 days. `runs_from` says where
-  each run was found.
+- **Runs.** The runs linked to the PR whose namespace the caller reads (the first five by namespace and run id; a run
+  erased since it was linked takes no place), the run the call names, and the runs the sent block's `Loom-Run:` lines
+  name. Only when no run is linked or named, the caller's own runs on `branch` in the call's namespaces, active or closed
+  in the last 14 days. `runs_from` says where each run was found.
 - **Decisions.** Each run's current decisions, at most 50 a run, read in the repository's trunk code namespace, the
   call's `namespace`, the runs' namespaces and `namespaces`, each only when the caller may read it, through the caller's
   read scope. The block shows at most 10: those it already shows, then decided before proposed and newest first; it
   lists them oldest first, and `more` counts the rest. A run that reported several PRs gives each decision to one of
-  them: the PR whose changed paths its `files` name, else the first PR the run linked after the decision was recorded,
-  else the run's latest. `elsewhere` counts the decisions that belong to another PR and names up to 10 of those PRs.
+  them: the PR whose changed paths its `files` name (those on the row whose writer wrote its current record), else the
+  first PR the run linked after the decision was recorded, else the run's latest. The PRs of a run the sent block names
+  are looked up in each namespace read. `elsewhere` counts the decisions that belong to another PR and names up to 10
+  of those PRs.
 - **What stays private.** The block is judged on the row whose writer wrote the decision's current record. Of the
   decisions that belong to the PR or that the sent block shows, one whose row was written for a user or a session, or
   tagged with a scope, counts in `withheld.private`, and one whose row has `medium` or `high` sensitivity counts in

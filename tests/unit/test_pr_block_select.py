@@ -19,6 +19,7 @@ from server.memory.domain.pr_block_select import (
     private_reason,
     select,
     served_privacy,
+    writer_row,
 )
 
 T0 = datetime(2026, 3, 2, 9, 0)
@@ -106,10 +107,11 @@ def test_served_privacy_judges_the_record_writers_row() -> None:
     team = _facts(agent="a")
     mine = _facts(agent="b", user_id="bob")
     rows = [team, mine]
-    assert served_privacy(("b", "bob", "-"), rows) == "private"
-    assert served_privacy(("a", "-", "-"), rows) is None
-    assert served_privacy(("a", "-", "-"), [team._replace(live=False), mine]) == "private"
-    assert served_privacy(None, rows) == "private"
+    assert writer_row(("b", "bob", "-"), rows) is mine
+    assert served_privacy(writer_row(("b", "bob", "-"), rows)) == "private"
+    assert served_privacy(writer_row(("a", "-", "-"), rows)) is None
+    assert writer_row(("a", "-", "-"), [team._replace(live=False), mine]) is None
+    assert writer_row(None, rows) is None and served_privacy(None) == "private"
 
 
 def test_meets() -> None:
@@ -145,6 +147,14 @@ def test_assign_rules() -> None:
     assert _assign(_cand(7), 0, run, {}, frozenset()) == A
     # The asked PR's paths unknown: link order, files or not.
     assert _assign(_cand(8, minutes=15, files=("x.py",)), A, run, {}, frozenset()) == B
+
+
+def test_a_link_in_the_decisions_second_is_at_or_after_it() -> None:
+    """`made_at` is read from whole-second record times and a link time to the
+    millisecond: a link 300 ms into the second the decision was made in is the first PR
+    linked at or after it."""
+    run = [(A, T0 + timedelta(milliseconds=300)), (B, T0 + timedelta(minutes=10))]
+    assert _assign(_cand(1), B, run, {}, frozenset()) == A
 
 
 def test_assign_with_a_partial_path_list() -> None:

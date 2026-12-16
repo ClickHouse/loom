@@ -3,12 +3,12 @@
 A decision read for the block is shown, kept private, or left to another PR of its run.
 `private_reason` is the one privacy rule for a decision row: a row kept for one person,
 session or branch, or of sensitivity medium or high, never reaches a public description.
-`served_privacy` judges the text the block would serve by the row of the identity that
-wrote it. `assign` gives each decision of a run with several PRs to one of them (`owners`
-for every candidate of a request at once), and `select` orders and caps what the block
-shows (at most `MAX_SHOWN`, decided before proposed past the cap, newest first, shown
-oldest first), keeping every entry of the sent block that is still current or whose
-decision could not be read.
+The text the block would serve is judged, and placed by its files, on the row of the
+identity that wrote it (`writer_row`, `served_privacy`). `assign` gives each decision of
+a run with several PRs to one of them (`owners` for every candidate of a request at
+once), and `select` orders and caps what the block shows (at most `MAX_SHOWN`, decided
+before proposed past the cap, newest first, shown oldest first), keeping every entry of
+the sent block that is still current or whose decision could not be read.
 """
 
 from __future__ import annotations
@@ -91,16 +91,20 @@ def private_reason(row: KeyRowFacts) -> Privacy | None:
     return None
 
 
-def served_privacy(
+def writer_row(
     writer: tuple[str, str, str] | None, rows: Sequence[KeyRowFacts]
-) -> Privacy | None:
-    """Whether the block may show the record it would serve, judged on the live row of the
-    identity that wrote that record (`writer`: agent, user_id, session_id). A key has one
-    active record whatever identity wrote it last, so another live row passing
-    `private_reason` says nothing of this text. No writer known, or no live row of the
-    writer, is "private": the text is never shown on another row's say, and no older text
-    is shown in its place."""
-    row = next((r for r in rows if r.live and (r.agent, r.user_id, r.session_id) == writer), None)
+) -> KeyRowFacts | None:
+    """The live row of the identity that wrote the record a key serves (`writer`: agent,
+    user_id, session_id); None when no writer is known or it holds no live row. A key has
+    one active record whatever identity wrote it last, so only this row speaks for the
+    text: its privacy and its files. Another identity's row at the key says nothing of it."""
+    return next((r for r in rows if r.live and (r.agent, r.user_id, r.session_id) == writer), None)
+
+
+def served_privacy(row: KeyRowFacts | None) -> Privacy | None:
+    """Whether the block may show the record a key serves, judged on its writer's live row
+    (`writer_row`). No such row is "private": the text is never shown on another row's
+    say, and no older text is shown in its place."""
     return "private" if row is None else private_reason(row)
 
 

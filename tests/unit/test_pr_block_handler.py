@@ -49,6 +49,8 @@ class World:
     readable: Any = None
     links: list[dict[str, Any]] = field(default_factory=list)  # run_links.for_prs rows
     linked: list[tuple[str, str]] = field(default_factory=list)  # (ns, run) read whole
+    erased: set[tuple[str, str]] = field(default_factory=set)  # (ns, run) the ledger lost
+    run_prs: dict[tuple[str, str], list[tuple[int, datetime]]] = field(default_factory=dict)
     branch: list[BranchRun] = field(default_factory=list)
     keys: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # ns -> (run, key)
     left: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # ns -> departed
@@ -119,6 +121,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.note("link_tiers", list(links.values()))
         return {k: Tier.FULL if k[1:] in w.linked else Tier.PRESENCE for k in links}
 
+    async def existing_run_ids(org: str, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
+        return pairs - w.erased
+
     async def runs_on_branch(org: str, names: Any, *, repo_id: str, branch: str) -> Any:
         w.note("runs_on_branch", (list(names), branch))
         return w.branch
@@ -131,7 +136,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         org: str, repo_id: str, pairs: Any, *, explicit_only: bool = False
     ) -> dict[Any, Any]:
         w.note("prs_of_runs", explicit_only)
-        return {}
+        w.note("run_pairs", list(pairs))
+        return {p: w.run_prs[p] for p in pairs if p in w.run_prs}
 
     async def merged_prs_files(org: str, ns: str, prs: Any) -> dict[int, list[str]]:
         w.note("merged_prs_files", list(prs))
@@ -160,6 +166,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(app, "readable_repository", readable_repository)
     monkeypatch.setattr(app, "registry_unread", lambda: False)
     monkeypatch.setattr(app, "readable_subset", readable_subset)
+    monkeypatch.setattr(app, "existing_run_ids", existing_run_ids)
     monkeypatch.setattr(app, "decisions_at_keys", decisions_at_keys)
     monkeypatch.setattr(app, "key_states", key_states)
     monkeypatch.setattr(run_links, "for_prs", for_prs)
@@ -218,6 +225,36 @@ def test_runs_seen_only_as_presence_take_no_linked_place(world: World) -> None:
     out = _call(pr_number=7)
     assert out.runs == ["r1"] and out.runs_from == ["linked"]
     assert [d.key for d in out.decisions] == [_key(1)]
+
+
+def test_an_erased_linked_run_takes_no_linked_place(world: World) -> None:
+    """Five runs erased since they were linked, in namespaces that sort first, leave the
+    linked places to the run the ledger still holds."""
+    world.readable = SimpleNamespace(namespace="code-acme", cfg=SimpleNamespace(pr_source=""))
+    gone = [(f"a{i}", f"e{i}") for i in range(5)]
+    world.links = [
+        {"pr_number": 7, "namespace": ns, "run_id": rid, "link_source": "explicit"}
+        for ns, rid in [*gone, (NS, "r1")]
+    ]
+    world.linked, world.erased = [*gone, (NS, "r1")], set(gone)
+    world.decide(1)
+    out = _call(pr_number=7)
+    assert out.runs == ["r1"] and [d.key for d in out.decisions] == [_key(1)]
+
+
+def test_a_block_runs_prs_are_read_in_each_namespace_read(world: World) -> None:
+    """A run the sent block names by id alone has its PRs looked up in every namespace
+    read, its links in two of them merged in link order: a decision made after the asked
+    PR was linked belongs to the next PR the run linked."""
+    hour = timedelta(hours=1)
+    world.run_prs = {(NS, "r9"): [(7, T0 - hour), (8, T0 + hour)], ("team", "r9"): [(9, T0)]}
+    later = world.decide(1, run="r9")
+    early = world.decide(2, run="r9", minutes=-120)
+    body = "Intro.\n\n" + pb.render_empty(["r9"]).text + "\n"
+    out = _call(pr_number=7, body=body, namespaces=["team"])
+    assert out.runs_from == ["block"] and world.calls["run_pairs"] == [[(NS, "r9"), ("team", "r9")]]
+    assert [d.key for d in out.decisions] == [early] and later not in out.block
+    assert out.elsewhere.count == 1 and out.elsewhere.prs == [9]
 
 
 def test_unread_runs_are_named_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -301,6 +338,19 @@ def test_the_served_records_writer_comes_with_the_record(
     out = _call(run_id="r1")
     assert out.withheld.private == 1 and out.decisions == [] and "B text" not in out.block
     assert [k.key for k in out.withheld.private_keys] == [key]
+
+
+def test_a_decisions_files_are_its_writers_rows(world: World) -> None:
+    """D's record was written by the team row, whose files miss PR 7's paths; bob's
+    user-scoped row at D names one of them. D goes to PR 8, the run's other PR: another
+    identity's row neither places the record nor shows which paths it names."""
+    hour = timedelta(hours=1)
+    world.run_prs = {(NS, "r1"): [(7, T0 - hour), (8, T0 + hour)]}
+    key = world.decide(1, files=("b/y.py",))
+    world.facts[NS].append(KeyRowFacts(key, "b", "bob", "-", (), "low", ("a/x.py",), True))
+    out = _call(run_id="r1", pr_number=7, pr_files=["a/x.py"])
+    assert out.decisions == [] and out.withheld.private == 0
+    assert out.elsewhere.count == 1 and out.elsewhere.prs == [8]
 
 
 def test_namespace_failure_keeps_sent_entries(world: World) -> None:

@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Awaitable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
+from operator import itemgetter
 from typing import Final, NamedTuple, cast
 
 from server.code.app import history, run_links
@@ -55,10 +56,13 @@ from server.memory.domain.pr_block_select import (
     KeyRowFacts,
     RunsFrom,
     Selection,
+    served_privacy,
+    writer_row,
 )
 from server.memory.domain.request_repo import current_request_repo
 from server.memory.store import records
 from server.tasks.app import branch_runs, linked_runs, repo_ref
+from server.tasks.app.run import existing_run_ids
 from server.tasks.app.run_resolve import requested_run_id
 from server.tasks.domain.run_visibility import Tier
 from server.tasks.domain.session_runs import is_reserved_run_id
@@ -126,7 +130,7 @@ async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlock
         tuple[tuple[list[_NsRead], int], _Places],
         await gather_or_cancel(
             _read_all(org, nss, run_ids, marker, scope),
-            _places(org, ref.repo_id, trunk, inp, runs, degraded),
+            _places(org, ref.repo_id, trunk, inp, runs, nss, degraded),
         ),
     )
     cands, departed, unresolved, unread = await _assemble(org, reads, marker, scope)
@@ -231,10 +235,10 @@ async def _runs(
     ignored: list[str],
 ) -> list[_Run]:
     """The runs whose decisions go in, each once, at its first source: the PR's linked
-    runs the caller reads whole (the first `LINKED_RUNS_MAX` in namespace and run order),
-    the run the call names, then the sent block's. Only when neither a linked nor a named
-    run is found, the caller's own runs on `branch`: an offer sends no block and no branch,
-    so the runs it reads decide the fallback alike."""
+    runs the caller reads whole and the ledger still holds (the first `LINKED_RUNS_MAX` in
+    namespace and run order), the run the call names, then the sent block's. Only when
+    neither a linked nor a named run is found, the caller's own runs on `branch`: an offer
+    sends no block and no branch, so the runs it reads decide the fallback alike."""
     runs: list[_Run] = []
     unread = False
     if inp.pr_number > 0:
@@ -248,7 +252,10 @@ async def _runs(
                 org, repo_id, {linked_runs.link_key(link): link for link in links}, scope="off"
             )
             whole = sorted(key for key, tier in tiers.items() if tier is Tier.FULL)
-            runs += [_Run(ns, rid, "linked") for _, ns, rid in whole[:LINKED_RUNS_MAX]]
+            # A link outlives an erased run, which takes no place.
+            held = await existing_run_ids(org, {key[1:] for key in whole})
+            live = [_Run(ns, rid, "linked") for _, ns, rid in whole if (ns, rid) in held]
+            runs += live[:LINKED_RUNS_MAX]
         except Exception as e:  # noqa: BLE001 — an unread link degrades the answer, never fails it
             log.warning("decision.pr_block: linked runs unread: %s", e)
             unread = True
@@ -350,31 +357,33 @@ async def _places(
     trunk: str,
     inp: DecisionPrBlockInput,
     runs: list[_Run],
+    nss: list[str],
     degraded: list[str],
 ) -> _Places:
     """The runs' PRs, then the changed paths known for those PRs."""
-    run_prs = await _run_prs(org, repo_id, trunk, runs, degraded)
+    run_prs = await _run_prs(org, repo_id, trunk, runs, nss, degraded)
     return _Places(run_prs, *await _pr_paths(org, trunk, inp, run_prs, degraded))
 
 
 async def _run_prs(
-    org: str, repo_id: str, trunk: str, runs: list[_Run], degraded: list[str]
+    org: str, repo_id: str, trunk: str, runs: list[_Run], nss: list[str], degraded: list[str]
 ) -> dict[str, list[tuple[int, datetime]]]:
-    """Each run's PRs in the repository in link order, by run id; {} when unread. With no
-    readable trunk, only the PRs a run linked itself: a trailer marker comes from the
-    repository's PR history, which the caller may not read."""
+    """Each run's PRs in the repository in link order, by run id; {} when unread. A run
+    the sent block names by id alone is looked for in each namespace read (`nss`), where
+    its decisions are read, and an id two of them hold is one run here, as in the
+    decision reads. With no readable trunk, only the PRs a run linked itself: a trailer
+    marker comes from the repository's PR history, which the caller may not read."""
+    pairs = [(ns, r.run_id) for r in runs for ns in ([r.namespace] if r.namespace else nss)]
     try:
-        found = await run_links.prs_of_runs(
-            org,
-            repo_id,
-            [(r.namespace, r.run_id) for r in runs if r.namespace],
-            explicit_only=not trunk,
-        )
+        found = await run_links.prs_of_runs(org, repo_id, pairs, explicit_only=not trunk)
     except Exception as e:  # noqa: BLE001 — unread link order degrades the answer
         log.warning("decision.pr_block: run links unread: %s", e)
         degraded.append("links_unread")
         return {}
-    return {run_id: prs for (_, run_id), prs in found.items()}
+    by_run: dict[str, list[tuple[int, datetime]]] = {}
+    for (_, run_id), prs in found.items():
+        by_run.setdefault(run_id, []).extend(prs)
+    return {run_id: sorted(prs, key=itemgetter(1)) for run_id, prs in by_run.items()}
 
 
 async def _pr_paths(
@@ -422,10 +431,11 @@ async def _assemble(
     seen: set[str] = set()
     for r in reads:
         for k, (d, writer) in r.at.items():
-            live = [f for f in r.facts.get(k, ()) if f.live]
-            if not live or k in seen:
+            rows = r.facts.get(k, ())
+            if k in seen or not any(f.live for f in rows):
                 continue
             seen.add(k)
+            row = writer_row(writer, rows)
             cands.append(
                 Candidate(
                     key=k,
@@ -433,8 +443,8 @@ async def _assemble(
                     run_id=r.run_of[k],
                     made_at=to_naive_utc(datetime.fromisoformat(d.made_at)),
                     entry=_entry(k, d),
-                    files=tuple(dict.fromkeys(f for row in live for f in row.files)),
-                    privacy=pr_block_select.served_privacy(writer, r.facts[k]),
+                    files=row.files if row else (),
+                    privacy=served_privacy(row),
                     in_block=k in marker,
                 )
             )
@@ -486,7 +496,7 @@ async def _successor_lines(
         return {
             (ns, k): pr_block.clean_field(a.row.outcome, pr_block.LINE_CHARS)[0]
             for k, a in at.items()
-            if pr_block_select.served_privacy(a.writer, facts.get(k, ())) is None
+            if served_privacy(writer_row(a.writer, facts.get(k, ()))) is None
         }
 
     per_ns = await _each_namespace(
