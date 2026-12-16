@@ -216,16 +216,25 @@ def test_a_hint_note_and_a_fact_never_restate_each_other(hint_first):
     assert kept == hits and dropped == {}
 
 
-def test_keep_best_hint_keeps_the_highest_rank_score():
-    low = _hit("hint:aa", _ENV_HINT, rank=0.6)
-    fact = _hit("user_coffee_type", "User's coffee type is espresso", rank=0.8)
-    high = _hit("hint:bb", "Black checkout notes\n- Run tests with the 3.10 pytest.", rank=0.7)
-    assert fq.keep_best_hint([low, fact, high]) == ([fact, high], 1)
-    assert fq.keep_best_hint([low, fact]) == ([low, fact], 0)
+_OTHER_HINT = "Black checkout notes\n- Run tests with the 3.10 pytest."
 
 
-@pytest.mark.asyncio
-async def test_the_pool_keeps_a_hint_a_later_drop_leaves(monkeypatch):
+def test_keep_best_hint_keeps_the_closest():
+    # An entity boost ranks the first above the second; the noise floor (0.64) after the
+    # cap reads similarity and would take it, leaving no hint.
+    boosted = _hit("hint:aa", _ENV_HINT, sim=0.60, rank=0.80)
+    fact = _hit("user_coffee_type", "User's coffee type is espresso", sim=0.7, rank=0.75)
+    closer = _hit("hint:bb", _OTHER_HINT, sim=0.68, rank=0.72)
+    assert fq.keep_best_hint([boosted, fact, closer]) == ([fact, closer], 1)
+    # equal similarity: the higher rank
+    tied = _hit("hint:cc", _OTHER_HINT, sim=0.68, rank=0.9)
+    assert fq.keep_best_hint([closer, tied]) == ([tied], 1)
+    assert fq.keep_best_hint([boosted, fact]) == ([boosted, fact], 0)
+
+
+def _pool(monkeypatch, hits, *, quality_filter=True, dated_out=()):
+    """`_drop_excluded_and_duplicates`'s context over `hits`, with every trim but the
+    quality filter, the date window (dropping `dated_out`) and the hint cap a no-op."""
     from server.memory.app import code_link_reads
     from server.memory.app.search import assemble
 
@@ -235,8 +244,8 @@ async def test_the_pool_keeps_a_hint_a_later_drop_leaves(monkeypatch):
     async def nothing(*_, **__):
         return 0
 
-    async def undated_out(hits, *_):  # the date window under `since` takes the older hint
-        return [h for h in hits if h.memory_key != "hint:aa"]
+    async def date_window(hits, *_):
+        return [h for h in hits if h.memory_key not in dated_out]
 
     monkeypatch.setattr(assemble, "collapse_rows", lambda hits, _ns: hits)
     monkeypatch.setattr(assemble, "hide_pool_duplicates", nothing)
@@ -247,21 +256,58 @@ async def test_the_pool_keeps_a_hint_a_later_drop_leaves(monkeypatch):
     monkeypatch.setattr(
         assemble,
         "date_window",
-        SimpleNamespace(asked=lambda _input: True, enforce_date_window=undated_out),
+        SimpleNamespace(asked=lambda _input: bool(dated_out), enforce_date_window=date_window),
     )
     monkeypatch.setattr(code_link_reads, "annotate_hits", nothing)
-    older = _hit("hint:aa", _ENV_HINT, rank=0.9)
-    newer = _hit("hint:bb", "Black checkout notes\n- Run tests with the 3.10 pytest.", rank=0.7)
-    ctx = SimpleNamespace(
+    return SimpleNamespace(
         input=SimpleNamespace(
-            org="o", namespace="n", exclude_keys=None, quality_filter=True, reviewed_only=False
+            org="o",
+            namespace="n",
+            exclude_keys=None,
+            quality_filter=quality_filter,
+            reviewed_only=False,
         ),
-        all_hits=[older, newer],
+        all_hits=list(hits),
         actual_work={},
         namespaces=["n"],
     )
+
+
+@pytest.mark.asyncio
+async def test_the_pool_keeps_a_hint_a_later_drop_leaves(monkeypatch):
+    from server.memory.app.search import assemble
+
+    older = _hit("hint:aa", _ENV_HINT, sim=0.7)
+    newer = _hit("hint:bb", _OTHER_HINT, sim=0.6)
+    ctx = _pool(monkeypatch, [older, newer], dated_out={"hint:aa"})
     await assemble._drop_excluded_and_duplicates(ctx)
     assert ctx.all_hits == [newer] and "quality_dropped" not in ctx.actual_work
+
+
+@pytest.mark.asyncio
+async def test_the_pool_counts_the_hints_it_leaves_beside_the_junk(monkeypatch):
+    from server.memory.app.search import assemble
+
+    junk = _hit("what_i_test", "random stuff", sim=0.9)
+    near = _hit("hint:aa", _ENV_HINT, sim=0.7)
+    far = _hit("hint:bb", _OTHER_HINT, sim=0.6)
+    ctx = _pool(monkeypatch, [junk, near, far])
+    await assemble._drop_excluded_and_duplicates(ctx)
+    assert ctx.all_hits == [near]
+    assert ctx.actual_work["quality_dropped"] == {"probe": 1, "hint": 1}
+    ctx = _pool(monkeypatch, [near, far])
+    await assemble._drop_excluded_and_duplicates(ctx)
+    assert ctx.actual_work["quality_dropped"] == {"hint": 1}
+
+
+@pytest.mark.asyncio
+async def test_without_the_quality_filter_every_hint_stays(monkeypatch):
+    from server.memory.app.search import assemble
+
+    hints = [_hit("hint:aa", _ENV_HINT, sim=0.7), _hit("hint:bb", _OTHER_HINT, sim=0.6)]
+    ctx = _pool(monkeypatch, hints, quality_filter=False)
+    await assemble._drop_excluded_and_duplicates(ctx)
+    assert ctx.all_hits == hints and ctx.actual_work == {}
 
 
 def test_a_chunk_with_the_answer_is_not_a_question_echo():
@@ -545,3 +591,63 @@ def test_actor_names_come_from_the_setting(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(fq.settings, "memory_quality_actor_names", "jane,jane doe")
     assert fq.junk_class("k", text) == "narration"
     assert "jane" not in fq.content_words("Jane prefers dark mode")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quality_filter", [True, False])
+async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter):
+    import server.memory.app.search as search_pkg
+    from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+    from server.memory.app import search_llm
+    from server.memory.app.search import fallbacks
+
+    def wire(key, text, score):
+        return _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=text,
+            distance=1.0 - score,
+            similarity=score,
+            rank_score=score,
+            source="fact",
+            session_id="s1",
+            namespace="n",
+        )
+
+    first = wire("hint:aa", _ENV_HINT, 0.5)  # each pass kept its own closest hint
+    retried = wire("hint:bb", _OTHER_HINT, 0.55)
+
+    async def judge(_query, _excerpts):
+        return False, "how do I run the tests?"
+
+    async def search(_input):
+        return SimpleNamespace(results=[retried])
+
+    budget = SimpleNamespace(
+        fallback_affordable=lambda **_k: True,
+        try_spend_llm=lambda _n: True,
+        note_llm_call=lambda _n: None,
+        try_spend_fallback=lambda **_k: True,
+        remaining_wall_s=lambda: 5.0,
+    )
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(
+            org="o",
+            namespace="n",
+            query="q",
+            recipe="quality",
+            top_k=5,
+            quality_filter=quality_filter,
+        ),
+        final_hits=[first],
+        chronological_intent=None,
+        llm_free=False,
+        search_budget=budget,
+        namespaces=["n"],
+        actual_work={},
+    )
+    monkeypatch.setattr(search_llm, "judge_results_iteratively", judge)
+    monkeypatch.setattr(search_pkg, "handle_memory_search", search)
+    await fallbacks._maybe_iterative_retry(ctx)
+    keys = [h.memory_key for h in ctx.final_hits]
+    assert keys == (["hint:bb"] if quality_filter else ["hint:bb", "hint:aa"])

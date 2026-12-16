@@ -107,6 +107,11 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                 timeout=ctx.search_budget.remaining_wall_s(),
             )
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
+            if getattr(input, "quality_filter", False):
+                from server.memory.domain.fact_quality import keep_best_hint
+
+                # each pass kept its own closest hint
+                final_hits, _extra = keep_best_hint(final_hits)
             final_hits.sort(key=hit_sort_key)
             ctx.final_hits = final_hits[: input.top_k]
         except VectorInputTooLargeError:

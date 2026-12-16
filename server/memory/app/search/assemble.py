@@ -75,9 +75,10 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     a duplicate is exchanged for entered the pool through no leg's WHERE and is the row
     the belt exists to judge — then the date check under `since` or `until`, the
     agent-scope drop, the review check under `reviewed_only`, the code-removed note and,
-    with the quality filter, the one hint note it keeps (after every other drop, so none of
-    them takes the hint kept once the others left). On the whole fused pool, so a dropped
-    row leaves no hole in top_k and a parked page's tail is as clean as the first page."""
+    with the quality filter, the one hint note it keeps, the closest (after every other
+    drop, so none of them takes the hint kept once the others left). On the whole fused
+    pool, so a dropped row leaves no hole in top_k and a parked page's tail is as clean as
+    the first page."""
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
     ctx.all_hits = collapse_rows(ctx.all_hits, ctx.input.namespace)

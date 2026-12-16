@@ -24,10 +24,10 @@ lost.
 
 A session's hint note (`hint:<session>`, the environment facts and pitfalls the
 distiller wrote for the next agent in the same place) is a note of several claims, not
-one: no class and no restatement test applies to it ("command 'pytest' was not found"
-is a pitfall there, a tool outcome in a fact). A pool keeps only its best-ranked hint
-(`keep_best_hint`): sessions that worked in one place write hints that restate each other
-in different words.
+one: no class applies to it ("command 'pytest' was not found" is a pitfall there, a
+tool outcome in a fact), and no fact is tested as its restatement, nor it as a fact's.
+A pool keeps only its closest hint (`keep_best_hint`): sessions that worked in one place
+write hints that restate each other in different words.
 """
 
 from __future__ import annotations
@@ -310,9 +310,9 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
     """The fused pool without junk-class fact rows and without
     a fact whose claim is contained in a higher-ranked fact's (the same
     statement stored under a second key — "espresso" and "User's coffee type
-    is Espresso"). A hint note is neither tested nor tested against. Chunks and summaries
-    pass untouched (they are not rows this classifier judges). Order is kept; returns
-    (kept, counts by reason)."""
+    is Espresso"). A hint note is never tested as a fact's restatement, nor a fact as
+    its. Chunks and summaries pass untouched (they are not rows this classifier judges).
+    Order is kept; returns (kept, counts by reason)."""
     kept: list[Any] = []
     seen: list[frozenset[str]] = []
     dropped: dict[str, int] = {}
@@ -360,9 +360,11 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
 
 
 def keep_best_hint(hits: list[Any]) -> tuple[list[Any], int]:
-    """`hits` with one hint note, the one with the highest rank score; returns (kept,
-    hints dropped). Run on the pool after its last drop, so a later filter cannot take
-    the one kept after the others left."""
+    """`hits` with one hint note, the closest: the highest similarity, then the highest
+    rank score; returns (kept, hints dropped). Run on the pool after its last drop, so a
+    later filter cannot take the one kept after the others left; the window's gates after
+    it (the noise floor, the abstain flag) read similarity, so a hint they would pass is
+    never dropped for one they take."""
     hints = [
         h
         for h in hits
@@ -371,7 +373,13 @@ def keep_best_hint(hits: list[Any]) -> tuple[list[Any], int]:
     ]
     if len(hints) < 2:
         return hits, 0
-    best = max(hints, key=lambda h: float(getattr(h, "rank_score", 0.0) or 0.0))
+    best = max(
+        hints,
+        key=lambda h: (
+            float(getattr(h, "similarity", 0.0) or 0.0),
+            float(getattr(h, "rank_score", 0.0) or 0.0),
+        ),
+    )
     extra = {id(h) for h in hints if h is not best}
     return [h for h in hits if id(h) not in extra], len(extra)
 
