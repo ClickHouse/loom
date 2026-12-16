@@ -25,14 +25,15 @@ The watermark moves on without either, and without a module whose delta is held;
 such module's changed files that the tier holds rows for are marked stale (every one of
 its files with rows in a full run, or when the window changed its own `go.mod` or
 `go.sum`) until a delta of the module applies them, or a later run from the same base
-builds the module (`_mark_unbuilt`). A file no build at the target compiles has its
-compiler rows retired, as a deleted one does: a changed file that a module's build
-leaves out of its index (a build constraint, a generated file the entry drops), in a
-full run each file with rows that a module it built does not index (`_apply_run`), and
-each Go file of the window that no module of the target holds, as when the window
-removed the `go.mod` above it (`_runs`). A removed module's files that the nearest
-module above it now holds run with that module as changed files do (`_handed_on`).
-A module that failed is kept under
+builds the module (`_mark_unbuilt`). A changed file with rows that a module's build
+leaves out of its index (a build constraint, this host's platform, a generated file the
+entry drops), and in a full run each file with rows that a module it built does not
+index, is marked stale as a skipped document is, its rows kept for another producer's
+build that may compile it, or retired when git deleted it (`_apply_run`). Each Go file
+of the window that no module of the target holds, as when the window removed the
+`go.mod` above it, is in no build, and its rows are retired (`_runs`). A removed
+module's files that the nearest module above it now holds run with that module as
+changed files do (`_handed_on`). A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, and every later
 pass runs it again from that base until it builds, whether or not the branch moved;
 a module noted `unavailable` runs again when a window changes it, or with a module
@@ -508,14 +509,55 @@ async def _retire_deleted(repo: CodeRepo, cfg: RepoConfig, base: str, target: st
     return True
 
 
-async def _retire(repo: CodeRepo, cfg: RepoConfig, target: str, paths: Iterable[str]) -> None:
-    """Tombstone the compiler rows of `paths` with a delta at `target` that deletes them;
-    the apply empties their marks too. Nothing is applied for no path."""
+async def _retire(
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    target: str,
+    paths: Iterable[str],
+    *,
+    stale: Iterable[str] = (),
+) -> None:
+    """Tombstone the compiler rows of `paths` with a delta at `target` that deletes them,
+    the apply emptying their marks too, and mark `stale` at `target` as the delta's skipped
+    documents, their rows kept (`_left_out`). Nothing is applied for no path."""
     from server.code.app.index.scip_delta import ScipDelta, apply_delta
 
-    if gone := sorted(set(paths)):
-        delta = ScipDelta(commit=target, deleted_files=gone)
+    gone, kept = sorted(set(paths)), sorted(set(stale))
+    if gone or kept:
+        delta = ScipDelta(commit=target, deleted_files=gone, skipped_files=kept)
         await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
+
+
+async def _left_out(
+    repo: CodeRepo, cfg: RepoConfig, target: str, paths: set[str]
+) -> tuple[list[str], list[str]]:
+    """Of `paths`, files a run answers for that its module's output holds no document for,
+    those that hold compiler rows (`scip_rowed_paths`; a vendor tree's files, or one no
+    build indexes, hold none), as the ones `target` does not hold, by the entry's bare
+    clone, which git deleted and whose rows the run retires, and the ones it holds. Those
+    keep their rows, marked stale as a skipped document is until a delta applies the file:
+    this host's build left them out (a build constraint, its platform, a generated file the
+    entry drops), and another producer's build, with its own platform, tags or flags, may
+    compile them. A path a batch read cannot name (a line break) counts as held, as does
+    every path when the clone does not hold `target` or a read fails."""
+    from server.code.app.index import gitrepo
+
+    if not paths:
+        return [], []
+    rowed = set(await repo.scip_rowed_paths(cfg.org, cfg.namespace, sorted(paths)))
+    asked = {p for p in rowed if "\n" not in p and "\r" not in p}
+    gone: set[str] = set()
+    try:
+        if asked and await gitrepo.has_commit(cfg.git_dir, target):
+            gone = asked - await gitrepo.blob_paths_at(cfg.git_dir, target, asked)
+    except (gitrepo.GitError, OSError) as e:
+        logger.warning(
+            "code_scip_go_delta: %s: no tree read at %s; left-out files marked: %s",
+            cfg.namespace,
+            target[:12],
+            e,
+        )
+    return sorted(gone), sorted(rowed - gone)
 
 
 async def _retire_owed(
@@ -923,15 +965,15 @@ async def _apply_run(
     result: CodeScipGoDeltaResult,
 ) -> set[str]:
     """Apply the module deltas a run from `base` to `target` wrote (`deltas`, of its
-    `selected` modules) and return the modules they are of. Each retires too, as a deletion
-    does, the files of its module that the run answers for (`_answered`) and that it holds
-    no document, skip or deletion for: the module's build left them out (a build
-    constraint excludes them, or the entry drops them as generated), so their rows
-    describe bytes no build at `target` compiled, which the watermark's move, or a run
-    that ends their unbuilt marks (`_end_unbuilt`), would read as current. A full run
-    answers for every file with rows: it retires too those of each module with nothing to
-    build (`skipped`), which holds no file the toolchain compiles, and those no module
-    holds."""
+    `selected` modules) and return the modules they are of. Each also answers for the
+    files of its module that the run answers for (`_answered`) and that it holds no
+    document, skip or deletion for, those with compiler rows (`_left_out`): it deletes
+    the ones git deleted at `target`, and lists the others as skipped documents, so their
+    rows stay, marked at `target` until a delta applies the file. Their rows describe bytes
+    this build did not compile, which the watermark's move, or a run that ends their
+    unbuilt marks (`_end_unbuilt`), would read as current. A full run answers for every
+    file with rows: those of each module with nothing to build (`skipped`) go the same
+    way, and those no module holds, which no build compiles, are retired."""
     from server.code.app.index.scip_delta import apply_delta
 
     base, target = window
@@ -948,8 +990,10 @@ async def _apply_run(
         module = _output_module(path, selected)
         delta = await open_tier_delta(repo, cfg, WATERMARK, base, target, path, shape)
         held = {*delta.paths, *delta.skipped_files, *delta.deleted_files}
-        if left_out := asked.pop(module, set()) - held:
-            delta.deleted_files = sorted({*delta.deleted_files, *left_out})
+        gone, stale = await _left_out(repo, cfg, target, asked.pop(module, set()) - held)
+        if gone or stale:
+            delta.deleted_files = sorted({*delta.deleted_files, *gone})
+            delta.skipped_files = sorted({*delta.skipped_files, *stale})
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
         del delta, held  # free this module's paths before the next one is read
         result.modules_indexed += 1
@@ -958,8 +1002,9 @@ async def _apply_run(
             "code_scip_go_delta: %s module %s applied %s", cfg.namespace, module, stats.model_dump()
         )
     if not base:  # a window's module with nothing to build has no Go change in it
-        gone = [p for m in skipped for p in asked.get(m, ())]
-        await _retire(repo, cfg, target, [*gone, *answered.get(None, ())])
+        rest = {p for m in skipped for p in asked.get(m, ())}
+        gone, stale = await _left_out(repo, cfg, target, rest)
+        await _retire(repo, cfg, target, [*gone, *answered.get(None, ())], stale=stale)
     return built
 
 
@@ -1012,8 +1057,8 @@ async def _end_unbuilt(
     holds what it held at `base`, which the module's rows describe: a window that reverts a
     change to a module that would not build names none of its files, one that changes the
     module's `go.mod` or `go.sum` applies every file of it (`run_go_monorepo_delta.sh`),
-    and a changed file the build left out had its rows and its mark retired with the
-    module's delta (`_apply_run`).
+    and the module's delta marked a changed file the build left out in place of its
+    unbuilt mark, a mark that ends only when a delta applies the file (`_apply_run`).
     One whose fast-tier row holds other bytes (`uncovered_of`) is marked as a build marks
     a row it did not compile (`REVISION_MARK`), a mark the unbuilt one may have replaced.
     The pass claims the tier's rows first, also when the run applied nothing

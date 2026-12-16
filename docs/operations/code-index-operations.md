@@ -2172,14 +2172,18 @@ stale, as a skipped document is, and answers name it in `scip_stale_files`. The 
 when a delta of the module applies the file, or when a later run from the same base builds
 the module (a retry, including one whose window reverted the change). A window that changes
 a module's own `go.mod` or `go.sum` builds the module and applies every file of it, even
-with no Go file changed, since a dependency's version can move any of its edges. A Go
-file that no build at the branch head compiles has its compiler rows retired, as a
-deleted file's are, and its mark ends with them: a changed file that its module's build
-leaves out of the module's index (a build constraint now excludes it, or the entry drops
-it as generated), in a full run each file with compiler rows that a module the run builds
-does not index, and each file of the window that no module holds once the window removed
-the `go.mod` above it (in a full run, each file with compiler rows that no module holds).
-The files of a removed module that a module above it now holds
+with no Go file changed, since a dependency's version can move any of its edges. A
+changed Go file with compiler rows that its module's build leaves out of the module's
+index (a build constraint excludes it from this host's build, as one for another platform
+or behind a build tag, or the entry drops it as generated), and in a full run each file
+with compiler rows that a module the run builds does not index, is marked stale as a
+skipped document is. Its rows stay, as a producer that uploads from another platform or
+with other tags may compile it, and the mark ends when a delta applies the file; one the
+branch head no longer holds has its rows retired instead, as a deleted file's are. A file
+with no compiler rows, such as one of a vendor tree, gets no mark. A Go file of the
+window that no module holds once the window removed the `go.mod` above it is in no build,
+and its compiler rows are retired with its mark (in a full run, each Go file with
+compiler rows that no module holds). The files of a removed module that a module above it now holds
 build against that module's `go.mod`: the window runs that module and applies them, also
 those it left as they were, and when the module does not build they are marked as its
 changed files are. An
@@ -2312,8 +2316,7 @@ A file an earlier batch of the upload applied, whose row the fast tier wrote aga
 (it indexed the upload's commit after that batch, or healed the file), is marked as well
 and reads stale until its module's next batch. So is a changed file that its module's
 batch leaves out, such as one a build constraint now excludes, which keeps its compiler
-rows: it reads stale until a delta applies it, the file is deleted, or a native pass that
-builds its module in full retires its rows (above). The mark ends when
+rows: it reads stale until a delta applies it or the file is deleted. The mark ends when
 a delta applies the file, so a module whose dependency cannot be fetched keeps those
 files marked until an upload builds it. A repair that re-ingests every Go file (`loom
 code backfill --paths-file` over them, or `--contract-facets`) has the next upload's first

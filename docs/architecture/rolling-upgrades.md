@@ -6747,23 +6747,26 @@ full stop covers it.
      run N-1 makes from the cleared watermark leaves them until N's next pass. N's
      harness builds a module whose own `go.mod` or `go.sum` a window changed and applies
      every file of it; N-1's skips the module when no Go file changed, so its files keep
-     the edges of the module's last build, as they do on N-1 alone. N's pass also
-     tombstones, as a deletion does, the compiler rows of a changed Go file that its
-     module's build leaves out of the index, in a full run of each Go file with rows that
-     a module it builds does not index, and of each Go file of a window that no module
-     holds once the window removed the `go.mod` above it (in a full run, of each such file
-     with rows), and N's harness applies the files a removed module hands to the module
-     above it; a window N-1 runs keeps those rows, which then read as current on both
-     builds, as they do on N-1 alone, until N's next full run or a window N runs that
-     changes the file again. N's TypeScript harness likewise lists as deleted, in a window
-     whose config change rebuilds projects, each tracked file that no project left out of
-     the rebuild owns and that the rebuilt index holds no document for, and rebuilds every
-     member for a change to an umbrella
-     tsconfig the member list is read from, a nested one included; a window N-1 runs keeps
-     those rows, which then read as current on both builds, as they do on N-1 alone, until
-     N's next full run or a window N runs that rebuilds the file's project for a config
-     change (any such window, for a file no member owns). A rollback leaves the marks,
-     which read stale as above.
+     the edges of the module's last build, as they do on N-1 alone. N's pass also marks
+     a changed Go file with compiler rows that its module's build leaves out of the index,
+     and in a full run each Go file with rows that a module it builds does not index, as
+     its delta's skipped document (`scip_stale:go:<path>`, value the target commit),
+     keeping the rows, or retires them when the branch head no longer holds the file; it
+     tombstones, as a deletion does, the compiler rows of each Go file of a window that no
+     module holds once the window removed the `go.mod` above it (in a full run, of each
+     such file with rows), and N's harness applies the files a removed module hands to
+     the module above it. N-1 reads such a mark as in force and empties it when it applies
+     the file. A window N-1 runs writes none of these: it leaves those rows unmarked,
+     reading as current on both builds, as they do on N-1 alone, until N's next full run
+     or a window N runs that changes the file again. N's TypeScript harness likewise lists
+     as deleted, in a window whose config change rebuilds projects, each tracked file that
+     no project left out of the rebuild owns and that the rebuilt index holds no document
+     for, and rebuilds every member for a change to an umbrella tsconfig the member list
+     is read from, a nested one included; a window N-1 runs keeps those rows, which then
+     read as current on both builds, as they do on N-1 alone, until N's next full run or
+     a window N runs that rebuilds the file's project for a config change (any such
+     window, for a file no member owns). A rollback leaves the marks, which read stale as
+     above.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends of
      the marks, `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key, and
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's

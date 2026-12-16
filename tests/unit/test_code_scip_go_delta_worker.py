@@ -1144,19 +1144,25 @@ async def _retiring_pass(
     tracked: list[str],
     rows: set[str],
     outputs: dict[str, Any],
-) -> tuple[AsyncMock, list[tuple[str, list[str], list[str]]], list[tuple[str, list[str]]]]:
+    gone_at_target: frozenset[str] = frozenset(),
+    clone_holds_target: bool = True,
+) -> tuple[
+    AsyncMock, list[tuple[str, list[str], list[str], list[str]]], list[tuple[str, list[str]]]
+]:
     """One pass over the target's modules `dirs` ('' for the root) whose window changed
-    `changed`, the checkout tracking `tracked` and the tier holding compiler rows for
-    `rows`, its marks in `state`. The harness writes each module's output as `outputs`
-    names it: a delta (`files`, `skipped`, `deleted`; an unnamed module's holds nothing),
-    `"skip"` for nothing to build, or `"broken"` for a failed build. Each apply is
-    recorded as (commit, the documents its delta holds, the paths it deletes), in the
-    repository's writes as `apply:` and those paths, and empties the marks of the paths it
-    deletes and their rows, as `apply_delta` does. The repository, the applies, and the
-    harness calls (base, modules)."""
-    from server.code.app.index import scip_delta
+    `changed`, the checkout tracking `tracked`, the target's tree holding every file but
+    `gone_at_target` (in a bare clone that holds the target unless `clone_holds_target`
+    is false) and the tier holding compiler rows for `rows`, its marks in `state`.
+    The harness writes each module's output as `outputs` names it: a delta (`files`,
+    `skipped`, `deleted`; an unnamed module's holds nothing), `"skip"` for nothing to
+    build, or `"broken"` for a failed build. Each apply is recorded as (commit, the
+    documents its delta holds, the paths it deletes, the ones it skips), in the repository's
+    writes as `apply:` and the deleted paths, and as `apply_delta` does it empties the
+    marks of the paths it deletes and their rows, and marks each skipped one at its commit.
+    The repository, the applies, and the harness calls (base, modules)."""
+    from server.code.app.index import gitrepo, scip_delta
 
-    applies: list[tuple[str, list[str], list[str]]] = []
+    applies: list[tuple[str, list[str], list[str], list[str]]] = []
     calls: list[tuple[str, list[str]]] = []
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
@@ -1186,12 +1192,14 @@ async def _retiring_pass(
     async def apply(repo_, org, ns, delta, *, tier):
         assert tier == "go"
         held = getattr(delta, "paths", None) or [f.path for f in delta.files]
-        applies.append((delta.commit, sorted(held), sorted(delta.deleted_files)))
-        repo.writes.append("apply:" + ",".join(sorted(delta.deleted_files)))
-        for p in delta.deleted_files:
+        deleted, skipped = sorted(delta.deleted_files), sorted(delta.skipped_files)
+        applies.append((delta.commit, sorted(held), deleted, skipped))
+        repo.writes.append("apply:" + ",".join(deleted))
+        for p in deleted:
             rows.discard(p)
             if state.get(f"scip_stale:go:{p}"):
                 state[f"scip_stale:go:{p}"] = ""
+        state.update({f"scip_stale:go:{p}": delta.commit for p in skipped})
         return scip_delta.ScipApplyStats()
 
     async def marks(org, ns, tier, *, value="", **_):
@@ -1215,11 +1223,20 @@ async def _retiring_pass(
     async def listed(co, modules):
         return [p for p in tracked if any(m == "." or p.startswith(f"{m}/") for m in modules)]
 
+    async def blobs(git_dir, sha, paths):
+        assert sha == state["git_head"]
+        return {p for p in paths if p not in gone_at_target}
+
+    async def holds(git_dir, sha):
+        return clone_holds_target and sha == state["git_head"]
+
     _host(monkeypatch, tmp_path)
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr(scip_delta, "apply_delta", apply)
     monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
+    monkeypatch.setattr(gitrepo, "blob_paths_at", blobs)
+    monkeypatch.setattr(gitrepo, "has_commit", holds)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=dirs))
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=changed))
     monkeypatch.setattr(w, "_tracked_files", listed)
@@ -1238,16 +1255,19 @@ async def _retiring_pass(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("run", ["window", "retry"])
-async def test_a_changed_file_a_built_module_leaves_out_is_retired_with_its_delta(
+async def test_a_changed_file_a_built_module_leaves_out_stays_marked_until_a_delta_applies_it(
     monkeypatch, tmp_path: Path, run: str
 ) -> None:
-    """A build constraint now excludes `svc/x.go`: `svc` builds and its delta holds no
-    document for it, and Git deletes nothing. Its compiler rows describe the file as an
-    earlier build compiled it, so `svc`'s delta retires them, as a deletion does, and a
-    mark of the file ends with them; in a retry, the unbuilt mark the module's failure
-    left would otherwise end with the build while the old edges read as current. A
-    document the delta holds, skips (its rows stay, marked) or deletes is not retired, nor
-    is a file of the nested module `svc/sub` or of a module this run did not build."""
+    """A build constraint now excludes `svc/x.go` from this host's build: `svc` builds and
+    its delta holds no document for it, and Git deletes nothing. Its compiler rows describe
+    the file as an earlier build compiled it, which another producer's, with its own
+    platform or tags, may still compile: `svc`'s delta lists it as a skipped document, so
+    its rows stay, marked at the target until a delta applies the file. In a retry that
+    mark takes the place of the unbuilt one the module's failure left, which the build
+    would end while the old edges read as current. A document the delta holds, skips or
+    deletes keeps its own way; the vendor file the window changed holds no row and gets no
+    mark; a file of the nested module `svc/sub` or of a module this run did not build is
+    not `svc`'s."""
     a, b, c = "a" * 40, "b" * 40, "c" * 40
     state = {"git_head": c, "scip_commit_go": b}
     if run == "retry":
@@ -1257,7 +1277,10 @@ async def test_a_changed_file_a_built_module_leaves_out_is_retired_with_its_delt
             "scip_stale:go:svc/x.go": f"unbuilt:{a}",
         }
     svc = {"files": ["svc/kept.go"], "skipped": ["svc/skip.go"], "deleted": ["svc/gone.go"]}
-    changed = ["svc/x.go", "svc/kept.go", "svc/skip.go", "svc/gone.go", "svc/sub/z.go", "lib/a.go"]
+    changed = [
+        *("svc/x.go", "svc/kept.go", "svc/skip.go", "svc/gone.go", "svc/vendor/v/v.go"),
+        *("svc/sub/z.go", "lib/a.go"),
+    ]
     rows = {"svc/x.go", "svc/kept.go", "svc/skip.go", "svc/gone.go", "svc/sub/z.go", "lib/a.go"}
     _, applies, calls = await _retiring_pass(
         monkeypatch,
@@ -1268,27 +1291,36 @@ async def test_a_changed_file_a_built_module_leaves_out_is_retired_with_its_delt
         tracked=[p for p in changed if p != "svc/gone.go"],
         rows=rows,
         outputs={"svc": svc, "svc/sub": {"files": ["svc/sub/z.go"]}, "lib": "broken"},
+        gone_at_target=frozenset({"svc/gone.go"}),
     )
     assert calls == ([(a, ["svc"])] if run == "retry" else [(b, ["lib", "svc", "svc/sub"])])
-    assert (c, ["svc/kept.go"], ["svc/gone.go", "svc/x.go"]) in applies
-    assert sorted(p for _, _, deleted in applies for p in deleted) == ["svc/gone.go", "svc/x.go"]
-    assert state.get("scip_stale:go:svc/x.go", "") == "" and "svc/x.go" not in rows
+    assert (c, ["svc/kept.go"], ["svc/gone.go"], ["svc/skip.go", "svc/x.go"]) in applies
+    assert sorted(p for _, _, deleted, _ in applies for p in deleted) == ["svc/gone.go"]
+    assert state["scip_stale:go:svc/x.go"] == c and "svc/x.go" in rows
+    assert "scip_stale:go:svc/vendor/v/v.go" not in state
     assert state["scip_commit_go"] == c
 
 
 @pytest.mark.asyncio
-async def test_a_full_run_retires_the_files_with_rows_a_module_it_built_does_not_index(
-    monkeypatch, tmp_path: Path
+@pytest.mark.parametrize("clone", [True, False], ids=["clone holds the target", "clone lacks it"])
+async def test_a_full_run_marks_the_files_with_rows_a_module_it_built_does_not_index(
+    monkeypatch, tmp_path: Path, clone: bool
 ) -> None:
     """A full run converts each module whole, so a file with compiler rows that a module it
-    built does not index is in no build at the target: `svc/x.go`, which a build
-    constraint excludes, and `svc/gone.go`, deleted since the rows were written, are
-    retired with `svc`'s delta, and `empty/e.go` with nothing, as `empty` holds no file the
-    toolchain compiles. `broken` did not build: its file stays, marked. Another tier's
-    file is not the Go tier's to retire."""
+    built does not index is in no build of this host: `svc/x_darwin.go`, whose rows a
+    batch built on another platform wrote, keeps them, marked at the target until a delta
+    applies the file, as the next such batch does; this run does not delete what that
+    build compiles. `svc/gone.go`, which the target's tree no longer holds, is retired with
+    `svc`'s delta, and `empty/e.go` with nothing, as `empty` holds no file the toolchain
+    compiles; when the bare clone cannot say what the target holds, both are marked
+    instead and keep their rows. `broken` did not build: its file stays, marked unbuilt.
+    Another tier's file is not the Go tier's."""
     c = "c" * 40
     state = {"git_head": c, "scip_commit_go": ""}
-    rows = {"lib/a.go", "svc/kept.go", "svc/x.go", "svc/gone.go", "empty/e.go", "broken/b.go"}
+    rows = {
+        *("lib/a.go", "svc/kept.go", "svc/x_darwin.go", "svc/gone.go"),
+        *("empty/e.go", "broken/b.go"),
+    }
     _, applies, _ = await _retiring_pass(
         monkeypatch,
         tmp_path,
@@ -1303,13 +1335,27 @@ async def test_a_full_run_retires_the_files_with_rows_a_module_it_built_does_not
             "empty": "skip",
             "broken": "broken",
         },
+        gone_at_target=frozenset({"svc/gone.go", "empty/e.go"}),
+        clone_holds_target=clone,
     )
-    assert sorted(applies) == [
-        (c, [], ["empty/e.go"]),
-        (c, ["lib/a.go"], []),
-        (c, ["svc/kept.go"], ["svc/gone.go", "svc/x.go"]),
-    ]
-    assert _marks(state) == {"scip_stale:go:broken/b.go": "unbuilt:"}
+    if clone:
+        expected = [
+            (c, [], ["empty/e.go"], []),
+            (c, ["lib/a.go"], [], []),
+            (c, ["svc/kept.go"], ["svc/gone.go"], ["svc/x_darwin.go"]),
+        ]
+    else:
+        expected = [
+            (c, [], [], ["empty/e.go"]),
+            (c, ["lib/a.go"], [], []),
+            (c, ["svc/kept.go"], [], ["svc/gone.go", "svc/x_darwin.go"]),
+        ]
+    assert sorted(applies) == expected
+    stale = ["svc/x_darwin.go"] if clone else ["empty/e.go", "svc/gone.go", "svc/x_darwin.go"]
+    assert _marks(state) == {
+        "scip_stale:go:broken/b.go": "unbuilt:",
+        **{f"scip_stale:go:{p}": c for p in stale},
+    }
     assert state["scip_commit_go"] == c
 
 
@@ -1340,8 +1386,9 @@ async def test_the_go_files_of_a_removed_module_that_no_module_holds_are_retired
         outputs={"lib": {"files": ["lib/a.go"]}},
     )
     assert calls == ([(b, ["lib"])] if beside else [])
-    assert (c, [], ["svc/main.go", "svc/util.go"]) in applies
-    assert sorted(p for _, _, deleted in applies for p in deleted) == ["svc/main.go", "svc/util.go"]
+    assert (c, [], ["svc/main.go", "svc/util.go"], []) in applies
+    deleted = sorted(p for _, _, gone, _ in applies for p in gone)
+    assert deleted == ["svc/main.go", "svc/util.go"]
     assert rows == {"lib/a.go"} and _marks(state) == {"scip_stale:go:svc/util.go": ""}
     retired = repo.writes.index("apply:svc/main.go,svc/util.go")
     assert retired < repo.writes.index("scip_commit_go")
@@ -1353,8 +1400,9 @@ async def test_a_full_run_retires_the_go_files_with_rows_that_no_module_holds(
     monkeypatch, tmp_path: Path
 ) -> None:
     """A full run answers for every file with compiler rows: `old/o.go`, whose module is
-    gone, is in no module of the target and no build, and is retired; `svc`'s files are
-    its delta's, and another tier's file is not the Go tier's."""
+    gone, is in no module of the target and no build, and is retired, though the tree
+    still holds it; `svc`'s files are its delta's, and another tier's file is not the Go
+    tier's."""
     c = "c" * 40
     state = {"git_head": c, "scip_commit_go": ""}
     _, applies, _ = await _retiring_pass(
@@ -1367,7 +1415,7 @@ async def test_a_full_run_retires_the_go_files_with_rows_that_no_module_holds(
         rows={"svc/a.go", "old/o.go", "old/x.cpp"},
         outputs={"svc": {"files": ["svc/a.go"]}},
     )
-    assert sorted(applies) == [(c, [], ["old/o.go"]), (c, ["svc/a.go"], [])]
+    assert sorted(applies) == [(c, [], ["old/o.go"], []), (c, ["svc/a.go"], [], [])]
     assert state["scip_commit_go"] == c
 
 
@@ -1380,8 +1428,9 @@ async def test_the_files_a_removed_module_hands_to_the_module_above_it_run_with_
     and `svc/util.go` (the harness converts both in the root's run, though the window left
     `svc/util.go` as it was, `run_go_monorepo_delta.sh`); `svc/sub` stays a module. The
     window runs the root, whose delta here leaves out `svc/util.go`: its rows, from `svc`'s
-    build, are retired. When the root does not build, both files are marked from the
-    window's base, as changed files of a module that did not build are, and none retired."""
+    build, stay, marked at the target as a file a built module leaves out is. When the
+    root does not build, both files are marked from the window's base, as changed files of
+    a module that did not build are. No row is retired."""
     b, c = "b" * 40, "c" * 40
     state = {"git_head": c, "scip_commit_go": b}
     rows = {"main.go", "svc/main.go", "svc/util.go", "svc/sub/x.go"}
@@ -1404,11 +1453,13 @@ async def test_the_files_a_removed_module_hands_to_the_module_above_it_run_with_
     )
     assert calls == [(b, ["."])]
     if root == "builds":
-        assert applies == [(c, ["svc/main.go"], ["svc/util.go"])] and not _marks(state)
+        assert applies == [(c, ["svc/main.go"], [], ["svc/util.go"])]
+        assert _marks(state) == {"scip_stale:go:svc/util.go": c}
     else:
         assert not applies
         marked = {f"scip_stale:go:svc/{p}": f"unbuilt:{b}" for p in ("main.go", "util.go")}
         assert _marks(state) == marked
+    assert rows == {"main.go", "svc/main.go", "svc/util.go", "svc/sub/x.go"}
     assert state["scip_commit_go"] == c
 
 
@@ -2576,7 +2627,8 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
 ) -> None:
     """A window that changes no Go file, whose only module fails to build, or whose module
-    builds an empty delta applies nothing, but the pass still writes and ends marks
+    builds an empty delta (the changed file it answers for holds no compiler row, so the
+    delta marks none) applies nothing, but the pass still writes and ends marks
     (`_mark_unbuilt`, `_end_unbuilt`, `mark_uncovered`): it claims the tier's rows first,
     so a batch of the entry waits from there to the move, and a batch that moved the
     watermark after the pass read it, before the window's read or during the build,
@@ -2593,8 +2645,12 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
         return entry and {**entry, "version": versions.get(key, 0)}
 
     repo.get_state_entry.side_effect = get_state_entry
-    repo.scip_rowed_paths.return_value = {"a/x.go"}
     built = case in ("module built", "superseded in build")
+
+    async def rowed(org, ns, paths):
+        return {p for p in paths if p == "a/x.go"}
+
+    repo.scip_rowed_paths.side_effect = rowed
 
     async def stale_marks(org, ns, tier, *, value=None, **_):
         # the module's unbuilt mark from the window's base, which its build ends
@@ -2614,8 +2670,8 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
     async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
         if case == "superseded":
             versions[w.WATERMARK] = 2  # a batch published while the pass read the window
-        go_change = case == "module failed" or built
-        return [] if deleted_only else ["a/x.go" if go_change else "README.md"]
+        path = {"module failed": "a/x.go"}.get(case, "a/y.go" if built else "README.md")
+        return [] if deleted_only else [path]
 
     async def harness(co, base, head, out_dir, modules, cfg):
         if case == "superseded in build":

@@ -52,7 +52,9 @@ CALIBRATION_SOURCE_KEY = "calibration_source"
 # base of that run, in place of a revision mark (below), which a later run from that base
 # that builds the module also empties, or turns into its target's revision mark when the
 # file's row holds bytes the target lacks (`scip_go_delta`), and an uploaded Go batch
-# marks, at its commit, a changed file it does not hold (`scip_apply`). A build that
+# marks, at its commit, a changed file it does not hold (`scip_apply`), as a native Go
+# delta does a changed file with rows that its module's build leaves out (in a full run,
+# each file with rows it leaves out), listed as one of its skipped documents. A build that
 # writes no marks never empties one, and lists them in its whole-namespace state reads.
 # A build also marks a file it applied, and one whose row its watermark's move reads
 # current, when the file's fast-tier row was indexed at a commit the build's commit does
