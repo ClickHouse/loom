@@ -320,6 +320,9 @@ class Template:
     reader: str  # TrackerSource method
     title: str  # section heading
     cites: str  # what a row cites: source_id/url
+    # The tables and deciding columns (`table.column`) without which the read
+    # answers nothing true: absent, or a default, the section is `not_provided`
+    needs: tuple[str, ...] = ()
 
 
 TEMPLATES: dict[str, Template] = {
@@ -338,6 +341,7 @@ TEMPLATES: dict[str, Template] = {
             "incident_context",
             "Incident, its lifecycle and the PRs that fix it",
             "incident, linked PRs",
+            needs=("core_incidents",),
         ),
         Template(
             "customer_state",
@@ -393,7 +397,12 @@ TEMPLATES: dict[str, Template] = {
         ),
         Template("changelog", PUBLIC, "changelog_entries", "Changelog entries", "PRs"),
         Template(
-            "prs_touching", PUBLIC, "prs_touching_prefix", "Merged PRs touching this path", "PRs"
+            "prs_touching",
+            PUBLIC,
+            "prs_touching_prefix",
+            "Merged PRs touching this path",
+            "PRs",
+            needs=("github_prs.affected_file_paths",),
         ),
         Template(
             "person_activity",
@@ -408,6 +417,7 @@ TEMPLATES: dict[str, Template] = {
             "test_gap_components",
             "Components by untested-bug ratio",
             "snapshot",
+            needs=("component_risk_snapshot",),
         ),
         Template(
             "flaky", PUBLIC, "flaky_issues_matching", "Flaky-test issues naming this test", "issues"

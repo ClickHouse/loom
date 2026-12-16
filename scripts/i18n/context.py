@@ -97,6 +97,7 @@ _FIELDS = {
         "served",
         "empty",
         "restricted_required",
+        "not_provided",
         "tracker_unavailable",
         "planned",
         "cites",

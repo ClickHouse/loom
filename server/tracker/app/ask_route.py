@@ -245,7 +245,8 @@ async def _catalogue(question: str, org: str, ns: str, intent: str) -> tuple[lis
     from server.tracker.app.router import answer, render_lines
 
     ans = await answer(question, org=org, tracker_namespace=ns, limit=5)
-    if not ans.served and not any(s.status == "restricted_required" for s in ans.sections):
+    stated = ("restricted_required", "not_provided")
+    if not ans.served and not any(s.status in stated for s in ans.sections):
         return [], ""
     lines = render_lines(ans, max_rows=5)
     if lines:

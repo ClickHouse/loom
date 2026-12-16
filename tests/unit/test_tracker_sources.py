@@ -17,6 +17,7 @@ import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.settings import settings
 from server.tracker.domain import contract as rc
+from server.tracker.domain.columns import COLUMNS_READ
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.source import contract_reports as reports
 from server.tracker.store.source.rows import ISSUE_COLS, PR_COLS
@@ -203,16 +204,19 @@ async def test_source_statements_name_the_sources_database_and_credential(monkey
 
 
 def _full_schema(**overrides: dict[str, str]) -> rc.Described:
+    """A source with every column the statements read: the required tables with their
+    feature columns, and each optional table with all its columns (`COLUMNS_READ`)."""
     live = {
         "String": "LowCardinality(String)",
         "UInt": "UInt8",
+        "Float": "Float64",
         "DateTime": "DateTime64(3)",
         "UUID": "UUID",
         "Array(String)": "Array(LowCardinality(String))",
         "Array(Float)": "Array(Float32)",
     }
     out: rc.Described = {}
-    for table, cols in {**rc.REQUIRED, **rc.OPTIONAL}.items():
+    for table, cols in {**rc.REQUIRED, **{t: COLUMNS_READ[t] for t in rc.OPTIONAL}}.items():
         out[table] = {c: live[t] for c, t in cols.items()}
     for tables in rc.FEATURES.values():
         for table, cols in tables.items():

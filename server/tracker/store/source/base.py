@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Iterable
 from typing import Any, Protocol
 
 from server.core.errors import caller_text
@@ -108,6 +109,24 @@ class SourceBase:
         if rep.mode == "mapping":
             return True
         return table in rep.optional_present
+
+    async def lacking(self, needs: Iterable[str]) -> list[str]:
+        """Which of `needs` (`table` or `table.column`) the source does not hold:
+        a table it does not provide, or a column it lacks or reads as a default.
+        Admission runs first, as before a read, so an unchecked source is
+        checked before the verdict; with no contract enforced nothing is known
+        and nothing is lacking. Raises `TrackerUnavailable` as a read would."""
+        await self._admit()
+        assert self.cfg is not None
+        rep = contract_reports.cached(self.cfg.credential)
+        if rep is None:
+            return []
+        out: list[str] = []
+        for need in needs:
+            table, _, column = need.partition(".")
+            if not rep.provides(table) or (column and not rep.has_column(table, column)):
+                out.append(need)
+        return out
 
     async def _admit(self) -> None:
         """Every read passes here first: kill switch, configuration, and the

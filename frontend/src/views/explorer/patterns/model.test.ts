@@ -73,6 +73,19 @@ describe("buildBoard: cells and snapshot rows become the matrix", () => {
     expect(b.rows[2].gap).toBeNull();
   });
 
+  it("keeps untested unknown, never 0, when the tracker records no linked tests", () => {
+    const b = buildBoard(
+      BOARD_ROWS.map((r) => ({ ...r, untested: null })),
+      GAP_ROWS,
+    );
+    expect(b.rows[0].untested).toBeNull();
+    expect(b.rows[0].cells.get("medium")).toMatchObject({ open: 27, untested: null, flaky: 1 });
+    // a flag chip keeps no cell: none is known to hold an untested issue
+    const f = { ...emptyFacets(), flags: new Set(["untested" as const]) };
+    expect(filterBoard(b, f).rows).toEqual([]);
+    expect(filterBoard(b, emptyFacets()).rows[0].untested).toBeNull();
+  });
+
   it("drops zero cells and a snapshot row with no open issue is not a row", () => {
     const b = buildBoard(BOARD_ROWS, [
       ...GAP_ROWS,

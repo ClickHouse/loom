@@ -198,3 +198,47 @@ def test_renderer_puts_the_root_cause_before_the_graph() -> None:
         " same root cause as acme/core-incidents#2116"
     )
     assert lines[2].startswith("- fixes in github_pr")
+
+
+@pytest.mark.asyncio
+async def test_a_source_with_only_the_incident_minimum_projects_every_column_it_lacks(
+    monkeypatch,
+) -> None:
+    """A `core_incidents` view with only its minimum columns, on a source without the
+    lifecycle or instance-mention tables: the head read projects each read column the view
+    lacks at its default, and the context reads neither absent table."""
+    from server.tracker.app import contract as ct
+    from server.tracker.domain import contract as rc
+    from server.tracker.domain.columns import COLUMNS_READ
+    from tests.unit.test_tracker_contract_aliases import minimum
+    from tests.unit.test_tracker_sources import _full_schema
+
+    described = _full_schema(core_incidents=minimum("core_incidents"))
+    del described["slack_incidents"]
+    del described["rel_instance_mentions"]
+    seen: list[str] = []
+
+    async def _q(sql, params=None, *, credential="qa", **kw):
+        if "system.columns" in sql:
+            return [
+                {"table": t, "name": c, "type": ty}
+                for t, cols in described.items()
+                for c, ty in cols.items()
+            ]
+        seen.append(" ".join(sql.split()))
+        if "core_incidents" in sql and "{sid:String}" in sql:
+            return [{**_head(rca=False), "rca_confidence": ""}]
+        return []
+
+    monkeypatch.setattr(ct, "_enforce", True)
+    monkeypatch.setattr(qi, "query_rows", _q)
+    ctx = await src.TrackerSource(ORG, PRIV).incident_context(ORG, PRIV, number=2124)
+    head = next(q for q in seen if "core_incidents" in q and "{sid:String}" in q)
+    lacking = {
+        c: f
+        for c, f in COLUMNS_READ["core_incidents"].items()
+        if c not in rc.OPTIONAL["core_incidents"]
+    }
+    assert lacking and all(f"{rc.default_expr(f)} AS {c}" in head for c, f in lacking.items())
+    assert not any("slack_incidents" in q or "rel_instance_mentions" in q for q in seen)
+    assert ctx["doc"]["source_id"] == INC and "rca" not in ctx and "lifecycle" not in ctx

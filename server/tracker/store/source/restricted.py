@@ -210,7 +210,8 @@ class RestrictedReads(SourceBase):
         self, org: str, ns: str, *, number: int, limit: int = 20
     ) -> dict[str, Any]:
         """One core incident, the PRs that fix it and their backports, its
-        incident.io lifecycle row when the number is an INC id. Restricted."""
+        lifecycle row when the number is an INC id and the source has the
+        lifecycle table. Restricted."""
         self._require_restricted("incident context")
         repo = restricted_repo("incident")
         ctx = (
@@ -218,6 +219,8 @@ class RestrictedReads(SourceBase):
             if repo
             else {}
         )
+        if await self.lacking(("slack_incidents",)):
+            return ctx
         rows = await self._rows(
             "slack_incident",
             f"""SELECT channel_name, incident_id, title, status, lifecycle_state, urgency,
@@ -256,6 +259,19 @@ class RestrictedReads(SourceBase):
         # an incident carries its recorded root cause (the RCA columns, about
         # one incident in five with a confidence): read it with the head
         extra = _RCA_COLS if table == "core_incidents" else ""
+        # an optional table: a source without it names no instance
+        mentions_read = (
+            self._rows(
+                "doc_instances",
+                f"""SELECT spoken_name, instance_id, mention_count
+                    FROM {self.db}.rel_instance_mentions
+                    WHERE from_id = {{id:UUID}} ORDER BY mention_count DESC LIMIT 10""",
+                {"id": doc_id},
+                cache_key=["mentions", doc_id],
+            )
+            if not await self.lacking(("rel_instance_mentions",))
+            else asyncio.sleep(0, result=[])
+        )
         head, linked, mentions = await asyncio.gather(
             self._rows(
                 "doc_head",
@@ -277,14 +293,7 @@ class RestrictedReads(SourceBase):
                 {"id": doc_id, "limit": max(1, min(int(limit) * 3, 120))},
                 cache_key=["edges", doc_id],
             ),
-            self._rows(
-                "doc_instances",
-                f"""SELECT spoken_name, instance_id, mention_count
-                    FROM {self.db}.rel_instance_mentions
-                    WHERE from_id = {{id:UUID}} ORDER BY mention_count DESC LIMIT 10""",
-                {"id": doc_id},
-                cache_key=["mentions", doc_id],
-            ),
+            mentions_read,
         )
         if not head:
             return {}

@@ -8,7 +8,9 @@ source's own credential and compared with the contract here:
 
 - `REQUIRED` tables and columns: missing = the source does not serve
   (`ContractFailed` → `tracker_unavailable`, with the names of what is missing);
-- `OPTIONAL` tables: absent = the ops that read them say `not_provided`;
+- `OPTIONAL` tables: absent = the ops that read them say `not_provided`; a
+  present one meets its minimum, and every other column a statement reads on
+  it (`columns.COLUMNS_READ`) that the source lacks reads its alias or default;
 - `FEATURES`: named optional column groups (the vector leg's `embedding`,
   the bisect scan's `diff`) reported present or absent;
 - `ALIASES`: the accepted forms of a contract column when
@@ -29,6 +31,8 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
+
+from server.tracker.domain.columns import COLUMNS_READ
 
 # --- the contract ------------------------------------------------------------
 
@@ -217,6 +221,10 @@ ALIASES: dict[str, dict[str, tuple[Alias, ...]]] = {
     },
     "core_incidents": {
         "severity_level": (Alias("''", note="incidents carry no severity upstream"),),
+        "has_test": (_HAS_TEST_FROM_JSON, Alias("CAST(NULL AS Nullable(UInt8))", note="unknown")),
+    },
+    # `has_test` lies past the table's minimum; its type's default, 0, would read "no test"
+    "support_cases": {
         "has_test": (_HAS_TEST_FROM_JSON, Alias("CAST(NULL AS Nullable(UInt8))", note="unknown")),
     },
     # the cross-source bug view the answer route reads (not a contract table)
@@ -484,6 +492,17 @@ def _resolve(
     return still
 
 
+def _default_missing(
+    rep: ContractReport, table: str, wanted: dict[str, str], have: dict[str, str]
+) -> None:
+    """Each column of `wanted` the live table lacks reads its alias, or else its type's
+    default: the statements that read it answer as for a row without it instead of
+    failing, and `has_column` is False for a default."""
+    for col in _resolve(rep, table, [c for c in wanted if c not in have], have):
+        rep.defaulted.setdefault(table, {})[col] = default_expr(wanted[col])
+        rep.columns[table] = list(have)
+
+
 def _renamed(
     rep: ContractReport, described: Described, columns: dict[str, dict[str, str]]
 ) -> Described:
@@ -541,6 +560,7 @@ def diff(
             ]
         else:
             rep.optional_present.append(table)
+            _default_missing(rep, table, COLUMNS_READ[table], have)
     for table, cols in ALIASES.items():  # tables outside the contract a statement reads
         have = described.get(table)
         if have is None or table in REQUIRED or table in OPTIONAL:
@@ -553,16 +573,11 @@ def diff(
             and t in described
             for t, cols in tables.items()
         )
-        # A feature column the source lacks reads its alias, or else its type's default:
-        # the statements that read it answer as for a row without it instead of failing,
-        # and the feature stays absent (`has_column` is False for a default).
+        # the feature stays absent when one of its columns is a default
         for table, wanted in tables.items():
             have = described.get(table)
-            if have is None:
-                continue
-            for col in _resolve(rep, table, [c for c in wanted if c not in have], have):
-                rep.defaulted.setdefault(table, {})[col] = default_expr(wanted[col])
-                rep.columns[table] = list(have)
+            if have is not None:
+                _default_missing(rep, table, wanted, have)
     rep.ok = not rep.missing_tables and not rep.missing_columns and not rep.type_mismatches
     return rep
 
@@ -580,7 +595,6 @@ def diff_mapped(
     an empty stub. `ok` needs no mapping error and the core of each mapped
     table (`columns.CORE`), `github_issues` at least."""
     from server.tracker.domain import mapping as m
-    from server.tracker.domain.columns import COLUMNS_READ
 
     rep = ContractReport(
         source=source,

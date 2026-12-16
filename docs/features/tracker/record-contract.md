@@ -267,7 +267,12 @@ returns is the RFC 4122 version-5 construction in SQL, equal to Python's `uuid.u
 
 An absent table makes the ops that need it answer `not_provided`; a present table missing
 one of its minimum columns (`OPTIONAL` in `contract.py`) is reported `incomplete` and
-treated as absent.
+treated as absent. A present table needs only its minimum: any other column a statement
+reads on it (`columns.py`) that the source lacks reads its alias, or else a typed default,
+and `tracker.source.check` lists it under `defaulted`. A `tracker.answer` template whose
+table is absent, or whose deciding column is such a default, answers `not_provided`
+without a read: `prs_touching` needs `github_prs.affected_file_paths`, `test_gaps`
+needs `component_risk_snapshot`, and `incident_context` needs `core_incidents`.
 
 | Table                                        | Minimum columns                                                                                                                                                                                        |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -342,6 +347,7 @@ alias with no columns of its own is a **default** (`defaulted`): every row reads
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `github_issues`                                  | `severity_level`                                                                             | `severity`                                                                 |
 | `github_issues`, `core_incidents`                | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)` (a JSON `metadata` column), else `NULL` |
+| `support_cases`                                  | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)`, else `NULL`                            |
 | `github_issues`                                  | `triage_bisect_outcome`, `triage_introduced_commit`, `triage_component`, `triage_confidence` | `''`                                                                       |
 | `github_issues`                                  | `triage_reproduces_on`, `triage_clean_on`                                                    | `[]`                                                                       |
 | `github_prs`                                     | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)`, else `toUInt8(tests_added > 0)`        |
