@@ -231,7 +231,8 @@ def test_the_stored_cursor_keeps_the_form_of_the_build_before_in_its_first_eight
     ]
     assert parts[7:] == [1, 0, 0]
     # Every stored form has the ten, the ones cut to fit too.
-    for long in (Cursor(1, "acme", "team", plan.KEPT, ("x" * 600,)), Cursor(1, "o" * 600)):
+    wide = plan.MAX_CURSOR
+    for long in (Cursor(1, "acme", "team", plan.KEPT, ("x" * wide,)), Cursor(1, "o" * wide)):
         assert len(json.loads(long.text())) == 10
         assert json.loads(replace(long, orgs_began=9, orgs_since=7).text())[7:] == [0, 9, 7]
 
