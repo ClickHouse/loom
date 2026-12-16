@@ -72,11 +72,11 @@ class Found:
     """A well-formed block in a body."""
 
     start: int  # offset in the sent body of the start marker line
-    end: int  # offset just past the closing "-->" (its newline stays outside)
+    end: int  # offset just past the closing line's "-->" or "--!>" (its newline stays outside)
     version: int
     keys: tuple[str, ...]  # the marker's keys=, each once
     sha: str  # the marker's sha256=
-    below: str  # LF text after the start line through the closing "-->"
+    below: str  # LF text after the start line through the closing line
     entries: tuple[SentEntry, ...]
     run_ids: tuple[str, ...]  # its Loom-Run lines, at most MAX_RUN_LINES
 
@@ -116,7 +116,9 @@ START_RE = re.compile(
     r" sha256=(?P<sha>[0-9a-f]{12}) -->[ \t]*$"
 )
 _END_LOOSE = re.compile(r"<!-- loom:decisions-end\b[^\n]*")
-_CLOSE = re.compile(r"^-->[ \t]*$", re.M)
+# The line that closes the end comment. Loom writes `-->`, and HTML also ends a comment at
+# `--!>`: GitHub shows the text after a hand-written `--!>`, so that text is not the block's.
+_CLOSE = re.compile(r"^--!?>[ \t]*$", re.M)
 # One fold. Its lines between the summary and the key line never start a fold, so a fold
 # with no key line is no entry and never swallows the next one.
 _FOLD = re.compile(
@@ -450,9 +452,9 @@ def splice(body: str, rendered: Rendered, found: Found | Broken | None) -> Splic
 
 def strip_block(body: str) -> str:
     """`body` without the block: from the first start line through the first closing
-    `-->` after an end line, or through the end of the text when it has none (an excerpt
-    cut inside the block). Text outside comes back unchanged, CR included, and so does a
-    block quoted in a closed code fence."""
+    `-->` or `--!>` line after an end line, or through the end of the text when it has none
+    (an excerpt cut inside the block). Text outside comes back unchanged, CR included, and
+    so does a block quoted in a closed code fence."""
     if _START_WORDS not in body:
         return body
     lf = body.replace("\r\n", "\n")

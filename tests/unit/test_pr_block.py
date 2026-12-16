@@ -335,6 +335,19 @@ def test_strip_block() -> None:
     assert pb.strip_block("No block.") == "No block."
 
 
+def test_a_bang_close_ends_the_block_where_html_ends_the_comment() -> None:
+    """HTML ends a comment at `--!>` as at `-->`: the text after a hand-written `--!>` is
+    shown on the forge, so it is the author's and no part of the block."""
+    after = "Loom-Run: cc-2\nFixes #12\n-->\n"
+    body = f"a\n{_start()}\nx\n<!-- loom:decisions-end\nLoom-Run: cc-1\n--!>\n{after}"
+    found = pb.find_block(body)
+    assert isinstance(found, pb.Found)
+    assert (body[found.end :], found.run_ids) == (f"\n{after}", ("cc-1",))
+    assert pb.strip_block(body) == f"a\n\n{after}"
+    rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"])
+    assert pb.splice(body, rendered, found).body == f"a\n{rendered.text}\n{after}"
+
+
 def test_block_claims() -> None:
     found = pb.find_block(_block(RETRY, PART_SIZE, _entry(3, reasoning="")))
     assert isinstance(found, pb.Found)
