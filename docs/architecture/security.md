@@ -816,6 +816,9 @@ exist:
   also lists it to a caller who holds a grant or a request there, when its directory row
   is active, and `namespace.join` answers such a caller too; to anyone else the join
   answers it as a missing name.
+- `admin.users` leaves the namespace's memberships out of its listing and its counts
+  (its grants, its requests and its owner row), and answers a call that names it as a
+  call that names a namespace with no members.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near
   name resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`

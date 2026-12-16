@@ -17,6 +17,7 @@ from server.identity.api.models_admin_users import (
     UserSummary,
 )
 from server.identity.app.restricted_access import note_restricted_access
+from server.observability import degradations
 
 # A subject with a contact email or a password on a namespace it owns; the others are
 # service accounts.
@@ -32,7 +33,7 @@ def _memberships(where: str, where_owner: str) -> str:
     """Every (subject, namespace, role) the org knows about, from two sources: the
     grants table does not always carry the owner (owners get implicit admin via the
     namespace row). `where` narrows the grants, `where_owner` the owners; both carry
-    `_namespace_filter`'s fragment, so neither half holds a row of a restricted
+    `_narrow_and_note`'s fragment, so neither half holds a row of a restricted
     namespace the caller may not read."""
     return f"""
         SELECT subject, namespace, toString(role) AS role, granted_at, pending_role,
@@ -49,17 +50,22 @@ def _memberships(where: str, where_owner: str) -> str:
     """
 
 
-async def _namespace_filter(input: AdminUsersInput) -> tuple[str, dict[str, Any]] | None:
-    """The WHERE fragment both halves of `_memberships` take, with its parameters: it
-    leaves out the restricted namespaces the caller may not read and, with a namespace
-    named, every other one. None when the restricted set cannot be read.
+async def _narrow_and_note(input: AdminUsersInput) -> tuple[str, dict[str, Any]] | None:
+    """Narrows the listing and writes the op's one row. It answers the WHERE fragment
+    both halves of `_memberships` take, with its parameters: the fragment leaves out the
+    restricted namespaces the caller may not read and, with a namespace named, every
+    other one. A call that names a restricted namespace the caller may read writes its
+    `namespace.restricted_access` audit row here, before the read. None when the
+    restricted set cannot be read, noted as `identity: restricted_unread`.
 
     Naming a restricted namespace the caller may not read matches no row, as a name the
     org does not hold: a refusal would tell a token whose claim does not cover the name
-    that it exists. Naming one the caller may read writes its access row before the read.
+    that it exists.
     """
     hidden = await restricted_namespaces_hidden_from(input.org)
     if hidden == ["*"]:
+        # The answer lists no user; the note tells it from an org that has none.
+        degradations.partial("identity", "restricted_unread")
         return None
     # Always bound, empty included, so every caller sends one statement text.
     where = " AND namespace NOT IN {ns_hidden:Array(String)}"
@@ -89,7 +95,8 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
 
     No grant, pending request or owner row of a restricted namespace the caller may not
     read is listed or counted, and a call that names one is answered as a call that
-    names a namespace with no members. With the restricted set unread, no user is listed.
+    names a namespace with no members. With the restricted set unread, no user is listed
+    and `degraded` names `identity: restricted_unread`.
     """
     from server.settings import settings as _settings
 
@@ -97,7 +104,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     platform_admins = sorted(_settings.platform_admins_set) if _sees_platform_admins() else []
     scope = ("admin.users", input.org, input.namespace or "", str(input.include_service_accounts))
     after = decode_bound_key(input.cursor, scope) if input.cursor else ""
-    narrowed = await _namespace_filter(input)
+    narrowed = await _narrow_and_note(input)
     if narrowed is None:
         # not a setting: `total` counts the users listed, none with the restricted set unread
         return AdminUsersOutput(users=[], total=0, platform_admins_configured=platform_admins)
