@@ -455,23 +455,23 @@ _HEAD_ROW = (
 )
 
 
-async def carried_checkpoint(
-    org: str, erasure_id: str, *, actor: str, ch: _CHClient | None = None
+async def carried_census(
+    org: str, erasure_id: str, *, ch: _CHClient | None = None
 ) -> datetime | None:
-    """The census time on the checkpoint `loom restore-carry apply` wrote as `actor` for a
-    session saga it completes with no step run (`saga.complete_session_carried`), while
-    that checkpoint is the saga's latest ledger row: `in_progress` under
-    `APPLY_ACTOR_PREFIX` with a `verified_at`, which a run of a saga writes on its
-    terminal rows only. None otherwise. Read with sequential consistency: the apply may
+    """The census time on the saga's latest ledger row when `loom restore-carry apply`
+    wrote it for a session saga it completes with no step run: its `in_progress`
+    checkpoint (`saga.complete_session_carried`), with a `verified_at` no run of a saga
+    writes before its terminal row, or the completed row a run from that checkpoint wrote,
+    which a run listed with the checkpoint before it reads. Either is under
+    `APPLY_ACTOR_PREFIX`. None otherwise. Read with sequential consistency: the apply may
     have written it through another replica."""
     ch = ch or _default_client()
     with sequential_reads():
         row = await ch.query_one(_HEAD_ROW, params={"org": org, "id": erasure_id})
     if (
         row is None
-        or row["status"] != "in_progress"
-        or row["actor"] != actor
-        or not actor.startswith(APPLY_ACTOR_PREFIX)
+        or row["status"] not in ("in_progress", "completed")
+        or not str(row["actor"]).startswith(APPLY_ACTOR_PREFIX)
         or not row["verified_at"]
     ):
         return None

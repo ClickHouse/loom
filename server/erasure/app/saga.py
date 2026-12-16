@@ -605,10 +605,9 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         # row did not land: the copy holds the saga's deletes and the turns written to the
         # session since that census, which a step would delete, and so would the census
         # here, reopening the steps. The checkpoint stands while it is the saga's latest
-        # row: a restore of another backup replaces it, and a run of the saga writes over it.
-        run.carried = await erasure_ledger.carried_checkpoint(
-            input.org, erasure_id, actor=row["actor"]
-        )
+        # row, or the completed row a run from it wrote: a restore of another backup
+        # replaces it, and a run of the saga writes over it.
+        run.carried = await erasure_ledger.carried_census(input.org, erasure_id)
         if run.carried is not None:
             return None
     run.completed = await _reopen_checkpointed_steps(

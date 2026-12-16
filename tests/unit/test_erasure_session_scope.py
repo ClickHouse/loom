@@ -620,13 +620,14 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     """The apply checkpoints every step with the census time it carries, and its receipt
     or its completed row does not land. A census of the copy counts the turns written
     since that census. The recovery worker's run from the apply's checkpoint runs no step,
-    no census and no start: while the receipt fails it writes no row and notes the failure
-    on its pass, so its next pass runs from the checkpoint again; then the receipt and the completed row, with the
-    checkpoint's census time, so the turns stay, and under the Postgres authority, as
-    after `loom authority migrate` of such a copy, the Postgres ledger row recorded and
-    completed. A run from another checkpoint runs its steps: the backup's own, one whose
-    census found rows, one naming fewer steps, another saga's of the session, and the
-    apply's own run."""
+    no census and no start: while the write still fails it writes no row and notes the
+    failure on its pass, so its next pass runs from the checkpoint again; then the
+    receipt and the completed row, with the checkpoint's census time, so the turns stay,
+    and under the Postgres authority, as after `loom authority migrate` of such a copy,
+    the Postgres ledger row recorded and completed. A run listed with the checkpoint
+    before that completed row runs none either. A run from another checkpoint runs its
+    steps: the backup's own, one whose census found rows, one naming fewer steps, another
+    saga's of the session, and the apply's own run."""
     from server.core import pg
     from server.erasure.store import pg_ledger
 
@@ -654,8 +655,7 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     failing = {fails}
 
     async def checkpoint_row(row: Any) -> None:
-        if (status := str(row["status"])) in failing:
-            failing.discard(status)
+        if str(row["status"]) in failing:
             raise BackendUnavailableError("erasure ledger unavailable")
         rows.append(dict(row))
 
@@ -668,7 +668,7 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
         return ""
 
     class Ledger:
-        """The saga's latest row, as `carried_checkpoint` reads it."""
+        """The saga's latest row, as `carried_census` reads it."""
 
         async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
             assert sql == erasure_ledger._HEAD_ROW
@@ -701,24 +701,27 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     assert census == verified
     applied = {**_ledger_row(erasure_id, asked, steps_completed=STEP_NAMES), "actor": applier}
     result = recovery.RecoveryResult()
-    if fails == "erasure.completed":
-        # The audit log is still down: the pass writes no row, the census reopens nothing.
-        events.clear()
-        await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
-        assert ran == [] and events == ["erasure.completed"] and len(rows) == 1
-        assert result.completed == 0 and not result.errors and noted == ["erasure.carried"]
-        failing.clear()
+    # The write still fails: the pass writes no row, and no census reopens a step.
     events.clear()
     await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
-    assert ran == [] and events == ["erasure.completed"] and result.completed == 1
-    assert receipts[-1]["verified_at"] == "2026-01-02T03:04:05+00:00"
-    assert receipts[-1]["steps"] == []
-    (done,) = rows[1:]
-    assert done["status"] == "completed" and done["verified_at"] == verified
-    assert done["steps_completed"] == sorted([*STEP_NAMES, "verify.residue"])
-    assert done["residue_count"] == 0 and done["current_step"] == 99
+    assert ran == [] and events == ["erasure.completed"] and len(rows) == 1
+    assert result.completed == 0 and not result.errors and noted == ["erasure.carried"]
+    failing.clear()
+    # The next pass, then one listed with the checkpoint before that pass's completed row.
+    for n in (1, 2):
+        events.clear()
+        await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
+        assert ran == [] and events == ["erasure.completed"] and result.completed == n
+        assert receipts[-1]["verified_at"] == "2026-01-02T03:04:05+00:00"
+        assert receipts[-1]["steps"] == []
+        done = rows[-1]
+        assert len(rows) == 1 + n and done["status"] == "completed"
+        assert done["verified_at"] == verified and done["residue_count"] == 0
+        assert done["steps_completed"] == sorted([*STEP_NAMES, "verify.residue"])
+        assert done["current_step"] == 99
     if authority == "postgres":
-        assert pg_rows == [("record", erasure_id), ("complete", erasure_id)]
+        record, complete = ("record", erasure_id), ("complete", erasure_id)
+        assert pg_rows == [record, record, complete, record, complete]
         return
     found = json.dumps({"loom.memory_evidence": 1})
     other = "00000000-0000-0000-0000-000000000004"
@@ -736,7 +739,7 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
         await recovery._resume_one(row=resumed, cfg=recovery.RecoveryConfig(), result=result)
         assert events[0] == "erasure.started", (resumed, events)
         assert ran == steps_run, (resumed, ran)
-    assert result.completed == 1 + len(runs)
+    assert result.completed == 2 + len(runs)
     ran.clear()
     out = await saga.run_saga(
         input=input,
@@ -749,14 +752,13 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
 
 
 @needs_clickhouse
-async def test_the_carried_checkpoint_is_the_saga_s_latest_row_the_apply_wrote(
+async def test_the_carried_census_is_the_saga_s_latest_row_the_apply_wrote(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`carried_checkpoint` reads the census time on the saga's latest ledger row when it
-    is in progress, the apply wrote it as the given actor and it carries one: none when a
-    later row follows it, a run's or the completed row, for an apply's run of the saga,
-    whose checkpoints carry no census time, for another actor's, one that is not an
-    apply's, or a saga with no row."""
+    """`carried_census` reads the census time on the saga's latest ledger row when an
+    apply wrote it, in progress or completed, with one: none when a run's row follows it,
+    for an apply's run of the saga, whose checkpoints carry no census time, for one that is
+    not an apply's, a failed one, or a saga with no row."""
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
     monkeypatch.setattr(erasure_ledger, "_default_client", lambda: ch)
     applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
@@ -779,18 +781,17 @@ async def test_the_carried_checkpoint_is_the_saga_s_latest_row_the_apply_wrote(
     await write("b", "in_progress", verified)
     await write("b", "in_progress", None)  # a run of the saga after it
     await write("c", "in_progress", verified)
-    await write("c", "completed", verified)
+    await write("c", "completed", verified)  # a run from it, which another run follows
     await write("d", "in_progress", None)  # an apply's run, between its steps and census
-    await write("e", "in_progress", verified, actor=f"{erasure_ledger.APPLY_ACTOR_PREFIX}y")
+    await write("e", "in_progress", verified)
+    await write("e", "failed", verified)
     await write("f", "in_progress", verified, actor="human:admin")
 
-    async def census(name: str, actor: str = applier) -> datetime | None:
-        return await erasure_ledger.carried_checkpoint(ORG, ids[name], actor=actor, ch=ch)
+    async def census(name: str) -> datetime | None:
+        return await erasure_ledger.carried_census(ORG, ids[name], ch=ch)
 
-    assert await census("a") == verified
-    assert [await census(n) for n in "bcdeg"] == [None] * 5
-    assert await census("e", f"{erasure_ledger.APPLY_ACTOR_PREFIX}y") == verified
-    assert await census("f", "human:admin") is None
+    assert [await census(n) for n in "ac"] == [verified] * 2
+    assert [await census(n) for n in "bdefg"] == [None] * 5
 
 
 async def test_a_session_saga_run_again_writes_its_start_before_any_step(
