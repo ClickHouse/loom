@@ -21,23 +21,43 @@ from server.observability import degradations
 log = logging.getLogger(__package__)
 
 
+def _stored_row(h: Any, namespace: str) -> tuple[Any, str]:
+    """The stored row a hit is a copy of. A record hit carries its parent's key and session,
+    so its record id keeps two records of one parent apart."""
+    return (hit_row_key(h, namespace), str(getattr(h, "source_resource_id", "") or ""))
+
+
 def merge_retry_rows(hits: list[Any], retry_hits: list[Any], namespace: str) -> list[Any]:
     """`hits`, then each row of the retry pass that is not one of them. Rows are matched by
-    stored row, not by text: the retry pass served its rows shaped (bodies, dates in the
-    text), so the same row reads differently from this pass's copy. A record hit carries its
-    parent's key and session, so its record id keeps two records of one parent apart."""
-
-    def row(h: Any) -> tuple[Any, str]:
-        return (hit_row_key(h, namespace), str(getattr(h, "source_resource_id", "") or ""))
-
-    seen = {row(h) for h in hits}
+    stored row (`_stored_row`), not by text: the retry pass served its rows shaped (bodies,
+    dates in the text), so the same row reads differently from this pass's copy."""
+    seen = {_stored_row(h, namespace) for h in hits}
     out = list(hits)
     for rh in retry_hits:
-        if (key := row(rh)) not in seen:
+        if (key := _stored_row(rh, namespace)) not in seen:
             seen.add(key)
             drop_rerank_trail(rh)  # a retry row's rerank trail is on the retry pool's scale
             out.append(rh)
     return out
+
+
+def _one_hint_on_every_page(
+    window: list[Any], tail: list[Any], namespace: str, actual_work: dict[str, Any]
+) -> tuple[list[Any], list[Any]]:
+    """The window and the parked tail with one vector-leg hint between them, counted by
+    stored row: a hint in both is one hint, and every copy of a hint the cap drops goes."""
+    seen: set[tuple[Any, str]] = set()
+    distinct: list[Any] = []
+    for h in window + tail:
+        if (row := _stored_row(h, namespace)) not in seen:
+            seen.add(row)
+            distinct.append(h)
+    kept = {id(h) for h in keep_one_hint(distinct, actual_work)}
+    gone = {_stored_row(h, namespace) for h in distinct if id(h) not in kept}
+    return (
+        [h for h in window if _stored_row(h, namespace) not in gone],
+        [h for h in tail if _stored_row(h, namespace) not in gone],
+    )
 
 
 async def _maybe_iterative_retry(ctx: SearchContext) -> None:
@@ -110,10 +130,10 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
             if getattr(input, "quality_filter", False):
                 # Each pass kept its own hint, and the first pass's may be parked for the
-                # next page: one is left across the window and the tail.
-                kept = {id(h) for h in keep_one_hint(final_hits + ctx.page_tail, ctx.actual_work)}
-                final_hits = [h for h in final_hits if id(h) in kept]
-                ctx.page_tail = [h for h in ctx.page_tail if id(h) in kept]
+                # next page: one stored hint is left across the window and the tail.
+                final_hits, ctx.page_tail = _one_hint_on_every_page(
+                    final_hits, ctx.page_tail, input.namespace, ctx.actual_work
+                )
             final_hits.sort(key=hit_sort_key)
             ctx.final_hits = final_hits[: input.top_k]
         except VectorInputTooLargeError:

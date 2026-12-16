@@ -259,14 +259,9 @@ def _floor_exempt(h: Any) -> bool:
 
 
 def keep_one_hint(hits: list[Any], actual_work: dict[str, Any]) -> list[Any]:
-    """The hits without the vector legs' session hint notes (`hint:<session>`) but one; the
-    hints dropped are counted in `actual_work["quality_dropped"]["hint"]`. Sessions in one
-    place write hints that restate each other in other words.
-    The kept one is the closest, rank breaking a tie: the floors after the cap read
-    similarity, while rank score carries the entity boost a hint gets from its paths, and
-    `loom_search`'s floors judge a row the noise floor exempts (`_floor_exempt`) all the
-    same. A hint with `source="anchor"` (the anchor and key-match pools) is never capped.
-    A gate after the cap, such as the `top_k` cut, can still drop the kept hint."""
+    """The hits with one of the vector legs' session hint notes (`hint:<session>`), the
+    closest (rank breaks a tie), counting the others in `quality_dropped.hint`. A hint
+    with `source="anchor"` is never capped."""
     hints = [
         h
         for h in hits

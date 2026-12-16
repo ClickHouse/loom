@@ -111,7 +111,9 @@ block too. `explain=true` keeps everything these rules withhold.
    `recipe` `verbatim` keeps every turn). At most one transcript chunk stays as evidence. The comparison uses
    similarity, not rank, because rank includes recency and reinforcement boosts. A fact the search ranks down because
    its code changed (moved, or left in place with nothing below it to pass) never leads, even from the top, where
-   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
+   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included. A
+   session's hint note (`hint:<session>`) holds several claims: it never leads, and it is not dropped as a quoted
+   recall or as Loom's output.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 

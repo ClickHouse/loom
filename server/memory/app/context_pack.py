@@ -919,6 +919,7 @@ def _other_pins(
             use_guidance=use_guidance,
             kind_state=kind_state(r.memory_type, r.tags),
             discussion_labels=_gone_label(use_guidance),
+            skip_if_unfit=is_hint_key(r.memory_key),
         )
         for r, use_guidance, flag, changed, t in zip(
             pins, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True

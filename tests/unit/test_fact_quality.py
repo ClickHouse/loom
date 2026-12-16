@@ -655,9 +655,10 @@ def test_actor_names_come_from_the_setting(monkeypatch: pytest.MonkeyPatch) -> N
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("quality_filter", "parked"), [(True, False), (False, False), (True, True)]
+    ("quality_filter", "case"),
+    [(True, "window"), (False, "window"), (True, "parked"), (True, "same")],
 )
-async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter, parked):
+async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter, case):
     import server.memory.app.search as search_pkg
     from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
     from server.memory.app import search_llm
@@ -679,6 +680,9 @@ async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter
     first = wire("hint:aa", _ENV_HINT, 0.5)  # each pass kept its own closest hint
     retried = wire("hint:bb", _OTHER_HINT, 0.55)
     fact = wire("user_coffee_type", "User's coffee type is espresso", 0.6)
+    if case == "same":  # the retry finds the parked hint again, closer to its own query
+        retried = wire("hint:aa", _ENV_HINT, 0.58)
+    parked = case != "window"
 
     async def judge(_query, _excerpts):
         return False, "how do I run the tests?"
@@ -715,6 +719,11 @@ async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter
     monkeypatch.setattr(search_pkg, "handle_memory_search", search)
     await fallbacks._maybe_iterative_retry(ctx)
     keys = [h.memory_key for h in ctx.final_hits]
+    if case == "same":
+        # one stored hint: nothing is dropped, and the copy parked stays, as any row's does
+        assert keys == ["user_coffee_type", "hint:aa"] and ctx.page_tail == [first]
+        assert ctx.actual_work.get("quality_dropped") is None
+        return
     want = ["hint:bb"] if quality_filter else ["hint:bb", "hint:aa"]
     assert keys == (["user_coffee_type", "hint:bb"] if parked else want)
     assert ctx.page_tail == []
@@ -800,3 +809,24 @@ def test_a_skipped_hint_line_leaves_the_fact_slots_to_the_facts():
     ]
     packed = pack_evidence(items, char_budget=2000)
     assert packed.citations == ["memory:n/f1", "memory:n/f2", "memory:n/f3"]
+
+
+def test_a_pinned_hint_too_long_for_a_taken_up_namespace_leaves_the_pins_after_it():
+    from server.memory.app.context_pack import _other_pins
+    from server.memory.app.stack import RecallGuidance
+
+    def pin(key, value):
+        return SimpleNamespace(
+            memory_key=key,
+            value=value,
+            tags=[],
+            valid_at=None,
+            created_at=None,
+            status="active",
+            actor="",
+            memory_type="semantic",
+        )
+
+    pins = [pin("hint:aa", "note " * 1000), pin("deploy_days", "Deploys go out on Tuesdays.")]
+    listed = RecallGuidance([None, None], [None, None], [None, None], [None, None])
+    assert _other_pins("team", pins, listed, 800).citations == ["memory:team/deploy_days"]
