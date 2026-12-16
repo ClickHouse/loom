@@ -626,6 +626,7 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+          cache: false
       # Tagged by docker-tag, which waits for every image to scan.
       - name: Record the scanned image, digest and tags
         env:

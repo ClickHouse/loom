@@ -1,7 +1,8 @@
-"""Every setup action on the release path whose default caches sets the input that turns caching off.
+"""Each action on the release path that caches by default sets the input that turns its cache off.
 
 An action's default is no guarantee: setup-uv's `auto` restores and saves a cache
-on a manual dispatch, and setup-node caches once a root package.json names npm.
+on a manual dispatch, setup-node caches once a root package.json names npm, and
+trivy-action restores and saves the Trivy binary and its vulnerability database.
 The release path is release.yml and every local workflow it calls, found by
 walking each job's `uses:`, so a newly called workflow is checked too."""
 
@@ -14,10 +15,11 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-# Each setup action that caches by default, and the input that turns it off when false.
+# Each action that caches by default, and the input that turns it off when false.
 CACHE_OFF = {
     "astral-sh/setup-uv": "enable-cache",
     "actions/setup-node": "package-manager-cache",
+    "aquasecurity/trivy-action": "cache",
 }
 
 
@@ -38,7 +40,7 @@ def _release_workflows() -> dict[str, dict[str, Any]]:
     return workflows
 
 
-def _setup_steps() -> Iterator[tuple[str, str, dict[str, Any]]]:
+def _caching_steps() -> Iterator[tuple[str, str, dict[str, Any]]]:
     for path, jobs in _release_workflows().items():
         for name, job in jobs.items():
             for step in job.get("steps", []):
@@ -54,10 +56,10 @@ def test_the_release_path_includes_the_workflows_release_calls() -> None:
     } <= set(_release_workflows())
 
 
-def test_every_release_setup_step_turns_its_package_cache_off() -> None:
+def test_every_release_step_that_caches_by_default_turns_its_cache_off() -> None:
     found: set[str] = set()
     cached: list[str] = []
-    for path, job, step in _setup_steps():
+    for path, job, step in _caching_steps():
         action = step["uses"].partition("@")[0]
         found.add(action)
         key = CACHE_OFF[action]
