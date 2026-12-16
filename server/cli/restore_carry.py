@@ -259,15 +259,18 @@ _ERASURES = (
 # names: one after a completed row that failed, or an apply's rerun, deletes the turns
 # written since the last run, so the last stands. Its census time is the latest of any
 # run's, whose deletes came before it, as a run the recovery worker took over may write
-# its receipt last; none when a receipt names none (an older build's).
+# its receipt last; none when a receipt names none (an older build's). Its request time
+# is the earliest a receipt names, or its first receipt's when that is earlier: an older
+# build's receipt names none, and an apply's names the apply's time (`_session_erasures`).
 _SESSION_ERASURES = (
     "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     "JSONExtractString(subject, 'scope_value') AS scope_value, "
     "argMin(JSONExtractString(subject, 'requester'), ts) AS requester, "
-    "argMin(JSONExtractString(subject, 'requested_at'), ts) AS requested_at, "
-    "max(ts) AS completed_at, if(countIf(isNull(census)) > 0, NULL, max(census)) AS verified_at "
+    "min(asked) AS requested_at, min(ts) AS first_at, max(ts) AS completed_at, "
+    "if(countIf(isNull(census)) > 0, NULL, max(census)) AS verified_at "
     "FROM (SELECT *, parseDateTime64BestEffortOrNull(JSONExtractString(subject, "
-    "'verified_at'), 6, 'UTC') AS census FROM loom.audit_log "
+    "'verified_at'), 6, 'UTC') AS census, parseDateTime64BestEffortOrNull("
+    "JSONExtractString(subject, 'requested_at'), 6, 'UTC') AS asked FROM loom.audit_log "
     "WHERE event_type = 'erasure.completed' "
     "AND JSONExtractString(subject, 'scope_type') = 'session') "
     "GROUP BY id, org, scope_value ORDER BY completed_at"
@@ -513,10 +516,14 @@ def _naive(at: str) -> datetime:
     return to_naive_utc(datetime.fromisoformat(at))
 
 
+def _at(value: str | datetime) -> datetime:
+    """A time ClickHouse returned (UTC), aware."""
+    return as_aware_utc(value if isinstance(value, datetime) else datetime.fromisoformat(value))
+
+
 def _when(value: str | datetime) -> str:
     """A time ClickHouse returned (UTC), as ISO 8601 with its offset."""
-    at = value if isinstance(value, datetime) else datetime.fromisoformat(value)
-    return as_aware_utc(at).isoformat()
+    return _at(value).isoformat()
 
 
 async def _deployment_id(ch: Any) -> str:
@@ -650,7 +657,7 @@ async def _session_erasures(
     """The session erasures the ledger read leaves out, as it gives each: the ledger keeps
     a session saga's rows for a reader 6 days (`LIVE_SESSION_ROWS`), its completion's
     audit row as long as the audit log's retention (`sessions_from`). The row names the
-    request's time; one an older build wrote names none, and its own time stands for it.
+    request's time; one an older build wrote names none, and its own time bounds it.
     A session's turns always leave the parts. The ledger's own session erasures take
     their census time from the receipts too: once its parts merge the ledger keeps one
     row of a saga, which a run the recovery worker took over may have written last."""
@@ -677,7 +684,7 @@ async def _session_erasures(
                 "requester": str(r["requester"]),
                 "urgency": "normal",
                 "mirror_marked": False,
-                "requested_at": r["requested_at"] or r["completed_at"],
+                "requested_at": min(_at(t) for t in (r["requested_at"], r["first_at"]) if t),
                 "status": "completed",
                 "completed_at": r["completed_at"],
                 "verified_at": r["verified_at"],

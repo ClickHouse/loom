@@ -1,6 +1,5 @@
 """loom.erasure_requests: the saga ledger the recovery worker, `erasure.status`
-and the re-verify CLI read, and the checkpoint every step appends; and the receipt of a
-session saga `loom restore-carry apply` completed, in the audit log."""
+and the re-verify CLI read, and the checkpoint every step appends."""
 
 from __future__ import annotations
 
@@ -10,7 +9,7 @@ from typing import Any, cast
 
 from server.core import org_registry
 from server.core.ch import sequential_reads
-from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.datetimes import as_aware_utc
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
@@ -414,8 +413,8 @@ async def open_session_sagas(
     left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
     another replica just registered. Left out: an `in_progress` row under
     `APPLY_ACTOR_PREFIX` that names every session step. `saga.complete_session_carried`
-    writes one for a saga the apply completes with no step run, whose run after the receipt
-    deletes nothing, and an apply's run of the saga leaves one between its last step and its
+    writes one for a saga the apply completes with no step run, whose run from it deletes
+    nothing, and an apply's run of the saga leaves one between its last step and its
     census. A delete of the session beside either opens a saga of its own."""
     from server.erasure.store.census import step_owners  # census imports this module
 
@@ -447,33 +446,36 @@ async def open_session_sagas(
         )
 
 
-# The census time on the latest receipt of the saga `actor` wrote and marked `carried`,
-# when it is later than the saga's last `erasure.started` row: a run begun after it is not
-# one it stands for.
-_CARRIED_RECEIPT = (
-    "SELECT if(maxIf(ts, carried) > maxIf(ts, event_type = 'erasure.started'), "
-    "argMaxIf(JSONExtractString(subject, 'verified_at'), ts, carried), '') AS verified_at "
-    "FROM (SELECT ts, event_type, subject, event_type = 'erasure.completed' "
-    "AND actor = {actor:String} AND JSONExtractBool(subject, 'carried') AS carried "
-    "FROM loom.audit_log WHERE org = {org:String} AND namespace = {ns:String} "
-    "AND event_type IN ('erasure.started', 'erasure.completed') AND request_id = {id:String})"
+# The saga's latest ledger row, its census time as text ('' for none).
+_HEAD_ROW = (
+    "SELECT toString(status) AS status, actor, "
+    "ifNull(toString(verified_at, 'UTC'), '') AS verified_at "
+    "FROM loom.erasure_requests WHERE org = {org:String} AND id = {id:UUID} "
+    "ORDER BY version DESC LIMIT 1"
 )
 
 
-async def carried_census(
-    org: str, namespace: str, erasure_id: str, *, actor: str, ch: _CHClient | None = None
+async def carried_checkpoint(
+    org: str, erasure_id: str, *, actor: str, ch: _CHClient | None = None
 ) -> datetime | None:
-    """The census time a session saga's receipt marked `carried` names: one `loom
-    restore-carry apply` wrote as `actor` with no step run (`saga.complete_session_carried`),
-    in the audit log of `namespace`, the session's, after the saga's last start. None when
-    there is none. Read with sequential consistency: the apply may have written it through
-    another replica."""
+    """The census time on the checkpoint `loom restore-carry apply` wrote as `actor` for a
+    session saga it completes with no step run (`saga.complete_session_carried`), while
+    that checkpoint is the saga's latest ledger row: `in_progress` under
+    `APPLY_ACTOR_PREFIX` with a `verified_at`, which a run of a saga writes on its
+    terminal rows only. None otherwise. Read with sequential consistency: the apply may
+    have written it through another replica."""
     ch = ch or _default_client()
-    params = {"org": org, "ns": namespace, "id": erasure_id, "actor": actor}
     with sequential_reads():
-        row = await ch.query_one(_CARRIED_RECEIPT, params=params)
-    verified = str(row["verified_at"]) if row else ""
-    return to_naive_utc(datetime.fromisoformat(verified)) if verified else None
+        row = await ch.query_one(_HEAD_ROW, params={"org": org, "id": erasure_id})
+    if (
+        row is None
+        or row["status"] != "in_progress"
+        or row["actor"] != actor
+        or not actor.startswith(APPLY_ACTOR_PREFIX)
+        or not row["verified_at"]
+    ):
+        return None
+    return datetime.fromisoformat(str(row["verified_at"]))
 
 
 _LEDGER_ROW = (

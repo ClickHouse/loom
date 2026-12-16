@@ -256,7 +256,8 @@ async def checkpoint(
     extra: VerifyColumns | None = None,
 ) -> None:
     """Write a state-transition row. Used after every Saga step and at terminal states.
-    `extra` carries the verification columns on terminal rows."""
+    `extra` carries the verification columns on terminal rows, and the census time on the
+    checkpoint `complete_session_carried` writes."""
     ck: CheckpointRow = {
         **row,
         **(extra or VerifyColumns()),
@@ -489,8 +490,8 @@ class _Run:
     resumes_abandoned: bool = False
     # Its `erasure.started` row is written (`run_saga`).
     started: bool = False
-    # A session saga's census time on the receipt `complete_session_carried` wrote: the
-    # run writes the completed row and runs no step (`_run_steps`).
+    # A session saga's census time on the checkpoint `complete_session_carried` wrote:
+    # the run writes the receipt and the completed row and runs no step (`_run_steps`).
     carried: datetime | None = None
     steps: list[_ErasureStepResult] = field(default_factory=list)
     # Filled by the verify step, or by the census tail after a step failed.
@@ -515,15 +516,15 @@ async def run_saga(
     `previously_completed` names them. A checkpoint is a claim that a step ran; the
     census is evidence of what it left. Without this, a saga an older build tombstoned
     would fail `verify.residue` on every resume, its tombstone steps checkpointed. A
-    session saga's run after a receipt `complete_session_carried` wrote runs no step and
+    session saga's run from a checkpoint `complete_session_carried` wrote runs no step and
     no census (`_run_steps`).
 
     `resumes_abandoned`: a run again of a saga the recovery worker abandoned (`loom
     erasure-re-verify --resume`), whose row reads `in_progress` before any step runs.
 
     `started`: the run follows `begin_erasure`, which wrote the `erasure.started` row. A
-    session saga's run otherwise writes its own before any step (`_run_steps`), or, after
-    a receipt `complete_session_carried` wrote, only the completed row.
+    session saga's run otherwise writes its own before any step (`_run_steps`), or, from
+    a checkpoint `complete_session_carried` wrote, only the receipt and the completed row.
 
     A saga a call runs, in its handler or in a task it spawned, is held to the call's
     write deadline (`write_deadline`). Its steps are stopped `HANDOFF_BEFORE_DEADLINE_S`
@@ -586,8 +587,8 @@ def _handed_off(run: _Run) -> ErasureRequestOutput:
 
 async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exception | None:
     """`run_saga`'s steps, and the census after a step that failed: what a hand-off stops.
-    Returns the failure that stopped the steps, None when they all ran, or when a receipt
-    the apply marked stands for them (`run.carried`)."""
+    Returns the failure that stopped the steps, None when they all ran, or when the
+    apply's checkpoint stands for them (`run.carried`)."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     await pg.verify_deployment()  # a resumed saga too: refused before any step writes
     if pg.enabled():
@@ -599,14 +600,13 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     held = run.completed - erasure_census.steps_to_reopen(residue, census_scope)
     if input.scope_type == "session" and not run.started and _SESSION_STEP_NAMES <= held:
         # `complete_session_carried` checkpointed this saga as every step done, under the
-        # apply's actor, then wrote the receipt it marks, and its completed row did not
-        # land: the copy holds the saga's deletes and the turns written to the session
-        # since its census, which a step would delete, and so would the census here,
-        # reopening the steps. The receipt counts from that checkpoint, the copy's latest
-        # row, which a restore of another backup replaces, and while no run began after it.
-        namespace = audit_namespace(input.scope_type, input.scope_value)
-        run.carried = await erasure_ledger.carried_census(
-            input.org, namespace, erasure_id, actor=row["actor"]
+        # apply's actor and with the census time it carries, and its receipt or completed
+        # row did not land: the copy holds the saga's deletes and the turns written to the
+        # session since that census, which a step would delete, and so would the census
+        # here, reopening the steps. The checkpoint stands while it is the saga's latest
+        # row: a restore of another backup replaces it, and a run of the saga writes over it.
+        run.carried = await erasure_ledger.carried_checkpoint(
+            input.org, erasure_id, actor=row["actor"]
         )
         if run.carried is not None:
             return None
@@ -819,12 +819,10 @@ async def _audit_completed(
     verified_at: datetime | None,
     *,
     strict: bool = False,
-    carried: bool = False,
 ) -> None:
     """The durable receipt is safe for the namespace administrator who reads it. `strict`
     raises when its row is not written. `verified_at` is when the census found the scope
-    empty: a session's turns written after it stay (`restore_carry._erasure`). `carried`
-    marks one `complete_session_carried` wrote, which `run_saga` reads."""
+    empty: a session's turns written after it stay (`restore_carry._erasure`)."""
     receipt: dict[str, Any] = {
         "erasure_id": erasure_id,
         "scope_type": input.scope_type,
@@ -837,8 +835,6 @@ async def _audit_completed(
         "census": census,
         "verified_at": as_aware_utc(verified_at).isoformat() if verified_at else None,
     }
-    if carried:
-        receipt["carried"] = True
     emit = audit.emit_strict if strict else audit.emit
     await emit(
         event_type="erasure.completed",
@@ -857,24 +853,45 @@ async def complete_session_carried(
     restore-carry apply` on a copy later than its last census, which found the session
     empty at `verified_at`: the copy holds its deletes and the turns written since, which
     the saga kept. A run would delete those, and so would the recovery worker's resume of
-    a checkpoint the copy holds, whose census reopens the steps. The receipt is written
-    before the completed row, as `_record_completed` writes it, and raises when it is not.
-    It is marked `carried`, and follows a checkpoint of every step under `row`'s actor,
-    the apply's: when the completed row is not written, a run of the saga from that
-    checkpoint writes it and runs no step (`run_saga`)."""
+    a checkpoint the copy holds, whose census reopens the steps. First a checkpoint of
+    every step under `row`'s actor, the apply's, that carries `verified_at`: when the
+    receipt or the completed row is not written, a run of the saga from that checkpoint
+    writes them and runs no step (`run_saga`). The receipt is written before the
+    completed row, as `_record_completed` writes it, and raises when it is not."""
     steps = sorted(_SESSION_STEP_NAMES)
-    await checkpoint(row=row, status="in_progress", steps_completed=steps, current_step=len(steps))
-    requested = row["requested_at"]
-    await _audit_completed(
-        input, row, erasure_id, [], None, requested, verified_at, strict=True, carried=True
+    await checkpoint(
+        row=row,
+        status="in_progress",
+        steps_completed=steps,
+        current_step=len(steps),
+        extra={"verified_at": verified_at},
     )
-    await _checkpoint_carried(row, verified_at)
+    await _complete_carried(input, row, erasure_id, verified_at)
+
+
+async def _complete_carried(
+    input: ErasureRequestInput, row: RequestRow, erasure_id: str, verified_at: datetime
+) -> datetime:
+    """The receipt, then the completed row, of a saga `complete_session_carried`
+    checkpointed; returns the completed row's `completed_at`."""
+    requested = row["requested_at"]
+    await _audit_completed(input, row, erasure_id, [], None, requested, verified_at, strict=True)
+    return await _checkpoint_carried(row, verified_at)
 
 
 async def _record_carried(run: _Run, verified_at: datetime) -> ErasureRequestOutput:
-    """The terminal rows of a run after a receipt `complete_session_carried` wrote: the
-    completed row and the Postgres ledger row, with no step, census or event."""
-    completed_at = await _checkpoint_carried(run.row, verified_at)
+    """The terminal rows of a run from a checkpoint `complete_session_carried` wrote: the
+    receipt, the completed row and the Postgres ledger row, with no step, census or event.
+    One not written leaves that checkpoint the saga's latest row, which the recovery
+    worker's next pass runs from again: a failed row would carry no census time, and a
+    run from it would reopen the steps."""
+    try:
+        completed_at = await _complete_carried(run.input, run.row, run.erasure_id, verified_at)
+    except Exception as e:  # noqa: BLE001 — run again from the checkpoint
+        log.warning(
+            "erasure %s: carried completion not written: %s", run.erasure_id, error_summary(e)
+        )
+        return _in_progress(run)
     if pg.enabled():
         await _complete_ledger_row(run.input.org, run.erasure_id, completed_at)
     return ErasureRequestOutput(
@@ -892,7 +909,7 @@ async def _record_carried(run: _Run, verified_at: datetime) -> ErasureRequestOut
 
 async def _checkpoint_carried(row: RequestRow, verified_at: datetime) -> datetime:
     """The completed row of a session saga that ran no step in this store, naming every
-    step and the census of its receipt; returns its `completed_at`."""
+    step and the census it carries; returns its `completed_at`."""
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     await checkpoint(
         row=row,

@@ -612,7 +612,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         )
 
 
-@pytest.mark.parametrize("completed_row", ["written", "failed"])
+@pytest.mark.parametrize("fails", ["nothing", "completed_row", "receipt"])
 async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_after_it(
     control_plane_url: str,
     mint_test_token: Any,
@@ -621,17 +621,18 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    completed_row: str,
+    fails: str,
 ) -> None:
     """A session saga run here pauses after its census found the session empty and
     before its receipt (`webhooks.announce_erasure`). A turn lands, and the backup is
     taken more than the clocks' skew later; the receipt lands after it, and the ledger
     drops the saga's rows. The apply runs no step: the copy keeps the turn, holds the
     deleted one deleted and reads the erasure completed, so the recovery worker resumes
-    no checkpoint. When the apply's completed row fails after its receipt, the apply
-    fails the entry and the copy keeps the apply's checkpoint of every step, whose census
-    would count the turn: the recovery worker's run of it writes the completed row and
-    runs no step."""
+    no checkpoint. When the apply's receipt, or its completed row, fails, the apply fails
+    the entry and the copy keeps the apply's checkpoint of every step, whose census would
+    count the turn: the recovery worker's run of it runs no step and writes the receipt
+    and the completed row, and while the receipt fails, writes nothing and leaves the
+    checkpoint to its next pass."""
     from server.cli import restore_carry
     from server.core import instances
     from server.core.errors import BackendUnavailableError
@@ -642,6 +643,7 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
     from server.knowledge.store import connected_accounts
     from server.memory.app import webhooks
     from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.observability import audit
     from server.storage.retention_state import CLOCK_MARGIN_S
 
     async def no_worker_ran(ch: Any = None) -> int:
@@ -715,34 +717,50 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
 
     # The backup holds the saga's checkpoint of every step, which the worker would resume.
     assert erasure_id in await resumable()
-    insert = erasure_ledger.insert_request_checkpoint
+    insert, strict = erasure_ledger.insert_request_checkpoint, audit.emit_strict
 
     async def completed_row_fails(ck: Any) -> None:
         if ck["status"] == "completed" and ck["id"] == erasure_id:
             raise BackendUnavailableError("erasure ledger unavailable")
         await insert(ck)
 
-    if completed_row == "failed":
+    async def receipt_fails(event_type: str, **kw: Any) -> Any:
+        if event_type == "erasure.completed" and kw.get("request_id") == erasure_id:
+            raise BackendUnavailableError("audit log unavailable")
+        return await strict(event_type, **kw)
+
+    if fails == "completed_row":
         monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", completed_row_fails)
+    elif fails == "receipt":
+        monkeypatch.setattr(audit, "emit_strict", receipt_fails)
     with pipeline_actor(cli_actor("restore-carry")):
         rc = await restore_carry.apply_record(record, point, apply=True, ch=store)
     applied = capsys.readouterr().out
     (line,) = [x for x in applied.splitlines() if f" erasure {erasure_id} " in x]
-    if completed_row == "failed":
+    if fails == "nothing":
+        assert rc == 0, applied
+        assert line.endswith(f": issued, {restore_carry._UNRUN}"), applied
+    else:
         assert rc == 1 and ": failed: " in line, applied
         monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", insert)
         await asyncio.sleep(1.1)  # the apply's checkpoint, a whole second old
-        left = await erasure_ledger.list_stuck_in_progress(**stuck, ch=store)
-        (checkpoint,) = [r for r in left if str(r["id"]) == erasure_id]
-        result = recovery.RecoveryResult()
-        async with saga.saga_session():
-            await recovery._resume_one(row=checkpoint, cfg=recovery.RecoveryConfig(), result=result)
+        # Two passes while the receipt fails: a census would find the kept turn, and the
+        # pass after it would delete the turn.
+        for n in range(3 if fails == "receipt" else 1):
+            if n == 2:
+                monkeypatch.setattr(audit, "emit_strict", strict)
+            left = await erasure_ledger.list_stuck_in_progress(**stuck, ch=store)
+            (checkpoint,) = [r for r in left if str(r["id"]) == erasure_id]
+            assert checkpoint["residue"] in ("", "{}"), checkpoint  # no census counted the turn
+            result = recovery.RecoveryResult()
+            async with saga.saga_session():
+                await recovery._resume_one(
+                    row=checkpoint, cfg=recovery.RecoveryConfig(), result=result
+                )
+            assert not result.errors, result
         # With no step: a run of them would fail on the kept turn its census counts, and the
         # next would delete it.
-        assert result.completed == 1 and not result.errors, result
-    else:
-        assert rc == 0, applied
-        assert line.endswith(f": issued, {restore_carry._UNRUN}"), applied
+        assert result.completed == 1, result
     turns = (
         "SELECT msg_id FROM loom.conversations WHERE org = {o:String} "
         "AND thread_id = 's-paused' ORDER BY msg_id"

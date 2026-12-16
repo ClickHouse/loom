@@ -1782,10 +1782,10 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
 ) -> None:
     """The ledger keeps a session saga's rows for a reader 6 days; its completion's audit
     row stays, and a rerun writes another under its id. The row names the request's
-    time and its census's; one an older build wrote names neither, and its own time
-    stands for the request's."""
+    time and its census's; one an older build wrote names neither, and its first
+    receipt's time bounds the request's."""
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
-    done = "2000-01-01T00:00:05Z"
+    first, done = "2000-01-01T00:00:01Z", "2000-01-01T00:00:05Z"
     asked = "1999-12-28T09:00:00+00:00"  # a saga resumed days after its request
     verified = "2000-01-01T00:00:03.250000+00:00"
 
@@ -1798,6 +1798,7 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
             "scope_value": value,
             "requester": requester,
             "requested_at": at,
+            "first_at": first,
             "completed_at": done,
             "verified_at": census,
         }
@@ -1817,7 +1818,8 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
     # The ledger's, then the audit's.
     assert [e["id"] for e in erasures] == ["e-1", "e-s", "e-t"]
     (older,) = [e for e in erasures if e["id"] == "e-t"]
-    assert older["requested_at"] == older["at"] == "2000-01-01T00:00:05+00:00"
+    assert older["requested_at"] == "2000-01-01T00:00:01+00:00"
+    assert older["at"] == "2000-01-01T00:00:05+00:00"
     assert older["verified_at"] == ""
     (session,) = [e for e in erasures if e["id"] == "e-s"]
     assert session == {
@@ -1849,7 +1851,9 @@ def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_hold
 ) -> None:
     """Read from its receipts, as one the ledger no longer holds: once the ledger's parts
     merge it keeps one row of a saga, which a run the recovery worker took over may have
-    written last. One with no receipt names none, and neither does any other scope's."""
+    written last. One with no receipt names none, and neither does any other scope's. One
+    the ledger no longer holds is requested at the earliest time a receipt names, or at
+    its first receipt's when that is earlier: an older build's receipt names none."""
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
 
     def row(erasure_id: str, verified: str | None) -> dict[str, Any]:
@@ -1870,15 +1874,21 @@ def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_hold
 
     out = tmp_path / "carry.jsonl"
     receipt = {"id": "e-s", "org": "o", "scope_value": scope, "requester": "u1"}
-    receipt |= {"requested_at": "", "completed_at": "2000-01-01 00:00:00.000"}
+    receipt |= {"requested_at": None, "first_at": "2000-01-01 00:00:00.000"}
+    receipt |= {"completed_at": "2000-01-01 00:00:00.000"}
     # As `FORMAT JSONEachRow` streams a `DateTime64(6, 'UTC')`; the ledger row's is stale.
     receipt |= {"verified_at": "1999-12-31 23:59:58.125000"}
     ledger = [row("e-s", "1999-12-31 23:00:00"), row("e-u", "1999-12-31 23:59:00")]
-    ch = _store(ledger=ledger, sessions=[receipt])
+    older = receipt | {"id": "e-o", "first_at": "1999-12-31 23:50:00.000", "verified_at": None}
+    named = older | {"id": "e-n", "requested_at": "1999-12-31 23:40:00.000000"}
+    ch = _store(ledger=ledger, sessions=[receipt, older, named])
     assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 0
     lines = [json.loads(line) for line in out.read_text().splitlines()[1:]]
     erasures = {e["id"]: e for e in lines if e["kind"] == "erasure"}
     assert erasures["e-s"]["verified_at"] == "1999-12-31T23:59:58.125000+00:00"
+    assert erasures["e-o"]["requested_at"] == "1999-12-31T23:50:00+00:00"
+    assert erasures["e-n"]["requested_at"] == "1999-12-31T23:40:00+00:00"
+    assert erasures["e-o"]["at"] == "2000-01-01T00:00:00+00:00"
     assert erasures["e-u"]["verified_at"] == ""
     assert "verified_at" not in erasures["e-1"]
 
@@ -3119,9 +3129,11 @@ def test_the_session_receipts_read_keeps_the_last_run_of_each_id() -> None:
     """On clickhouse-local, against audit_log as schema.sql has it. A completed row that
     failed after a session saga's receipt, or an apply's rerun, runs the saga again, which
     deletes the turns written since and writes another receipt under its id: the last
-    stands, with the requester and request time the first names. Its census time is the
-    latest of any run's: a run the recovery worker took over may write its receipt last.
-    One an older build wrote names none, and neither does a saga that has one."""
+    stands, with the requester the first names. Its request time is the earliest any
+    receipt names, beside its first receipt's time: an older build's names none, and a
+    later run's names the request's, or an apply's own time. Its census time is the latest
+    of any run's: a run the recovery worker took over may write its receipt last. One an
+    older build wrote names none, and neither does a saga that has one."""
     from server.observability.audit import audit_row
     from tests.unit import clickhouse_local
 
@@ -3179,29 +3191,68 @@ def test_the_session_receipts_read_keeps_the_last_run_of_each_id() -> None:
             verified="2026-01-04T09:59:00+00:00",
         ),
         receipt("e-5", "2026-01-04 10:05:00", ""),
+        # An older build's run, then this build's recovery run of the saga.
+        receipt("e-6", "2026-01-05 10:00:00", ""),
+        receipt(
+            "e-6",
+            "2026-01-05 11:00:00",
+            "2026-01-05T09:30:00+00:00",
+            verified="2026-01-05T10:59:00+00:00",
+        ),
+        receipt("e-7", "2026-01-06 10:00:00", ""),
+        receipt("e-7", "2026-01-06 12:00:00", ""),
+        # An apply's rerun, then a run of the saga's own checkpoint in the copy.
+        receipt("e-8", "2026-01-07 10:00:00", "2026-01-07T09:55:00+00:00", "restore-carry"),
+        receipt("e-8", "2026-01-07 11:00:00", "2026-01-07T08:00:00+00:00"),
     ]
     rows = clickhouse_local.run(setup, restore_carry._SESSION_ERASURES)
     got = [
-        (r["id"], r["requester"], r["requested_at"], r["completed_at"][:19], r["verified_at"])
+        (
+            r["id"],
+            r["requester"],
+            (r["requested_at"] or "")[:19],
+            r["first_at"][:19],
+            r["completed_at"][:19],
+            r["verified_at"],
+        )
         for r in rows
     ]
     assert got == [
-        ("e-2", "u1", "", "2026-01-01 00:10:00", None),
+        ("e-2", "u1", "", "2026-01-01 00:10:00", "2026-01-01 00:10:00", None),
         (
             "e-1",
             "u1",
-            "2025-12-28T09:00:00+00:00",
+            "2025-12-28 09:00:00",
+            "2026-01-01 00:00:05",
             "2026-01-02 00:00:00",
             "2026-01-01 23:59:58.000000",
         ),
         (
             "e-4",
             "u1",
-            "2026-01-03T09:00:00+00:00",
+            "2026-01-03 09:00:00",
+            "2026-01-03 10:00:00",
             "2026-01-03 10:05:00",
             "2026-01-03 09:59:00.000000",
         ),
-        ("e-5", "u1", "2026-01-04T09:00:00+00:00", "2026-01-04 10:05:00", None),
+        (
+            "e-5",
+            "u1",
+            "2026-01-04 09:00:00",
+            "2026-01-04 10:00:00",
+            "2026-01-04 10:05:00",
+            None,
+        ),
+        ("e-6", "u1", "2026-01-05 09:30:00", "2026-01-05 10:00:00", "2026-01-05 11:00:00", None),
+        ("e-7", "u1", "", "2026-01-06 10:00:00", "2026-01-06 12:00:00", None),
+        (
+            "e-8",
+            "restore-carry",
+            "2026-01-07 08:00:00",
+            "2026-01-07 10:00:00",
+            "2026-01-07 11:00:00",
+            None,
+        ),
     ]
 
 

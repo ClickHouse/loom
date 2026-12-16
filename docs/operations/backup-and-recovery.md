@@ -815,11 +815,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   again, which deletes a turn written since that the copy holds. The apply
   writes its receipt and completed row in the copy, so the recovery worker resumes no
   checkpoint the backup copied, whose census would count those turns and run the steps
-  again. When the completed row is not written, the apply fails the entry: run it again
-  before starting the deployment. The apply writes a checkpoint of every step before the
-  receipt, and marks the receipt `carried`, so a run of the saga from that checkpoint, with
-  no run begun since, as the recovery worker's once the deployment starts, writes the
-  completed row and runs no step. A restore of a backup taken before the apply replaces the
+  again. When the receipt or the completed row is not written, the apply fails the entry:
+  run it again before starting the deployment. The apply writes a checkpoint of every step
+  that carries the census time before the receipt, so a run of the saga from that
+  checkpoint while it is the saga's latest row, as the recovery worker's once the
+  deployment starts, writes the receipt and the completed row and runs no step; while the
+  receipt cannot be written, the worker writes nothing and tries again on its next pass. A
+  restore of a backup taken before the apply replaces the
   checkpoint: the saga's runs there count the session again and run the steps its census
   reopens. A delete of the session while the checkpoint is open opens a saga of its own. A checkpoint after the backup's end says the store is not
   that backup's copy, and a Lite copy of a stopped directory shows none. One an apply of

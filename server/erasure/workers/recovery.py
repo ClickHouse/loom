@@ -254,7 +254,9 @@ async def _resume_one(
             # out.status == "failed" already wrote its own checkpoint (step
             # reason + census tail); the row keeps getting picked up until
             # max_attempts. "in_progress": another run of the saga holds a step's
-            # claim and is still working, and writes the row itself.
+            # claim and is still working, and writes the row itself; or the receipt of
+            # a saga `restore-carry apply` checkpointed was not written, and the next
+            # pass runs from that checkpoint again (`saga._record_carried`).
             last_error = out.failure_reason or last_error
             completed_now |= set(out.steps_completed or [])
     except Exception as e:
