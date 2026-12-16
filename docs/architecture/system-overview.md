@@ -204,7 +204,7 @@ named also gets the call's `namespace.restricted_access` audit row when it is re
 the gate wrote none for it (`gates.handled`): once the handler has answered or failed, before
 the ledger row is built, and never for a call answered as for an id no namespace holds. Until
 a handler has named that
-namespace, the row keeps, of the call's arguments, only the measurements, counts, flags,
+namespace, the ledger row keeps, of the call's arguments, only the measurements, counts, flags,
 modes and fixed words (`limit`, `kind`, `role`, `status` and the like, listed in
 `event_args.UNPLACED_ROW_KEYS`). That is the row of an op addressed by a row's id, of an op
 that skips the gate's namespace check and names a namespace in one of its input fields

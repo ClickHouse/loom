@@ -53,6 +53,8 @@ from server.transport import gates
 from server.transport import mcp as mcp_mod
 from tests.unit.nesting_transports import Transports, probe, tool, wire
 from tests.unit.test_ledger_row_handler_namespace import (
+    _MID,
+    _UNHELD,
     _a_key_dropped_at_a_past_time,
     _a_key_first_written_after_the_time_asked,
     _a_key_outside_the_read_scope_at_a_past_time,
@@ -73,8 +75,7 @@ _VERIFY = dataclasses.replace(OPERATIONS_BY_NAME["memory.verify"], audit=False)
 _APPLY = OPERATIONS_BY_NAME["memory.apply_everywhere"]
 _AUDIT_LIST = OPERATIONS_BY_NAME["audit.list"]
 
-_MID = "11111111-1111-1111-1111-111111111111"  # held by `n`, which is restricted
-_UNHELD = "22222222-2222-2222-2222-222222222222"  # an id no namespace holds
+# `_MID` is held by `n`, which is restricted; no namespace holds `_UNHELD`.
 _PLAIN = "44444444-4444-4444-4444-444444444444"  # held by `home`, which is not restricted
 _VAULTED = "55555555-5555-5555-5555-555555555555"  # held by `vault`, which the token does not name
 _HOLDERS = {_MID: ["n"], _PLAIN: ["home"], _VAULTED: ["vault"]}
