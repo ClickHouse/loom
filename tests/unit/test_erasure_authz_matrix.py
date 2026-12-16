@@ -577,6 +577,77 @@ async def test_a_session_erasure_waits_for_every_replica_to_know_the_scope(
     assert refused.value.status_code == 503
 
 
+def _speaker(namespaces: list[str]) -> str:
+    return json.dumps(
+        {
+            "namespaces": namespaces,
+            "identifiers": {"emails": ["ana@acme.com"], "slack_user_ids": [], "speaker_names": []},
+            "selection": {ns: {} for ns in namespaces},
+            "preview_turns": {ns: {} for ns in namespaces},
+        }
+    )
+
+
+async def test_a_speaker_erasure_waits_for_every_replica_to_know_the_scope(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _fleet_behind(*a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_behind)
+    set_current_auth(PRINCIPALS["admin"])
+    with pytest.raises(LoomServerError) as refused:
+        await handlers.handle_erasure_request(
+            ErasureRequestInput(
+                org="o",
+                scope_type="speaker",
+                scope_value=_speaker(["A"]),
+                requester="r",
+                preview_sha256="a" * 64,
+            )
+        )
+    assert refused.value.status_code == 503
+    assert refused.value.code == "OVERLOADED"
+
+
+async def test_a_reference_waits_for_every_replica_to_store_it(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _fleet_behind(*a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_behind)
+    set_current_auth(PRINCIPALS["admin"])
+    with pytest.raises(LoomServerError) as refused:
+        await handlers.handle_erasure_request(
+            ErasureRequestInput(
+                org="o", scope_type="namespace", scope_value="A", requester="r", reference="T-1"
+            )
+        )
+    assert refused.value.status_code == 503
+
+
+async def test_a_speaker_erasure_of_several_namespaces_needs_an_org_admin(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def request(who: str, namespaces: list[str]) -> str:
+        set_current_auth(PRINCIPALS[who])
+        return await _outcome(
+            handlers.handle_erasure_request(
+                ErasureRequestInput(
+                    org="o",
+                    scope_type="speaker",
+                    scope_value=_speaker(namespaces),
+                    requester="r",
+                    preview_sha256="a" * 64,
+                )
+            )
+        )
+
+    assert await request("admin", ["A", "B"]) == "403"
+    assert await request("writer", ["A"]) == "403"
+
+
 async def test_status_of_session_saga_requester_or_namespace_admin(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

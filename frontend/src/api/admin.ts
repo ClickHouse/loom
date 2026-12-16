@@ -632,6 +632,12 @@ export interface ErasureListRow extends ErasureHoldFields {
   /** Rows tombstoned by this erasure that were later restored. Non-zero
    *  means "completed" status overstates what's actually erased. */
   reversals_count: number;
+  /** The request's ticket id; '' when none was given (absent from a server a release behind). */
+  reference?: string;
+  /** A speaker erasure's counts; null for other scopes. */
+  documents_rewritten?: number | null;
+  turns_removed?: number | null;
+  decisions_purged?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::WaitingOnHold`: documents of an erasure a
@@ -664,13 +670,15 @@ export interface ErasureHoldFields {
  *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
-  opts: { limit?: number; status?: ErasureListRow["status"] } & RequestOpts = {},
+  opts: { limit?: number; status?: ErasureListRow["status"]; personEmail?: string } & RequestOpts = {},
 ): Promise<{ rows: ErasureListRow[] }> {
   const body: Record<string, unknown> = {
     org: id.org,
     limit: opts.limit ?? 50,
   };
   if (opts.status) body["status"] = opts.status;
+  // The speaker erasures of the person with this email (admins; the server matches its hash).
+  if (opts.personEmail) body["person_email"] = opts.personEmail;
   return post("/v1/erasure.list", body, opts.signal);
 }
 
@@ -731,6 +739,18 @@ export interface ErasureStatus extends ErasureHoldFields {
   sources_without_reader?: SourceWithoutReader[] | null;
   /** The list above is cut: more sources exist than it names. */
   sources_without_reader_truncated?: boolean;
+  /** The request's ticket id; '' when none was given. */
+  reference?: string;
+  /** A speaker erasure's counts (null for other scopes). */
+  documents_rewritten?: number | null;
+  turns_removed?: number | null;
+  titles_rewritten?: number | null;
+  titles_kept?: number | null;
+  decisions_purged?: number | null;
+  decisions_outside_scope?: number | null;
+  found_after_preview?: number | null;
+  name_only_not_erased?: number | null;
+  deleted_documents_purged?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::SourceWithoutReader`. */

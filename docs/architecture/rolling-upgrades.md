@@ -7443,6 +7443,26 @@ full stop covers it.
      `tests/unit/test_admin_diagnostics_restricted_namespaces.py` check N's side, and the
      mixed-version gate does not check this rule.
 
+386. **Speaker erasure** (migration 261: `loom.speaker_suppressions`,
+     `loom.speaker_erasure_items` and the `reference` and `detail` columns of
+     `loom.erasure_requests`; Postgres migration 070, `loom.speaker_erasure_items`): rule 3.
+     N-1's `ScopeType` refuses `speaker`, and its recovery checkpoints a row without
+     `reference` and `detail`. N writes a speaker scope only once every live replica runs
+     migration 261 (`machines.fleet_at(SPEAKER_ERASURE_MIGRATION)`); until then
+     `erasure.request` with `scope_type: "speaker"` answers 503 `OVERLOADED` with
+     `retry_after_s` 30, and so does a request of any scope with a non-empty `reference`.
+     The SDKs, the CLI and the dashboard show the server's words. After a rollback below
+     N, N-1 reads an unfinished speaker row as an unknown scope that may reach every
+     namespace: intake in the whole org waits until its recovery worker abandons the
+     saga. N-1 applies no suppression entry, so a sync turn, an upload, a turn backfill
+     or a move it runs stores the erased person's turns again, and its release of a hold
+     runs no speaker runner, so those wait rows stay `waiting` until N runs again. Repeat
+     the erasure once N serves. `knowledge.move`'s `suppressed` reason and
+     `suppression_entry`, and the speaker counts of `erasure.status` and `erasure.list`,
+     are N's. The tables stay after a rollback, and N-1 never reads them.
+     `tests/unit/test_erasure_authz_matrix.py` checks both gates; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

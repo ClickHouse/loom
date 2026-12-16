@@ -145,7 +145,7 @@ describe("ErasuresPanel", () => {
       within(dialog)
         .getAllByRole("radio")
         .map((r) => r.getAttribute("aria-label")),
-    ).toEqual(["This namespace", "Preview a person's words in meetings and chats"]);
+    ).toEqual(["This namespace", "A person's words in meetings and chats"]);
     expect(within(dialog).getByRole("radio", { name: "This namespace" })).toBeChecked();
     expect(within(dialog).queryByRole("checkbox")).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
@@ -223,12 +223,10 @@ describe("ErasuresPanel", () => {
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
     const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-    await userEvent.click(
-      within(dialog).getByRole("radio", { name: "Preview a person's words in meetings and chats" }),
-    );
+    await userEvent.click(within(dialog).getByRole("radio", { name: "A person's words in meetings and chats" }));
     expect(
       within(dialog).getByText(
-        "Lists where this person's words are and what an erasure would change. Nothing is changed.",
+        "Removes one person's turns and messages from meeting transcripts and Slack threads, and the decisions that quote them. Does not remove their memories, documents or agent conversations: use 'One user, across the org'.",
       ),
     ).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
@@ -296,7 +294,9 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).getByRole("radio", { name: "One user, across the org" })).toBeChecked();
     expect(within(dialog).queryByRole("radio", { name: "This namespace" })).toBeNull();
     expect(
-      within(dialog).getByText(/Does not remove what this person said in meetings or Slack threads\./),
+      within(dialog).getByText(
+        /Does not remove what this person said in meetings or Slack threads: use 'A person's words in meetings and chats'\./,
+      ),
     ).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
@@ -758,5 +758,75 @@ describe("ErasuresPanel", () => {
     expect(await within(dialog).findByText("Left behind, in namespaces you can read")).toBeInTheDocument();
     expect(within(dialog).getByText("Nothing")).toBeInTheDocument();
     expect(screen.queryByText(/on legal hold/)).toBeNull();
+  });
+
+  describe("speaker erasures", () => {
+    const scope = JSON.stringify({
+      namespaces: ["ns1"],
+      identifiers: { emails: 2, slack_user_ids: 0, speaker_names: 1 },
+    });
+    const SPEAKER_ROW: ErasureListRow = {
+      ...ROW,
+      scope_type: "speaker",
+      scope_value: scope,
+      requester: "person:abc",
+      reference: "PRIV-4411",
+      documents_rewritten: 22,
+      turns_removed: 312,
+      decisions_purged: 9,
+    };
+
+    it("lists a speaker erasure by its identifiers, reference and counts, and its requester hashed", async () => {
+      vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [SPEAKER_ROW] });
+      render(<ErasuresPanel />);
+      expect(await screen.findByText("Speaker · a person (2 emails, 1 name)")).toBeInTheDocument();
+      expect(screen.getByText("22 documents, 312 turns, 9 decisions")).toBeInTheDocument();
+      expect(screen.getByText("PRIV-4411")).toBeInTheDocument();
+      expect(screen.getAllByText("The person (hashed)").length).toBeGreaterThan(0);
+      expect(screen.queryByText(/person:abc/)).toBeNull();
+    });
+
+    it("finds the speaker erasures of one email for an admin", async () => {
+      signIn(["writer"], "admin");
+      render(<ErasuresPanel />);
+      const field = await screen.findByRole("textbox", { name: "Find by email" });
+      expect(field).toHaveAccessibleDescription("Loom matches the email's hash; it does not store the email.");
+      await userEvent.type(field, "ana@acme.com");
+      await userEvent.click(screen.getByRole("button", { name: "Find" }));
+      await waitFor(() =>
+        expect(api.listErasures).toHaveBeenLastCalledWith(
+          { org: "dev" },
+          expect.objectContaining({ personEmail: "ana@acme.com" }),
+        ),
+      );
+      expect(await screen.findByText("No speaker erasure of this email")).toBeInTheDocument();
+    });
+
+    it("details a speaker erasure's counts", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        requester: "human:dana@acme.com",
+        reference: "PRIV-4411",
+        documents_rewritten: 22,
+        turns_removed: 312,
+        titles_rewritten: 3,
+        titles_kept: 1,
+        decisions_purged: 9,
+        decisions_outside_scope: 2,
+        found_after_preview: 1,
+        name_only_not_erased: 2,
+        deleted_documents_purged: 2,
+      });
+      expect(within(dialog).getByText("Speaker · a person (2 emails, 1 name)")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText(
+          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted",
+        ),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByText("Deleted documents purged")).toBeInTheDocument();
+      expect(within(dialog).getByText(/2 decisions that quote this person are in namespaces/)).toBeInTheDocument();
+    });
   });
 });

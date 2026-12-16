@@ -5275,6 +5275,8 @@ export interface ErasureListInput {
   limit?: number;
   status?: "in_progress" | "completed" | "failed" | null;
   cursor?: string | null;
+  /** Find speaker erasures of the person with this email (admins; Loom matches the email's hash and stores no email). Anyone else gets no rows. */
+  person_email?: string;
 }
 
 export interface ErasureListRow {
@@ -5293,6 +5295,10 @@ export interface ErasureListRow {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  reference?: string;
+  documents_rewritten?: number | null;
+  turns_removed?: number | null;
+  decisions_purged?: number | null;
 }
 
 export interface WaitingOnHold {
@@ -5310,13 +5316,17 @@ export interface ErasureListOutput {
 
 export interface ErasureRequestInput {
   org: string;
-  scope_type: "user_id" | "namespace" | "namespace_list" | "session";
+  scope_type: "user_id" | "namespace" | "namespace_list" | "session" | "speaker";
   scope_value: string;
   /** email or service account that requested the erasure */
   requester: string;
   urgency?: "normal" | "urgent";
   purge?: boolean;
   external?: boolean;
+  /** For scope_type speaker: the preview_sha256 erasure.speaker_preview answered for this selection; required there, refused for every other scope. */
+  preview_sha256?: string;
+  /** The request's ticket id, shown in erasure.list and erasure.status; never a name or an email. */
+  reference?: string;
 }
 
 export interface ErasureStepResult {
@@ -5494,6 +5504,16 @@ export interface ErasureStatusOutput {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  reference?: string;
+  documents_rewritten?: number | null;
+  turns_removed?: number | null;
+  titles_rewritten?: number | null;
+  titles_kept?: number | null;
+  decisions_purged?: number | null;
+  decisions_outside_scope?: number | null;
+  found_after_preview?: number | null;
+  name_only_not_erased?: number | null;
+  deleted_documents_purged?: number | null;
 }
 
 export interface ExtractionPolicyClearInput {
@@ -8422,7 +8442,8 @@ export interface KnowledgeMoveInput {
 export interface KnowledgeMoveResult {
   source_uri: string;
   moved?: boolean;
-  reason?: "" | "not_found" | "exists" | "synced" | "busy" | "erased";
+  reason?: "" | "not_found" | "exists" | "synced" | "busy" | "erased" | "suppressed";
+  suppression_entry?: string;
 }
 
 export interface KnowledgeMoveOutput {

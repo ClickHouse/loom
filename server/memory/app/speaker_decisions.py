@@ -13,15 +13,19 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
+from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quotes_person
 from server.knowledge.domain.discussion import normalize_name
+from server.memory.app import decision_purge
 from server.memory.app.decision_lineage import frozen_by, served
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_statement import alternatives
 from server.memory.domain.lineage import LineageEdge, MemoryKey
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import MemoryRow, memory_rows_by_identity_keys, records
+from server.memory.store import decision_purge as purge_store
 from server.memory.store import decision_sources as store
 
 _SERVED_EDGES = ("live", "kept")
@@ -77,7 +81,7 @@ async def find_decisions(
     *,
     person_labels: Mapping[str, frozenset[str]],
     person_turn_ids: Mapping[str, tuple[int, frozenset[int]]],
-    needles: frozenset[tuple[str, ...]],
+    needles: Needles,
     include_naming: bool,
 ) -> list[FoundDecision]:
     """The served decisions mined from the documents of `runs` (address -> the person's
@@ -129,7 +133,7 @@ def _judged(
     runs: Mapping[str, set[tuple[str, ...]]],
     person_labels: Mapping[str, frozenset[str]],
     person_turn_ids: Mapping[str, tuple[int, frozenset[int]]],
-    needles: frozenset[tuple[str, ...]],
+    needles: Needles,
     include_naming: bool,
 ) -> list[FoundDecision]:
     texts = _texts(record, edges)
@@ -177,3 +181,62 @@ def _value_text(row: MemoryRow) -> str:
 
 
 __all__ = ["OUTCOME_CHARS", "FoundDecision", "citing_counts", "find_decisions"]
+
+
+# ---- What a speaker erasure does to the decisions it found ----
+
+PURGE_BATCH = 500  # not a setting: keys one purge_decisions call takes
+
+
+async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> int:
+    """Every version and copy of these decisions, frozen ones included, in batches; the
+    vectors are rebuilt at the next hourly audit. `purge_decisions` takes its own fence,
+    so the caller holds none. Idempotent. The keys confirmed purged."""
+    wanted = sorted(set(keys))
+    done = 0
+    for i in range(0, len(wanted), PURGE_BATCH):
+        done += await decision_purge.purge_decisions(
+            org,
+            wanted[i : i + PURGE_BATCH],
+            cause="erasure",
+            pass_id=erasure_id,
+            vectors="now",
+        )
+    return done
+
+
+async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
+    """What the recorded decision keys still hold: rows of `loom.memory` and
+    `loom.memory_versions` (`decisions:loom.memory`) and edges not yet written deleted
+    (`decisions:loom.decision_sources`). A key with nothing left counts nothing."""
+    by_ns: dict[str, list[str]] = defaultdict(list)
+    for k in keys:
+        by_ns[k[0]].append(k[4])
+    out: dict[str, int] = defaultdict(int)
+    for ns, names in sorted(by_ns.items()):
+        for start in range(0, len(names), PURGE_BATCH):
+            part = sorted(set(names[start : start + PURGE_BATCH]))
+            left = await purge_store.residue(org, ns, part, {})
+            out["decisions:loom.memory"] += sum(left.values())
+    edges = await store.edges_of_decisions(org, sorted(set(keys)))
+    out["decisions:loom.decision_sources"] += sum(
+        1 for found in edges.values() for e in found if e.state in _SERVED_EDGES
+    )
+    return {t: n for t, n in out.items() if n}
+
+
+async def late_edges(
+    org: str, doc_namespace: str, revisions: Mapping[str, int], since: datetime
+) -> list[MemoryKey]:
+    """The decisions mined, after `since`, from a document of `revisions` (address -> the
+    revision the erasure rewrote) at or below that revision: an extraction that read the
+    text before the rewrite. Whatever they quote, they go."""
+    if not revisions:
+        return []
+    out: set[MemoryKey] = set()
+    for e in await store.edges_of_documents(org, doc_namespace, sorted(revisions)):
+        if e.state not in _SERVED_EDGES or e.changed_at is None:
+            continue
+        if e.doc_revision <= revisions[e.source_uri] and e.changed_at > since:
+            out.add(e.key)
+    return sorted(out)

@@ -286,6 +286,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "knowledge_reports.delete",
         (("OTHER", "INSERT"), (D, "loom.knowledge_reports"), (D, "loom._migration_lock")),
     ),
+    ("speaker_suppressions.delete", ((L, "loom.speaker_suppressions"),)),
     (
         "corrections.delete",
         (("OTHER", "INSERT"), (D, "loom.corrections"), (D, "loom._migration_lock")),

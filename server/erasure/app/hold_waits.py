@@ -25,7 +25,11 @@ from server.core import ch
 from server.core.errors import HoldsUnreadableError, OverloadedError
 from server.core.logging_config import log_value
 from server.erasure.domain.held_scope import ERASABLE_PAGE, FilterOverflow
-from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION, parse_namespace_list
+from server.erasure.domain.scopes import (
+    HOLD_WAITS_MIGRATION,
+    parse_namespace_list,
+    speaker_fence_of,
+)
 from server.erasure.store import census, steps_held
 from server.erasure.store import hold_waits as store
 from server.erasure.store.mutations import (
@@ -200,7 +204,7 @@ async def holds_partial(
     auth = auth_context.current_auth()
     if auth is None:
         return False
-    if scope_type in ("namespace", "namespace_list"):
+    if scope_type in ("namespace", "namespace_list", "speaker"):
         return any(ns not in admitted for ns in _scope_namespaces(scope_type, scope_value))
     if scope_type != "user_id":
         return False
@@ -214,6 +218,11 @@ def _scope_namespaces(scope_type: str, scope_value: str) -> list[str]:
         return [scope_value]
     if scope_type == "namespace_list":
         return parse_namespace_list(scope_value)
+    if scope_type == "speaker":
+        try:  # the stored form, or the fence form a ledger page reads
+            return list(speaker_fence_of(scope_value).namespaces)
+        except ValueError:
+            return []
     return []
 
 
@@ -468,7 +477,7 @@ RELEASE_RUNNERS: dict[str, ReleaseRunner] = {
     "user_id": ReleaseRunner(run=_run_user_docs),
 }
 # Modules whose import adds a runner of their own scope type to RELEASE_RUNNERS.
-RUNNER_MODULES: tuple[str, ...] = ()
+RUNNER_MODULES: tuple[str, ...] = ("server.erasure.app.speaker_saga",)
 _loaded = False
 
 

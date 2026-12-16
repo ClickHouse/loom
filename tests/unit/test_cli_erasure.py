@@ -397,3 +397,297 @@ def test_a_preview_names_the_person_and_where_to_look(capsys: pytest.CaptureFixt
     assert _run(capsys, "--email", "ana@acme.com")[0] == 2
     assert _run(capsys, "--namespace", "eng")[0] == 2
     assert _run(capsys, "--namespace", "eng", "--email", "a@b.c", "--skip-document", "nope")[0] == 2
+
+
+# ============================================================
+# loom erasure speaker erase, status and list
+# ============================================================
+
+
+def _saved(tmp_path: Path, answer: dict[str, Any]) -> Path:
+    path = tmp_path / "ana.json"
+    request = {"namespaces": ["eng"], "identifiers": {"emails": ["ana@acme.com"]}}
+    path.write_text(
+        json.dumps({"v": 1, "server": "", "org": "acme", "request": request, "answer": answer})
+    )
+    return path
+
+
+class _Spy:
+    def __init__(self, answer: dict[str, Any] | Exception) -> None:
+        self.answer = answer
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(self, client: Any, preview: Any, **kw: Any) -> dict[str, Any]:
+        self.calls.append({"preview": preview, **kw})
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.fixture
+def erase_spy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    from loom.erasure import ErasureClient
+
+    _wired(monkeypatch, tmp_path, _Wire())
+
+    def install(answer: dict[str, Any] | Exception) -> _Spy:
+        spy = _Spy(answer)
+
+        async def method(self: Any, preview: Any, **kw: Any) -> dict[str, Any]:
+            return await spy(self, preview, **kw)
+
+        monkeypatch.setattr(ErasureClient, "request_speaker_from_preview", method)
+        return spy
+
+    return install
+
+
+def _erase(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
+    code = cli.main(["erasure", "speaker", "erase", *argv])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_erase_sends_the_saved_preview_with_the_flags(
+    erase_spy: Any,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = _saved(tmp_path, _answer(FULL))
+    spy = erase_spy({"erasure_id": "3f1c", "status": "in_progress"})
+    monkeypatch.setattr(
+        "loom.credentials.whoami", lambda profile=None: {"subject": "dana@acme.com"}
+    )
+    code, out, err = _erase(
+        capsys,
+        "--preview-file",
+        str(path),
+        "--keep-title",
+        "eng/zoom://1/rest",
+        "--delete-naming-decisions",
+        "--no-retitle-later",
+        "--reference",
+        "PRIV-4411",
+        "--confirm",
+        "erase",
+    )
+    assert (code, err) == (0, "")
+    [call] = spy.calls
+    assert call["keep_titles"] == ["eng/zoom://1/rest"]
+    assert call["include_naming_decisions"] is True
+    assert call["retitle_later"] is False
+    assert call["requester"] == "dana@acme.com"
+    assert call["reference"] == "PRIV-4411"
+    assert out.splitlines()[-1] == (
+        f"Erasure 3f1c (PRIV-4411) started. Deleted {path}. Follow it with: "
+        "loom erasure status 3f1c"
+    )
+    assert not path.exists()
+
+
+def test_erase_refuses_a_keep_title_the_preview_does_not_list(
+    erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = _saved(tmp_path, _answer(FULL))
+    spy = erase_spy({"erasure_id": "x"})
+    code, _, err = _erase(
+        capsys,
+        "--preview-file",
+        str(path),
+        "--keep-title",
+        "eng/zoom://nope",
+        "--requester",
+        "dana@acme.com",
+        "--confirm",
+        "erase",
+    )
+    assert code == 2
+    assert "keep_titles names no title of this preview: eng/zoom://nope" in err
+    assert spy.calls == []
+
+
+def test_erase_warns_of_unchecked_namespaces_and_name_only_documents_first(
+    erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    many = [
+        _doc(
+            f"zoom://n/{i:02}",
+            match_basis="name_only",
+            matched_names=["Ana R."],
+            selected_names=["Ana R."],
+        )
+        for i in range(60)
+    ]
+    path = _saved(tmp_path, _answer(_block(documents=many), unchecked_namespaces=["a", "b"]))
+    erase_spy({"erasure_id": "x"})
+    code, out, _ = _erase(
+        capsys,
+        "--preview-file",
+        str(path),
+        "--requester",
+        "r",
+        "--confirm",
+        "erase",
+        "--keep-preview",
+    )
+    lines = out.splitlines()
+    assert code == 0
+    assert (
+        lines[0]
+        == "2 namespaces were not checked and are not erased: preview them with --namespace"
+    )
+    assert lines[1].startswith("These match by name only and can be other people")
+    assert sum(1 for line in lines if "eng/zoom://n/" in line) == 50
+    assert lines[52] == (
+        f"10 more name-only documents; see loom erasure speaker preview --from-preview {path} --json"
+    )
+    assert path.exists()
+
+
+def test_erase_needs_the_confirm_word(
+    erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = _saved(tmp_path, _answer(FULL))
+    spy = erase_spy({"erasure_id": "x"})
+    code, _, err = _erase(capsys, "--preview-file", str(path), "--requester", "r")
+    assert code == 2
+    assert "erase needs --confirm erase" in err
+    code, _, _ = _erase(capsys, "--preview-file", str(path), "--requester", "r", "--confirm", "yes")
+    assert code == 2
+    assert spy.calls == []
+    assert path.exists()
+
+
+def test_a_stale_preview_keeps_the_file_and_says_to_preview_again(
+    erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from loom.errors import LoomError
+
+    path = _saved(tmp_path, _answer(FULL))
+    stale = LoomError("stale")
+    stale.code = "PRECONDITION_FAILED"
+    stale.detail = {"code": "PRECONDITION_FAILED", "reason": "preview_stale", "message": "x"}
+    erase_spy(stale)
+    code, _, err = _erase(
+        capsys, "--preview-file", str(path), "--requester", "r", "--confirm", "erase"
+    )
+    assert code == 1
+    assert err.strip() == (
+        "This person's words in a selected document changed since the preview. Preview again: "
+        f"loom erasure speaker preview --from-preview {path} --save {path}"
+    )
+    assert path.exists()
+
+
+STATUS = {
+    "found": True,
+    "erasure_id": "3f1c2b7e",
+    "scope_type": "speaker",
+    "scope_value": json.dumps(
+        {
+            "namespaces": ["eng"],
+            "identifiers": {"emails": 2, "slack_user_ids": 0, "speaker_names": 1},
+        }
+    ),
+    "requester": "human:dana@acme.com",
+    "status": "completed",
+    "requested_at": "2026-12-03T10:12:00",
+    "completed_at": "2026-12-03T10:24:00",
+    "failure_reason": "",
+    "residue": {},
+    "reference": "PRIV-4411",
+    "documents_rewritten": 22,
+    "turns_removed": 312,
+    "titles_rewritten": 3,
+    "titles_kept": 1,
+    "decisions_purged": 9,
+    "decisions_outside_scope": 2,
+    "found_after_preview": 1,
+    "name_only_not_erased": 2,
+    "deleted_documents_purged": 2,
+    "waiting_on_holds": [{"hold_id": "H-7", "namespace": "eng", "documents": 1, "turns": 14}],
+}
+
+
+def test_status_prints_the_speaker_counts_and_names_the_requester_through_actor_text(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from loom import cli_text
+
+    seen: list[str] = []
+    real = cli_text.actor_text
+
+    def spy(actor: str) -> str:
+        seen.append(actor)
+        return real(actor)
+
+    monkeypatch.setattr(cli_text, "actor_text", spy)
+    wired((200, STATUS))
+    code = cli.main(["erasure", "status", "3f1c2b7e"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert seen == ["human:dana@acme.com"]
+    assert "human:" not in out
+    assert out.splitlines() == [
+        "Erasure 3f1c2b7e speaker · a person (2 emails, 1 name) · PRIV-4411",
+        "Status: completed 2026-12-03 10:24 UTC (requested 2026-12-03 10:12 UTC by dana@acme.com)",
+        "Documents rewritten 22 · turns removed 312 · titles rewritten 3 · titles kept 1 · "
+        "decisions deleted 9",
+        "Found after the preview: 1 · not erased (name only, preview again to include): 2",
+        "Deleted documents purged for good: 2",
+        "Decisions in namespaces this erasure could not reach: 2 (an org admin's erasure "
+        "deletes them)",
+        "Left behind: nothing outside legal holds · 1 document waits on H-7 (14 turns)",
+    ]
+
+
+def test_status_of_a_hashed_requester_reads_the_person(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(
+        (
+            200,
+            {
+                **STATUS,
+                "requester": "person:abc",
+                "deleted_documents_purged": 0,
+                "waiting_on_holds": [],
+            },
+        )
+    )
+    cli.main(["erasure", "status", "3f1c2b7e"])
+    out = capsys.readouterr().out
+    assert "by the person (hashed)" in out
+    assert "Deleted documents purged" not in out
+    assert out.splitlines()[-1] == "Left behind: nothing"
+
+
+def test_list_prints_two_lines_a_row_and_sends_the_email(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    row = {
+        "erasure_id": "3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11",
+        "scope_type": "speaker",
+        "scope_value": STATUS["scope_value"],
+        "requester": "human:dana@acme.com",
+        "status": "completed",
+        "requested_at": "2026-12-03T10:12:00",
+        "reference": "PRIV-4411",
+        "documents_rewritten": 22,
+        "turns_removed": 312,
+        "decisions_purged": 9,
+    }
+    wire = wired((200, {"rows": [row], "next_cursor": None, "truncated": False}))
+    code = cli.main(["erasure", "list", "--email", "ana@acme.com"])
+    out = capsys.readouterr().out
+    assert code == 0
+    [(op, body)] = wire.calls
+    assert (op, body["person_email"]) == ("erasure.list", "ana@acme.com")
+    first, second = out.splitlines()
+    assert first.split("  ") == [row["erasure_id"], "completed", "2026-12-03 10:12 UTC", "speaker"]
+    assert second == (
+        "    a person (2 emails, 1 name) · PRIV-4411 · 22 documents, 312 turns, 9 decisions · "
+        "by dana@acme.com"
+    )
