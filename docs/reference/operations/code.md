@@ -1806,6 +1806,7 @@ A maintainer turns decision offers on or off for one repository.
 | `offers` | `bool` | Whether offers are on, as stored. |
 | `previous_offers` | `bool` | Whether offers were on before this call. |
 | `effects` | `CodeRepoPrDecisionsEffects` | Each switch's effect sentence. |
+| `set_at` | `str` | When the switches were last set, ISO-8601 UTC to the millisecond: this call's time when it changed them, else the stored one (empty before the first set). |
 
 ## `code.repo.set_source`
 

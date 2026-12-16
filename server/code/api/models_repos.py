@@ -118,6 +118,9 @@ class CodeRepoPrDecisions(BaseModel):
     # Live undecided trunk decisions read back from merged PRs; null when the count could
     # not be read.
     undecided: int | None = None
+    # When the switches were last set, ISO-8601 UTC to the millisecond; empty before the
+    # first set.
+    set_at: str = ""
 
 
 class CodeRepoSummary(ProjectedRow):
@@ -529,6 +532,9 @@ class CodeRepoSetPrDecisionsOutput(BaseModel):
     previous_offers: bool
     # Each switch's effect sentence.
     effects: CodeRepoPrDecisionsEffects
+    # When the switches were last set, ISO-8601 UTC to the millisecond: this call's time
+    # when it changed them, else the stored one (empty before the first set).
+    set_at: str = ""
 
 
 class CodeRepoRemoveOutput(BaseModel):

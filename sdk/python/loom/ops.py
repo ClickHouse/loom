@@ -11235,6 +11235,7 @@ class CodeRepoSetPrDecisionsOutput(TypedDict, total=False):
     offers: Required[bool]
     previous_offers: Required[bool]
     effects: Required["CodeRepoPrDecisionsEffects"]
+    set_at: NotRequired[str]
 
 
 class CodeRepoPrDecisionsEffects(TypedDict, total=False):
@@ -11446,6 +11447,7 @@ class CodeRepoPrDecisions(TypedDict, total=False):
     offers: NotRequired[bool]
     effects: NotRequired["CodeRepoPrDecisionsEffects"]
     undecided: NotRequired[Optional[int]]
+    set_at: NotRequired[str]
 
 
 class CodeReviewBriefInput(TypedDict, total=False):

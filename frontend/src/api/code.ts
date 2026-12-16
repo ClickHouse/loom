@@ -95,13 +95,15 @@ export interface CodeRepoPrDecisionsEffects {
 }
 
 /** The switches `code.repo.set_pr_decisions` stores on the trunk code namespace `namespace`,
- *  and `undecided`, the live undecided decisions read back from merged PRs (null when the
- *  server could not count them). */
+ *  `undecided`, the live undecided decisions read back from merged PRs (null when the server
+ *  could not count them), and `set_at`, when the switches were last set (ISO-8601 UTC to the
+ *  millisecond; "" before the first set). */
 export interface CodeRepoPrDecisions {
   namespace: string;
   offers: boolean;
   effects: CodeRepoPrDecisionsEffects;
   undecided: number | null;
+  set_at: string;
 }
 
 /** The option (`code.repo.set_documents`) and what the last ingest pass that brought the
@@ -350,6 +352,8 @@ export interface CodeRepoSetPrDecisionsResult {
   offers: boolean;
   previous_offers: boolean;
   effects: CodeRepoPrDecisionsEffects;
+  /** When the switches were last set: this call's time when it changed them, else the stored one. */
+  set_at: string;
 }
 
 /** A maintainer turns the repository's decision offers on or off on its trunk code

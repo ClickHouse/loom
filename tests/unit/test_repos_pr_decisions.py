@@ -128,13 +128,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 async def test_only_maintainers_get_pr_decisions(world: World) -> None:
     """Fails when a caller who does not maintain a repository's trunk sees its switches,
-    a branch row of a maintained trunk lacks them, the switch is not the trunk's stored
-    one, or the count is read per repository."""
+    a branch row of a maintained trunk lacks them, the switch or its time is not the
+    trunk's stored one, or the count is read per repository."""
     world.admin_of = {"code-shop"}
     world.state["code-shop"] = {
         pr_decisions_state.STATE_KEY: {
             "value": "off",
-            "detail": pd.detail_of(pd.PrDecisionsState(offers=False)),
+            "detail": pd.detail_of(pd.PrDecisionsState(offers=False, set_at=datetime(2026, 3, 1))),
         }
     }
     world.counts = {(ORG, "code-shop"): 3}
@@ -145,6 +145,7 @@ async def test_only_maintainers_get_pr_decisions(world: World) -> None:
         got = rows[ns].pr_decisions
         assert got is not None, ns
         assert (got.namespace, got.offers, got.undecided) == ("code-shop", False, 3)
+        assert got.set_at == "2026-03-01T00:00:00.000Z"
         assert got.effects.offers == pd.offers_sentence("acme/shop", "github")
     assert world.counted == [[(ORG, "code-shop")]]
 
@@ -162,7 +163,11 @@ async def test_a_trunk_with_no_switch_row_reads_offers_on(world: World) -> None:
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, repo="acme/site"))
     (row,) = out.repos
     assert row.pr_decisions is not None
-    assert (row.pr_decisions.offers, row.pr_decisions.undecided) == (True, 0)
+    assert (row.pr_decisions.offers, row.pr_decisions.undecided, row.pr_decisions.set_at) == (
+        True,
+        0,
+        "",
+    )
 
 
 async def test_count_failure_leaves_undecided_null(world: World) -> None:

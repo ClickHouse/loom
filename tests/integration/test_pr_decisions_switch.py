@@ -172,8 +172,9 @@ async def _versions(org: str, namespace: str) -> list[int]:
 
 
 async def test_set_and_list_round_trip(trunk: Trunk) -> None:
-    """Fails when the maintainer's switch is not what the listing then shows, or the same
-    switch sent again writes another version of the row."""
+    """Fails when the maintainer's switch or the time it was set is not what the listing
+    then shows, or the same switch sent again writes another version of the row or answers
+    another time."""
     row = await trunk.row(trunk.maintainer)
     assert row["pr_decisions"]["offers"] is True  # no row: on
     assert row["pr_decisions"]["namespace"] == trunk.namespace
@@ -185,12 +186,18 @@ async def test_set_and_list_round_trip(trunk: Trunk) -> None:
         trunk.namespace,
     )
     assert out["effects"]["offers"] == row["pr_decisions"]["effects"]["offers"]
-    assert (await trunk.row(trunk.maintainer))["pr_decisions"]["offers"] is False
+    assert row["pr_decisions"]["set_at"] == "" < out["set_at"]
+    listed = (await trunk.row(trunk.maintainer))["pr_decisions"]
+    assert (listed["offers"], listed["set_at"]) == (False, out["set_at"])
     written = await _versions(trunk.org, trunk.namespace)
     assert len(written) == 1
 
     again = await trunk.ok(trunk.maintainer, "code.repo.set_pr_decisions", offers=False)
-    assert (again["offers"], again["previous_offers"]) == (False, False)
+    assert (again["offers"], again["previous_offers"], again["set_at"]) == (
+        False,
+        False,
+        out["set_at"],
+    )
     assert await _versions(trunk.org, trunk.namespace) == written
 
     on = await trunk.ok(trunk.maintainer, "code.repo.set_pr_decisions", offers=True)

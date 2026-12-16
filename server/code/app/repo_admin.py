@@ -1423,12 +1423,14 @@ async def handle_code_repo_set_pr_decisions(
         wanted = prev  # nothing written: the stored times stay
     else:
         await pr_decisions_state.write_state(input.org, trunk, wanted)
+    shown = pr_decisions_state.view(cfg, trunk, wanted, undecided=None)
     return CodeRepoSetPrDecisionsOutput(
         org=input.org,
         namespace=trunk,
         offers=wanted.offers,
         previous_offers=prev.offers,
-        effects=pr_decisions_state.view(cfg, trunk, wanted, undecided=None).effects,
+        effects=shown.effects,
+        set_at=shown.set_at,
     )
 
 

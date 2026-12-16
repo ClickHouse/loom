@@ -109,21 +109,22 @@ async def test_branch_namespace_is_422_naming_the_trunk(states: _States) -> None
 
 async def test_same_switch_writes_nothing(states: _States) -> None:
     """Fails when the same switch sent again writes a row, or the answer misstates what
-    was stored before."""
+    was stored before or when."""
     stored = pd.detail_of(pd.switched(pd.DEFAULT, True, None, now=datetime(2026, 3, 1, 12)))
     states.rows[(ORG, TRUNK, pr_decisions_state.STATE_KEY)] = {"value": "on", "detail": stored}
     out = await _ask(offers=True)
     assert states.writes == []
     assert (out.offers, out.previous_offers, out.namespace) == (True, True, TRUNK)
+    assert out.set_at == "2026-03-01T12:00:00.000Z"
     # no row at all reads as on: turning it on writes nothing either
     states.rows.clear()
     out = await _ask(offers=True)
-    assert states.writes == [] and out.previous_offers is True
+    assert states.writes == [] and out.previous_offers is True and out.set_at == ""
 
 
 async def test_offers_off_keeps_read_back_off(states: _States) -> None:
     """Fails when turning offers off writes another row than the trunk's `pr_decisions`,
-    turns read-back on, or answers without the effect sentence."""
+    turns read-back on, or answers without the effect sentence or the time it stored."""
     out = await _ask(offers=False)
     assert (out.offers, out.previous_offers) == (False, True)
     assert out.effects.offers == pd.offers_sentence("acme/shop", "github")
@@ -135,7 +136,7 @@ async def test_offers_off_keeps_read_back_off(states: _States) -> None:
         False,
         None,
     )
-    assert written["set_at"]
+    assert written["set_at"] and written["set_at"] == out.set_at
     # read back as stored, then on again
     assert (await pr_decisions_state.read_state(ORG, TRUNK)).offers is False
     out = await _ask(offers=True)

@@ -16619,6 +16619,11 @@ fn code_repo_set_pr_decisions() {
     let value: clickhouse_loom::CodeRepoSetPrDecisionsOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"offers\":false,\"previous_offers\":false,\"effects\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["set_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_pr_decisions:set_at"
+    );
 }
 #[test]
 fn code_index_errors() {

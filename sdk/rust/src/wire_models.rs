@@ -21117,6 +21117,8 @@ pub struct CodeRepoSetPrDecisionsOutput {
     pub offers: bool,
     pub previous_offers: bool,
     pub effects: CodeRepoPrDecisionsEffects,
+    #[serde(default = "default_code_repo_set_pr_decisions_output_set_at")]
+    pub set_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21476,6 +21478,8 @@ pub struct CodeRepoPrDecisions {
     pub effects: CodeRepoPrDecisionsEffects,
     #[serde(default = "default_code_repo_pr_decisions_undecided")]
     pub undecided: Option<Integer>,
+    #[serde(default = "default_code_repo_pr_decisions_set_at")]
+    pub set_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102475,6 +102479,9 @@ fn default_code_repo_set_documents_output_previous_body_marks(
 fn default_code_repo_pr_decisions_effects_offers() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_repo_set_pr_decisions_output_set_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_repo_set_source_output_tracker_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -102564,6 +102571,9 @@ fn default_code_repo_pr_decisions_effects() -> CodeRepoPrDecisionsEffects {
 }
 fn default_code_repo_pr_decisions_undecided() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_code_repo_pr_decisions_set_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_repos_output_self_service() -> bool {
     serde_json::from_str("true").expect("schema default")

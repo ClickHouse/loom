@@ -11,6 +11,7 @@ from server.code.api.models_repos import CodeRepoPrDecisions, CodeRepoPrDecision
 from server.code.domain import pr_decisions as pd
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import CodeRepo
+from server.core.datetimes import iso_utc_ms
 
 STATE_KEY: Final = "pr_decisions"
 
@@ -37,7 +38,8 @@ async def write_state(org: str, trunk: str, state: pd.PrDecisionsState) -> None:
 def view(
     cfg: RepoConfig, trunk: str, state: pd.PrDecisionsState, *, undecided: int | None
 ) -> CodeRepoPrDecisions:
-    """What the card and the op answer: the offers switch, its sentence, the count."""
+    """What the card and the op answer: the offers switch, its sentence, the count, and
+    when the switches were set."""
     return CodeRepoPrDecisions(
         namespace=trunk,
         offers=state.offers,
@@ -45,4 +47,5 @@ def view(
             offers=pd.offers_sentence(pd.repo_name(cfg), cfg.pr_source)
         ),
         undecided=undecided,
+        set_at=iso_utc_ms(state.set_at),
     )

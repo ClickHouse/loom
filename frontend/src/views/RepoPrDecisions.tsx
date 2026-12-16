@@ -6,11 +6,11 @@
  *
  * The offers switch saves at once (`code.repo.set_pr_decisions`), with its effect sentence
  * under it as its description. The repositories listing serves the switch from a cached
- * status, so the card keeps what a save stored and passes it in `entry` while the row says
- * a replaced value, through a fold, as it does for its documents option. A refusal is shown
- * under the group and the switch shows `entry` again; either way the switch keeps the
- * focus. The Review line counts the undecided decisions read back from merged PRs and
- * links them on the trunk's Memories page.
+ * status, so the card keeps what a save stored, with the time the answer names, and passes
+ * it in `entry` over a row set before that time, through a fold. A refusal is shown under
+ * the group and the switch shows `entry` again; either way the switch keeps the focus. The
+ * Review line counts the undecided decisions read back from merged PRs and links them on
+ * the trunk's Memories page.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -27,10 +27,8 @@ const OFFERS = "Decisions blocks in PR descriptions";
 // The Memories page's address keys for the trunk's undecided decisions from merged PRs.
 const REVIEW_QUERY = { stage: "proposed", tag: "source-kind:pr_description" };
 
-/** The switches as the op stores them. */
-export type StoredSwitches = Pick<CodeRepoPrDecisions, "offers">;
-
-export const sameSwitches = (a: StoredSwitches, b: StoredSwitches): boolean => a.offers === b.offers;
+/** The switches as the op stored them, and when. */
+export type StoredSwitches = Pick<CodeRepoPrDecisions, "offers" | "set_at">;
 
 export function RepoPrDecisions({
   org,
@@ -70,7 +68,7 @@ export function RepoPrDecisions({
     try {
       const out = await setCodePrDecisions(org, entry.namespace, { offers });
       toast(`Decisions blocks are ${out.offers ? "on" : "off"} for ${repo}`, "ok");
-      onSaved({ offers: out.offers });
+      onSaved({ offers: out.offers, set_at: out.set_at });
     } catch (e) {
       setError(humanizeError(e));
     } finally {

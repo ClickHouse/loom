@@ -2586,6 +2586,7 @@ export interface CodeRepoSetPrDecisionsOutput {
   offers: boolean;
   previous_offers: boolean;
   effects: CodeRepoPrDecisionsEffects;
+  set_at?: string;
 }
 
 export interface CodeRepoSetSourceInput {
@@ -2729,6 +2730,7 @@ export interface CodeRepoPrDecisions {
   offers?: boolean;
   effects?: CodeRepoPrDecisionsEffects;
   undecided?: number | null;
+  set_at?: string;
 }
 
 export interface CodeReposOutput {

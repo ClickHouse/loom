@@ -1138,7 +1138,10 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     offers: true,
     effects: { offers: "loom pr decisions prints a decisions block to paste into PR descriptions." },
     undecided: 2,
+    set_at: "2026-09-16T17:00:00.000Z",
   };
+  // When the save in `mountSwitches` stored the switch.
+  const SAVED_AT = "2026-09-16T17:27:00.000Z";
 
   it("settings shows decisions group only with pr_decisions", async () => {
     const user = userEvent.setup();
@@ -1163,15 +1166,15 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     expect(screen.queryByRole("button", { name: "Access" })).toBeNull();
   });
 
-  /** A maintainer's card with the switches open in Settings, and `reread`, the page's next
-   *  read of the repositories. */
-  async function mountSwitches(user: ReturnType<typeof userEvent.setup>, offers: boolean) {
-    const rows = (on: boolean) => [
-      branch({ my_status: "member", my_role: "admin", pr_decisions: { ...switches, offers: on } }),
+  /** A maintainer's card after a save turned the switch off at `SAVED_AT`, with the row still
+   *  saying on, and `reread`, the page's next read of the repositories. */
+  async function mountSwitches(user: ReturnType<typeof userEvent.setup>) {
+    const rows = (offers: boolean, set_at: string) => [
+      branch({ my_status: "member", my_role: "admin", pr_decisions: { ...switches, offers, set_at } }),
     ];
-    const out = mount(rows(offers), []);
-    const reread = (on: boolean) => {
-      const [card] = buildCards(rows(on), []);
+    const out = mount(rows(true, switches.set_at), []);
+    const reread = (offers: boolean, set_at: string) => {
+      const [card] = buildCards(rows(offers, set_at), []);
       out.rerender(<RepositoryCard card={card} busy={null} code={out.code} record={out.record} defaultOpen />);
     };
     await user.click(screen.getByRole("button", { name: "Settings" }));
@@ -1182,9 +1185,10 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     vi.mocked(setCodePrDecisions).mockResolvedValueOnce({
       org: "dev",
       namespace: "code-clickhouse",
-      offers: !offers,
-      previous_offers: offers,
+      offers: false,
+      previous_offers: true,
       effects: switches.effects,
+      set_at: SAVED_AT,
     });
     await user.click(toggle());
     await waitFor(() => expect(out.code.onDocumentsChanged).toHaveBeenCalledOnce());
@@ -1194,7 +1198,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
   it("a folded card opens again on the switch a save stored", async () => {
     const user = userEvent.setup();
     // The row keeps saying on: the listing serves the switch from a cached status.
-    const { toggle } = await mountSwitches(user, true);
+    const { toggle } = await mountSwitches(user);
     const fold = screen.getByRole("button", { name: "ClickHouse/ClickHouse" });
     await user.click(fold);
     expect(screen.queryByRole("switch", { name: "Decisions blocks in PR descriptions" })).toBeNull();
@@ -1205,11 +1209,19 @@ describe("RepositoryCard: Settings, for maintainers", () => {
 
   it("a row older than a switch save does not undo it", async () => {
     const user = userEvent.setup();
-    const { reread, toggle } = await mountSwitches(user, true);
+    const { reread, toggle } = await mountSwitches(user);
     // One process answers with the saved switch; another still serves the status it cached.
-    reread(false);
-    reread(true);
+    reread(false, SAVED_AT);
+    reread(true, switches.set_at);
     expect(toggle()).not.toBeChecked();
+  });
+
+  it("a row set after a switch save shows another writer's switch", async () => {
+    const user = userEvent.setup();
+    const { reread, toggle } = await mountSwitches(user);
+    // Another maintainer turned the switch back on after this save.
+    reread(true, "2026-09-16T17:30:00.000Z");
+    expect(toggle()).toBeChecked();
   });
 
   it("a failing schema reads as such, and its admin gets a link to the Trackers list", async () => {

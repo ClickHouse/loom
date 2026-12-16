@@ -3045,6 +3045,7 @@ type CodeRepoPrDecisions struct {
 	Offers    *bool                       `json:"offers,omitempty"`
 	Effects   *CodeRepoPrDecisionsEffects `json:"effects,omitempty"`
 	Undecided Optional[int64]             `json:"undecided,omitempty"`
+	SetAt     *string                     `json:"set_at,omitempty"`
 }
 
 // CodeRepoPrDecisionsEffects is a model used by Loom operations.
@@ -3217,6 +3218,7 @@ type CodeRepoSetPrDecisionsOutput struct {
 	Offers         bool                       `json:"offers"`
 	PreviousOffers bool                       `json:"previous_offers"`
 	Effects        CodeRepoPrDecisionsEffects `json:"effects"`
+	SetAt          *string                    `json:"set_at,omitempty"`
 }
 
 // CodeRepoSetSourceInput is the request to code.repo.set_source.

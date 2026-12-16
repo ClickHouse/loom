@@ -26,13 +26,21 @@ const EFFECT =
   "and loom pr decisions prints one; a person or agent applies it with gh. Off: agents get no " +
   "offer and loom pr decisions prints no block for acme/shop's PRs.";
 const SWITCH = "Decisions blocks in PR descriptions";
+const SET_AT = "2026-09-16T17:27:00.000Z";
 
 function entry(over: Partial<CodeRepoPrDecisions> = {}): CodeRepoPrDecisions {
-  return { namespace: "code-shop", offers: true, effects: { offers: EFFECT }, undecided: 0, ...over };
+  return { namespace: "code-shop", offers: true, effects: { offers: EFFECT }, undecided: 0, set_at: "", ...over };
 }
 
 function answer(offers: boolean): CodeRepoSetPrDecisionsResult {
-  return { org: "acme", namespace: "code-shop", offers, previous_offers: !offers, effects: { offers: EFFECT } };
+  return {
+    org: "acme",
+    namespace: "code-shop",
+    offers,
+    previous_offers: !offers,
+    effects: { offers: EFFECT },
+    set_at: SET_AT,
+  };
 }
 
 function mount(over: Partial<CodeRepoPrDecisions> = {}, busy = false) {
@@ -110,7 +118,7 @@ describe("RepoPrDecisions", () => {
     vi.mocked(setCodePrDecisions).mockResolvedValue(answer(false));
     const { group, onSaved } = mount();
     await user.click(within(group()).getByRole("switch", { name: SWITCH }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledExactlyOnceWith({ offers: false }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledExactlyOnceWith({ offers: false, set_at: SET_AT }));
     expect(setCodePrDecisions).toHaveBeenCalledExactlyOnceWith("acme", "code-shop", { offers: false });
     expect(toast).toHaveBeenCalledExactlyOnceWith("Decisions blocks are off for acme/shop", "ok");
     expect(within(group()).getByRole("switch", { name: SWITCH })).not.toBeChecked();
