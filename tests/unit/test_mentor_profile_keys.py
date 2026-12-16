@@ -127,9 +127,9 @@ _OUTLETS: dict[str, Callable[..., str]] = {
 }
 
 
-def _brief(agent: str = "a") -> MentorBriefOutput:
+def _brief(agent: str = "a", **asked: Any) -> MentorBriefOutput:
     return asyncio.run(
-        handler.handle_mentor_brief(MentorBriefInput(org="o", namespace="ns", agent=agent))
+        handler.handle_mentor_brief(MentorBriefInput(org="o", namespace="ns", agent=agent, **asked))
     )
 
 
@@ -184,22 +184,25 @@ def test_every_profile_fact_is_a_number_a_flag_or_a_named_list(
 # --- mentor.brief reads the names at each brief -----------------------------------------
 
 
+@pytest.mark.parametrize("window", [m.WINDOW_SECONDS_DEFAULT, 3600], ids=["week", "hour"])
 def test_the_brief_names_the_key_and_the_prefix_from_its_own_read(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, window: int
 ) -> None:
     ch = _wired(monkeypatch)
-    out = _brief()
+    out = _brief(window_seconds=window)
     assert _evidence(out, "coordination_loop")["key"] == _LEASE
     records = _evidence(out, "records_for_identities")
     assert (records["top_prefix"], records["top_prefix_sets"]) == (_PREFIX, 30)
     assert _named(" ".join(h.text for h in out.hints)) == []
     # The brief sends each of the two statements once more, over the profile's scope and
     # window.
-    scope = {"org": "o", "ns": "ns", "agent": "a", "win": m.WINDOW_SECONDS_DEFAULT}
+    scope = {"org": "o", "ns": "ns", "agent": "a", "win": window}
     for marker in (tm.M_HOT, tm.M_PREFIX):
         profile_read, brief_read = _sent(ch, marker)
         assert {k: profile_read[k] for k in scope} == scope
         assert {k: brief_read[k] for k in scope} == scope
+    # The hint fired on writes, so the brief reads no value's length.
+    assert len(_sent(ch, tm.M_HOTCHARS)) == 1
     # A hint the profile does not hold costs the brief no read.
     m.reset_cache()
     quiet = _wired(monkeypatch, tm._store(tm._usage(memory__set=10), 3))
@@ -219,16 +222,25 @@ def test_the_brief_names_no_key_the_ledger_no_longer_holds(
     assert _named(out.model_dump_json()) == []
 
 
+@pytest.mark.parametrize(
+    ("sets", "sets_at_brief", "gets_at_brief"),
+    [
+        (12, mentor_rules.HOT_SET_PER_SESSION - 1, 40),
+        (3, 3, mentor_rules.HOT_GET_PER_SESSION - 1),
+    ],
+    ids=["writes", "reads"],
+)
 def test_the_brief_names_no_key_or_prefix_under_the_rules_count(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, sets: int, sets_at_brief: int, gets_at_brief: int
 ) -> None:
-    ch = _wired(monkeypatch)
+    """The hint fired on its writes, or with 3 sets of one key on its 40 reads alone."""
+    ch = _wired(monkeypatch, _ledger(max_sets_one_key=sets))
     assert tm._codes(tm._profile()) >= _KEYED
     # The ledger still holds the key and the prefix, each one under its rule's count.
     ch.by_marker[tm.M_HOT] = [
         {
-            "max_sets_one_key": mentor_rules.HOT_SET_PER_SESSION - 1,
-            "max_gets_one_key": 40,
+            "max_sets_one_key": sets_at_brief,
+            "max_gets_one_key": gets_at_brief,
             "hot_set_key": _LEASE,
             "hot_get_key": _POINTER,
         }
@@ -246,6 +258,31 @@ def test_the_brief_names_the_read_key_when_the_hint_fired_on_reads(
 ) -> None:
     _wired(monkeypatch, _ledger(max_sets_one_key=3))
     assert _evidence(_brief(), "coordination_loop")["key"] == _POINTER
+
+
+@pytest.mark.parametrize(("chars", "named"), [(5000, False), (20, True)], ids=["long", "short"])
+def test_the_brief_names_a_read_key_only_while_its_live_value_is_short(
+    monkeypatch: pytest.MonkeyPatch, chars: int, named: bool
+) -> None:
+    """The rule counts a read key only while its live value is short; the brief names one
+    under the same condition, from a length it reads for that key."""
+    ch = _wired(monkeypatch, _ledger(max_sets_one_key=3))
+    profile = tm._profile()
+    assert profile is not None
+    loop = profile.hint("coordination_loop")
+    assert loop is not None and loop.text.startswith("one key was read 40× in one session: ")
+    # Another key is the most read one at the brief.
+    claim = "visa-claim/1041"
+    ch.by_marker[tm.M_HOT] = [
+        {"max_sets_one_key": 3, "max_gets_one_key": 60, "hot_set_key": _LEASE, "hot_get_key": claim}
+    ]
+    ch.by_marker[tm.M_HOTCHARS] = [{"hot_key_chars": chars}]
+    evidence = _evidence(_brief(), "coordination_loop")
+    assert evidence.get("key") == (claim if named else None)
+    # The length is read for that key alone, over the profile's scope.
+    profile_read, brief_read = _sent(ch, tm.M_HOTCHARS)
+    assert (profile_read["hot_key"], brief_read["hot_key"]) == (_POINTER, claim)
+    assert (brief_read["org"], brief_read["ns"]) == ("o", "ns")
 
 
 def test_the_brief_names_no_key_of_the_side_the_hint_did_not_fire_on(
@@ -276,6 +313,22 @@ def test_a_failed_key_read_is_noted_and_names_none(monkeypatch: pytest.MonkeyPat
     assert _named(out.model_dump_json()) == []
     # The prefix is not read after the hot-key read failed.
     assert len(_sent(ch, tm.M_PREFIX)) == 1
+
+
+@pytest.mark.parametrize("marker", [tm.M_HOTCHARS, tm.M_PREFIX], ids=["length", "prefix"])
+def test_a_read_that_fails_after_the_hot_key_read_found_a_key_names_none(
+    monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    # The hint fired on reads, so the brief reads the read key's length, then the prefix.
+    ch = _wired(monkeypatch, _ledger(max_sets_one_key=3))
+    assert tm._codes(tm._profile()) >= _KEYED
+    ch.by_marker[marker] = RuntimeError("down")
+    degradations.begin()
+    out = _brief()
+    assert degradations.current() == ["mentor.brief: keys_unread (RuntimeError)"]
+    assert {h.code for h in out.hints} >= _KEYED
+    assert _named(out.model_dump_json()) == []
+    assert len(_sent(ch, tm.M_HOT)) == 2
 
 
 # --- the statements, on clickhouse-local -------------------------------------------------

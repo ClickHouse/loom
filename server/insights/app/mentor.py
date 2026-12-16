@@ -61,7 +61,9 @@ from server.insights.app.mentor_rules import (
     MentorProfile,
     clip_keeping_note,
     coordination_key,
+    coordination_sized,
     evaluate_rules,
+    fired_on_writes,
     without_listing_note,
 )
 from server.insights.store.mentor import ProfileReads
@@ -199,27 +201,33 @@ def _session(org: str, namespace: str, user_id: str, session_key: str) -> dict[s
 # ---------------------------------------------------------------------------
 
 
+def _profile_reads(org: str, namespace: str, agent: str, window_seconds: int) -> ProfileReads:
+    """The store's statements for one agent's calls over a window, with the operation
+    classes and the size limits the rules count by."""
+    return ProfileReads(
+        org,
+        namespace,
+        agent,
+        window_seconds,
+        ops={"sets": SETS, "gets": GETS, "searches": SEARCHES, "packs": PACKS},
+        limits={
+            "ttl": max(1, _ttl()),
+            "large": LARGE_VALUE_CHARS,
+            "huge": HUGE_VALUE_CHARS,
+            "advisory": int(settings.memory_value_advisory_chars),
+            "clip": EXCERPT_LIMIT,
+            "episodic_chars": EPISODIC_BLOB_CHARS,
+        },
+    )
+
+
 class _Read:
     """One profile read in progress: the store's reads, the facts being
     filled and the steps that failed."""
 
     def __init__(self, org: str, namespace: str, agent: str, window_seconds: int) -> None:
         self.org, self.namespace = org, namespace
-        self.store = ProfileReads(
-            org,
-            namespace,
-            agent,
-            window_seconds,
-            ops={"sets": SETS, "gets": GETS, "searches": SEARCHES, "packs": PACKS},
-            limits={
-                "ttl": max(1, _ttl()),
-                "large": LARGE_VALUE_CHARS,
-                "huge": HUGE_VALUE_CHARS,
-                "advisory": int(settings.memory_value_advisory_chars),
-                "clip": EXCERPT_LIMIT,
-                "episodic_chars": EPISODIC_BLOB_CHARS,
-            },
-        )
+        self.store = _profile_reads(org, namespace, agent, window_seconds)
         self.usage: dict[str, int] = {}
         self.sessions = 0
         self.facts: dict[str, Any] = {}
@@ -482,13 +490,22 @@ def warm_profile(org: str, namespace: str, agent: str) -> None:
     _inflight[key] = create_deferred_task(_run())
 
 
+async def _loop_key(evidence: dict[str, Any], reads: ProfileReads) -> str:
+    """The key a brief names for a `coordination_loop` hint, under what the rule fires
+    on: a read key only while its live value is short, a length read for that key."""
+    key = coordination_key(evidence, await reads.hot_keys())
+    if not key or fired_on_writes(evidence):
+        return key
+    return key if coordination_sized(await reads.live_value_chars(key)) else ""
+
+
 async def named_keys(profile: MentorProfile) -> dict[str, dict[str, str]]:
     """What `mentor.brief` adds to the evidence of the two hints that are about one key
     or one key prefix, by hint code: read from the ledger for this brief, never kept."""
-    reads = _Read(profile.org, profile.namespace, profile.agent, profile.window_seconds).store
+    reads = _profile_reads(profile.org, profile.namespace, profile.agent, profile.window_seconds)
     named: dict[str, dict[str, str]] = {}
     loop = profile.hint("coordination_loop")
-    if loop is not None and (key := coordination_key(loop.evidence, await reads.hot_keys())):
+    if loop is not None and (key := await _loop_key(loop.evidence, reads)):
         named["coordination_loop"] = {"key": key}
     if profile.hint("records_for_identities") is not None:
         top = await reads.top_id_prefix()

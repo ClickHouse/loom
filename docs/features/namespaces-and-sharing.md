@@ -1963,10 +1963,14 @@ that call sent (`set_churn`). `coordination_loop` says how often one key was wri
 read in one session, and `records_for_identities` how many numbered writes share one
 prefix. `mentor.brief` names that key (`evidence.key`) and that prefix
 (`evidence.top_prefix`): it reads them from the request ledger at each brief, so it names
-what the ledger holds at that moment. The entry is absent when no key or prefix in the
-ledger reaches the rule's threshold at that moment, or when the read fails
-(`mentor.brief: keys_unread` in `degraded`). A server process keeps a profile's counts for
-the profile's lifetime, never a key.
+what the ledger holds at that moment. `evidence.key` is the most written key when the hint
+fired on writes and the most read key when it fired on reads alone; for a hint about two
+keys (`one key was written N× and another was read M×`), `evidence.key` is the written one
+and the read key is not named. `evidence.key` is absent when the side the hint fired on is
+under its count in that read, or when a read key's live value is not short (160 characters
+or more); `evidence.top_prefix` is absent when the shared prefix is empty or under its
+count; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A
+profile kept by a server process holds counts, never a key.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The

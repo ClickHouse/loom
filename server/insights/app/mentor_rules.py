@@ -707,16 +707,30 @@ def _coordination_sentence(c: _Ctx, hot_set: bool, hot_get: bool) -> str:
     return f"one key was read {mg}× in one session"
 
 
+def fired_on_writes(evidence: dict[str, Any]) -> bool:
+    """Whether a `coordination_loop` hint with this evidence fired on writes; one that did
+    not fired on reads alone."""
+    return int(evidence.get("max_sets_one_key") or 0) >= HOT_SET_PER_SESSION
+
+
 def coordination_key(evidence: dict[str, Any], hot: dict[str, Any]) -> str:
     """The key a brief names for a `coordination_loop` hint: of the side the hint fired
-    on, from the read made for this brief, while that side is still at its count there."""
-    if int(evidence.get("max_sets_one_key") or 0) >= HOT_SET_PER_SESSION:
+    on, from the read made for this brief, while that side is still at its count there.
+    A read key is named only while its live value is `coordination_sized` too, a length
+    the caller reads."""
+    if fired_on_writes(evidence):
         side, least = "set", HOT_SET_PER_SESSION
     else:
         side, least = "get", HOT_GET_PER_SESSION
     if int(hot.get(f"max_{side}s_one_key") or 0) < least:
         return ""
     return str(hot.get(f"hot_{side}_key") or "")
+
+
+def coordination_sized(chars: int) -> bool:
+    """Whether a hot read key's live value can be coordination state: short, or of
+    unknown length (0). A long row read in a loop is a memory recalled by key."""
+    return chars == 0 or chars < COORDINATION_VALUE_CHARS
 
 
 def _rules_coordination(c: _Ctx) -> None:
@@ -727,7 +741,7 @@ def _rules_coordination(c: _Ctx) -> None:
     ms, mg = c.fact("max_sets_one_key"), c.fact("max_gets_one_key")
     chars = c.fact("hot_get_key_chars")
     hot_set = ms >= HOT_SET_PER_SESSION
-    hot_get = mg >= HOT_GET_PER_SESSION and (chars == 0 or chars < COORDINATION_VALUE_CHARS)
+    hot_get = mg >= HOT_GET_PER_SESSION and coordination_sized(chars)
     if not (hot_set or hot_get):
         return
     what = _coordination_sentence(c, hot_set, hot_get)
@@ -1116,7 +1130,10 @@ __all__ = [
     "MentorProfile",
     "clip",
     "clip_keeping_note",
+    "coordination_key",
+    "coordination_sized",
     "evaluate_rules",
+    "fired_on_writes",
     "hint_plane",
     "issue_references",
     "known_plane",
