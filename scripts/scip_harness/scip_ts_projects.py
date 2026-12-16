@@ -62,6 +62,35 @@ _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 NO_REFERENCES_PREFIX = ".scip-norefs."
 _CONFIG_DIR = "${configdir}"
 _GLOB_CHARS = re.compile(r"[*?]")
+_GLOB_RE: dict[str, re.Pattern[str]] = {}
+
+
+def _glob_regex(pattern: str) -> re.Pattern[str]:
+    """A TypeScript `include` glob as a regex over a `/`-separated path: `*` and
+    `?` stay inside one path component and `**/` spans zero or more components."""
+    regex = _GLOB_RE.get(pattern)
+    if regex is None:
+        parts: list[str] = []
+        i, n = 0, len(pattern)
+        while i < n:
+            if pattern.startswith("**/", i):
+                parts.append("(?:[^/]+/)*")
+                i += 3
+            elif pattern.startswith("**", i):
+                parts.append(".*")
+                i += 2
+            elif pattern[i] == "*":
+                parts.append("[^/]*")
+                i += 1
+            elif pattern[i] == "?":
+                parts.append("[^/]")
+                i += 1
+            else:
+                parts.append(re.escape(pattern[i]))
+                i += 1
+        regex = re.compile("^" + "".join(parts) + "$")
+        _GLOB_RE[pattern] = regex
+    return regex
 
 
 def strip_jsonc(text: str) -> str:
@@ -307,21 +336,26 @@ def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None)
     return True
 
 
-def _under_prefix(path: str, prefix: str) -> bool:
-    """Whether a checkout-relative `path` is the fixed `prefix` or below it."""
+def _entry_matches(path: str, entry: str) -> bool:
+    """Whether a checkout-relative `path` is one a checkout-relative
+    `files`/`include` `entry` can name. A glob entry matches as TypeScript's
+    include glob does (`*`/`?` stay inside one path component, `**` spans
+    components); a fixed entry is a directory or an exact file."""
     p = posix_path(path)
-    if prefix in ("", "."):
+    if _GLOB_CHARS.search(entry):
+        return _glob_regex(entry).match(p) is not None
+    if entry in ("", "."):
         return True
-    return p == prefix or p.startswith(prefix + "/")
+    return p == entry or p.startswith(entry + "/")
 
 
-def _outside_prefixes(
+def _outside_entries(
     config: Path, directory: Path, checkout: Path, seen: set[Path] | None = None
 ) -> list[str] | None:
-    """Fixed checkout-relative prefixes of the `files`/`include` entries of
-    `config` and the configs it extends that lie outside `directory`, so a
-    change under one of them can be emitted by the project. None when a config
-    cannot be read, so the caller cannot tell which files the project emits."""
+    """Checkout-relative `files`/`include` entries of `config` and the configs
+    it extends that lie outside `directory`, so a change one of them names can
+    be emitted by the project. None when a config cannot be read, so the caller
+    cannot tell which files the project emits."""
     seen = set() if seen is None else seen
     config = Path(os.path.abspath(config))
     if config in seen:
@@ -350,28 +384,48 @@ def _outside_prefixes(
         prefix = posix_path(str(rel))
         if prefix == ".":
             prefix = ""
-        if prefix not in out:
-            out.append(prefix)
+        # The entry as a checkout-relative pattern: the checkout-relative
+        # fixed path above, with the glob part the entry carries after it —
+        # `shared/foo` + `*.ts` for a mid-component glob, `shared` + `/**/*.ts`
+        # when the glob opens a component.
+        rest = entry[len(fixed) :]
+        if rest and fixed.endswith("/"):
+            rest = f"/{rest}"
+        pattern = posix_path(os.path.normpath(f"{prefix}{rest}")).lstrip("/")
+        if pattern in ("", "."):
+            pattern = ""
+        if pattern not in out:
+            out.append(pattern)
     extends = data.get("extends") or []
     for spec in [extends] if isinstance(extends, str) else extends:
         base = _extended_config(config, spec) if isinstance(spec, str) else None
         if base is None:
             return None
-        nested = _outside_prefixes(base, directory, checkout, seen)
+        nested = _outside_entries(base, directory, checkout, seen)
         if nested is None:
             return None
-        for prefix in nested:
-            if prefix not in out:
-                out.append(prefix)
+        for entry in nested:
+            if entry not in out:
+                out.append(entry)
     return out
 
 
-def _outside_prefixes_for_project(checkout: Path, project: str) -> list[str] | None:
-    """Outside prefixes of the tsconfig a project is indexed through."""
+def _outside_entries_for_project(checkout: Path, project: str) -> list[str] | None:
+    """Outside entries of the tsconfig a project is indexed through. A member
+    directory with no `tsconfig.json` is indexed through the generated
+    `tsconfig.scip.json`, which includes only its own directory, so it emits
+    nothing outside: an empty list. None keeps its meaning — a config that
+    exists but cannot be read, so the caller cannot tell what is emitted."""
     config = _indexer_config(checkout, project)
-    if not config.is_file():
-        return None
-    return _outside_prefixes(config, config.parent, checkout)
+    if config.is_file():
+        return _outside_entries(config, config.parent, checkout)
+    target = Path(os.path.normpath(os.path.join(checkout, posix_path(project))))
+    if target.name == "tsconfig.scip.json":
+        # A generated target names its member directory's config; before the
+        # harness writes it, that member is indexed through it, so it emits
+        # nothing outside its directory either.
+        target = target.parent
+    return [] if target.is_dir() else None
 
 
 def scope_specificity(project: str) -> int:
@@ -609,15 +663,15 @@ def select_projects_for_delta(
     outside: dict[str, list[str] | None] | None = None
     if checkout is not None:
         base = Path(os.path.abspath(checkout))
-        outside = {project: _outside_prefixes_for_project(base, project) for project in projects}
+        outside = {project: _outside_entries_for_project(base, project) for project in projects}
 
     def covers_outside(project: str, path: str) -> bool:
         if outside is None:
             return False
-        prefixes = outside[project]
-        if prefixes is None:
+        entries = outside[project]
+        if entries is None:
             return is_index_trigger(path)
-        return any(_under_prefix(path, prefix) for prefix in prefixes)
+        return any(_entry_matches(path, entry) for entry in entries)
 
     selected = [
         project

@@ -97,12 +97,14 @@ def _member_id(project: str) -> str:
 
 def _member_emits_outside(checkout: Path, member: str, relpath: str) -> bool:
     """Whether `member`'s tsconfig can emit a document at `relpath` from outside
-    its directory. A config that cannot be read may emit it."""
+    its directory. A member directory with no tsconfig is indexed through the
+    generated config, which emits only its own directory, so it emits nothing
+    outside. A config that exists but cannot be read may emit it."""
     base = Path(os.path.abspath(checkout))
-    prefixes = _ts_projects._outside_prefixes_for_project(base, member)
-    if prefixes is None:
+    entries = _ts_projects._outside_entries_for_project(base, member)
+    if entries is None:
         return True
-    return any(_ts_projects._under_prefix(relpath, prefix) for prefix in prefixes)
+    return any(_ts_projects._entry_matches(relpath, entry) for entry in entries)
 
 
 def owned_by(

@@ -322,6 +322,80 @@ def test_delta_selects_a_member_whose_extends_cannot_be_read(tmp_path: Path) -> 
     )
 
 
+def test_delta_selects_a_member_whose_include_glob_is_a_partial_segment(
+    tmp_path: Path,
+) -> None:
+    """`../shared/foo*.ts` compiles `shared/foobar.ts`: the fixed prefix
+    `shared/foo` is a file-name prefix, not a directory."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/foo*.ts"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/foobar.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    # the glob also names the exact-prefix file; TypeScript's `*` does not cross
+    # `/`, so `shared/foo/bar.ts` is outside the glob, and the prefix stays a
+    # file-name prefix rather than the directory `shared/foo`
+    assert select_projects_for_delta(projects, ["shared/foo.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/foo/bar.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["shared/other.ts"], checkout=tmp_path) == []
+
+
+def test_delta_selects_a_member_whose_include_glob_is_a_filename_prefix(
+    tmp_path: Path,
+) -> None:
+    """`../../shared/util*.ts` compiles `shared/util.ts`: the prefix before the
+    glob is not a directory, so a directory match misses the member."""
+    projects = ["packages/c", "packages/d"]
+    _write(
+        tmp_path,
+        "packages/c/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/util*.ts"]}),
+    )
+    _write(tmp_path, "packages/d/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == [
+        "packages/c"
+    ]
+    assert select_projects_for_delta(projects, ["shared/utilkit.ts"], checkout=tmp_path) == [
+        "packages/c"
+    ]
+    assert select_projects_for_delta(projects, ["shared/other.ts"], checkout=tmp_path) == []
+
+
+def test_delta_does_not_select_a_member_whose_directory_has_no_tsconfig(
+    tmp_path: Path,
+) -> None:
+    """The filter runs before the harness writes the member's `tsconfig.scip.json`,
+    which includes only the member's own directory: a config-less member emits
+    nothing outside it, so an outside TypeScript change must not select it, mark
+    its paths owned, or keep the unowned-file full-set fallback from running."""
+    projects = ["packages/c", "packages/d"]
+    (tmp_path / "packages/c").mkdir(parents=True)
+    _write(tmp_path, "packages/d/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["packages/c/src/a.ts"], checkout=tmp_path) == [
+        "packages/c"
+    ]
+
+
+def test_delta_still_selects_a_member_whose_tsconfig_cannot_be_read(
+    tmp_path: Path,
+) -> None:
+    """A config that exists but does not parse keeps the emit-all meaning of None."""
+    projects = ["packages/c", "packages/d"]
+    _write(tmp_path, "packages/c/tsconfig.json", "{ not json")
+    _write(tmp_path, "packages/d/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == [
+        "packages/c"
+    ]
+
+
 def test_filter_reads_outside_includes_from_the_checkout(tmp_path: Path) -> None:
     _write(
         tmp_path,
