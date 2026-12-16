@@ -4,6 +4,7 @@ as a call's idempotency key is one a header carries."""
 
 from __future__ import annotations
 
+import logging
 import traceback
 from datetime import UTC, date, datetime
 from typing import Any
@@ -202,12 +203,13 @@ async def _append(agent: Agent, given: str) -> None:
 )
 @pytest.mark.parametrize("given", _UNSENDABLE_IDS.values(), ids=_UNSENDABLE_IDS.keys())
 async def test_an_id_a_header_cannot_carry_is_refused_naming_its_own_argument(
-    agent: Agent, send: Any, op: str, argument: str, given: str
+    agent: Agent, send: Any, op: str, argument: str, given: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when `create` or `append` hands the transport an id it sends as the call's
     idempotency key and a header cannot carry, or when the refusal names another argument
-    than the id's own or holds a part of the id."""
-    with pytest.raises(LoomError) as refused:
+    than the id's own, or when a text of it or a log record holds a part of the id.
+    Records are captured on the root logger at DEBUG."""
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
         await send(agent, given)
     err = refused.value
     assert type(err) is LoomError
@@ -217,8 +219,11 @@ async def test_an_id_a_header_cannot_carry_is_refused_naming_its_own_argument(
     assert (err.category, err.retryable) == ("input", False)
     assert err.__cause__ is None and err.__context__ is None
     assert agent.transport.calls == []  # type: ignore[attr-defined]
-    shown = "\n".join([str(err), repr(err), *traceback.format_exception(err)])
-    assert "word-" not in shown
+    # Where a part of the id could stand: the texts of the error and the source line of
+    # each frame of its traceback, not a frame's file name.
+    lines = [frame.line or "" for frame in traceback.extract_tb(err.__traceback__)]
+    assert "word-" not in "\n".join([str(err), repr(err), repr(err.args), *lines])
+    assert [r.name for r in caplog.records if "word-" in r.getMessage() + repr(r.args)] == []
 
 
 async def test_an_id_a_header_carries_is_sent_as_the_idempotency_key_of_its_call(

@@ -607,12 +607,18 @@ whose body has neither, or one the SDK raised itself:
   token with one of them at an end is sent by one client and refused by the other;
 - a header of a call or of a stream (`idempotency_key=`; the `thread_id` of
   `conversations.create` and the `msg_id` of `conversations.append`, which are sent as
-  the call's idempotency key; the transport's `extra_headers=` and `headers=`; what a
-  `before_post` hook returns) whose name is not an HTTP token, or whose value is not
-  printable ASCII text with no space at either end, is refused before anything is sent,
-  with an `input` `LoomError`, not retryable, that names the argument to fix and holds
-  no header name a caller wrote and no header value. A name or a value given as `bytes`
-  is read by the same rule;
+  the call's idempotency key; the `namespace` of `assistant.stream` and
+  `assistant.ask`, sent as `X-Loom-Namespace`; the transport's `extra_headers=` and
+  `headers=`; what a `before_post` hook returns) whose name is not an HTTP token, or
+  whose value is not printable ASCII text with no space at either end, is refused before
+  anything is sent; a tab is refused anywhere in a value. The refusal is a `LoomError`,
+  not retryable, whose `.category` is `input`: that is the field to read, and its
+  `.code` is the base class's. It names the argument to fix, or the `before_post` hook,
+  and holds no header name a caller wrote and no header value. A name or a value given
+  as `bytes` is read by the same rule. A `thread_id` or a `msg_id` that a header cannot
+  carry goes through `bot.call("conversation.create", ...)` or
+  `bot.call("conversation.append", ...)`, which sends the id in the body and a fresh
+  `Idempotency-Key`;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;
@@ -708,7 +714,7 @@ final failure at ERROR, request headers at DEBUG. `LOOM_LOG_LEVEL` (a stdlib
 level name, or `off`) sets the logger's level when your application has not.
 Every request carries `X-Request-Id` (the server echoes it; a `request_id` that is not
 1 to 64 letters, digits, `.`, `_` or `-` is replaced by a generated one before sending,
-with a WARNING; every error
+with a WARNING; every error of a request that was sent
 carries it as `.request_id`), `Idempotency-Key`, `User-Agent` and `X-Loom-SDK`
 (`loom-py/<version>`), `X-Loom-Runtime` and `X-Loom-Retry-Count`.
 

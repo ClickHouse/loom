@@ -35,7 +35,7 @@ from typing import Any
 
 import httpx
 
-from loom._address import sendable, server_shown
+from loom._address import path_shown, sendable, server_shown
 from loom._logging import is_header_name, logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
@@ -597,9 +597,10 @@ class Transport:
 
     def _require_path(self, path: str) -> None:
         """Raise `ValueError` for a route that is not a path on this server: the
-        credential goes nowhere else."""
+        credential goes nowhere else. The text repeats the route as `path_shown` shows
+        it."""
         if not path.startswith("/") or path.startswith("//"):
-            raise ValueError(f"not a path on {server_shown(self._base_url)}: {path!r}")
+            raise ValueError(f"not a path on {server_shown(self._base_url)}: {path_shown(path)}")
 
     async def post(
         self,
@@ -786,7 +787,8 @@ class Transport:
                 digits, `.`, `_` or `-`, the form the server keeps; a UUID
                 is sent instead when it is omitted or of another form. The
                 server echoes the id, the log lines name it, and every
-                `LoomError` this call raises carries it as `.request_id`.
+                `LoomError` of a request this call sent carries it as
+                `.request_id`.
             retry: A `RetryPolicy` or a dict of its fields overriding the
                 Transport's policy for this call (`{"max_attempts": 1}`
                 disables retries).

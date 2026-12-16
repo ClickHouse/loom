@@ -3,7 +3,8 @@
 A message, a repr, a printed line and a printed command that name a server show its
 address through `server_shown`: without any `user:password@`, query or fragment, where
 a credential can ride. `sendable` is the check a transport makes of its base address,
-and `op_path` the check a call by name makes of its op name.
+and `op_path` the check a call by name makes of its op name. A refusal repeats an op
+name or a route only as `op_name_shown` and `path_shown` show it.
 
 The module imports no other module of the package, so the transport, the sign-in and
 the command line read the one rule.
@@ -29,7 +30,7 @@ _CREDENTIAL_MARKS = "@?#"
 # a part it has read, whatever the number of parts.
 _OP_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*+(?:\.[A-Za-z][A-Za-z0-9_]*+)++")
 
-# The longest op name a refusal repeats: a line of a log holds it whole.
+# The longest op name or route a refusal repeats: a line of a log holds it whole.
 _MAX_OP_NAME_SHOWN = 64
 
 # A value a refusal repeats: 1 to `_MAX_OP_NAME_SHOWN` characters of printable ASCII.
@@ -72,6 +73,18 @@ def op_name_shown(op: object) -> str:
     of itself."""
     shown = _OP_NAME_SHOWN.fullmatch(op) if isinstance(op, str) else None
     return shown.group() if shown else "the op name given"
+
+
+def path_shown(path: object) -> str:
+    """What a refusal names for a route that is no path on the server: the value, quoted,
+    when it is a text of 1 to `_MAX_OP_NAME_SHOWN` characters of printable ASCII that
+    holds none of `@`, `?` and `#`, where a credential can ride in an address; else fixed
+    words. The text is cut from the characters that were tested, as `op_name_shown`
+    cuts its own."""
+    shown = _OP_NAME_SHOWN.fullmatch(path) if isinstance(path, str) else None
+    if shown is None or any(mark in shown.group() for mark in _CREDENTIAL_MARKS):
+        return "the path given"
+    return repr(shown.group())
 
 
 def op_path(op: object) -> str:

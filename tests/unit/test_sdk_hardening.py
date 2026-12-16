@@ -24,6 +24,7 @@ import hyperframe.frame
 import loom
 import pytest
 from loom import Agent, CallResult
+from loom._logging import is_header_name
 from loom.errors import (
     INVALID_RESPONSE_CODE,
     NETWORK_ERROR_CODE,
@@ -37,6 +38,7 @@ from loom.reference_client import ReferenceClient
 from loom.transport import (
     SDK_IDENT,
     Transport,
+    check_header_value,
     parse_retry_after,
     retry_after_from,
     unreachable_error,
@@ -236,6 +238,67 @@ async def test_a_call_to_a_route_that_is_no_path_is_refused_and_nothing_is_sent(
             await call(path, {})
         assert str(refused.value) == f"not a path on {_SHOWN}: {path!r}"
     await t.close()
+    assert sent == []
+
+
+#: Routes that are no path on the server and that a refusal does not repeat, made up.
+_ROUTES_NOT_REPEATED = {
+    "a user, a password and a query": (
+        "https://ci:pw-made-up-0001@other.example/v1/memory.get?key=made-up-0002"
+    ),
+    "a query alone": "v1/memory.get?key=made-up-0002",
+    "a fragment": "v1/memory.get#made-up-0002",
+    "longer than a line of a log holds": "v1/made-up-0002/" + "a" * 64,
+    "a line break": "v1/memory.get\nmade-up-0002",
+}
+#: A part of each of them.
+_ROUTE_PARTS = ("ci:", "made-up", "other.example", "memory.get", "key=", "@", "?", "#", "aaaa")
+
+
+async def _to_request(t: Transport, path: str) -> None:
+    await t.request("GET", path)
+
+
+async def _to_stream(t: Transport, path: str) -> None:
+    async with t.stream(path, json={}):
+        pass
+
+
+async def _to_post(t: Transport, path: str) -> None:
+    await t.post(path, {})
+
+
+async def _to_post_with_meta(t: Transport, path: str) -> None:
+    await t.post_with_meta(path, {})
+
+
+@pytest.mark.parametrize(
+    "send",
+    [_to_request, _to_stream, _to_post, _to_post_with_meta],
+    ids=["request", "stream", "post", "post_with_meta"],
+)
+@pytest.mark.parametrize("path", _ROUTES_NOT_REPEATED.values(), ids=_ROUTES_NOT_REPEATED.keys())
+async def test_a_refused_route_is_repeated_only_when_it_is_short_text_with_no_credential_mark(
+    send: Any, path: str
+) -> None:
+    """Fails when the refusal of a route that is not a path on the server repeats a route
+    that holds `@`, `?` or `#`, or that is not 1 to 64 characters of printable ASCII, in
+    its message, its `repr` or its `args`, or when a request is sent."""
+    sent: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req)
+        return httpx.Response(200, json={})
+
+    t = Transport(_ADDRESS)
+    _mock(t, handler)
+    with pytest.raises(ValueError) as refused:
+        await send(t, path)
+    await t.close()
+    err = refused.value
+    assert str(err) == f"not a path on {_SHOWN}: the path given"
+    shown = "\n".join([str(err), repr(err), repr(err.args)])
+    assert not any(part in shown for part in _ROUTE_PARTS)
     assert sent == []
 
 
@@ -577,8 +640,10 @@ _CALL_PATH = "/v1/memory.get"
 _STREAM_PATH = "/v1/assistant.chat"
 #: A header whose value is a key as a file holds it, line break included.
 _KEY_FROM_A_FILE = {"X-Api-Key": "pw-made-up-key-0123456789\n"}
-#: The header the assistant's stream builds from its `namespace` argument.
-_A_NAMESPACE = {"X-Loom-Namespace": "word-a\nword-b"}
+#: A request id of another form than the one the server keeps.
+_ID_OF_ANOTHER_FORM = "made-up id 0003"
+#: The characters of an HTTP token, written here apart from the SDK's own alphabet.
+_TOKEN_ALPHABET = "!#$%&'*+-.^_`|~" + string.digits + string.ascii_letters
 
 #: Header values a request cannot carry.
 _REFUSED_VALUES: dict[str, Any] = {
@@ -625,15 +690,18 @@ _CARRIED: dict[str, tuple[Any, Any]] = {
     "a bytes value": ("X-Team", b"made-up-team"),
     "an empty value": ("X-Team", ""),
     "a space inside a value": ("X-Team", "made-up team"),
-    "a name of every token character": (
-        "!#$%&'*+-.^_`|~" + string.digits + string.ascii_letters,
-        "made-up-team",
-    ),
+    "a value of U+0021 alone": ("X-Team", "!"),
+    "a value of U+007E alone": ("X-Team", "~"),
+    "a name of every token character": (_TOKEN_ALPHABET, "made-up-team"),
 }
 
 
 async def _in_extra_headers(t: Transport, given: Any) -> None:
     await t.post_with_meta(_CALL_PATH, {}, extra_headers=given)
+
+
+async def _in_extra_headers_beside_a_request_id(t: Transport, given: Any) -> None:
+    await t.post_with_meta(_CALL_PATH, {}, request_id=_ID_OF_ANOTHER_FORM, extra_headers=given)
 
 
 async def _in_stream_headers(t: Transport, given: Any) -> None:
@@ -671,6 +739,14 @@ def _recording(sent: list[httpx.Request]) -> Transport:
     return t
 
 
+def _texts_of(err: BaseException) -> str:
+    """Where a value could stand in `err`: its message, its `repr`, its `args` and the
+    source line of each frame of its traceback. A frame's file name is left out: the
+    folder of a checkout is no part of an error."""
+    lines = [frame.line or "" for frame in traceback.extract_tb(err.__traceback__)]
+    return "\n".join([str(err), repr(err), repr(err.args), *lines])
+
+
 def _is_the_refusal(err: BaseException, caplog: pytest.LogCaptureFixture) -> None:
     """`err` is the SDK's own refusal of a header: a plain `LoomError` classed `input`,
     with no cause and no context, that no log record goes with, and no text of it holds a
@@ -679,7 +755,7 @@ def _is_the_refusal(err: BaseException, caplog: pytest.LogCaptureFixture) -> Non
     assert (err.category, err.retryable, err.status, err.request_id) == ("input", False, 0, "")
     assert err.code == LoomError.code
     assert err.__cause__ is None and err.__context__ is None
-    shown = "\n".join([str(err), repr(err), repr(err.args), *traceback.format_exception(err)])
+    shown = _texts_of(err)
     assert not any(part in shown for part in _GIVEN_PARTS)
     assert [r.name for r in caplog.records if r.name.partition(".")[0] in _STACK_LOGGERS] == []
     for record in caplog.records:
@@ -746,13 +822,48 @@ async def test_an_idempotency_key_a_header_cannot_carry_is_refused_naming_the_ar
     assert sent == []
 
 
-async def test_a_stream_for_a_namespace_a_header_cannot_carry_is_refused_naming_the_argument(
+def _carried_as_a_value(value: Any) -> bool:
+    """Whether the value rule admits `value`."""
+    try:
+        check_header_value(_CALL_PATH, value, "value")
+    except LoomError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("as_given", [str, lambda text: text.encode("ascii")], ids=["str", "bytes"])
+def test_a_name_admits_the_token_alphabet_alone_and_a_value_printable_ascii_alone(
+    as_given: Any,
+) -> None:
+    """Fails when a header name admits an ASCII character that is no HTTP token character
+    or refuses one that is, or when a header value admits an ASCII character outside
+    U+0020 to U+007E, a space at an end, or refuses a printable one, alone or inside a
+    longer name or value, in `str` or in `bytes`."""
+    every = [chr(point) for point in range(128)]
+    token = set(_TOKEN_ALPHABET)
+    printable = {chr(point) for point in range(0x20, 0x7F)}
+
+    def admitted(rule: Any, before: str, after: str) -> set[str]:
+        return {c for c in every if rule(as_given(before + c + after))}
+
+    assert admitted(is_header_name, "", "") == token
+    assert admitted(is_header_name, "X", "Y") == token
+    assert admitted(is_header_name, "", "Y") == token
+    assert admitted(is_header_name, "X", "") == token
+    assert admitted(_carried_as_a_value, "", "") == printable - {" "}
+    assert admitted(_carried_as_a_value, "a", "b") == printable
+    assert admitted(_carried_as_a_value, "", "b") == printable - {" "}
+    assert admitted(_carried_as_a_value, "a", "") == printable - {" "}
+
+
+async def test_a_call_whose_extra_headers_are_refused_writes_no_record_for_its_request_id(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Fails when the header the assistant's stream builds from `namespace` is sent with a
-    value a header cannot carry, or when its refusal names anything but the argument."""
-    said = await _refusal(_ENTRIES["headers of a stream"], _A_NAMESPACE, caplog)
-    assert said == f"{_STREAM_PATH}: not sent: namespace {_VALUE_RULE}"
+    """Fails when the headers a caller gives are checked after the call's `request_id` is
+    read, so that a call that is refused writes a log record."""
+    entry = (_in_extra_headers_beside_a_request_id, _CALL_PATH, "extra_headers")
+    said = await _refusal(entry, _KEY_FROM_A_FILE, caplog)
+    assert said == f"{_CALL_PATH}: not sent: a header value of extra_headers {_VALUE_RULE}"
 
 
 async def test_a_call_whose_extra_headers_are_refused_does_not_run_the_before_post_hook() -> None:
@@ -797,19 +908,30 @@ def _answer(http2: bool) -> list[bytes]:
     ]
 
 
+def _on_the_library_path(http2: bool) -> tuple[Transport, _CountingBackend]:
+    """A transport whose requests take the HTTP library's own path for one HTTP version,
+    over canned answer bytes and no socket, and the backend that counts its connections.
+    The canned bytes answer one request."""
+    t = Transport("https://x" if http2 else "http://x", api_key=_OWN_KEY, retry={"max_attempts": 1})
+    backend = _CountingBackend(_answer(http2), http2=http2)
+    real = httpx.AsyncHTTPTransport(http2=http2)
+    real._pool = httpcore.AsyncConnectionPool(http2=http2, network_backend=backend)
+    t._client._transport = real
+    return t, backend
+
+
 @pytest.mark.parametrize("http2", [False, True], ids=["HTTP/1.1", "HTTP/2"])
 async def test_a_header_a_request_cannot_carry_opens_no_connection_on_either_http_version(
     http2: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a call whose header a request cannot carry is refused in another way
     on one HTTP version than on the other, opens a connection, or when a text or a
-    record holds the value."""
-    t = Transport("https://x" if http2 else "http://x", api_key=_OWN_KEY, retry={"max_attempts": 1})
-    backend = _CountingBackend(_answer(http2), http2=http2)
-    # The library's own path over canned bytes: no socket.
-    real = httpx.AsyncHTTPTransport(http2=http2)
-    real._pool = httpcore.AsyncConnectionPool(http2=http2, network_backend=backend)
-    t._client._transport = real
+    record holds the value. A call whose header a request carries is answered over one
+    connection first, so the count that does not move is the library's own."""
+    t, backend = _on_the_library_path(http2)
+    carried = await t.post_with_meta(_CALL_PATH, {}, extra_headers={"X-Team": "made-up team"})
+    assert (carried.status, backend.connects) == (200, 1)
+    caplog.clear()
     with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
         await _in_extra_headers(t, _KEY_FROM_A_FILE)
     await t.close()
@@ -817,7 +939,21 @@ async def test_a_header_a_request_cannot_carry_opens_no_connection_on_either_htt
     assert str(refused.value) == (
         f"{_CALL_PATH}: not sent: a header value of extra_headers {_VALUE_RULE}"
     )
-    assert backend.connects == 0
+    assert backend.connects == 1
+
+
+@pytest.mark.parametrize("http2", [False, True], ids=["HTTP/1.1", "HTTP/2"])
+@pytest.mark.parametrize(("name", "value"), _CARRIED.values(), ids=_CARRIED.keys())
+async def test_a_header_a_request_can_carry_is_answered_on_either_http_version(
+    name: Any, value: Any, http2: bool
+) -> None:
+    """Fails when the HTTP library refuses, on one HTTP version or the other, a header
+    whose name is an HTTP token and whose value is printable ASCII text with no space at
+    either end, or when its call opens another number of connections than one."""
+    t, backend = _on_the_library_path(http2)
+    answered = await t.post_with_meta(_CALL_PATH, {}, extra_headers={name: value})
+    await t.close()
+    assert (answered.status, backend.connects) == (200, 1)
 
 
 @pytest.mark.parametrize(("name", "value"), _CARRIED.values(), ids=_CARRIED.keys())
