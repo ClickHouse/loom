@@ -1698,16 +1698,18 @@ async def test_a_retry_runs_in_full_for_a_file_a_removed_module_hands_back_since
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rowed", [True, False], ids=["with rows", "without rows"])
 async def test_a_retry_runs_in_full_for_a_file_a_removed_module_deleted_since_its_base(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, rowed: bool
 ) -> None:
     """As above, but the `b..c` window deletes `svc/y.go` with `svc/go.mod`: no module hands
     it on, the root holds its path at `c`, and the root's run from `a`, where it did not
     exist, lists no deletion of it, so the rows `svc` built would stay. The root's full run
-    retires them, the file gone at the target."""
+    retires them, the file gone at the target. A deleted file with no rows asks for no
+    full run: the root runs from `a`."""
     a, b, c = "a" * 40, "b" * 40, "c" * 40
     state = {"git_head": c, "scip_commit_go": b, "scip_commit_go_retry": json.dumps({".": a})}
-    rows = {"main.go", "svc/y.go"}
+    rows = {"main.go", "svc/y.go"} if rowed else {"main.go"}
     _, applies, calls = await _retiring_pass(
         monkeypatch,
         tmp_path,
@@ -1720,8 +1722,8 @@ async def test_a_retry_runs_in_full_for_a_file_a_removed_module_deleted_since_it
         outputs={(a, "."): "skip", ("--full", "."): {"files": ["main.go"]}},
         gone_at_target=frozenset({"svc/y.go"}),
     )
-    assert calls == [("--full", ["."])]
-    assert applies == [(c, ["main.go"], ["svc/y.go"], [])]
+    assert calls == ([("--full", ["."])] if rowed else [(a, ["."])])
+    assert applies == ([(c, ["main.go"], ["svc/y.go"], [])] if rowed else [])
     assert rows == {"main.go"}
     assert state["scip_commit_go"] == c
 
