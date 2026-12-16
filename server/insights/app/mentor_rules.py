@@ -334,8 +334,8 @@ def _duration(seconds: int) -> str:
     return f"{minutes // 60}h {minutes % 60}m"
 
 
-# Room the values a hint echoes take, together: short enough that the clip never
-# cuts a closing quote, and that a hint with typical values keeps all its advice.
+# Room the value a hint echoes takes: short enough that the clip never cuts its
+# closing quote, and that a hint with a typical value keeps all its advice.
 ECHO_CHARS = 40
 
 
@@ -347,20 +347,6 @@ def _quoted(value: object, limit: int = ECHO_CHARS) -> str:
     if len(text) > limit:
         text = text[: limit - 3] + "..."
     return f"'{text}'"
-
-
-# The most echoed values a hint lists by name; the rest are counted.
-ECHO_VALUES = 3
-
-
-def _quoted_list(values: list[Any], total: int | None = None) -> str:
-    """Up to ECHO_VALUES echoed values sharing one ECHO_CHARS budget, then "+K" for the
-    rest of ``total`` (default: the values given)."""
-    shown = values[:ECHO_VALUES]
-    each = ECHO_CHARS // max(1, len(shown))
-    more = (len(values) if total is None else total) - len(shown)
-    parts = [_quoted(v, each) for v in shown] + ([f"+{more}"] if more > 0 else [])
-    return ", ".join(parts)
 
 
 def clip(text: str, limit: int = HINT_CHARS) -> str:
@@ -569,12 +555,13 @@ def _rules_planes(c: _Ctx) -> None:
         and c.fact("tracker_tagged_sets") > 0
     ):
         sources = list(tracker_sources)
-        # one source keeps the four tracker ops and the note within HINT_CHARS
-        echo = _quoted_list(sources[:1], total=len(sources))
+        # One source named and the rest counted keeps the four tracker ops and the note
+        # within HINT_CHARS.
+        name, more = _quoted(sources[0]), len(sources) - 1
         answers = (
-            f"the tracker source ({echo}) answers"
-            if len(sources) == 1
-            else f"tracker sources ({echo}) answer"
+            f"tracker sources ({name}, +{more}) answer"
+            if more
+            else f"the tracker source ({name}) answers"
         )
         c.add(
             "tracker_unused",

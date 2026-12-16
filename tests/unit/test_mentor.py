@@ -2367,23 +2367,31 @@ def test_a_clipped_call_hint_keeps_its_note_whole() -> None:
     assert len(text) <= mentor_rules.HINT_CHARS and text.endswith("…" + note)
 
 
-def test_several_echoed_names_keep_their_quotes_and_the_advice() -> None:
-    names = ["r" * 70 + str(i) for i in range(3)]
-    echo = mentor_rules._quoted_list(names)
-    assert echo.count("'") == 6 and len(echo) <= mentor_rules.ECHO_CHARS + 12
-    text = mentor_rules.clip_keeping_note(f"tracker sources ({echo}) answer: advice.")
-    assert text.endswith("advice.")
-
-
-def test_an_empty_echoed_list_is_only_its_count() -> None:
-    assert mentor_rules._quoted_list([], total=3) == "+3"
-    assert mentor_rules._quoted_list([]) == ""
-
-
-def test_a_long_echoed_list_is_counted_past_three() -> None:
-    echo = mentor_rules._quoted_list([f"source-{i}" for i in range(12)])
-    assert echo.count("'") == 6 and echo.endswith(", +9")
-    assert len(echo) <= mentor_rules.ECHO_CHARS + 12
+@pytest.mark.parametrize(
+    ("sources", "answers"),
+    [
+        (["support-ci"], "the tracker source ('support-ci') answers"),
+        (
+            ["support-ci", "support-qa", "support-tickets"],
+            "tracker sources ('support-ci', +2) answer",
+        ),
+    ],
+)
+def test_the_tracker_hint_names_one_source_and_counts_the_rest(
+    sources: list[str], answers: str
+) -> None:
+    facts = {"tracker_tagged_sets": 12, "tracker_sources": sources}
+    (hint,) = [
+        h
+        for h in mentor_rules.evaluate_rules({"memory.set": 40}, 5, facts, max_hints=32)
+        if h.code == "tracker_unused"
+    ]
+    assert hint.text == (
+        f"12 test/flaky/ci writes, 0 tracker.* calls: {answers} tracker.similar, "
+        "tracker.duplicate_check, tracker.flaky, tracker.test_signal. "
+        "(call tracker.similar via loom_op)"
+    )
+    assert hint.evidence == {"tracker_tagged_sets": 12, "sources": sources}
 
 
 def test_the_initialize_instructions_mark_each_op_once_with_a_mentor_line(
@@ -3068,11 +3076,9 @@ def test_every_rule_that_echoes_a_caller_value_is_in_the_echo_table() -> None:
     """Pins each function's echo count and the echoing rules to _ECHOES, so a new
     echo, even in a function that already has one, fails until the table covers it."""
     calls = {
-        name: len(re.findall(r"\b_quoted(?:_list)?\(", inspect.getsource(f)))
+        name: len(re.findall(r"\b_quoted\(", inspect.getsource(f)))
         for name, f in vars(mentor_rules).items()
-        if inspect.isfunction(f)
-        and f.__module__ == mentor_rules.__name__
-        and name not in ("_quoted", "_quoted_list")
+        if inspect.isfunction(f) and f.__module__ == mentor_rules.__name__ and name != "_quoted"
     }
     assert {n: k for n, k in calls.items() if k} == {
         "_rules_planes": 1,

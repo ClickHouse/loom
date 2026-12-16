@@ -19,8 +19,6 @@ registry is the real one, fed by settings. No ClickHouse."""
 from __future__ import annotations
 
 import asyncio
-import inspect
-import re
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -239,10 +237,26 @@ def test_the_brief_names_no_repository_and_reports_the_code_index_available(
     assert _planes(out)["code index"] is True
 
 
-def test_the_plane_rules_echo_one_value() -> None:
-    """The tracker source: a second echo in `_rules_planes` fails here."""
-    echoes = re.findall(r"\b_quoted(?:_list)?\(", inspect.getsource(mentor_rules._rules_planes))
-    assert len(echoes) == 1
+def test_a_registry_that_could_not_be_read_leaves_the_code_index_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mentor cannot tell whether the agent reads an indexed repository: the plane
+    answers null, `skipped` names the fact and no hint speaks of the code index."""
+    _wired(monkeypatch, tm._store(tm._usage(memory__set=40, memory__search=30), 5))
+
+    def _unread() -> list[Any]:
+        raise code_repos.RegistryUnread("the registry of repositories is not read yet")
+
+    monkeypatch.setattr(code_repos, "configured_repos", _unread)
+    out = _brief()
+    assert _planes(out)["code index"] is None
+    assert out.skipped == ["repos: RegistryUnread"]
+    assert "code_index_unused" not in {h.code for h in out.hints}
+    profile = m.cached_profile("acme", _NAMESPACE, _AGENT)
+    assert profile is not None and "repos" not in profile.facts
+    # A search that abstains on an identifier is not pointed at the code index either.
+    code, _text = _call("memory.search", {"query": "Ledger::merge"}, {"abstain": True})
+    assert code not in ("search_abstain_code", "search_identifier_query"), code
 
 
 # --- a tracker source -----------------------------------------------------------------

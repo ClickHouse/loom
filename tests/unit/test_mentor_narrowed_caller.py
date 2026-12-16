@@ -87,7 +87,7 @@ _VALUES = {
         {"id_keyed_sets": 30, "top_prefix_sets": 30},
     ),
     "count": _Told("writes_never_read", "43 writes", {"memory.set": 43}, 3, {}),
-    "repository": _Told(
+    "repository_count": _Told(
         "code_index_unused",
         "1 indexed repo and 0 code.* calls",
         {"memory.set": 43},
@@ -311,7 +311,7 @@ def test_a_narrowed_call_is_told_no_profile_hint_and_marks_none_said(
     transport: str, caller: str, value: str
 ) -> None:
     """Whatever the hint quotes (the writes of one key, the writes under one prefix,
-    another count, the number of indexed repositories), the call is told nothing, its
+    another count, the count of indexed repositories), the call is told nothing, its
     ledger row names no hint code and the hint stays unsaid for the agent."""
     _cache(_profile(_VALUES[value]))
     with _caller(caller):

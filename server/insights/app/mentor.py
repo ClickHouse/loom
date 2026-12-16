@@ -318,7 +318,9 @@ class _Read:
         inherits its creator's live grants (auth.context). Counted as
         DISTINCT repositories: nine release tiers of one repo are one repo."""
         if not self.code_entries:
-            self.facts["repos"] = 0
+            # An org with no entry reads none; a registry that was not read leaves it unknown.
+            if "repos_total" in self.facts:
+                self.facts["repos"] = 0
             return
         subjects = await self.store.subjects()
         granted = await self.store.granted_namespaces(subjects) if subjects else set()
