@@ -29,6 +29,7 @@ from server.auth.jwt import AuthInfo
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 from server.transport import mcp_primer
 from tests.unit._mcp_request import handle_request
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 from tests.unit.principals import acting_as, principal
 
@@ -189,34 +190,43 @@ async def test_without_a_token_only_the_prompt_the_resource_and_the_tool_render_
 # ---- the render's statement, over a recording client ----
 
 
-class _Recording:
-    """A client that answers no row and keeps, for each statement, its parameters and the
-    principal bound while it was sent."""
+USER_PREDICATE = "AND (user_id = {uid:String} OR user_id = '-')"
 
-    def __init__(self) -> None:
-        self.sent: list[tuple[dict[str, Any], Any]] = []
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        self.sent.append((dict(params or {}), current_auth()))
-        return []
+def _selects_naming_the_user(sql: str) -> list[bool]:
+    """For each of the statement's two selects, whether its WHERE holds the user predicate."""
+    _columns, *selects = sql.split("FROM loom.memory")
+    return [USER_PREDICATE in where for where in selects]
 
 
 @pytest.fixture
-def recording(monkeypatch: pytest.MonkeyPatch, filed: list[str]) -> _Recording:
-    client = _Recording()
-    monkeypatch.setattr(core_ch, "get_client", lambda: client)
-    return client
+def ran_as() -> list[Any]:
+    """The principal bound while each statement of the render was sent."""
+    return []
+
+
+@pytest.fixture
+def recording(monkeypatch: pytest.MonkeyPatch, filed: list[str], ran_as: list[Any]) -> RecordingCH:
+    """A client that answers the render's read with no row."""
+
+    def no_row(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        ran_as.append(current_auth())
+        return []
+
+    return RecordingCH().on("FROM loom.memory", no_row).install(monkeypatch)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("caller", ["pinned", "pinned with the own_user claim"])
 async def test_a_pinned_tokens_render_names_its_user_and_runs_as_the_token(
-    caller: str, recording: _Recording
+    caller: str, recording: RecordingCH, ran_as: list[Any]
 ) -> None:
     auth = CALLERS[caller][0]
     assert await mcp_primer._profile_section(auth, DEFAULTS) == ""  # the client answers no row
-    ((params, bound),) = recording.sent
-    assert params == {"org": "o", "ns": "ns", "uid": "user-a"}
+    (sent,) = recording.calls
+    assert sent.params == {"org": "o", "ns": "ns", "uid": "user-a"}
+    assert _selects_naming_the_user(sent.sql) == [True, True]
+    (bound,) = ran_as
     assert bound is auth
     assert current_auth() is None
 
@@ -224,35 +234,38 @@ async def test_a_pinned_tokens_render_names_its_user_and_runs_as_the_token(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("caller", NAMES_NO_USER)
 async def test_a_token_whose_scope_names_no_user_or_session_sends_no_statement(
-    caller: str, recording: _Recording
+    caller: str, recording: RecordingCH
 ) -> None:
     assert await mcp_primer._profile_section(CALLERS[caller][0], DEFAULTS) == ""
-    assert recording.sent == []
+    assert recording.calls == []
     assert current_auth() is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth", [WHOLE, None], ids=["namespace-wide", "no token"])
 async def test_a_read_of_the_whole_namespace_carries_no_user(
-    auth: AuthInfo | None, recording: _Recording
+    auth: AuthInfo | None, recording: RecordingCH, ran_as: list[Any]
 ) -> None:
     await mcp_primer._profile_section(auth, DEFAULTS)
-    ((params, bound),) = recording.sent
-    assert params == {"org": "o", "ns": "ns"}
+    (sent,) = recording.calls
+    assert sent.params == {"org": "o", "ns": "ns"}
+    assert _selects_naming_the_user(sent.sql) == [False, False]
+    (bound,) = ran_as
     assert bound is auth
     assert current_auth() is None
 
 
 @pytest.mark.asyncio
 async def test_the_principal_bound_before_the_render_is_bound_again_after_it(
-    recording: _Recording,
+    recording: RecordingCH, ran_as: list[Any]
 ) -> None:
     """The render runs as the token it was handed, and the request context then holds
     the principal it held before."""
     with acting_as(_token("other")) as other:
         await mcp_primer._profile_section(PINNED, DEFAULTS)
-        ((params, bound),) = recording.sent
-        assert params["uid"] == "user-a" and bound is PINNED
+        (sent,) = recording.calls
+        (bound,) = ran_as
+        assert sent.params["uid"] == "user-a" and bound is PINNED
         assert current_auth() is other
 
 
@@ -317,8 +330,6 @@ def endpoint(
     monkeypatch.setattr("server.observability.ledger._dispatch_event", lambda _event: False)
     # Each read of the rows starts a local process: the recall's wait is not under test.
     monkeypatch.setattr(mcp, "_RECALL_WAIT_S", 30.0)
-    # A recall answered for a token is not run again for a while: each case starts clean.
-    mcp._RECALLED.pop_where(lambda _k, _v: True)
     app = FastAPI()
     mcp.attach(app)
     return {"packs": packs, "client": TestClient(app)}
