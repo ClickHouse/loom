@@ -150,7 +150,7 @@ def test_a_cancelled_walk_keeps_its_slot_until_the_thread_finishes(
 def test_a_closed_loop_is_collectable_after_a_contended_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`asyncio.run` loops die after a contended `off_loop` wait (zlareb1 P2 on #4481).
+    """`asyncio.run` loops die after a contended `off_loop` wait.
 
     Four separate `asyncio.run` calls, each gathering two concurrent `off_loop` sleeps
     with the limit at 1, so every second caller waits on the gate. After `gc.collect()`
