@@ -160,12 +160,16 @@ async def _insert(row: dict[str, Any], started_s: int) -> None:
         recordings.in_flight -= 1
 
 
-async def erasure_since(org: str, namespace: str, since_s: int, askers: set[str] | None) -> bool:
+async def erasure_since(
+    org: str, namespace: str, since_s: int, askers: set[str] | None, *, conn: Any = None
+) -> bool:
     """Whether an erasure that may have deleted what was read was unfinished at `since_s`
     or has finished since. The namespace's erasure, or a list naming it, always counts. A
     user erasure counts when it names one of the askers' spellings, or always when
     `askers` is None: one directory read per asker, lower-cased, however many erasures
-    are open. An unreadable ledger or directory counts as one."""
+    are open. An unreadable ledger or directory counts as one. Under the Postgres
+    authority a caller inside a transaction passes its connection (`conn`) for the
+    ledger read."""
     from server.auth.aliases import spellings
     from server.erasure.app import ledger_reads
     from server.erasure.domain.scopes import may_cover
@@ -174,7 +178,13 @@ async def erasure_since(org: str, namespace: str, since_s: int, askers: set[str]
         # An abandoned saga stays unfinished for good: counting it would stop every build
         # and recording in the org, while a resumed one is in progress again.
         rows = await ledger_reads.unfinished_reaching(
-            org, namespace, None, since_s, ledger_reads.LEDGER_CLOCK_MARGIN_S, skip_abandoned=True
+            org,
+            namespace,
+            None,
+            since_s,
+            ledger_reads.LEDGER_CLOCK_MARGIN_S,
+            skip_abandoned=True,
+            conn=conn,
         )
         asker_spellings: set[str] | None = None
         for r in rows:

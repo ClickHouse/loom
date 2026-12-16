@@ -343,12 +343,15 @@ async def unfinished_reaching(
     margin_s: int,
     *,
     skip_abandoned: bool = False,
+    conn: Any = None,
 ) -> list[dict[str, Any]]:
     """The erasures `unfinished_since` reads that may reach a row of `namespace`: its own,
     the user scopes of `user_id` (of every user for None), and every other scope, which
     the caller parses (namespace lists). `skip_abandoned` leaves out an abandoned one.
-    Each row has `scope_type` and `scope_value`."""
-    rows = await pg.fetch(
+    Each row has `scope_type` and `scope_value`. A caller inside a transaction passes its
+    connection (`conn`), so it waits for no second one."""
+    fetch = conn.fetch if conn is not None else pg.fetch
+    rows = await fetch(
         _REACHING,
         org,
         _since(since_s, margin_s),
