@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import leases, object_store
+from server.core import leases, object_store, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
@@ -26,6 +26,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
+from server.core.vectors.index import pg_state
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
@@ -748,11 +749,14 @@ async def chunk_terms_fill_wait_seconds(
 ) -> float:
     """How long until no fill statement of the postings worker in these namespaces can
     still write a posting, or in any namespace of the org for None: what is left of
-    `FENCE_SECONDS` since the newest fill start their `terms` rows hold, by
-    ClickHouse's clock. 0.0 with no such row or none that filled inside the fence."""
+    `FENCE_SECONDS` since the newest fill start their `terms` rows hold, by the clock
+    of the store that holds them (Postgres's under its authority). 0.0 with no such
+    row or none that filled inside the fence."""
     client = ch or _default_client()
     if namespaces is not None and not namespaces:
         return 0.0
+    if pg.enabled():
+        return await pg_state.fill_wait_seconds(org, namespaces, slot=TERMS, limit_s=FENCE_SECONDS)
     with own_write_reads():
         if namespaces is None:
             row = await client.query_one(TERMS_FILL_WAIT_ORG, params={"org": org})
@@ -1760,8 +1764,6 @@ def _users_own_originals() -> tuple[str, dict[str, Any]]:
     out the uploads and the jobs, which are Postgres's: `_others_owed_originals` reads other
     users' for the pairs of a batch, so none of theirs is bound into ClickHouse, and a job's
     projection left open after it ended holds nothing."""
-    from server.core import pg
-
     others = "" if pg.enabled() else _OTHERS_UPLOADS_HOLD + _OTHERS_INGESTIONS_HOLD
     held, params = doc_filter_sql("loom.document_blobs", sha="sha")
     return _USERS_ORIGINALS_HEAD + others + ")" + held, params
@@ -2060,8 +2062,6 @@ async def _others_owed_originals(org: str, user_id: str, pairs: list[_Original])
     extraction artifacts of other writers' unpublished commits in the org are, or the
     originals their open ingestion jobs read or their unexpired uploads hold: one batch's
     worth at most, however many deliveries, jobs or uploads are open."""
-    from server.core import pg
-
     # No delivery or job holds an org, or a namespace, Postgres cannot store.
     pairs = [p for p in pairs if not pg.unstorable(list(p))]
     if not pg.enabled() or pg.unstorable([org]) or not pairs:
@@ -2218,8 +2218,6 @@ _KEEP_OTHERS_CANCELS = (
 
 
 async def delete_ingestions_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
-    from server.core import pg
-
     ch = ch or _default_client()
     f = current_doc_filter()
     # Sequential: a replica behind the cancel or the job would copy nothing, and the
