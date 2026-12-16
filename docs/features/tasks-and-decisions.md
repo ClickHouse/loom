@@ -1299,15 +1299,18 @@ The `code_pr_decisions` worker reads the queue every `LOOM_CODE_PR_DECISIONS_INT
 `LOOM_CODE_PR_DECISIONS_MAX_PER_DAY` (default 200) a UTC day. A PR it does not read stays queued, with the reason, while
 the day's reads are spent (`daily_cap`), the namespace's daily cost cap is reached or cannot be read (`cost_cap`), no
 model is configured (`no_model`) or read-back is off (`switch_off`), and is skipped with that reason 7 days after it was
-queued. A text too short to read is skipped (`too_short`) with no model call. A read that fails, or writes a decision
-whose lineage edge it could not write, is tried again after 5 minutes, then after a wait that doubles up to 6 hours,
-while the PRs after it are read; 7 days after it was queued it is skipped (`retries_over`). A PR whose description
-changed before it was read is read once, at its newest text, and its older texts are skipped (`replaced`). A row read or
-skipped keeps no title, description or block claims. `/v1/admin/workers.status` counts `prs_read`, each skip and wait
-reason (`prs_skipped_too_short`, `prs_skipped_daily_cap`, `prs_skipped_cost_cap`, `prs_skipped_no_model`,
-`prs_skipped_switch_off`, `prs_skipped_replaced`, `prs_retries_over`), `decisions_written`, `decisions_already_in_block`,
-`decisions_already_recorded`, `decisions_revised`, `decisions_retired` and `cost_micro_usd`; each PR's model calls are
-one cost event with the operation `worker.pr_decisions`.
+queued. A text too short to read is skipped (`too_short`) with no model call, unless the worker read an earlier text of
+the PR or tried to: then it is read, so the decisions that text stated and this one does not are deleted or tagged
+`source-changed`. A read that fails, or writes a decision whose lineage edge it could not write, is tried again after 5
+minutes, then after a wait that doubles up to 6 hours, while the PRs after it are read; 7 days after it was queued it is
+skipped (`retries_over`). A refusal every later read would get too, such as a blacklisted decision or a locked decision
+the description no longer states, does not hold the PR: it is read, and the worker's log names the refusal. A PR whose
+description changed before it was read is read once, at its newest text, and its older texts are skipped (`replaced`). A
+row read or skipped keeps no title, description or block claims. `/v1/admin/workers.status` counts `prs_read`, each skip
+and wait reason (`prs_skipped_too_short`, `prs_skipped_daily_cap`, `prs_skipped_cost_cap`, `prs_skipped_no_model`,
+`prs_skipped_switch_off`, `prs_skipped_replaced`, `prs_retries_over`), `decisions_written`,
+`decisions_already_in_block`, `decisions_already_recorded`, `decisions_revised`, `decisions_retired` and
+`cost_micro_usd`; each PR's model calls are one cost event with the operation `worker.pr_decisions`.
 
 `loom decisions extract-pr` reads one PR, whether or not anything else reads PRs, with
 the same extractor as `loom decisions extract` and the same exit codes:
@@ -1321,10 +1324,11 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   (GitHub, or a Forgejo host), without its Loom decisions block, HTML comments, checkbox
   lines and CI blocks. `--namespace` is the repository's trunk code namespace. A text
   shorter than `LOOM_CODE_PR_DECISIONS_MIN_CHARS` (default 280), or one that is the title
-  alone, calls no model: the command prints that it is too short and exits 0. A PR that
-  is not merged, one the forge does not answer for, and a repository whose PRs are on
-  neither GitHub nor a Forgejo host exit 1. That includes an entry with `forge: git`: its
-  PRs come from its mirror's history, which holds no description.
+  alone, calls no model: the command prints that it is too short and exits 0. It is read
+  all the same when the read-back worker read an earlier text of the PR, as the worker
+  reads it. A PR that is not merged, one the forge does not answer for, and a repository
+  whose PRs are on neither GitHub nor a Forgejo host exit 1. That includes an entry with
+  `forge: git`: its PRs come from its mirror's history, which holds no description.
 - **Data, not instructions**: the description reaches the model between two fence lines
   holding a token drawn for each window, and any line of it that reads as a fence (a
   look-alike, spaced or guessed close, or a heading spelled as one) is sent as
@@ -1351,12 +1355,13 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   trunk (`skipped`, "a run linked to the PR recorded it"), and a decision a person deleted
   that the description states again, in the same words or, as the support check reads
   them, in others (`not rewritten: deleted by a person`).
-- **A later read**: a PR read again after its description was edited deletes a decision
-  it no longer states, or tags it `source-changed` when it is pinned, as a document's run
-  does. A description edited below `LOOM_CODE_PR_DECISIONS_MIN_CHARS` is too short to
-  read again, so the decisions an earlier read wrote stay as they are. A merged PR's
-  description stays where it is, so removing a document never retires a decision the PR
-  also states.
+- **A later read**: a PR read again after its description was edited deletes a decision it
+  no longer states, or tags it `source-changed` when it is pinned, as a document's run
+  does, also when the edit leaves it below `LOOM_CODE_PR_DECISIONS_MIN_CHARS` after the
+  read-back worker read an earlier text. After a read by this command alone, a description
+  edited below it is too short to read again, so the decisions that read wrote stay as
+  they are. A merged PR's description stays where it is, so removing a document never
+  retires a decision the PR also states.
 - **During an upgrade**: run `--apply` only once every server runs a build with this
   command. An older build's decision cascade reads a PR's address as a removed document
   and retires the rows read from it

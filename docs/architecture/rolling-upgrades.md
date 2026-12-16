@@ -7287,10 +7287,15 @@ full stop covers it.
      PRs (rule 366), and only N's worker reads them, under each trunk's lease; N-1 has no
      such worker, so a PR is read once whichever build queued it. N-1 ignores the
      settings `code_pr_decisions_max_per_day` and `code_pr_decisions_interval_seconds`.
-     A status snapshot an N-1 replica published keeps no read-back fields, so for up to
-     `code_status_ttl_s` an N listing served from it shows read-back off. A rollback stops
-     the reads: the queued rows stay, and the switch's stored value stays on, which N-1's
-     `decision.pr_block` reads without acting on. `tests/unit/test_repo_admin_pr_decisions.py`,
+     A listing served from a published status snapshot shows the switches as stored when
+     the snapshot was taken, for up to `code_status_ttl_s`, on either build: N-1's snapshot
+     keeps the switch row whole. N takes a lease on the trunk's switch row for each save;
+     N-1 saves without it, so during the upgrade an N-1 save of offers that overlaps an N
+     save of read-back can keep only the later one. A rollback stops the reads: N-1's PR
+     history pass keeps queuing the trunk's merged PRs, with their text, while the stored
+     switch stays on; N's worker reads them, or skips them after 7 days, once N is back.
+     N-1's `decision.pr_block` reads the stored switch without acting on read-back.
+     `tests/unit/test_repo_admin_pr_decisions.py`,
      `tests/unit/test_sdk_not_applied.py` and the card's tests check N's side. The
      mixed-version gate does not check this rule.
 

@@ -108,12 +108,14 @@ export function RepoPrDecisions({
             : `Read-back is off for ${repo}`,
         "ok",
       );
-      // An answer without the read-back fields keeps the ones the card holds.
+      // An answer without the read-back fields (a server a release behind) passes on the
+      // ones the card shows: the card replaces what it holds with what a save stored.
+      const readBack = answer.read_back === undefined ? entry : answer;
       onSaved({
         offers: answer.offers,
-        ...(answer.read_back === undefined
+        ...(readBack.read_back === undefined
           ? {}
-          : { read_back: answer.read_back, read_back_since: answer.read_back_since ?? "" }),
+          : { read_back: readBack.read_back, read_back_since: readBack.read_back_since ?? "" }),
         set_at: answer.set_at,
       });
     } catch (e) {

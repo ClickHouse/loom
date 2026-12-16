@@ -12,8 +12,11 @@ then is skipped with that reason. A read that fails, raises or leaves a lineage 
 unwritten counts an attempt and waits a backoff doubling from `RETRY_BASE_S` to
 `RETRY_MAX_S` (filtered in `due`), while the PRs after it are read; after `RETRY_DAYS`
 it is skipped `retries_over`. Only the newest body a PR holds in the queue is read; an
-older one is skipped `replaced`. Every row read or skipped is marked with its title,
-body and block claims blanked, so no PR text outlives its read.
+older one is skipped `replaced`. A body too short to read is skipped `too_short` with no
+model call, unless read-back read an earlier body of the PR or tried to: then it is read,
+so the decisions that body stated and this one does not are retired. Every row read or
+skipped is marked with its title, body and block claims blanked, so no PR text outlives
+its read.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from server.code.app.index.repo_registry import refresh_db_repos
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain.event_coverage import display_repo
 from server.code.domain.index.repos import configured_repos
-from server.code.domain.pr_decisions import READ_BACK_FORGES, PrDecisionsState, SkipReason
+from server.code.domain.pr_decisions import READ_BACK_FORGES, PrDecisionsState, WaitReason
 from server.code.store.index import pr_decision_reads
 from server.code.store.index.pr_decision_reads import BLANK, ReadRow
 from server.core import leases, org_registry
@@ -65,6 +68,9 @@ RETRY_DAYS: Final = 7  # not a setting: how long a queued PR waits or is retried
 READ_S: Final = 180.0  # not a setting: one PR's model reads; a PR is 1-3 windows
 LEASE_TTL_S: Final = 600.0
 _BUDGET_FRACTION: Final = 0.75
+# A retire step's line in `ExtractReport.refused` that a provider error stopped; the others
+# are the server's refusals.
+_RETIRE_FAILED: Final = ": failed: "
 # What a read raises that is no failure of the PR's: a held org's calls, a lost lease.
 _NOT_A_FAILURE: Final[tuple[type[BaseException], ...]] = (
     *customer.HOLDS,
@@ -168,7 +174,7 @@ async def _trunk(
             return
         result.trunks += 1
         now = naive_utc_now()
-        queue = await _newest_per_pr(ch, org, ns, due, result)
+        queue, tried = await _newest_per_pr(ch, org, ns, due, result)
         no_model = not pr_decisions_state.model_ok()
         today = await pr_decision_reads.read_today(
             ch, org, ns, since=now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -182,11 +188,13 @@ async def _trunk(
             if not switch.read_back:
                 await _wait(ch, row, "switch_off", now, result)
                 continue
-            if dx.too_short(row.title, row.body, settings.code_pr_decisions_min_chars):
+            if row.pr_number not in tried and dx.too_short(
+                row.title, row.body, settings.code_pr_decisions_min_chars
+            ):
                 await pr_decision_reads.mark(ch, row, state="skipped", reason="too_short", **BLANK)
                 result.prs_skipped_too_short += 1
                 continue
-            gap: SkipReason | None = (
+            gap: WaitReason | None = (
                 "no_model"
                 if no_model
                 else "daily_cap"
@@ -207,15 +215,18 @@ async def _trunk(
 
 async def _newest_per_pr(
     ch: Any, org: str, ns: str, due: list[ReadRow], result: PassResult
-) -> list[ReadRow]:
-    """The due rows that are their PR's newest body, in `due`'s order. The newest is
-    decided over every row the table holds for the PR, in any state, by (`queued_at`,
-    `requeue`), not over the due rows alone: `due` leaves out a row waiting out a backoff
-    and cuts at its LIMIT, so a newer body may be read, waiting or past the cut while an
-    older one is due. A due row that is not its PR's newest is skipped `replaced`."""
+) -> tuple[list[ReadRow], set[int]]:
+    """The due rows that are their PR's newest body, in `due`'s order, and the PRs of
+    `due` one of whose bodies read-back read or tried to (`pr_decision_reads.tried`). The
+    newest is decided over every row the table holds for the PR, in any state, by
+    (`queued_at`, `requeue`), not over the due rows alone: `due` leaves out a row waiting
+    out a backoff and cuts at its LIMIT, so a newer body may be read, waiting or past the
+    cut while an older one is due. A due row that is not its PR's newest is skipped
+    `replaced`."""
     with own_write_reads():  # a mark this worker wrote a moment ago
         held = await pr_decision_reads.heads(ch, org, ns, [r.pr_number for r in due])
     newest = {n: max(hs, key=lambda h: (h.queued_at, h.requeue)) for n, hs in held.items()}
+    tried = {n for n, hs in held.items() if pr_decision_reads.tried(hs)}
     out = []
     for row in due:
         top = newest.get(row.pr_number)
@@ -224,16 +235,24 @@ async def _newest_per_pr(
             result.prs_skipped_replaced += 1
             continue
         out.append(row)
-    return out
+    return out, tried
 
 
 async def _wait(
-    ch: Any, row: ReadRow, reason: SkipReason, now: datetime, result: PassResult
+    ch: Any, row: ReadRow, reason: WaitReason, now: datetime, result: PassResult
 ) -> None:
     """A PR not read this pass for `reason`, counted under it. Past RETRY_DAYS from its
     queueing it is skipped with that reason; before, it stays queued, and the reason is
     written only when it changed."""
-    setattr(result, f"prs_skipped_{reason}", getattr(result, f"prs_skipped_{reason}") + 1)
+    match reason:
+        case "daily_cap":
+            result.prs_skipped_daily_cap += 1
+        case "cost_cap":
+            result.prs_skipped_cost_cap += 1
+        case "no_model":
+            result.prs_skipped_no_model += 1
+        case "switch_off":
+            result.prs_skipped_switch_off += 1
     if now - row.queued_at >= timedelta(days=RETRY_DAYS):
         await pr_decision_reads.mark(ch, row, state="skipped", reason=reason, **BLANK)
     elif row.reason != reason:
@@ -290,20 +309,32 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> b
         return False  # the lease or the pass ended: the next holder reads it again
     failed = raised if report is None else _failure(report)
     if report is None or failed:
-        gone = naive_utc_now() - row.queued_at >= timedelta(days=RETRY_DAYS)
-        await pr_decision_reads.mark(
-            get_client(),
-            row,
-            attempts=row.attempts + 1,
-            **({"state": "skipped", "reason": "retries_over", **BLANK} if gone else {}),
-        )
-        result.prs_retries_over += gone
+        if naive_utc_now() - row.queued_at >= timedelta(days=RETRY_DAYS):
+            await pr_decision_reads.mark(
+                get_client(),
+                row,
+                attempts=row.attempts + 1,
+                state="skipped",
+                reason="retries_over",
+                **BLANK,
+            )
+            result.prs_retries_over += 1
+        else:
+            await pr_decision_reads.mark(get_client(), row, attempts=row.attempts + 1)
         if raised:
             result.errors.append(f"{cfg.label}#{row.pr_number}: {raised}")
         log.warning(
             "%s: %s#%d not read: %s", WORKER, log_value(cfg.namespace), row.pr_number, failed
         )
         return False
+    if standing := _standing_refusals(report):
+        log.info(
+            "%s: %s#%d read; refusals stand: %s",
+            WORKER,
+            log_value(cfg.namespace),
+            row.pr_number,
+            "; ".join(standing),
+        )
     tally = Counter(r.action for r in report.records)
     await pr_decision_reads.mark(
         get_client(),
@@ -327,15 +358,28 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> b
 
 def _failure(report: ExtractReport) -> str:
     """Why a read that returned must be read again, or ''. Its error (no window read, a
-    model or provider failure), a read or write refused for now (a permanent refusal,
-    such as a blacklisted outcome, would refuse again), or a lineage edge left unwritten,
-    which the retry writes before it reads the rows (`_backfill_pr`): nothing else writes
-    a `pr:` edge, and a row without one would no longer read as the extractor's."""
+    model or provider failure), a candidate's read or write refused for now, a retire
+    step a provider error stopped (`<key>: failed: <error>`), or a lineage edge left
+    unwritten, which the retry writes before it reads the rows (`_backfill_pr`): nothing
+    else writes a `pr:` edge, and a row without one would no longer read as the
+    extractor's. A refusal the next read would get too does not hold the PR
+    (`_standing_refusals`)."""
     if report.error:
         return report.error
-    if report.refused or any(d.refused and not d.permanent for d in report.dropped):
-        return "a read or write was refused"
+    if any(_RETIRE_FAILED in r for r in report.refused) or any(
+        d.refused and not d.permanent for d in report.dropped
+    ):
+        return "a read or write failed or was refused"
     return "an edge write failed" if report.edges_unwritten else ""
+
+
+def _standing_refusals(report: ExtractReport) -> list[str]:
+    """The refusals of a read that is marked read anyway, each `<key>: refused: <code>`:
+    a candidate's permanent one (a blacklisted outcome) and the retire step's (a locked
+    row the server refuses to delete), which every later read would get too."""
+    return [d.reason for d in report.dropped if d.permanent] + [
+        r for r in report.refused if _RETIRE_FAILED not in r
+    ]
 
 
 def _pr_text(cfg: Any, row: ReadRow) -> PrText:

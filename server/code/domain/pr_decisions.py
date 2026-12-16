@@ -38,12 +38,10 @@ READ_BACK_FORGES: Final = frozenset({"github", "forgejo"})
 
 # Where a merged PR's queued description stands (`loom.code_pr_decision_reads.state`).
 ReadState = Literal["queued", "read", "skipped"]
-# Why a queued description is not read: skipped for good, or, for a wait reason
-# (`daily_cap`, `cost_cap`, `no_model`, `switch_off`), still queued until RETRY_DAYS pass.
-# `replaced`: a newer body of the same PR was queued.
-SkipReason = Literal[
-    "too_short", "daily_cap", "cost_cap", "no_model", "switch_off", "retries_over", "replaced"
-]
+# Why a queued description waits: it stays queued, and RETRY_DAYS after it was queued it
+# is skipped with that reason. The others skip it at once: `too_short`, `replaced` (a newer
+# body of the same PR was queued) and `retries_over`.
+WaitReason = Literal["daily_cap", "cost_cap", "no_model", "switch_off"]
 # Why read-back cannot take effect for a repository, in the order `read_back_causes` lists.
 ReadBackCause = Literal["forge_unsupported", "pr_history_off", "awaiting_first_index", "no_model"]
 

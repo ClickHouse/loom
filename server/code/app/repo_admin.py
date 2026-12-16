@@ -57,7 +57,7 @@ from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import org_quota, write_deadline
+from server.core import leases, org_quota, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -66,6 +66,7 @@ from server.core.errors import (
     GrantBusyError,
     LegalHoldError,
     LoomServerError,
+    OverloadedError,
     RepoQuotaError,
     RequestDeadlineError,
     ValidationError,
@@ -1399,7 +1400,10 @@ async def handle_code_repo_set_pr_decisions(
     """The maintainer turns the repository's decision offers or read-back on or off: the
     `pr_decisions` state row of its trunk code namespace. Offers off makes
     `decision.pr_block` answer no block; read-back on queues each PR merged from now on for
-    the read-back worker. The same switches sent again write nothing."""
+    the read-back worker. The same switches sent again write nothing. A save reads the row
+    and writes it whole, so saves of one trunk take turns under a claim: two that overlap
+    would otherwise keep only the later's switch. OverloadedError when another save holds
+    the claim past the wait."""
     require_code_intel()
     _require_same_org(input.org)
     if input.offers is None and input.read_back is None:
@@ -1417,13 +1421,22 @@ async def handle_code_repo_set_pr_decisions(
             f"{input.namespace} is a branch index of {cfg.repo}: a repository's PR decisions "
             f"are set on its trunk code namespace, {trunk}"
         )
-    with own_write_reads():  # a switch set a moment ago on another replica is the previous one
-        prev = await pr_decisions_state.read_state(input.org, trunk)
-    wanted = pd.switched(prev, input.offers, input.read_back, now=naive_utc_now())
-    if pd.same_switches(prev, wanted):
-        wanted = prev  # nothing written: the stored times stay
-    else:
-        await pr_decisions_state.write_state(input.org, trunk, wanted)
+    # The claim keeps the key until an insert the server has not answered can no longer
+    # land, so the next save never reads a row that insert is about to change.
+    async with leases.holding(
+        f"pr_decisions:{input.org}:{trunk}", ttl_s=60, wait_s=5.0, settle_writes=True
+    ) as held:
+        if not held:
+            raise OverloadedError(
+                f"another save of {cfg.repo}'s PR decisions is running; retry shortly"
+            )
+        with own_write_reads():  # the save before this one, on any replica
+            prev = await pr_decisions_state.read_state(input.org, trunk)
+        wanted = pd.switched(prev, input.offers, input.read_back, now=naive_utc_now())
+        if pd.same_switches(prev, wanted):
+            wanted = prev  # nothing written: the stored times stay
+        else:
+            await pr_decisions_state.write_state(input.org, trunk, wanted)
     shown = await pr_decisions_state.view(
         cfg,
         trunk,

@@ -1727,7 +1727,8 @@ class CodeSettings(BaseModel):
     # Seconds between PR-history sync passes.
     code_pr_history_interval_seconds: int = 900
     # Characters of a merged PR's title and description, stripped of the Loom block,
-    # HTML comments, checkbox lines and CI blocks, below which read-back calls no model.
+    # HTML comments, checkbox lines and CI blocks, below which read-back calls no model,
+    # unless it read an earlier text of the PR.
     code_pr_decisions_min_chars: int = Field(default=280, ge=0)
     # Merged PRs whose descriptions read-back reads per repository per UTC day; the rest
     # wait for a later day, for at most 7 days after they were queued.

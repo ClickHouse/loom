@@ -4,9 +4,10 @@ read-back worker (`server.code.workers.pr_decisions.run_pass`) writes the decisi
 states as an undecided decision on the trunk, citing the PR. `memory.for_file` serves it
 labelled undecided, the review brief's rationale leaves it out until a person decides
 it, and the listing counts it for review. The same description queued again is not read
-again; an edit drops or flags the decision, or leaves it deleted when a person deleted
-it; a description that is only the Loom block is skipped unread; read-back off queues
-nothing. The model is scripted (`test_pr_decision_extract._Model`).
+again; an edit drops or flags the decision, also one that cuts the description below the
+minimum, or leaves it deleted when a person deleted it; a description that is only the Loom
+block is skipped unread; read-back off queues nothing. The model is scripted
+(`test_pr_decision_extract._Model`).
 
 Skips without LOOM_CH_HOST (house rule).
 """
@@ -386,6 +387,19 @@ async def test_edit_drops_or_flags(world: World) -> None:
     assert result.prs_read == 1
     row = await _row(world, dead)
     assert row is not None and row.pinned and SOURCE_CHANGED_TAG in row.tags
+
+
+async def test_an_edit_below_the_minimum_after_a_read_drops_the_decision(world: World) -> None:
+    """Fails when a description cut to its title after read-back read it is skipped
+    `too_short`, which would leave the decision the PR no longer states on the trunk."""
+    key = _key(_candidate())
+    await _queue_and_read(world, _pr())
+    assert await _row(world, key) is not None
+    world.model.reply, world.model.gone = [], {key}
+    result = await _queue_and_read(world, _pr(body=""))
+    assert (result.prs_skipped_too_short, result.prs_read, result.decisions_retired) == (0, 1, 1)
+    assert await _row(world, key) is None
+    assert [(q["state"], q["reason"]) for q in await _queued(world)] == [("read", ""), ("read", "")]
 
 
 async def test_person_delete_holds(world: World) -> None:

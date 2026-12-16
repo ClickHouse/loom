@@ -99,7 +99,8 @@ class Queue:
         out: dict[int, list[Head]] = {}
         for r in self.rows.values():
             if r.pr_number in prs:
-                out.setdefault(r.pr_number, []).append(Head(r.body_sha256, r.requeue, r.queued_at))
+                head = Head(r.body_sha256, r.requeue, r.queued_at, r.attempts)
+                out.setdefault(r.pr_number, []).append(head)
         return out
 
     async def read_today(self, ch: Any, org: str, ns: str, *, since: datetime) -> int:
@@ -231,6 +232,23 @@ async def test_too_short_calls_no_model(world: World) -> None:
     assert (mark["state"], mark["reason"]) == ("skipped", "too_short") and _blank(mark)
 
 
+@pytest.mark.parametrize("earlier", ["read", "retried"])
+async def test_a_short_edit_of_a_pr_read_before_is_read(world: World, earlier: str) -> None:
+    """Fails when a description cut below the minimum after read-back read (or tried to
+    read) an earlier text is skipped `too_short`: the decisions that text stated would
+    stay on the trunk with nothing that states them."""
+    a = world.queue.add(7, days_ago=0.1)
+    world.queue.rows[_key(a)] = (
+        replace(a, state="read", attempts=1, title="", body="", block_claims=())
+        if earlier == "read"
+        else replace(a, state="skipped", reason="replaced", attempts=1)
+    )
+    world.queue.add(7, body="Retry with backoff")
+    result = await worker.run_pass()
+    assert world.read == [7] and result.prs_skipped_too_short == 0 and result.prs_read == 1
+    assert world.queue.rows[(7, sha256_text("Retry with backoff"), 0)].state == "read"
+
+
 async def test_daily_cap_leaves_the_rest_queued(world: World) -> None:
     world.queue.today = settings.code_pr_decisions_max_per_day - 1
     for n in (1, 2, 3):
@@ -312,6 +330,29 @@ async def test_a_refused_window_fails_the_read_and_a_permanent_refusal_does_not(
     await worker.run_pass()
     assert world.queue.marks_of(1) == [{"attempts": 1}]
     assert world.queue.row(2).state == "read"
+
+
+async def test_a_failed_retire_step_fails_the_read_and_a_refused_one_does_not(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a retire step a provider error stopped is marked read (the decision the
+    description no longer states would stay), or one the server refused, such as the
+    delete of a locked decision, holds the PR for a week of reads that each get the same
+    refusal, or leaves no line in the log."""
+    world.answer = lambda n: (
+        _report("written", refused=["decision:00000000000000a1: failed: TimeoutError"])
+        if n == 1
+        else _report("written", refused=["decision:00000000000000a2: refused: LOCKED"])
+    )
+    world.queue.add(1)
+    world.queue.add(2)
+    with caplog.at_level(logging.INFO):
+        result = await worker.run_pass()
+    assert world.queue.marks_of(1) == [{"attempts": 1}]
+    assert world.queue.row(1).state == "queued"
+    (mark,) = world.queue.marks_of(2)
+    assert (mark["state"], mark["attempts"]) == ("read", 1) and result.prs_read == 1
+    assert "#2 read; refusals stand: decision:00000000000000a2: refused: LOCKED" in caplog.text
 
 
 async def test_an_unwritten_edge_fails_the_read(world: World) -> None:

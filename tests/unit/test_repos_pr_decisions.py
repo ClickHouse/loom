@@ -267,3 +267,25 @@ async def test_read_back_fields_come_from_the_trunk_state(
     assert got is not None and got.read_back is False
     assert got.inactive_because == ["awaiting_first_index"]
     assert got.inactive_lines == ["Not reading: its first index has not finished."]
+
+
+async def test_an_unread_cost_cap_leaves_out_the_cap_clause(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cost cap that could not be read fails the listing, keeps a cap clause
+    in the read-back sentence, or leaves no degradation note."""
+
+    async def unread(org: str, ns: str, **kw: Any) -> Any:
+        raise RuntimeError("budget read timed out")
+
+    monkeypatch.setattr(pr_decisions_state, "budget_snapshot", unread)
+    world.admin_of = {"code-shop"}
+    with degradations.scoped():
+        out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+        notes = degradations.current()
+    assert len(out.repos) == 3
+    for ns in ("code-shop", "code-shop-1-2"):
+        got = next(r for r in out.repos if r.namespace == ns).pr_decisions
+        assert got is not None, ns
+        assert got.effects.read_back == pd.read_back_sentence("acme/shop", per_day=200, capped=None)
+    assert any("pr_decisions_cap_unread" in n for n in notes), notes

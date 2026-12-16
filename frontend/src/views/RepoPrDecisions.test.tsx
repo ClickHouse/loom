@@ -369,10 +369,28 @@ describe("RepoPrDecisions", () => {
   it("an older replica's offers answer keeps the read-back fields the card holds", async () => {
     const user = userEvent.setup();
     vi.mocked(setCodePrDecisions).mockResolvedValue({ ...olderAnswer(false), offers: false });
-    const { group, onSaved } = mount();
+    const since = "2026-09-16T17:00:00.000Z";
+    const { group, onSaved } = mount({ read_back: true, read_back_since: since });
     await user.click(within(group()).getByRole("switch", { name: SWITCH }));
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledExactlyOnceWith({
+        offers: false,
+        read_back: true,
+        read_back_since: since,
+        set_at: SET_AT,
+      }),
+    );
+    expect(within(group()).getByRole("switch", { name: READ_BACK })).toBeChecked();
+  });
+
+  it("an older replica's offers answer to a card without read-back stores no read-back fields", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodePrDecisions).mockResolvedValue({ ...olderAnswer(false), offers: false });
+    const { read_back: _off, read_back_since: _since, ...older } = entry();
+    const onSaved = vi.fn();
+    render(<RepoPrDecisions org="acme" repo="acme/shop" entry={older} busy={false} onSaved={onSaved} />);
+    await user.click(screen.getByRole("switch", { name: SWITCH }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledExactlyOnceWith({ offers: false, set_at: SET_AT }));
-    expect(within(group()).getByRole("switch", { name: READ_BACK })).toBeInTheDocument();
   });
 
   it("a listing without the read-back fields shows no read-back switch", () => {
