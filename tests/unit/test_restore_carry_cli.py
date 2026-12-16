@@ -236,6 +236,8 @@ def _store(
 def test_the_export_writes_every_kind_owner_only_without_a_value(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from server.memory.domain.expire_reasons import ANONYMIZED_SHA
+
     out = tmp_path / "carry.jsonl"
     ch = _store()
     assert asyncio.run(restore_carry.export(ch, out)) == 0
@@ -262,9 +264,10 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert (redaction["head_keeps"], redaction["head_value"]) == (1, "")
     assert redaction["ended_at"] == "2000-01-01T00:00:03+00:00"
     assert "head_sha" not in redaction and "head_served" not in redaction
-    # An expiry's anonymized row is no redaction.
+    # An expiry's anonymized row is no redaction: its marker value under the reason's prefix.
     (redactions,) = ch.statements("redacted_at IS NOT NULL")
     assert redactions.params["anonymized"] == "expired:anonymize"
+    assert redactions.params["anonymized_sha"] == ANONYMIZED_SHA
     assert refusal["org"] == "o" and refusal["actor"] == "human:alice"
     assert refusal["fingerprints"] == [["literal", 5, "b" * 64], ["value", 0, "a" * 64]]
     assert delete["memory_key"] == "k1" and delete["version"] == 7
@@ -3272,7 +3275,7 @@ def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended
     mark, by the call whose row names v10; a no-op call's row names N's live head, one
     from before the mark names v10, and v13 holds a later mark no row ends. P, a profile
     version a redaction of another memory marked, has no row of its own."""
-    from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
 
@@ -3313,7 +3316,7 @@ def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended
     setup += [_insert("memory", r) for r in heads]
     setup += [_insert("audit_log", r) for r in rows]
     sql = restore_carry._REDACTIONS.format(served=SERVED_VALUE, ends=restore_carry._REDACTION_ENDS)
-    params = {"org": "o", "anonymized": ANONYMIZED_REASON}
+    params = {"org": "o", "anonymized": ANONYMIZED_REASON, "anonymized_sha": ANONYMIZED_SHA}
     # Each version joins one head, its key's, before a row of it is kept.
     joined = clickhouse_local.run(setup, sql.replace(" LIMIT 1 BY memory_id, version", ""), params)
     assert [r["head_sha"] for r in joined if int(r["version"]) == 1] == [s]
@@ -3348,6 +3351,37 @@ def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended
         setup, restore_carry._REDACTED_BY_APPLY, params | {"pairs": [(_N, 10)]}
     )
     assert got == []
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_the_redactions_read_leaves_out_only_an_expiry_shell() -> None:
+    """On clickhouse-local. An `anonymize` expiry's shell holds the marker value under the
+    reason's prefix. `memory.redact` takes a reason with that prefix too, and the version
+    it scrubs keeps its hash: a redaction, carried like any other."""
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit import clickhouse_local
+
+    s, mark = "a" * 64, {"redacted_at": "2026-01-01 00:00:00"}
+    versions = [
+        _version_row("ns1", "k", _M, 1, s, **mark, redaction_reason="leak|human:erin"),
+        _version_row(
+            "ns1", "k", _M, 2, s, **mark, redaction_reason=f"{ANONYMIZED_REASON} old|human:erin"
+        ),
+        _version_row("ns1", "k", _M, 3, ANONYMIZED_SHA, **mark, redaction_reason=ANONYMIZED_REASON),
+        _version_row(
+            "ns1", "k", _M, 4, ANONYMIZED_SHA, **mark, redaction_reason=f"{ANONYMIZED_REASON}|ttl"
+        ),
+    ]
+    setup = [clickhouse_local.ddl(t) for t in ("memory", "memory_versions", "audit_log")]
+    setup += [_insert("memory_versions", r) for r in versions]
+    sql = restore_carry._REDACTIONS.format(served=SERVED_VALUE, ends=restore_carry._REDACTION_ENDS)
+    params = {"org": "o", "anonymized": ANONYMIZED_REASON, "anonymized_sha": ANONYMIZED_SHA}
+    got = clickhouse_local.run(setup, sql, params)
+    assert sorted(int(r["version"]) for r in got) == [1, 2]
 
 
 @pytest.mark.skipif(
