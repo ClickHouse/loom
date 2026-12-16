@@ -494,6 +494,14 @@ it must hold nothing else. It refuses an existing tree there that it did not cre
 unless the tree sits at one of the exact paths Loom derives for the entry, and leaves the
 refused tree as it was.
 
+A self-service repository names its compiler tier with `scip_producer` on `code.repo.add`.
+The add dialog offers it as **Compiler tier** under **Advanced**, where **Detect from the
+tree** sends `""` and leaves the tier to the root manifests; an SDK or `loom call` sends
+the value itself. **Java / Kotlin / Scala (scip-java)** sends `jvm`, which a repository
+whose build files sit below its root needs, since only root build files infer the JVM
+tier. `java`, `kotlin` and `scala` are not producer names: `code.repo.add` refuses each
+with 422 `VALIDATION_FAILED`, and the error lists the values the field takes.
+
 The fast tier remains usable when compiler preflight fails. `code.index_status` and the
 Health tab expose worker errors, per-language coverage, unresolved edges, embedding
 coverage and freshness. PR/review history currently uses the GitHub API; other providers
