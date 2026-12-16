@@ -467,12 +467,17 @@ section in its details: the one list of what the source excludes. Each restorabl
 carries "Restorable" and **Let back in**; for an admin, each exclusion rule follows by
 number ("Rule r_14 · Title contains '[privileged]'") with how many items it deleted for
 good and **Open the rule**, which opens **Privacy and retention…** with the focus on that
-rule's **Remove…**. Anyone else reads how many rules there are ("3 exclusion rules"),
-never their values or notes. "No document is excluded." shows when there is nothing. Where the details list the source's documents, each has
-**Exclude**. An assigned source's details list none: opened from the Library they read
-"This source's documents are listed in the Library." and offer **Show its documents**,
-which closes the dialog and filters the Library to them, and opened from a repository's
-card they say that a worker source's documents are not shown. A mirrored source and a
+rule's **Remove…**; then each document deleted for good, newest first, under its title
+with "Deleted for good", the date and **Open the rule**, where **Remove…** lets it back
+in. A document whose deletion waited on a legal hold reads "Deleted for good once no legal
+hold covers it" and the date the rule was added, which stays true after the hold is
+released. Anyone else reads how many rules there are ("3 exclusion rules"), never their values
+or notes. "No document is excluded." shows when there is nothing. Where the details list
+the source's documents, each has **Exclude**. An assigned source's details list none:
+opened from the Library they read "This source's documents are listed in the Library."
+and offer **Show its documents**, which closes the dialog and filters the Library to them,
+and opened from a repository's card they say that a worker source's documents are not
+shown. A mirrored source and a
 source worker's registration have no such section, and a server a release behind answers
 no list, so none is drawn. **Exclude** asks first: the document leaves search at once
 and later syncs skip it, and the source itself is not changed. **Let back in** asks
@@ -481,9 +486,20 @@ lists it. An administrator of the place changes the list, or for an assigned sou
 subject that assigned it or a platform administrator; anyone else sees both controls
 unavailable with that reason. The source's row counts its exclusions ("3 excluded"), and
 a Library document that is a source's copy has **Exclude from its source…** in its row
-menu. An assigned source's details show **Assigned to**, **Reader**, **Reads**,
-**Document limit**, **Assigned by** and **Address prefix**. A source whose exclusion
-list Loom cannot read is not synced, and its details say so. See
+menu. For a namespace admin on a source that takes exclusion rules it opens a dialog
+after a dry run of the document's rule: **Keep a restorable copy for 89 days** excludes
+it as above; **Delete for good now** adds a `document` rule, which deletes the copy and
+the decisions mined only from it at once, after the source's name is typed; and on a
+Zoom transcript **Never read this meeting series** previews a `meeting` rule for its
+series, counted when it is picked, and adds it after the typed name. A copy under a
+legal hold cannot be excluded, so the restorable choice is unavailable with the reason
+and **Delete for good now**, whose deletion waits for the hold, is selected; a copy a
+stored `document` rule already deletes is still listed only under a hold, so it opens the
+same way, naming the rule, with nothing to add. Anyone else,
+and a source that takes no rule, gets the one-step confirm. An assigned source's details
+show **Assigned to**, **Reader**, **Reads**, **Document limit**, **Assigned by** and
+**Address prefix**. A source whose exclusion list Loom cannot read is not synced, and its
+details say so. See
 [excluding documents from a source](knowledge.md#excluding-documents-from-a-source).
 
 A source whose files a required regression suite holds counts them on its row ("2 held

@@ -1655,8 +1655,8 @@ describe("Excluded: exclusion rules beside the restorable exclusions", () => {
     (await screen.findByRole("heading", { name: "Excluded" })).closest("section") as HTMLElement;
 
   // Fails when a rule is missing from the one list, when the rows leave their order
-  // (restorable, then rules by number), when a row loses its badge or its undo, or when a
-  // rule's value reaches the list without its words.
+  // (restorable, then rules by number, then documents deleted for good), when a row loses
+  // its badge or its undo, or when a rule's value reaches the list without its words.
   it("an admin sees the restorable entry, then every rule by number with its undo", async () => {
     open(GOVERNED);
     const list = await excluded();
@@ -1665,7 +1665,7 @@ describe("Excluded: exclusion rules beside the restorable exclusions", () => {
       expect.stringMatching(/^Board prep.*RestorableLet back in$/),
       "Rule r_9 · A rule Loom couldn't readnothing deleted yetOpen the rule",
       "Rule r_14 · Title contains '[privileged]'2 deleted for goodOpen the rule",
-      "Rule r_15 · Old callDeleted for goodOpen the rule",
+      "Old callDeleted for goodon Dec 3, 2026Open the rule",
     ]);
     expect(list).toHaveTextContent("4 excluded");
     expect(within(rows[0]!).getByRole("button", { name: "Let back in: Board prep" })).toBeInTheDocument();
@@ -1679,6 +1679,54 @@ describe("Excluded: exclusion rules beside the restorable exclusions", () => {
     const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
     const remove = await within(dialog).findByRole("button", {
       name: "Remove rule r_14: Title contains '[privileged]'",
+    });
+    await waitFor(() => expect(remove).toHaveFocus());
+  });
+
+  // Fails when a document deleted for good is listed by its rule's number instead of its
+  // title, leaves its place after the other rules, newest first, loses its date, badge or
+  // undo, a rule added without a note shows nothing where its address belongs, or a held
+  // copy's row says something its hold's release makes false.
+  it("documents deleted for good follow the other rules, newest first, titled by their note", async () => {
+    const user = open({
+      ...GOVERNED,
+      exclusions: [],
+      rules: [
+        RULE({ rule_id: "r_16", kind: "document", value: { address: "zoom/cli" }, note: "", removed: 1 }),
+        RULE({
+          rule_id: "r_17",
+          kind: "document",
+          value: { address: "zoom/board" },
+          note: "Board prep · 2026-11-04 15:00 UTC",
+          created_at: "2026-12-05T09:00:00Z",
+          removed: 1,
+        }),
+        RULE({}),
+        RULE({
+          rule_id: "r_18",
+          kind: "document",
+          value: { address: "zoom/held" },
+          note: "Legal sync",
+          created_at: "2026-12-04T09:00:00Z",
+          removed: 0,
+        }),
+      ],
+    });
+    const rows = within(await excluded()).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "Rule r_14 · Title contains '[privileged]'2 deleted for goodOpen the rule",
+      "Board prep · 2026-11-04 15:00 UTCDeleted for goodon Dec 5, 2026Open the rule",
+      "Legal syncDeleted for goodonce no legal hold covers it · added on Dec 4, 2026Open the rule",
+      "zoom/cliDeleted for goodon Dec 3, 2026Open the rule",
+    ]);
+    expect(within(rows[3]!).getByText("zoom/cli")).toHaveClass("font-mono");
+    expect(within(rows[1]!).getByText("Board prep · 2026-11-04 15:00 UTC")).not.toHaveClass("font-mono");
+    await user.click(
+      within(rows[1]!).getByRole("button", { name: "Open the rule: Board prep · 2026-11-04 15:00 UTC" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
+    const remove = await within(dialog).findByRole("button", {
+      name: "Remove rule r_17: Board prep · 2026-11-04 15:00 UTC",
     });
     await waitFor(() => expect(remove).toHaveFocus());
   });

@@ -7229,14 +7229,26 @@ full stop covers it.
      tag after the experiment row is deleted or its user erased, until the key's next
      recompute. The mixed-version gate does not check this rule.
 
-373. **A Go module the tier moved past without building** (no migration): N's
+373. **`namespace.list` and the restricted namespaces the caller may not read** (no
+     migration): N's `namespace.list` leaves out the restricted namespaces the caller may
+     not read, on every page and under every filter. N runs the handler for a call
+     repeated with one idempotency key: it neither stores nor reads an answer of the op
+     in `loom.idempotency`. With the restricted set unread, N lists no namespace and
+     names `identity: restricted_unread` under `degraded`. A call is answered by the
+     build of the replica it reaches, so each of these holds for every call once every
+     replica runs N. The cursor scope is the same on both builds, so a cursor of either
+     resumes on the other. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_namespace_list_restricted.py` checks N's side, and the
+     mixed-version gate does not check this rule.
+
+374. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 374), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 375), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -7245,7 +7257,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 374)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 375)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -7308,7 +7320,7 @@ full stop covers it.
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
      deletions; the mixed-version gate does not check this rule.
 
-374. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+375. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -7323,7 +7335,7 @@ full stop covers it.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 373). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 374). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM one, which reads no row, takes and gives up that fence after it

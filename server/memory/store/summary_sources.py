@@ -314,11 +314,11 @@ async def _send_delivered(
             org,
             namespace,
             token,
-            settings.pg_request_lease_seconds,
+            settings.pg_publish_lease_seconds,
             pg.insert_bound_s(),
             sorted({str(r.get("user_id") or "-") for r in admitted}),
         )
-    deadline = pg_lease.lease_deadline(settings.pg_request_lease_seconds, started)
+    deadline = pg_lease.lease_deadline(settings.pg_publish_lease_seconds, started)
     if time.monotonic() >= deadline:
         raise BackendUnavailableError(
             "the digest's checks outlasted its delivery lease; nothing was sent"

@@ -476,7 +476,7 @@ def test_modes_change_without_o_path(
 ) -> None:
     """Where os.O_PATH is missing (macOS), a mode changes through lchmod once lstat shows
     a directory, and the marker's directory opens for reading after it is set to 0700."""
-    monkeypatch.delattr(os, "O_PATH")
+    monkeypatch.delattr(os, "O_PATH", raising=False)
     entry = tier_caches.ensure_entry(str(tmp_path / "root"), CFG, "jvm")
     assert _mode(entry.parent) == 0o700 and _mode(entry) == 0o700
     assert tier_caches.marker_tier(entry) == "jvm"
