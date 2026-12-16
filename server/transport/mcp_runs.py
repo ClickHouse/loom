@@ -9,7 +9,7 @@ import math
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.background import TaskSet
 from server.core.ch import quota_key_var, set_query_tag, set_quota_key
@@ -104,6 +104,24 @@ class Caller:
 def subject_of(auth: Any) -> str:
     """The token's subject; "-" with no auth."""
     return str(getattr(auth, "subject", "") or "-")
+
+
+class CallerSession(NamedTuple):
+    """The key of what a process keeps for an MCP session: the caller and the session id
+    together. A session id is the client's choice, so the same id under another token is
+    another session."""
+
+    # The token's own org claim ("*" for a token of every org) and subject; "-" each
+    # with no token, so every request with no token is one caller.
+    org: str
+    subject: str
+    # The `Mcp-Session-Id`; "" when the request names none.
+    session_id: str
+
+
+def caller_session(auth: Any, session_id: str | None) -> CallerSession:
+    """The caller's session a request names: the one place a `CallerSession` is built."""
+    return CallerSession(str(getattr(auth, "org", "") or "-"), subject_of(auth), session_id or "")
 
 
 @dataclass
@@ -386,8 +404,10 @@ __all__ = [
     "CHECK_INTERVAL_S",
     "SESSION_RUN_CAP",
     "Caller",
+    "CallerSession",
     "SessionRun",
     "addressed_home",
+    "caller_session",
     "close_session",
     "current",
     "drain_ledger_writes",

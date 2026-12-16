@@ -305,7 +305,12 @@ What a client gets with and without a plugin is in
   echoes it. A session id is 1 to 1,024 visible ASCII characters (`0x21` to `0x7E`):
   a header of any other value is read as no header, on `POST /mcp` and `DELETE /mcp`,
   so no response echoes it and `initialize` assigns an id as for a client that sent
-  none. The client's `clientInfo.name` is cached against the id and becomes the
+  none. A session belongs to the caller that sends its id: the token's org and subject,
+  or, for requests with no token, the one caller they all are. What a server process
+  keeps for a session (the agent its client's name gave it, whether the reading rule of
+  `loom_search` was sent) and the session's implicit run are kept for that caller and
+  that id together, so the same id under another token is another session, served as
+  any new one. The client's `clientInfo.name` is kept for the session and becomes the
   `agent` of later calls, slugified (`Cursor` → `cursor`; absent →
   `claude-desktop`). A name that is blank or cannot be listed (the rule for a name
   under [Errors](#errors)) names no client: the session writes as the agent it already

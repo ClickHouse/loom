@@ -695,10 +695,10 @@ async def _input_with_readable_run(call: _AdmittedCall) -> BaseModel:
 # under that run's id (decisions_for_runs matches run ids exactly). Every other op keeps
 # the session run.
 CLAIM_FIRST_OPS: Final = frozenset({"decision.record"})
-# (MCP session, token subject, org, namespace, claimed run) → the run was the caller's
-# active run when checked. A session id is the client's choice, so the subject is part
+# (the caller's MCP session, org, namespace, claimed run) → the run was the caller's
+# active run when checked. A session id is the client's choice, so the caller is part
 # of the key: another token sending the same id is checked on its own.
-_CLAIMED: TtlCache[tuple[str, str, str, str, str], bool] = TtlCache(
+_CLAIMED: TtlCache[tuple[_mcp_runs.CallerSession, str, str, str], bool] = TtlCache(
     _mcp_runs.CHECK_INTERVAL_S, name="transport.mcp_claimed_runs", maxsize=_mcp_runs.SESSION_RUN_CAP
 )
 
@@ -721,7 +721,7 @@ async def _input_with_claimed_run(
     if not claimed:
         return call.input_obj
     org, ns = defaults.get("org", ""), defaults.get("namespace", "")
-    key = (call.mcp_session_id, _mcp_runs.subject_of(call.auth), org, ns, claimed)
+    key = (_mcp_runs.caller_session(call.auth, call.mcp_session_id), org, ns, claimed)
     if key not in _CLAIMED:
         try:
             if not await claimed_active_run(org, ns, claimed):

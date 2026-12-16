@@ -18,6 +18,7 @@ from server.transport.arg_check import _note, attach, search_ignored_block, serv
 from server.transport.lean_results import keep_coverage, mcp_op_result, tool_text
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
+from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import _emit_mcp_event
 
 if TYPE_CHECKING:
@@ -123,7 +124,12 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     nothing usable ends with the call's request id, as a text line and as a key."""
     from server.transport.mcp_tools import search_answer
 
-    answer = search_answer(result.model_dump(), call.arguments, call.rl_ns, call.mcp_session_id)
+    answer = search_answer(
+        result.model_dump(),
+        call.arguments,
+        call.rl_ns,
+        caller_session(call.auth, call.mcp_session_id),
+    )
     structured = degradations.on_response(_coerce_bigints(answer["structuredContent"]))
     if notes := structured.get("degraded"):
         # The text summary a client reads first says so too.
