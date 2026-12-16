@@ -419,6 +419,8 @@ describe("Sidebar admin drawer", () => {
     const intervals = vi.spyOn(globalThis, "setInterval");
     const now = vi.spyOn(Date, "now");
     try {
+      vi.mocked(countNewAgents).mockResolvedValueOnce(4);
+      vi.mocked(readUpstreamProbe).mockResolvedValueOnce({ flagged: 1, lowerBound: false, edges: true });
       let finish!: () => void;
       vi.mocked(countReviewDrafts)
         .mockImplementationOnce(
@@ -436,7 +438,9 @@ describe("Sidebar admin drawer", () => {
       now.mockReturnValue(Date.now() + 60_000);
       act(() => (minute as () => void)());
       await painted();
-      const newer = { skillDrafts: 3, documentDrafts: 2 };
+      expect(countNewAgents).toHaveBeenCalledTimes(1);
+      expect(readUpstreamProbe).toHaveBeenCalledTimes(1);
+      const newer = { skillDrafts: 3, documentDrafts: 2, newAgents: 4, upstreamFlagged: true };
       expect(useStore.getState().adminBadges).toMatchObject(newer);
       await act(async () => finish());
       expect(useStore.getState().adminBadges).toMatchObject(newer);

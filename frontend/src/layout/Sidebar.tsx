@@ -349,6 +349,9 @@ export function Sidebar() {
     let cancelled = false;
     let started = 0;
     let published = 0;
+    // Minute polls share the five-minute reads even while an older poll waits on drafts.
+    let agents: Promise<number> | undefined;
+    let upstream: ReturnType<typeof sharedUpstreamProbe> | undefined;
     const fetch_ = async () => {
       const poll = ++started;
       const tasks: Promise<void>[] = [];
@@ -399,46 +402,29 @@ export function Sidebar() {
             }),
         );
       }
-      // The agents badge is a number that changes a few times a day. It asks the server
-      // for the count (one aggregate, no rows) and only every fifth tick — five minutes —
-      // where every other badge keeps the minute. 16,528 row listings in seven days for
-      // it.
-      if (
-        drawer &&
-        wholeNamespace &&
-        canCall("agents.connected", roleHere, whoami) &&
-        agentsTick.current % AGENTS_EVERY_N_TICKS === 0
-      ) {
+      if (wholeNamespace && agentsTick.current % AGENTS_EVERY_N_TICKS === 0) {
+        const scope = { org: identity.org, namespace: identity.namespace };
+        if (drawer && canCall("agents.connected", roleHere, whoami)) {
+          agents = countNewAgents({ ...scope, window_hours: 24 });
+        }
+        if (canCall("memory.health", roleHere, whoami)) upstream = sharedUpstreamProbe(scope);
+      }
+      if (agents) {
         tasks.push(
-          // namespace in the body: a scoped token is refused without one
-          countNewAgents({ org: identity.org, namespace: identity.namespace, window_hours: 24 })
-            .then((count) => {
-              next.newAgents = count;
-            })
-            .catch(() => {
-              /* hide */
-            }),
+          agents.then((count) => {
+            next.newAgents = count;
+          }),
         );
       } else {
         next.newAgents = useStore.getState().adminBadges?.newAgents ?? 0;
       }
-      // Whether upstream notes wait, for every role that reads the queue, on the agents
-      // badge's ticks. A count cut at 0, or none, keeps the dot as it was.
+      // An incomplete zero or an unavailable count keeps the previous dot.
       next.upstreamFlagged = useStore.getState().adminBadges?.upstreamFlagged;
-      if (
-        wholeNamespace &&
-        canCall("memory.health", roleHere, whoami) &&
-        agentsTick.current % AGENTS_EVERY_N_TICKS === 0
-      ) {
+      if (upstream) {
         tasks.push(
-          // Shared with the Review queue page, whose Upstream changes tab asks the same.
-          sharedUpstreamProbe({ org: identity.org, namespace: identity.namespace })
-            .then((p) => {
-              if (p.flagged !== null && (p.flagged > 0 || !p.lowerBound)) next.upstreamFlagged = p.flagged > 0;
-            })
-            .catch(() => {
-              /* keep */
-            }),
+          upstream.then((p) => {
+            if (p.flagged !== null && (p.flagged > 0 || !p.lowerBound)) next.upstreamFlagged = p.flagged > 0;
+          }),
         );
       }
       agentsTick.current += 1;
