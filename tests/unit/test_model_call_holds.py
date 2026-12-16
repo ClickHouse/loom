@@ -379,7 +379,7 @@ def test_code_recovery_holds_only_the_group_it_cannot_name(by_org) -> None:
         for org in ("acme", "beta")
     ]
     result = w.CodeEmbedRecoveryResult()
-    embedded = asyncio.run(
+    embedded, _ = asyncio.run(
         w._embed_rows(
             repo,
             "code_chunks",

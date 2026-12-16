@@ -213,7 +213,7 @@ def test_an_org_switched_off_mid_code_recovery_pass_keeps_its_stubs_and_attempts
     ]
     result = w.CodeEmbedRecoveryResult()
     switch_off("acme")
-    embedded = asyncio.run(
+    embedded, _ = asyncio.run(
         w._embed_rows(
             repo,
             "code_chunks",

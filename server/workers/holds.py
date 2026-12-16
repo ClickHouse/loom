@@ -9,7 +9,7 @@ also sets aside a row whose flagged peer is behind its delivery, for
 `LOOM_PG_DELIVERY_LEASE_SECONDS`.
 
 The embedding recovery workers tell a provider that is down from texts it cannot answer
-by counting the calls it leaves unanswered (`Outage`).
+with a probe after each call it leaves unanswered (`provider_answers`).
 """
 
 from __future__ import annotations
@@ -22,15 +22,14 @@ from typing import Any
 from server.core.errors import ModelCallRefused, ProviderUnavailableError
 
 # How long work is left when what names its identity could not be read, its org was
-# switched off since the job picked it, or the embedding provider did not answer after
-# its retries: the next pass may well find it readable, or the provider back.
-# not a setting: none of these says when it ends, and asking again costs one read or call
+# switched off since the job picked it, or the embedding provider answered neither a call
+# nor the probe after it: the next pass may well find it readable, or the provider back.
+# Asking again costs a read, or an embedding call and its probe.
+# not a setting: none of these says when it ends
 UNREAD_HOLD_S = 30.0
-# Calls of one text in a row the provider left unanswered, with no answer between, that
-# say it is down, as the conflict resolver stops after SAME_REFUSAL_STOP outage rows. A
-# batch does not count toward it: one text in it can draw a 5xx or a timeout every time,
-# and the texts sent alone then tell that text apart.
-OUTAGE_STOP = 3  # not a setting: trades a few calls of an outage pass, nothing a deployment sizes
+# The text of the probe (`provider_answers`): one word every embedding model answers, as
+# the boot check of the embedding dimension sends.
+PROBE_TEXT = "loom"
 _MAX = 10_000  # not a setting: bounds memory; work dropped from it is only tried again
 
 # Every registry, for the test suite to empty between tests.
@@ -78,41 +77,46 @@ class Held[K: Hashable]:
 
 
 class Outage:
-    """The calls of one text a pass sent that the provider did not answer after the
-    client's own retries (`ProviderUnavailableError`), in a row. At `OUTAGE_STOP` the
-    provider is down, not the texts; before that each such text waits on its own, with
-    no attempt spent. Any call the provider answers starts the count over."""
+    """The probes a pass sent that the provider did not answer after the client's own
+    retries (`provider_answers`), since it last answered a call."""
 
     def __init__(self) -> None:
-        self.run = 0
-        # The run when the calls that count toward the stop began (`restart`).
-        self.since = 0
-        # The failure the last unanswered call ended on, for the pass's failed leg.
+        self.probes_unanswered = 0
+        # The failure the last of them ended on, for the pass's failed leg.
         self.error: ProviderUnavailableError | None = None
 
     @property
     def down(self) -> bool:
-        return self.run - self.since >= OUTAGE_STOP
-
-    @property
-    def down_again(self) -> bool:
-        """Down once more after a `restart`, with no answer since: the calls that followed
-        it went unanswered too, wherever the count of each of them started."""
-        return self.down and self.since > 0
+        """A probe went unanswered, and no call was answered since."""
+        return self.probes_unanswered > 0
 
     def answered(self) -> None:
-        self.run = self.since = 0
+        self.probes_unanswered = 0
 
-    def restart(self) -> None:
-        """Counts toward the stop from here, keeping the run: the calls that follow, of
-        another org, say for themselves whether they go unanswered too."""
-        self.since = self.run
 
-    def unanswered(self, e: ProviderUnavailableError) -> bool:
-        """Counts a call of one text that `e` ended; True once the provider is down."""
-        self.run += 1
-        self.error = e
-        return self.down
+async def provider_answers(embedder: Any, outage: Outage) -> bool:
+    """Sent after a call the embedding provider did not answer after the client's retries
+    (`ProviderUnavailableError`): whether it answers `PROBE_TEXT` alone. One text can draw
+    a 5xx or a timeout every time, so an answer says the call's texts were the cause, and
+    each of them waits on its own with no attempt spent. No answer says the provider is
+    down (`Outage.down`). A refused key or a held call is raised as the call's own would
+    be; any other answer says the provider answers."""
+    from server.clients._http_errors import CredentialsRefused, refused_key
+    from server.llm import customer
+
+    try:
+        await embedder.embed_many([PROBE_TEXT])
+    except ProviderUnavailableError as e:
+        outage.probes_unanswered += 1
+        outage.error = e
+        return False
+    except customer.HOLDS:
+        raise
+    except Exception as e:  # noqa: BLE001 — an answer, if not a vector: the provider is up
+        if refused := refused_key(e):
+            raise CredentialsRefused(refused) from None
+    outage.answered()
+    return True
 
 
 def _reset_for_tests() -> None:

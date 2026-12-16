@@ -26,7 +26,7 @@ from server.memory.workers.embedding import EmbeddingWorkerConfig
 from server.observability import genai
 from server.settings import settings
 from server.workers import registry
-from server.workers.holds import OUTAGE_STOP, Outage
+from server.workers.holds import PROBE_TEXT, Outage, provider_answers
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_embedding_worker_fence import _stub, worker_env  # noqa: F401
 
@@ -475,19 +475,19 @@ class _Down:
 
 
 class _FailsOn:
-    """A provider that is up, except that any call holding `text` ends on the error the
-    client raises once its retries are spent, as a server that answers one over-long input
-    with a 500 every time does."""
+    """A provider that is up, except that any call holding one of `texts` ends on the error
+    the client raises once its retries are spent, as a server that answers an over-long
+    input with a 500 every time does."""
 
     model_name, dim = "fake-test", 3
 
-    def __init__(self, text: str) -> None:
-        self.text = text
+    def __init__(self, *texts: str) -> None:
+        self.texts = set(texts)
         self.calls: list[list[str]] = []
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         self.calls.append(list(texts))
-        if self.text in texts:
+        if self.texts.intersection(texts):
             raise _unavailable()
         return [[1.0, 2.0, 3.0] for _ in texts]
 
@@ -501,39 +501,66 @@ class _FailsOn:
 async def test_a_text_the_provider_does_not_answer_alone_waits_and_its_neighbours_embed(
     texts: list[str],
 ) -> None:
-    """A batch the provider did not answer is isolated like any failed batch: one text can
-    draw a 5xx or a timeout every time. That text alone gets HELD, its attempt unspent."""
+    """A batch the provider did not answer is isolated like any failed batch once it answers
+    the probe: one text can draw a 5xx or a timeout every time. That text alone gets HELD,
+    its attempt unspent."""
     out = await _embed_batch(_FailsOn("x"), texts)
     assert [err for _, err in out] == [w.HELD if t == "x" else "" for t in texts]
     assert [v is None for v, _ in out] == [t == "x" for t in texts]
 
 
 @pytest.mark.asyncio
-async def test_texts_not_answered_alone_in_a_row_say_the_provider_is_down() -> None:
-    e = _Down()
-    out: list[tuple[list[float] | None, str]] = []
+async def test_texts_never_answered_in_a_row_do_not_stand_for_the_provider() -> None:
+    """However many of them lead the call, the probe after each is answered: they wait, and
+    the texts behind them embed."""
+    bad = [f"x{i}" for i in range(4)]
+    e = _FailsOn(*bad)
+    out = await _embed_batch(e, [*bad, "a", "b"])
+    assert [err for _, err in out] == [w.HELD] * 4 + ["", ""]
+    probe = [PROBE_TEXT]
+    alone = [call for x in bad for call in ([x], probe)]
+    assert e.calls == [[*bad, "a", "b"], probe, *alone, ["a"], ["b"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("texts", [["a", "b", "c"], ["a"]], ids=["batch", "one-text"])
+async def test_a_call_whose_probe_goes_unanswered_says_the_provider_is_down(
+    texts: list[str],
+) -> None:
+    e, out = _Down(), []
     with pytest.raises(ProviderUnavailableError):
-        await w._embed_batch(e, ["a", "b", "c", "d"], out, Outage())
-    assert e.calls == [["a", "b", "c", "d"], ["a"], ["b"], ["c"]]
-    assert out == [(None, w.HELD)] * (OUTAGE_STOP - 1)
+        await w._embed_batch(e, texts, out, outage := Outage())
+    assert e.calls == [texts, [PROBE_TEXT]]
+    assert out == [] and outage.down
 
 
 @pytest.mark.asyncio
-async def test_an_answer_starts_the_count_over() -> None:
-    out = await _embed_batch(_Down(answers=(("c",),)), ["a", "b", "c", "d", "e"])
-    assert [err for _, err in out] == [w.HELD, w.HELD, "", w.HELD, w.HELD]
-
-
-@pytest.mark.asyncio
-async def test_once_the_provider_is_down_a_batch_is_not_isolated() -> None:
+async def test_once_the_provider_is_down_a_call_sends_no_probe() -> None:
     """Another call of the pass found it down: each text would wait out the same retries."""
     outage = Outage()
-    for _ in range(OUTAGE_STOP):
-        outage.unanswered(_unavailable())
+    outage.probes_unanswered = 1
     e = _Down()
     with pytest.raises(ProviderUnavailableError):
         await _embed_batch(e, ["a", "b"], outage)
     assert e.calls == [["a", "b"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "up"),
+    [(RuntimeError("400 bad input"), True), (_unavailable(), False)],
+    ids=["refused", "unanswered"],
+)
+async def test_only_a_probe_left_unanswered_says_the_provider_is_down(
+    answer: Exception, up: bool
+) -> None:
+    class _Probe:
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            raise answer
+
+    outage = Outage()
+    assert await provider_answers(_Probe(), outage) is up
+    assert outage.down is not up
 
 
 # The columns `find_embedding_stubs` returns (`_stub_rows`).
@@ -631,16 +658,16 @@ async def test_a_provider_outage_holds_the_rows_and_spends_no_attempt(
     stub_store: tuple[dict[str, Any], ManualClock, Any],
 ) -> None:
     """The provider answers no call for as many passes as a row has attempts. Each pass
-    sends the batch and then `OUTAGE_STOP` of its texts alone, and the rows wait out their
-    hold with no attempt spent. Charged an attempt each, after a call per row each pass,
-    every row would be given up on by the fifth pass, and recovery would never fill it once
-    the provider is back."""
+    sends the batch and then the probe, and the rows wait out their hold with no attempt
+    spent. Charged an attempt each, after a call per row each pass, every row would be
+    given up on by the fifth pass, and recovery would never fill it once the provider is
+    back."""
     env, clock, one_pass = stub_store
     env["stubs"][:] = _stubs("a", "b", "c")
     env["embedder"] = emb = _Down()
     for n in range(1, EmbeddingWorkerConfig().max_attempts + 1):
         result = await one_pass()
-        assert len(emb.calls) == n * (1 + OUTAGE_STOP)
+        assert emb.calls == [["a", "b", "c"], [PROBE_TEXT]] * n
         assert result.failed_count == result.poisoned_count == result.deferred == 0
         retries = [r for batch in env["inserted"] for r in batch]
         assert len(retries) == 3
@@ -667,7 +694,8 @@ async def test_a_text_the_provider_never_answers_holds_only_its_own_row(
     env["stubs"][:] = _stubs("a", "x", "b", "c")
     env["embedder"] = emb = _FailsOn("x")
     result = await one_pass()
-    assert emb.calls == [["a", "x", "b", "c"], ["a"], ["x"], ["b"], ["c"]]
+    probe = [PROBE_TEXT]
+    assert emb.calls == [["a", "x", "b", "c"], probe, ["a"], ["x"], probe, ["b"], ["c"]]
     assert [r["memory_key"] for r in result.embedded] == ["ka", "kb", "kc"]
     assert result.failed_count == result.poisoned_count == result.deferred == 0
     (held,) = env["stubs"]
@@ -689,12 +717,35 @@ async def test_a_text_the_provider_never_answers_holds_only_its_own_row(
 
 
 @pytest.mark.asyncio
+async def test_texts_never_answered_at_the_front_of_a_call_hold_back_no_row(
+    stub_store: tuple[dict[str, Any], ManualClock, Any],
+) -> None:
+    """Four texts the provider never answers lead their writer's call at every pass once
+    their hold ends: the rows behind them embed each time, and theirs wait on their own,
+    never charged."""
+    env, clock, one_pass = stub_store
+    bad = [f"x{i}" for i in range(4)]
+    env["stubs"][:] = _stubs(*bad, "a")
+    env["embedder"] = _FailsOn(*bad)
+    assert (await one_pass()).embedded == [{"namespace": "n", "memory_key": "ka"}]
+    for n in range(EmbeddingWorkerConfig().max_attempts):
+        clock.advance(31)
+        env["stubs"] += _stubs(f"b{n}")
+        result = await one_pass()
+        assert result.embedded == [{"namespace": "n", "memory_key": f"kb{n}"}]
+        assert result.failed_count == result.deferred == 0
+    assert [(s["memory_key"], s["embed_attempts"], s["embed_failed_at"]) for s in env["stubs"]] == [
+        (f"k{x}", 0, None) for x in bad
+    ]
+
+
+@pytest.mark.asyncio
 async def test_an_outage_starts_no_other_call_of_the_pass(
     monkeypatch: pytest.MonkeyPatch,
     stub_store: tuple[dict[str, Any], ManualClock, Any],
 ) -> None:
-    """Five orgs, a call of one text each: once `OUTAGE_STOP` of them went unanswered in a
-    row, the pass starts no other. Their rows are held; the others are left for the next
+    """Five orgs, a call of one text each: once the first and the probe after it go
+    unanswered, the pass starts no other. Its row is held; the others are left for the next
     pass as they are, nothing written for them."""
     env, _clock, one_pass = stub_store
     env["stubs"][:] = [
@@ -704,11 +755,11 @@ async def test_an_outage_starts_no_other_call_of_the_pass(
     env["embedder"] = emb = _Down()
     monkeypatch.setattr(settings, "embedding_worker_concurrency", 1)
     result = await one_pass()
-    assert emb.calls == [[f"v{i}"] for i in range(OUTAGE_STOP)]
-    assert result.deferred == 5 - OUTAGE_STOP
+    assert emb.calls == [["v0"], [PROBE_TEXT]]
+    assert result.deferred == 4
     held = [r for batch in env["inserted"] for r in batch]
     assert [(r["org"], r["embed_last_error"], r["embed_attempts"]) for r in held] == [
-        (f"o{i}", w.HELD, 0) for i in range(OUTAGE_STOP)
+        ("o0", w.HELD, 0)
     ]
 
 
@@ -717,14 +768,14 @@ async def test_an_outage_keeps_the_vectors_that_came_back_and_charges_a_refused_
     stub_store: tuple[dict[str, Any], ManualClock, Any],
 ) -> None:
     """A batch the provider refuses for one text is isolated: one text embeds, the refused
-    one is charged its attempt, then the provider leaves the next texts unanswered, enough
-    in a row to be down. The vector already bought is written and the rows not answered
-    wait, attempts unspent."""
+    one is charged its attempt, then the provider leaves the next text unanswered, and the
+    probe after it. The vector already bought is written and the rows not answered wait,
+    attempts unspent."""
     env, _clock, one_pass = stub_store
     env["stubs"][:] = _stubs("a", "b", "c", "d", "e")
     env["embedder"] = emb = _Down(answers=(("a",),), refused=("b",))
     result = await one_pass()
-    assert emb.calls == [["a", "b", "c", "d", "e"], ["a"], ["b"], ["c"], ["d"], ["e"]]
+    assert emb.calls == [["a", "b", "c", "d", "e"], ["a"], ["b"], ["c"], [PROBE_TEXT]]
     assert result.embedded == [{"namespace": "n", "memory_key": "ka"}]
     rows = {r["memory_key"]: r for batch in env["inserted"] for r in batch}
     assert (rows["kb"]["embed_attempts"], rows["kb"]["embed_last_error"]) == (

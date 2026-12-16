@@ -7,9 +7,10 @@ invisible until this loop fills them. Per-text fallback on batch failure so
 one poison text can't fail its neighbours; rows that exhaust
 `code_embed_max_attempts` are poisoned (`embed_failed_at` set) and left to
 the lexical leg. A call the provider did not answer after the client's own
-retries fails no row (`Outage`): a text it does not answer alone is left as it
-is, an org whose calls it leaves unanswered sends no other call that pass, and
-a second such org with no answer between means the provider is down and ends the
+retries fails no row. A probe follows it (`provider_answers`): when the provider
+answers the probe, a text it did not answer alone is left as it is while its
+neighbours embed; when it does not, the org sends no other call that pass, and a
+second such org with no answer between means the provider is down and ends the
 pass's calls.
 
 The pass polls the work, not the tables. One key scan per
@@ -35,7 +36,7 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
 from server.code.app.index import erasing
@@ -46,7 +47,7 @@ from server.core.errors import ProviderUnavailableError, caller_text
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
-from server.workers.holds import Outage
+from server.workers.holds import Outage, provider_answers
 from server.workers.status import record_pass, set_worker_identity
 
 logger = logging.getLogger("loom.workers.code_embed_recovery")
@@ -130,13 +131,13 @@ class CodeEmbedRecoveryResult:
     credentials_refused: int = 0
     # Stubs left as they are: the provider did not answer their call after its retries.
     provider_unavailable: int = 0
-    # The pass's calls of one text the provider left unanswered, in a row.
+    # The probes of the pass the provider did not answer (`provider_answers`).
     outage: Outage = field(default_factory=Outage)
-    # The orgs whose calls went unanswered `OUTAGE_STOP` times in a row this pass: none of
-    # their other calls is sent in it.
-    unanswered: set[str] = field(default_factory=set)
-    # A second org's calls went unanswered `OUTAGE_STOP` times with no answer since the
-    # first's: the provider is down, and the pass sends no other call.
+    # The orgs whose probe went unanswered this pass: none of their other calls is sent in
+    # it.
+    set_aside: set[str] = field(default_factory=set)
+    # A second org's probe went unanswered with no answer since the first's: the provider
+    # is down, and the pass sends no other call.
     provider_down: bool = False
     # The orgs whose calls the provider refused this pass, with the refusal's status and
     # error code: not asked again in it, and left out of the next scans (`_key_refused_since`).
@@ -215,8 +216,8 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         and not await erasing.being_erased(cfg.org, cfg.namespace)
     ]
     for table, text_of in _TABLES:
-        # An org whose calls went unanswered on the last table sends none on this one.
-        scanned = [(org, ns) for org, ns in repos if org not in result.unanswered]
+        # An org set aside on the last table sends no call on this one.
+        scanned = [(org, ns) for org, ns in repos if org not in result.set_aside]
         if result.provider_down or (repos and not scanned):  # no call for it this pass
             if result.full_scan:
                 _watermark[table] = 0  # the scan from version 0 it owed comes next pass
@@ -328,28 +329,27 @@ async def _recover_table(
     scan chains above its watermark, up to `_MAX_SCANS_PER_TABLE` a pass,
     until a page yields live stubs or the backlog ends.
 
-    When the provider answered no call after the last text the page left (`Outage`),
-    the page cannot tell an outage from texts it never answers, nor an org's outage
-    from the provider's, and the table reads one more page, without the orgs set
-    aside: their stubs do not keep the other orgs' behind them, nor does a text that
-    is never answered. When the provider still answered nothing after the last text
-    left, and it is down or the backlog ended there, the watermark goes back to the
-    floor of the scan that read the first page, so the next pass reads it again, not
-    only the next full scan; a chain of superseded stub versions that cut the read
-    short is not read again."""
+    A page that left stubs because the provider answered neither their call nor the
+    probe after it (`Outage.down`), with no answer since, cannot tell its orgs' outage
+    from the provider's. The table reads one more page without the orgs set aside, so
+    their stubs do not keep the other orgs' behind them, and an answer there says the
+    outage was theirs: their stubs wait for the next full scan. When there is no answer
+    there either, and the provider is down, no org is left to read or the backlog ended,
+    the watermark goes back to the floor of the scan that read the first page, so the
+    next pass reads those stubs again instead of the next full scan; a chain of
+    superseded stub versions read before it is not read again."""
     floor = 0 if from_zero else int(_watermark.get(table, 0))
-    left_at: int | None = None
+    first: int | None = None
     embedded = 0
-    ended = left = False
-    before = result.provider_unavailable  # the stubs the pass left on the tables before
-    for _ in range(2):  # the page, and once more when no answer came after a text it left
+    held = False
+    for _ in range(2):  # the page, and once more when its orgs' outage may be the provider's
         rows, page_floor, ended = await _live_page(
             table, repos, repo, embedder, max_attempts, result, floor=floor
         )
         if not rows:
             break
-        left_at = page_floor if left_at is None else left_at
-        embedded += await _embed_rows(
+        first = page_floor if first is None else first
+        call = await _embed_rows(
             repo,
             table,
             rows,
@@ -359,16 +359,16 @@ async def _recover_table(
             result=result,
             refused=refused,
         )
-        # This table left a stub, and no call was answered after the last one.
-        left = result.outage.run > 0 and result.provider_unavailable > before
-        if not left or result.provider_down or ended:
-            break
-        repos = [(org, ns) for org, ns in repos if org not in result.unanswered]
-        if not repos:
+        embedded += call.embedded
+        # The table left stubs the provider did not answer, and it answered no call since
+        # a probe went unanswered: the outage of the orgs set aside, at least.
+        held = (held or bool(call.unanswered)) and result.outage.down
+        repos = [(org, ns) for org, ns in repos if org not in result.set_aside]
+        if not held or result.provider_down or ended or not repos:
             break
         floor = int(_watermark[table])
-    if left_at is not None and left and (ended or result.outage.down):
-        _watermark[table] = left_at
+    if first is not None and held and (result.provider_down or ended or not repos):
+        _watermark[table] = first
     return embedded
 
 
@@ -457,9 +457,11 @@ async def _vectors_for(
     good; it is stored as its status and code, never the provider's message.
 
     Nor is a call the provider did not answer after its retries
-    (`ProviderUnavailableError`): a text it did not answer alone is in neither map, and
-    its stub is left as it is. A batch it did not answer is sent per text like any
-    failed batch, and no text is sent once `outage` says the provider is down."""
+    (`ProviderUnavailableError`). A probe follows it (`provider_answers`): when the
+    provider answers the probe, a batch is sent per text like any failed batch, and a
+    text sent alone is in neither map, its stub left as it is. When it does not, the
+    provider is down for the org (`outage`): no other text is sent, and the texts not
+    answered are in neither map."""
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
     todo = [i for i in range(len(texts)) if i not in failures]
     if not todo:
@@ -474,9 +476,8 @@ async def _vectors_for(
         except customer.HOLDS:
             raise
         except ProviderUnavailableError as e:
-            if len(todo) == 1:  # a text sent alone counts toward the stop
-                outage.unanswered(e)
-                return {}, failures
+            if not await provider_answers(embedder, outage) or len(todo) == 1:
+                return {}, failures  # the provider is down, or the one text is the cause
             logger.warning("code_embed_recovery: batch not answered (%s), per-text", e)
         except Exception as e:  # noqa: BLE001 — a text's failure: fall back per-text
             if refused := refused_key(e):
@@ -491,14 +492,22 @@ async def _vectors_for(
             outage.answered()
         except customer.HOLDS:
             raise
-        except ProviderUnavailableError as e:
-            if outage.unanswered(e):
+        except ProviderUnavailableError:
+            if not await provider_answers(embedder, outage):
                 break  # the provider is down: the texts not sent are left too
         except Exception as e:  # noqa: BLE001 — one failing chunk must not fail its group
             if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
             failures[i] = refused_credentials(e) or str(e)[:300]  # a 403: no key text
     return vectors, failures
+
+
+class EmbedCall(NamedTuple):
+    """What `_embed_rows` did with its rows: the number it embedded, and the stubs it left
+    as they are because the provider did not answer their call."""
+
+    embedded: int
+    unanswered: list[dict[str, Any]]
 
 
 async def _embed_rows(
@@ -511,18 +520,19 @@ async def _embed_rows(
     max_attempts: int,
     result: CodeEmbedRecoveryResult,
     refused: Sequence[str],
-) -> int:
+) -> EmbedCall:
     """Embed the pass's rows per `(org, namespace)` — the provider spans and
     spend stay attributed to the namespace — `_batch()` texts an embed call,
     and write every replacement row of the table in one insert. A switch gone
     stale mid-pass (`SwitchUnread`) stops the pass before that insert."""
     if not rows:
-        return 0
+        return EmbedCall(0, [])
     from server.code.app.index.embed_text import clip_for_embedding
 
     counter = getattr(embedder, "_count_tokens", None)
     replacements: list[dict[str, Any]] = []
     embedded = 0
+    unanswered: list[dict[str, Any]] = []
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     landed: set[tuple[str, str]] = set()
     for r in rows:
@@ -538,9 +548,8 @@ async def _embed_rows(
             group = whole[start : start + batch]
             texts = [clip_for_embedding(text_of(r), count_tokens=counter) for r in group]
             staged = await _group_vectors(repo, org, ns, source, group, texts, embedder, result)
-            if staged is None:
-                continue
-            group, vectors, failures = staged
+            group, vectors, failures, left = staged
+            unanswered += left
             embedded += _stage_replacements(
                 repo, table, group, vectors, failures, max_attempts, result, replacements
             )
@@ -548,10 +557,11 @@ async def _embed_rows(
                 landed.add((org, ns))
     await repo.insert_rows(table, replacements)
     result.rows_written += len(replacements)
+    result.provider_unavailable += len(unanswered)
     if table == "code_chunks":
         _unpublished.update(landed)
         result.chunks_landed.update(landed)
-    return embedded
+    return EmbedCall(embedded, unanswered)
 
 
 def _reuse_source(table: str, org: str, ns: str) -> str:
@@ -600,6 +610,16 @@ async def _reused_vectors(
     return out
 
 
+class _Staged(NamedTuple):
+    """The rows of one embed call to write, with their vectors and failures by position,
+    and the stubs it left as they are because the provider did not answer their call."""
+
+    rows: list[dict[str, Any]]
+    vectors: dict[int, list[float]]
+    failures: dict[int, str]
+    unanswered: list[dict[str, Any]]
+
+
 async def _group_vectors(
     repo: Any,
     org: str,
@@ -609,31 +629,23 @@ async def _group_vectors(
     texts: list[str],
     embedder: Any,
     result: CodeEmbedRecoveryResult,
-) -> tuple[list[dict[str, Any]], dict[int, list[float]], dict[int, str]] | None:
-    """The rows of one embed call to write, with their vectors and failures: vectors
-    copied from `source` first, the rest embedded. A stub is left as it is, and is not
-    among them, when its org is switched off, the provider refused the org's credentials
-    or left its calls unanswered (this call or an earlier one of the pass), the provider
-    is down, or it did not answer the stub's text alone (`Outage`). None when no row is
-    left to write."""
+) -> _Staged:
+    """The rows of one embed call to write: vectors copied from `source` first, the rest
+    embedded. A stub is left as it is when its org is switched off, the provider refused
+    the org's credentials, the org was set aside or the provider is down (this call or an
+    earlier one of the pass), or the provider did not answer the stub's text alone."""
     reused = await _reused_vectors(repo, org, source, group) if source else {}
     result.reused += len(reused)
     todo = [i for i in range(len(group)) if i not in reused]
     vectors: dict[int, list[float]] = dict(reused)
     failures: dict[int, str] = {}
     if not todo:
-        return group, vectors, failures
+        return _Staged(group, vectors, failures, [])
     if org in result.key_refused:  # refused earlier this pass
         result.credentials_refused += len(todo)
         return _only_reused(group, reused)
-    if result.provider_down or org in result.unanswered:  # earlier this pass
-        result.provider_unavailable += len(todo)
-        return _only_reused(group, reused)
-    if result.outage.down:
-        # Another org's calls went unanswered: this org's count for themselves, so a text
-        # the provider never answers, in a batch it then sends per text, does not stand
-        # for the provider being down.
-        result.outage.restart()
+    if result.provider_down or org in result.set_aside:  # earlier this pass
+        return _only_reused(group, reused, todo)
     try:
         with customer.for_org(org, namespace=ns):
             if not customer.names_one():
@@ -653,27 +665,24 @@ async def _group_vectors(
         result.key_refused[org] = e.args[0]  # Loom's own text: status and error code
         pass_context.note_failure(e, f"embed:{org}")
         return _only_reused(group, reused)
-    left = {i for i in todo if i not in vectors and i not in failures}
-    if not left:
-        return group, vectors, failures
-    result.provider_unavailable += len(left)
-    if (unanswered := result.outage.error) is not None and result.outage.down:
-        # The provider, not the rows: it left this org's calls unanswered `OUTAGE_STOP`
-        # times in a row, and when it answered none since another org's, it is down.
+    left = [i for i in todo if i not in vectors and i not in failures]
+    if left and (error := result.outage.error) is not None and result.outage.down:
+        # The org's calls, not its texts: the probe after them went unanswered too. When
+        # another org's did before, with no answer between, the provider is down.
         logger.warning(
-            "code_embed_recovery: the provider did not answer for %s/%s (%s)", org, ns, unanswered
+            "code_embed_recovery: the provider did not answer for %s/%s (%s)", org, ns, error
         )
-        result.unanswered.add(org)
-        result.provider_down = result.outage.down_again
-        pass_context.note_failure(unanswered, f"embed:{org}")
-    return _rows_at(group, vectors, failures, [i for i in range(len(group)) if i not in left])
+        result.set_aside.add(org)
+        result.provider_down = result.outage.probes_unanswered > 1
+        pass_context.note_failure(error, f"embed:{org}")
+    return _rows_at(group, vectors, failures, [i for i in range(len(group)) if i not in left], left)
 
 
 def _only_reused(
-    group: list[dict[str, Any]], reused: dict[int, list[float]]
-) -> tuple[list[dict[str, Any]], dict[int, list[float]], dict[int, str]] | None:
-    """The group's rows with a copied vector, the rest left as they are; None for none."""
-    return _rows_at(group, reused, {}, sorted(reused))
+    group: list[dict[str, Any]], reused: dict[int, list[float]], unanswered: Sequence[int] = ()
+) -> _Staged:
+    """The group's rows with a copied vector, the rest left as they are."""
+    return _rows_at(group, reused, {}, sorted(reused), unanswered)
 
 
 def _rows_at(
@@ -681,15 +690,15 @@ def _rows_at(
     vectors: dict[int, list[float]],
     failures: dict[int, str],
     kept: list[int],
-) -> tuple[list[dict[str, Any]], dict[int, list[float]], dict[int, str]] | None:
+    unanswered: Sequence[int] = (),
+) -> _Staged:
     """The group's rows at `kept`, with their vectors and failures, the rest left as they
-    are; None for none."""
-    if not kept:
-        return None
-    return (
+    are; those at `unanswered` because the provider did not answer their call."""
+    return _Staged(
         [group[i] for i in kept],
         {j: vectors[i] for j, i in enumerate(kept) if i in vectors},
         {j: failures[i] for j, i in enumerate(kept) if i in failures},
+        [group[i] for i in unanswered],
     )
 
 

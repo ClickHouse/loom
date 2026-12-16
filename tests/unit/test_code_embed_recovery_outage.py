@@ -1,11 +1,11 @@
 """A call the provider does not answer after the client's own retries is no stub's failure:
-code embedding recovery leaves the stub as it is, with no attempt spent. A text it does not
-answer alone waits while its neighbours embed; an org whose calls it leaves unanswered
-`OUTAGE_STOP` times in a row sends no other call that pass, and the table reads past its
-stubs; a second org's call unanswered after that means the provider is down, and the pass
-sends no other call. Charging each stub an attempt would mark every one failed by the
-attempt cap, and recovery never fills a failed row once the provider is back. A text the
-provider refuses is still charged to its row."""
+code embedding recovery leaves the stub as it is, with no attempt spent, and sends a probe.
+When the provider answers the probe, a text it did not answer alone waits while its
+neighbours embed. When it does not, the org sends no other call that pass, and the table
+reads past its stubs; a second org's probe unanswered after that means the provider is
+down, and the pass sends no other call. Charging each stub an attempt would mark every one
+failed by the attempt cap, and recovery never fills a failed row once the provider is back.
+A text the provider refuses is still charged to its row."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from server.code.workers import embed_recovery as w
 from server.core.errors import ProviderUnavailableError
 from server.llm import customer
 from server.settings import settings
-from server.workers.holds import OUTAGE_STOP, Outage
+from server.workers.holds import Outage
 from tests.unit.test_code_embed_recovery_reuse import _Repo
 from tests.unit.test_workers_poll_the_work import _chunk_stub, _FakeCodeRepo, _summary_stub
 
@@ -76,16 +76,16 @@ async def _embed(
 
 
 def test_an_outage_spends_no_attempt_however_many_passes_it_lasts() -> None:
-    """As many passes as a stub has attempts, each sending the batch and `OUTAGE_STOP` of
-    its texts alone: the stubs stay as they are."""
+    """As many passes as a stub has attempts, each sending the batch and the probe: the
+    stubs stay as they are."""
     stubs = [_stub("acme", i) for i in range(4)]
     emb = _Down()
     for n in range(1, settings.code_embed_max_attempts + 1):
         result = w.CodeEmbedRecoveryResult()
         repo = asyncio.run(_embed([dict(s) for s in stubs], emb, result))
         assert repo.written == []  # no stub rewritten: no attempt, no failed stamp
-        assert emb.calls == {"acme": n * (1 + OUTAGE_STOP)}
-        assert result.provider_unavailable == 4 and result.unanswered == {"acme"}
+        assert emb.calls == {"acme": n * 2}
+        assert result.provider_unavailable == 4 and result.set_aside == {"acme"}
         assert result.failed == result.poisoned == 0
 
 
@@ -99,7 +99,7 @@ def test_a_text_not_answered_alone_is_left_and_its_neighbours_embed() -> None:
     assert [r["context_text"] for r in repo.written] == ["def f0()", "def f2()"]
     assert all(r["embedding_dim"] == 8 for r in repo.written)
     assert result.provider_unavailable == 1 and result.failed == 0
-    assert result.unanswered == set()
+    assert result.set_aside == set()
 
 
 def test_an_org_whose_calls_go_unanswered_is_set_aside_and_the_others_go_on(
@@ -113,33 +113,20 @@ def test_an_org_whose_calls_go_unanswered_is_set_aside_and_the_others_go_on(
     rows = [_stub("acme", i) for i in range(6)] + [_stub("globex", i) for i in range(2)]
     result = w.CodeEmbedRecoveryResult()
     repo = asyncio.run(_embed(rows, emb, result))
-    assert emb.calls == {"acme": 1 + OUTAGE_STOP, "globex": 1}
+    assert emb.calls == {"acme": 2, "globex": 1}
     assert [(r["org"], r["embedding_dim"]) for r in repo.written] == [("globex", 8)] * 2
-    assert result.unanswered == {"acme"} and not result.provider_down
+    assert result.set_aside == {"acme"} and not result.provider_down
     assert result.provider_unavailable == 6 and result.failed == 0
 
 
-def test_a_second_org_unanswered_in_a_row_stops_the_pass() -> None:
-    """The second org's calls count for themselves, and reach the stop too."""
+def test_a_second_org_whose_probe_goes_unanswered_stops_the_pass() -> None:
     rows = [_stub(org, i) for org in ("acme", "globex", "initech") for i in range(3)]
     emb, result = _Down(), w.CodeEmbedRecoveryResult()
     repo = asyncio.run(_embed(rows, emb, result))
-    assert emb.calls == {"acme": 1 + OUTAGE_STOP, "globex": 1 + OUTAGE_STOP}
+    assert emb.calls == {"acme": 2, "globex": 2}
     assert repo.written == []
-    assert result.unanswered == {"acme", "globex"} and result.provider_down
+    assert result.set_aside == {"acme", "globex"} and result.provider_down
     assert result.provider_unavailable == 9 and result.failed == 0
-
-
-def test_a_second_org_whose_calls_span_groups_stops_the_pass_too() -> None:
-    """The second org's unanswered calls are split between its namespaces: its second
-    group reaches the stop, and the provider is down all the same."""
-    second = [_stub("globex", i) for i in range(2)]
-    second += [{**_stub("globex", i), "namespace": "team-b"} for i in range(2, 4)]
-    rows = [_stub("acme", i) for i in range(3)] + second + [_stub("initech", i) for i in range(3)]
-    emb, result = _Down(), w.CodeEmbedRecoveryResult()
-    asyncio.run(_embed(rows, emb, result))
-    assert emb.calls == {"acme": 1 + OUTAGE_STOP, "globex": 2 + OUTAGE_STOP}
-    assert result.unanswered == {"acme", "globex"} and result.provider_down
 
 
 def test_the_outage_is_a_failed_leg_of_the_pass(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -158,22 +145,31 @@ def test_the_outage_is_a_failed_leg_of_the_pass(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_the_vectors_bought_before_the_provider_went_down_are_written() -> None:
-    """The first text embeds alone, then `OUTAGE_STOP` texts in a row go unanswered: the
-    vector is written, and the stubs not answered, the one never sent included, stay."""
-    texts = tuple(f"def f{i}()" for i in range(1, 1 + OUTAGE_STOP))
-    emb = _Down(unanswered=texts)
+    """The batch holds a text the provider never answers, so it is sent per text; the first
+    text embeds, then the provider goes down: the vector is written, and the stubs not
+    answered, those never sent included, stay."""
+
+    class _GoesDown(_Down):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            got = await super().embed_many(texts)
+            self.down = texts == ["def f0()"]
+            return got
+
+    emb = _GoesDown(unanswered=("def f1()",))
     emb.down = False
     result = w.CodeEmbedRecoveryResult()
-    repo = asyncio.run(_embed([_stub("acme", i) for i in range(2 + OUTAGE_STOP)], emb, result))
-    assert emb.calls == {"acme": 2 + OUTAGE_STOP}
+    repo = asyncio.run(_embed([_stub("acme", i) for i in range(4)], emb, result))
+    assert emb.calls == {"acme": 5}  # the batch, the probe, f0, f1 and the probe
     assert [(r["context_text"], r["embedding_dim"]) for r in repo.written] == [("def f0()", 8)]
-    assert result.provider_unavailable == 1 + OUTAGE_STOP and result.unanswered == {"acme"}
+    assert result.provider_unavailable == 3 and result.set_aside == {"acme"}
 
 
-def test_a_call_of_one_text_not_answered_is_sent_once() -> None:
-    outage, emb = Outage(), _Down()
+@pytest.mark.parametrize("down", [True, False], ids=["provider-down", "text-never-answered"])
+def test_a_call_of_one_text_not_answered_is_not_sent_again(down: bool) -> None:
+    outage, emb = Outage(), _Down(unanswered=("def f0()",))
+    emb.down = down
     assert asyncio.run(w._vectors_for(emb, ["def f0()"], outage)) == ({}, {})
-    assert emb.calls == {"": 1} and outage.run == 1
+    assert emb.calls == {"": 2} and outage.down is down
 
 
 def test_a_text_never_answered_after_another_orgs_outage_does_not_stand_for_the_provider() -> None:
@@ -190,7 +186,7 @@ def test_a_text_never_answered_after_another_orgs_outage_does_not_stand_for_the_
     assert [(r["org"], r["context_text"]) for r in repo.written] == [
         (o, f"def f{i}()") for o in ("globex", "initech") for i in (1, 2)
     ]
-    assert result.unanswered == {"acme"} and not result.provider_down
+    assert result.set_aside == {"acme"} and not result.provider_down
 
 
 def test_a_refused_text_is_still_its_rows_failure() -> None:
@@ -245,7 +241,7 @@ def test_the_stubs_an_outage_left_are_read_again_once_the_provider_answers(scans
     )
     result = asyncio.run(w.run_pass())
     assert result.provider_unavailable == 3 and result.rows_written == 0
-    assert emb.calls == {"o": OUTAGE_STOP}
+    assert emb.calls == {"o": 2}  # the first namespace's call and the probe
     assert not [c for c in repo.calls if c[:2] == ("rows", "code_summaries")]
     assert w._watermark == {"code_chunks": 50, "code_summaries": 50}
     emb.down = False
@@ -254,71 +250,76 @@ def test_the_stubs_an_outage_left_are_read_again_once_the_provider_answers(scans
     assert w._watermark == {"code_chunks": 300, "code_summaries": 300}
 
 
-def test_a_page_of_fewer_stubs_than_the_stop_is_read_again(scans: Any) -> None:
-    """Two stubs cannot reach the stop, so the provider is not known to be down; with no
-    answer after them, the next pass reads them again instead of the next full scan."""
-    _repo, emb = scans(
-        {"code_chunks": [_chunk_stub("n1", i, 100 * i) for i in (1, 2)]}, [("o", "n1")]
-    )
-    result = asyncio.run(w.run_pass())
-    assert result.provider_unavailable == 2 and result.unanswered == set()
-    assert w._watermark["code_chunks"] == 50
-    emb.down = False
-    assert asyncio.run(w.run_pass()).chunks_embedded == 2
-
-
-def test_a_text_left_while_later_texts_answer_waits_for_the_full_scan(scans: Any) -> None:
-    """The provider answered after the text it left: the page is not read again."""
+@pytest.mark.parametrize("text", ["def f2()", "def f3()"], ids=["between", "last"])
+def test_a_text_left_while_the_provider_answers_waits_for_the_full_scan(
+    scans: Any, text: str
+) -> None:
+    """The provider answered the probe after the text it left: the page is not read again."""
     stubs = [{**_chunk_stub("n1", i, 100 * i), "context_text": f"def f{i}()"} for i in (1, 2, 3)]
     _repo, emb = scans({"code_chunks": stubs}, [("o", "n1")])
-    emb.down, emb.unanswered = False, ("def f2()",)
+    emb.down, emb.unanswered = False, (text,)
     result = asyncio.run(w.run_pass())
     assert result.chunks_embedded == 2 and result.provider_unavailable == 1
-    assert w._watermark["code_chunks"] == 300
+    assert result.set_aside == set() and w._watermark["code_chunks"] == 300
 
 
-def test_a_page_whose_last_text_is_never_answered_does_not_hold_back_the_next(
+def test_texts_never_answered_at_the_front_of_a_page_hold_back_no_stub(
     monkeypatch: pytest.MonkeyPatch, scans: Any
 ) -> None:
-    """The page's only live stub is a text the provider never answers, the rest superseded
-    stub versions: the next page, whose texts the provider answers, is read in the same
-    pass, and the watermark is not put back below them."""
-    monkeypatch.setattr(settings, "code_embed_recovery_batch", 2)  # one org: 2 keys a page
-    left = {**_chunk_stub("n1", 1, 100), "context_text": "def f1()"}
-    stale = _chunk_stub("n1", 2, 150)
-    later = [_chunk_stub("n1", i, 100 * i) for i in (3, 4)]
-    repo, emb = scans({"code_chunks": [left, stale, *later]}, [("o", "n1")])
-    repo.embedded = {"code_chunks": [{**stale, "version": 160, "embedding_dim": 8}]}
-    emb.down, emb.unanswered = False, ("def f1()",)
-    result = asyncio.run(w.run_pass())
-    assert result.chunks_embedded == 2 and result.provider_unavailable == 1
-    assert w._watermark["code_chunks"] == 400
+    """Four texts the provider never answers lead the page: the stubs after them embed in
+    the same pass and the watermark moves past them, so the next pass reads on. The next
+    full scan sends them again, and never charges them."""
+    bad = [{**_chunk_stub("n1", i, 100 * i), "context_text": f"def f{i}()"} for i in range(1, 5)]
+    stubs = bad + [_chunk_stub("n1", i, 100 * i) for i in (5, 6)]
+    repo, emb = scans({"code_chunks": stubs}, [("o", "n1")])
+    emb.down, emb.unanswered = False, tuple(r["context_text"] for r in bad)
+
+    def run() -> w.CodeEmbedRecoveryResult:
+        result = asyncio.run(w.run_pass())
+        repo.embedded = {"code_chunks": [r for _table, rows in repo.inserted for r in rows]}
+        return result
+
+    result = run()
+    assert result.chunks_embedded == 2 and result.provider_unavailable == 4
+    assert w._watermark["code_chunks"] == 600
+    stubs.append(_chunk_stub("n1", 7, 700))
+    assert run().chunks_embedded == 1
+    monkeypatch.setattr(w, "_full_scan_at", 0.0)
+    result = run()
+    assert result.full_scan and result.provider_unavailable == 4
+    assert {r["path"] for r in repo.embedded["code_chunks"]} == {f"src/{i}.py" for i in (5, 6, 7)}
 
 
-def test_a_chain_cut_short_after_a_text_left_is_not_read_again(
+def test_a_chain_cut_short_after_an_org_is_set_aside_is_not_read_again(
     monkeypatch: pytest.MonkeyPatch, scans: Any
 ) -> None:
-    """The next page's chain of superseded stub versions is cut short with no live stub:
-    the watermark stays past it, so the next pass reads on instead of the same chain."""
-    monkeypatch.setattr(settings, "code_embed_recovery_batch", 2)  # one org: 2 keys a page
+    """The page read without the org set aside is a chain of superseded stub versions cut
+    short: it tells nothing of the provider, so the watermark stays past it and the next
+    pass reads on instead of the same pages."""
+    monkeypatch.setattr(settings, "code_embed_recovery_batch", 1)  # two orgs: 2 keys a page
     monkeypatch.setattr(w, "_MAX_SCANS_PER_TABLE", 1)
-    left = {**_chunk_stub("n1", 1, 100), "context_text": "def f1()"}
-    stale = [_chunk_stub("n1", i, v) for i, v in ((2, 150), (3, 200), (4, 250))]
-    repo, emb = scans({"code_chunks": [left, *stale, _chunk_stub("n1", 5, 300)]}, [("o", "n1")])
+    acme = {**_chunk_stub("team-a", 1, 100), "org": "acme"}
+    stale = [{**_chunk_stub("team-a", i, v), "org": "globex"} for i, v in ((2, 150), (3, 200))]
+    live = {**_chunk_stub("team-a", 4, 300), "org": "globex"}
+    repo, emb = scans(
+        {"code_chunks": [acme, *stale, live]}, [("acme", "team-a"), ("globex", "team-a")]
+    )
     repo.embedded = {"code_chunks": [{**r, "version": 260, "embedding_dim": 8} for r in stale]}
-    emb.down, emb.unanswered = False, ("def f1()",)
+    emb.down, emb.down_for = False, {"acme"}
     result = asyncio.run(w.run_pass())
-    assert result.provider_unavailable == 1 and w._watermark["code_chunks"] == 250
+    assert result.set_aside == {"acme"} and w._watermark["code_chunks"] == 200
     assert asyncio.run(w.run_pass()).chunks_embedded == 1
 
 
 def test_a_table_that_left_no_stub_keeps_its_watermark(scans: Any) -> None:
-    """The chunks end on a text left unanswered; the summaries' page sends no call (its
-    text is empty), so it left nothing, and its watermark is not put back."""
-    chunk = {**_chunk_stub("n1", 1, 100), "context_text": "def f1()"}
-    summary = {**_summary_stub("n1", 1, 200), "summary": ""}
-    _repo, emb = scans({"code_chunks": [chunk], "code_summaries": [summary]}, [("o", "n1")])
-    emb.down, emb.unanswered = False, ("def f1()",)
+    """The chunks end on an org set aside; the other org's summary sends no call (its text
+    is empty), so the summaries left nothing, and their watermark is not put back."""
+    chunk = {**_chunk_stub("n1", 1, 100), "org": "acme"}
+    summary = {**_summary_stub("n1", 1, 200), "org": "globex", "summary": ""}
+    _repo, emb = scans(
+        {"code_chunks": [chunk], "code_summaries": [summary]}, [("acme", "n1"), ("globex", "n1")]
+    )
+    emb.down, emb.down_for = False, {"acme"}
     result = asyncio.run(w.run_pass())
     assert result.provider_unavailable == 1 and result.failed == 1
     assert w._watermark == {"code_chunks": 50, "code_summaries": 200}
@@ -329,14 +330,14 @@ def test_the_watermark_goes_back_only_to_the_page_the_outage_left(
 ) -> None:
     """The chain's first page held only superseded stub versions, so the next pass need not
     read it again: the watermark goes back to the floor of the page that held live stubs."""
-    monkeypatch.setattr(settings, "code_embed_recovery_batch", OUTAGE_STOP)  # one org: a page
-    stale = [_chunk_stub("n1", i, 100 + i) for i in range(OUTAGE_STOP)]
-    live = [_chunk_stub("n1", i, 200 + i) for i in range(OUTAGE_STOP, 2 * OUTAGE_STOP)]
+    monkeypatch.setattr(settings, "code_embed_recovery_batch", 3)  # one org: 3 keys a page
+    stale = [_chunk_stub("n1", i, 100 + i) for i in range(3)]
+    live = [_chunk_stub("n1", i, 200 + i) for i in range(3, 6)]
     repo, emb = scans({"code_chunks": stale + live}, [("o", "n1")])
     repo.embedded = {"code_chunks": [{**r, "version": 150, "embedding_dim": 8} for r in stale]}
     result = asyncio.run(w.run_pass())
-    assert result.scans >= 2 and result.unanswered == {"o"}
-    assert w._watermark["code_chunks"] == 100 + OUTAGE_STOP - 1
+    assert result.scans >= 2 and result.set_aside == {"o"}
+    assert w._watermark["code_chunks"] == 102
 
 
 def test_a_table_the_provider_being_down_skips_keeps_its_scan_from_zero(
@@ -345,7 +346,7 @@ def test_a_table_the_provider_being_down_skips_keeps_its_scan_from_zero(
     """A full-scan pass stops on the chunks: the next pass reads the summaries from version
     0, every org's, so a summary stub below their watermark is not left to the next full
     scan."""
-    orgs = ["a"] * OUTAGE_STOP + ["b"] * OUTAGE_STOP  # a reaches the stop, then b
+    orgs = ["a", "a", "b", "b"]  # a's probe goes unanswered, then b's
     chunks = [{**_chunk_stub("team-a", i, 100 * i), "org": o} for i, o in enumerate(orgs, 1)]
     summaries = [
         {**_summary_stub("team-a", i, v), "org": o} for i, o, v in ((1, "a", 40), (2, "c", 60))
@@ -368,16 +369,16 @@ def test_a_table_no_org_is_left_to_call_on_keeps_its_scan_from_zero(
 ) -> None:
     """The only org is set aside on the chunks of a full-scan pass: the summaries send no
     call, and the next pass reads them from version 0."""
-    chunks = [{**_chunk_stub("team-a", i, 100 * i), "org": "a"} for i in range(1, 1 + OUTAGE_STOP)]
+    chunks = [{**_chunk_stub("team-a", i, 100 * i), "org": "a"} for i in range(1, 4)]
     below = {**_summary_stub("team-a", 1, 40), "org": "a"}
     _repo, emb = scans({"code_chunks": chunks, "code_summaries": [below]}, [("a", "team-a")])
     monkeypatch.setattr(w, "_full_scan_at", 0.0)
     result = asyncio.run(w.run_pass())
-    assert result.unanswered == {"a"} and not result.provider_down
+    assert result.set_aside == {"a"} and not result.provider_down
     assert w._watermark == {"code_chunks": 0, "code_summaries": 0}
     emb.down = False
     result = asyncio.run(w.run_pass())
-    assert (result.chunks_embedded, result.summaries_embedded) == (OUTAGE_STOP, 1)
+    assert (result.chunks_embedded, result.summaries_embedded) == (3, 1)
 
 
 def test_a_page_an_unanswered_org_fills_does_not_hold_back_the_others(
@@ -393,7 +394,7 @@ def test_a_page_an_unanswered_org_fills_does_not_hold_back_the_others(
     repo, emb = scans({"code_chunks": acme + globex}, [("acme", "team-a"), ("globex", "team-a")])
     emb.down, emb.down_for = False, {"acme"}
     result = asyncio.run(w.run_pass())
-    assert result.unanswered == {"acme"} and result.chunks_embedded == 2
+    assert result.set_aside == {"acme"} and result.chunks_embedded == 2
     assert w._watermark["code_chunks"] == 600
     calls = dict(emb.calls)
     assert asyncio.run(w.run_pass()).keys_seen == 0 and emb.calls == calls
@@ -404,29 +405,15 @@ def test_a_page_an_unanswered_org_fills_does_not_hold_back_the_others(
     assert len(written) == 4 and all(r["embedding_dim"] == 8 for r in written)
 
 
-@pytest.mark.parametrize(
-    ("stubs", "said"),
-    [(1 + OUTAGE_STOP, "the embedding provider did not answer"), (1, "stalling on failures")],
-    ids=["provider-down", "one-text"],
-)
-def test_the_embed_phase_stops_on_an_outage(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stubs: int, said: str
-) -> None:
-    """The stubs stay as they are, so without the stop the next page is the same one."""
+@pytest.fixture
+def backfill(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`_backfill_embed` over a repo whose pages are the first three stubs not yet embedded,
+    with a provider that leaves unanswered the texts given and answers the rest (and every
+    probe), or answers nothing. Returns the exit code, the pages, the embedder and the pass
+    row the command recorded."""
     import argparse
 
     from server.cli import code_backfill
-
-    pages: list[int] = []
-
-    class _Pages(_Repo):
-        async def pending_embed_chunks(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
-            pages.append(1)
-            assert len(pages) < 3, "the backfill re-read the same page"
-            return [
-                {"org": "acme", "namespace": "team-a", "content": f"def f{i}(): pass"}
-                for i in range(stubs)
-            ]
 
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
@@ -436,16 +423,64 @@ def test_the_embed_phase_stops_on_an_outage(
     async def record(*_a: Any, **k: Any) -> None:
         recorded.append(k)
 
-    monkeypatch.setattr("server.embedding.embedder.get_embedder", _Down)
     monkeypatch.setattr(code_backfill, "_record_manual_pass", record)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", nothing)
     monkeypatch.setattr(code_backfill, "connect_code_plane", nothing)
     monkeypatch.setattr(code_backfill, "_republish_counts", nothing)
-    rc = asyncio.run(
-        code_backfill._backfill_embed(_Pages(), "acme", "team-a", argparse.Namespace())
+
+    def run(texts: list[str], *, unanswered: tuple[str, ...] = (), down: bool = False) -> Any:
+        pending = [
+            {"org": "acme", "namespace": "team-a", "path": f"src/{i}.py", "chunk_id": str(i)}
+            | {"content": t}
+            for i, t in enumerate(texts)
+        ]
+        pages: list[list[str]] = []
+
+        class _Pages(_Repo):
+            async def pending_embed_chunks(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+                pages.append([r["content"] for r in pending[:3]])
+                assert len(pages) <= len(texts), "the backfill re-read the same page"
+                return [dict(r) for r in pending[:3]]
+
+            async def insert_rows(self, table: str, rows: list[Any]) -> None:
+                done = {r["path"] for r in rows if r.get("embedding_dim")}
+                pending[:] = [r for r in pending if r["path"] not in done]
+
+        emb = _Down(unanswered=unanswered)
+        emb.down = down
+        monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: emb)
+        rc = asyncio.run(
+            code_backfill._backfill_embed(_Pages(), "acme", "team-a", argparse.Namespace())
+        )
+        return rc, pages, emb, recorded[-1]
+
+    return run
+
+
+def test_the_embed_phase_stops_when_the_provider_is_down(
+    backfill: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The stubs stay as they are, so without the stop the next page is the same one."""
+    rc, pages, emb, row = backfill(["def f0()", "def f1()"], down=True)
+    assert rc == 1 and len(pages) == 1 and emb.calls == {"acme": 2}
+    assert "the embedding provider did not answer" in capsys.readouterr().err
+    assert row["errors"] == 2 and row["counters"]["provider_unavailable"] == 2
+
+
+@pytest.mark.parametrize("never", [1, 2])
+def test_the_embed_phase_sends_a_text_never_answered_once(
+    backfill: Any, capsys: pytest.CaptureFixture[str], never: int
+) -> None:
+    """Texts the provider never answers lead each page: they are dropped from the later
+    pages, which send one call each and embed the rest, and the command stops once only
+    they are left."""
+    bad = [f"def x{i}()" for i in range(never)]
+    rc, pages, emb, row = backfill(
+        [*bad, *(f"def f{i}()" for i in range(5))], unanswered=tuple(bad)
     )
-    assert rc == 1 and pages == [1]
-    assert said in capsys.readouterr().err
-    assert (
-        recorded[0]["errors"] == stubs and recorded[0]["counters"]["provider_unavailable"] == stubs
-    )
+    assert rc == 1 and "stalling on texts" in capsys.readouterr().err
+    assert pages[-1] == bad
+    # The first page's batch, the probe, then each of its texts alone with a probe after
+    # each one not answered; then one call a page.
+    assert emb.calls == {"acme": 2 + 3 + never + len(pages) - 2}
+    assert row["counters"]["embedded"] == 5 and row["counters"]["failed"] == 0

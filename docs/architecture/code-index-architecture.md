@@ -594,23 +594,31 @@ oldest such refusal is one full-scan interval old
 (`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`, its default when that is 0), so its stubs
 do not fill the version-ordered page every pass reads. Every waiting org is then asked
 again in one scan from version 0. A 403 stays each text's failure, since a proxy can
-answer one text's content that way. A call the provider did not answer after the client's
-own retries (no connection, a timeout, a 429 or a 5xx) charges no row either. Its batch is
-sent per text like any failed batch, since one text can draw a 5xx or a timeout every time,
-and a text it does not answer alone is left as it is while its neighbours embed. Once three
-texts sent alone go unanswered in a row with no answer between, the org's calls count as
-unanswered: the pass records a failed leg and sends none of its other calls. The next org's
-calls count for themselves, so a text the provider never answers in its batch cannot stand
-for the provider; when they reach three too, with no answer between, the provider is down
-and the pass sends no other call. A table the pass then skips, or skips because every org
-was set aside, is scanned from version 0 at the next pass when this pass scanned from
-version 0. When the provider answered nothing after the last text a page left, the pass
-reads one more page without the orgs set aside, so neither their stubs nor a text that is
-never answered holds back the stubs after them. If nothing answered after that either, and
-the provider is down or the backlog ended, the table's watermark goes back to the floor of
-the scan that read the first page, so a later pass reads those stubs again without waiting
-for a scan from version 0; a text left while later texts were answered waits for that scan. `loom code backfill --phase embed` stops and exits 1
-once its org's calls count as unanswered.
+answer one text's content that way.
+
+A call the provider did not answer after the client's own retries (no connection, a
+timeout, a 429 or a 5xx) charges no row either. One text can draw a 5xx or a timeout every
+time, so the pass then sends a probe, the one word `loom`, under the same org. When the
+provider answers the probe, the call's texts were the cause: a batch is sent per text like
+any failed batch, and a text it does not answer alone is left as it is while its
+neighbours embed. When it does not, the org is set aside: the pass records a failed leg and
+sends none of the org's other calls. When the probe of a second org goes unanswered too,
+with no answer between, the provider is down and the pass sends no other call. A table the
+pass then skips, or skips because every org was set aside, is scanned from version 0 at the
+next pass when this pass scanned from version 0.
+
+The scan's watermark would pass over the stubs an outage left, leaving them to the next
+scan from version 0. When a page leaves stubs and the provider answered no call since a
+probe went unanswered, the pass reads one more page without the orgs set aside, so their
+stubs do not hold back the other orgs' stubs after them, and an answer there says the
+outage was those orgs' own: their stubs wait for the scan from version 0. When nothing
+answers there either, and the provider is down, no org is left to read or the backlog
+ended, the table's watermark goes back to the floor of the scan that read the first page,
+so the next pass reads those stubs again. A text left while the provider answered the
+probe after it waits for the scan from version 0. `loom code backfill --phase embed` stops
+and exits 1 once its org is set aside; a text the provider does not answer while it
+answers the probe is not sent again on the command's later pages.
+
 Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
 `code.search` answers from its lexical legs and says so.
 

@@ -865,7 +865,7 @@ def test_code_embed_recovery_embeds_each_group_for_its_org(metered, caplog) -> N
         {"org": "beta", "namespace": "code-b", "text": "class A: ...", "embed_attempts": 0},
     ]
     result = embed_recovery.CodeEmbedRecoveryResult()
-    embedded = asyncio.run(
+    embedded, _ = asyncio.run(
         embed_recovery._embed_rows(
             _Repo(),
             "code_chunks",
@@ -908,7 +908,7 @@ def test_code_embed_recovery_gives_up_on_a_row_naming_no_customer_without_a_call
         {"org": "acme", "namespace": "code-a", "text": "def g(): pass", "embed_attempts": 0},
     ]
     result = embed_recovery.CodeEmbedRecoveryResult()
-    embedded = asyncio.run(
+    embedded, _ = asyncio.run(
         embed_recovery._embed_rows(
             repo,
             "code_chunks",

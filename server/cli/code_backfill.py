@@ -1381,6 +1381,10 @@ async def _record_manual_pass(
         log.debug("worker_status manual row not written: %s", e)
 
 
+def _chunk_key(row: dict[str, Any]) -> tuple[str, str]:
+    return str(row["path"]), str(row["chunk_id"])
+
+
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
     from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, _embed_rows
     from server.core import org_registry
@@ -1445,6 +1449,9 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     # pending rows nor chunks, so a `recording` cell records nothing, and the pass's
     # status row, keyed by namespace, needs no org.
     rows = await _pending()
+    # The stubs the provider did not answer while it answered the probe after them: left as
+    # they are, they would lead every later page, each page sending its batch per text.
+    unanswered: set[tuple[str, str]] = set()
     declared = bool(rows) or await repo.published_chunks_behind(org, ns)
     if declared:
         from server.core.ch import get_client
@@ -1456,7 +1463,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         if refused is None or not org_registry.takes_work(org, refused):
             print(f"  {org} is not active on this cell — stopping", file=sys.stderr)
             return await _finish(1)
-        n = await _embed_rows(
+        n, left = await _embed_rows(
             repo,
             "code_chunks",
             rows,
@@ -1484,7 +1491,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
                 file=sys.stderr,
             )
             return await _finish(1)
-        if result.unanswered:
+        if result.set_aside:
             # Its rows stay as they are, so the next page would be the same one.
             print(
                 "  the embedding provider did not answer after its retries — "
@@ -1492,10 +1499,18 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
                 file=sys.stderr,
             )
             return await _finish(1)
-        # A text the provider did not answer alone stays on the page, as a failed one does.
-        if n == 0 and (result.failed or result.provider_unavailable):
+        if n == 0 and result.failed:
             print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)
             return await _finish(1)
-        rows = await _pending()
+        unanswered.update(_chunk_key(r) for r in left)
+        page = await _pending()
+        rows = [r for r in page if _chunk_key(r) not in unanswered]
+        if page and not rows:
+            print(
+                "  stalling on texts the embedding provider does not answer — "
+                "stopping; re-run to retry",
+                file=sys.stderr,
+            )
+            return await _finish(1)
     print(f"embed phase complete: {total} chunks embedded")
     return await _finish(0)

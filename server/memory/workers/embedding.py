@@ -17,10 +17,11 @@ stall the batch. A key the provider refuses (401, Gemini's 400 for a bad key)
 is not a row's failure: the identity's rows wait
 `inference_refusal_cooldown_seconds` with no attempt spent. Nor is a call the
 provider did not answer after the client's own retries (`ProviderUnavailableError`:
-no connection, a timeout, a 429 or a 5xx): its batch is isolated like any failed
-batch, and a text it does not answer alone waits 30 s on its own, no attempt spent.
-Once it leaves `OUTAGE_STOP` texts sent alone unanswered in a row, the provider is
-down: the call's rows not answered wait 30 s, and the pass starts no other call.
+no connection, a timeout, a 429 or a 5xx). A probe follows it (`provider_answers`):
+when the provider answers the probe, the call's texts were the cause, so its batch is
+isolated like any failed batch and a text it does not answer alone waits 30 s on its
+own, no attempt spent. When it does not, the provider is down: the call's rows not
+answered wait 30 s, and the pass starts no other call.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ from server.memory.store import refusals
 from server.memory.workers import repair_walk
 from server.settings import settings
 from server.workers import pass_context
-from server.workers.holds import UNREAD_HOLD_S, Held, Outage, hold_seconds
+from server.workers.holds import UNREAD_HOLD_S, Held, Outage, hold_seconds, provider_answers
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
@@ -314,7 +315,7 @@ async def _embed_rows(
     from `started`, the pass's start), and the calls still running at three quarters of it
     are cut, so the last quarter writes what the calls found: a cut call keeps the vectors
     and errors of its rows whose texts came back (`_embed_group`). Once a call finds the
-    provider down (`Outage`), no other call starts. A cut call's other rows, and those
+    provider down (`Outage.down`), no other call starts. A cut call's other rows, and those
     of the parts no call took, come back HELD with no retry time (`_left_for_next_pass`):
     nothing is written for them and the next pass takes them again."""
     from server.workers.registry import pass_deadline_seconds
@@ -396,8 +397,8 @@ async def _embed_part(
                 got[:] = [(None, customer.NO_CUSTOMER)] * len(positions)
                 return False
             await _embed_group(embedder, group, [fills[i] for i in positions], got, outage)
-        # The texts the provider did not answer alone, while it answered others: each
-        # waits on its own, and the writer's other rows go on.
+        # The texts the provider did not answer alone, while it answered the probe after
+        # each: each waits on its own, and the writer's other rows go on.
         _retry_at([r for r, (_, err) in zip(group, got, strict=True) if err == HELD], UNREAD_HOLD_S)
     except customer.ModelCallsDisabled:
         return False  # the next selection passes over a switched-off org
@@ -410,8 +411,9 @@ async def _embed_part(
         pass_context.note_failure(e, f"embed:{who.org}")
         _hold(group, writers, settings.inference_refusal_cooldown_seconds)
     except ProviderUnavailableError as e:
-        # The provider, not a row (`Outage`): an outage longer than a few passes would
-        # poison every row it reached. The rows not answered wait, no attempt spent.
+        # The provider, not a row: it answered neither a call nor the probe after it
+        # (`provider_answers`). An attempt spent per row would poison every row an outage
+        # of a few passes reached; the rows not answered wait, no attempt spent.
         log.warning("embedding worker: the provider did not answer for org %s (%s)", who.org, e)
         pass_context.note_failure(e, f"embed:{who.org}")
         _hold(group, writers, UNREAD_HOLD_S)
@@ -469,11 +471,12 @@ async def _embed_batch(
     be counted. Every vector here is stored, so every call is `embed_many` (the raw
     text); `embed` is the query path and normalises whitespace.
 
-    A batch the provider did not answer after the client's retries is isolated the same
-    way: one text can draw a 5xx or a timeout every time. A text it did not answer alone
-    gets HELD, its attempts unspent, unless that makes `OUTAGE_STOP` in a row (`outage`):
-    then the provider is down, and `ProviderUnavailableError` propagates, as it does from
-    any call the provider leaves unanswered after that.
+    A call the provider did not answer after the client's retries is followed by a probe
+    (`provider_answers`), since one text can draw a 5xx or a timeout every time. When the
+    provider answers it, a batch is isolated the same way and a text sent alone gets HELD,
+    its attempts unspent. When it does not, the provider is down (`outage`), and
+    `ProviderUnavailableError` propagates, as it does with no probe from any call the
+    provider leaves unanswered after that.
 
     A length mismatch from `embed_many` is treated as a hard failure rather than
     zipped: pairing vectors to the wrong rows would attach one memory's embedding
@@ -497,7 +500,7 @@ async def _embed_batch(
         except customer.HOLDS:
             raise  # the org is switched off, or may be: no row's attempt is spent
         except ProviderUnavailableError as e:
-            if outage.down:
+            if outage.down or not await provider_answers(embedder, outage):
                 raise  # every part would wait out the same retries
             log.info("embedding worker: batch of %d not answered (%s); isolating it", len(texts), e)
         except Exception as e:  # noqa: BLE001 — a failed batch is split down to its rows
@@ -524,8 +527,8 @@ async def _embed_batch(
             out.append((one[0], ""))
         except customer.HOLDS:
             raise
-        except ProviderUnavailableError as e:
-            if outage.unanswered(e):
+        except ProviderUnavailableError:
+            if outage.down or not await provider_answers(embedder, outage):
                 raise
             out.append((None, HELD))  # this text alone: it waits, its attempts unspent
         except Exception as e:  # noqa: BLE001 — per-row isolation is the point
