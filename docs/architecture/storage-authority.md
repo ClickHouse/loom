@@ -1759,13 +1759,19 @@ moves, so the rows ClickHouse holds below it are read again. A cursor is moved s
   watermark, then records the repositories as seen, so a pass that fails later does not
   start the org's rescan again;
 - the Behind rule, for a namespace whose first unread revision is older than the queue's
-  TTL, or whose cursor is below its journal floor, so a drop may have taken revisions after
-  it. A drop takes only revisions whose deliveries settled, so ClickHouse holds their rows,
-  and a namespace below its floor is rescanned even when its watermark is not above its
-  cursor, reading on from it. Migration 067 starts each floor at its namespace's generation,
-  so a namespace whose deliveries from before it were still owed at its first page is
-  rescanned once;
+  TTL;
 - a rewind, for a cursor above its generation.
+
+A cursor below its journal floor reads on, though a drop may have taken revisions after it:
+a drop takes only revisions whose deliveries settled, so ClickHouse holds their rows. The
+page that moves the cursor past its floor writes the namespace's entry before the cursor.
+The drops came before that page read the floor, so the rescan reads their rows, and the
+namespace is rescanned once each time its cursor passes its floor. An entry written at an
+earlier page could miss a carried-forward first write that settles after the rescan has read
+past its identity and then leaves with its copy while the floor stays where it was.
+Migration 067 starts each floor at its namespace's generation, so a namespace whose
+deliveries from before it were still owed at the first pass is rescanned once, when its
+cursor passes that floor.
 
 A rescan page reads up to a batch of identities in a fixed number of ClickHouse statements:
 of the next entries not started, up to a batch of them, as one range, or of a started entry
@@ -1776,9 +1782,10 @@ page.
 
 A refused org's cursors and entries hold, and are read once the org is active again. The
 keys of an org the generation read returns no namespace of, a deleted org's, are deleted. A
-namespace erasure deletes the namespace's cursor and entry, and the next pass reads it from
-seq 0, past the erased seqs, which read empty. A user or namespace erasure resets the
-`after` of an entry that names an erased memory.
+namespace erasure deletes the namespace's cursor and entry and keeps its floor, and the next
+pass reads it from seq 0, past the erased seqs, which read empty; when the floor is above
+zero, the page that passes it rescans the namespace, which finds no erased row. A user or
+namespace erasure resets the `after` of an entry that names an erased memory.
 
 After a Postgres restore, `loom reconcile --restored postgres --apply` deletes each cursor
 above its restored generation, writing its namespace's entry first, since a later commit

@@ -29,11 +29,12 @@ scenario's scripts is explored.
               rescan page of BATCH each, as a pass whose deadline comes after one page.
               A page reads the journal's rows after the cursor up to the generation,
               stamped no earlier than `at - MARGIN`, and counts a copy's revision at its
-              commit's time. A namespace behind, its first unread revision older than TTL
-              or its cursor below its floor, moves to its watermark when that is above
-              the cursor, and is rescanned; one below its floor is rescanned and reads on
-              otherwise. A link reads the memory's durable head; a new repository leaves
-              every link stale. A refused org's cursors and entries hold.
+              commit's time. A namespace behind, its first unread revision older than
+              TTL, moves to its watermark when that is above the cursor, and is
+              rescanned. A page that moves a cursor past its namespace's floor writes
+              the namespace's rescan entry first. A link reads the memory's durable head;
+              a new repository leaves every link stale. A refused org's cursors and
+              entries hold.
   erasure:    a namespace erasure removes its memories, revisions and links, raises the
               generation with no revision, and deletes or keeps the cursor.
 Guarantees, once every commit has replicated, every delivery has settled, the org is
@@ -52,8 +53,8 @@ that can miss a part acknowledged before it; a marker read that can miss the mar
 refused org whose cursors advance; a journal read bounded by `committed_at >= at` with no
 margin; a rescan that resumes an entry written again from where it had reached; a first
 pass that leaves out a repository configured after the queue reader's last pass; a cursor
-below its journal floor read on as if the journal held every revision after it; one below
-its floor that reads on without a rescan; and a carried-forward revision counted at its
+that passes its journal floor with no rescan; a rescan written once for each floor, at the
+first page that finds the cursor below it; and a carried-forward revision counted at its
 copy's time. The scenarios also check that a rewrite after a namespace erasure is linked
 whether the cursor is deleted or kept, that a missing view taken as the marker skips
 nothing, that a first pass stopped before its marker skips nothing when it runs again, and
@@ -108,6 +109,7 @@ class World:
         self.pending = False  # the first pass's second half is still to run
         self.cursors: dict[str, Cursor] = {}
         self.entries: dict[str, str | None] = {}  # "" (the org) or a namespace -> after
+        self.rescanned: dict[str, int] = {}  # namespace -> floor (`floor_rescanned_once`)
         self.links: dict[str, int | str | None] = {}  # memory -> rid, "stale" or None
         self.mems: frozenset[str] = frozenset()
 
@@ -115,7 +117,7 @@ class World:
         w = copy.copy(self)
         for name in (
             "gen", "durable", "revs", "journal", "floor", "opened", "owed", "cursors",
-            "entries", "links",
+            "entries", "rescanned", "links",
         ):  # fmt: skip
             setattr(w, name, dict(getattr(self, name)))
         return w
@@ -283,26 +285,30 @@ def _page(w: World, v: str, gens: dict[str, int], clock: int) -> None:
         full = extra is not None
         first = after[0] if after else None
     aged = first is not None and _stamp(w, v, ns, first) < clock - TTL  # the Behind rule
-    dropped = v != "floor_ignored" and w.floor.get(ns, 0) > seq
-    if aged or dropped:
+    if aged:
         mark = _mark(w, v, ns, g)
         target = g if v == "behind_to_generation" else mark[0]
         if target > seq:
             _reposition(w, v, ns, mark, target, clock)
             return
-        if dropped and v != "floor_unscanned":
-            w.entries[ns] = None  # written before the cursor moves
+    floor = w.floor.get(ns, 0)
+    if v == "floor_rescanned_once" and seq < floor and w.rescanned.get(ns, 0) < floor:
+        w.entries[ns] = None  # once for each floor, at the first page below it
+        w.rescanned[ns] = floor
     for s in took + news:
         _link(w, w.revs[(ns, s)][1])
-    if not full:
-        if v != "short_share_kept":
-            w.cursors[ns] = (g, clock, ())
+    if full:
+        last = extra if v == "extra_row_passed" else (news[-1] if news else None)
+        to, at = (last, _stamp(w, v, ns, last)) if last is not None else (seq, at)
+        left = parked[BATCH:]
+        cursor = (to, min([at, *(a for _, a in left)]), left)
+    elif v == "short_share_kept":
         return
-    last = extra if v == "extra_row_passed" else (news[-1] if news else None)
-    if last is not None:
-        seq, at = last, _stamp(w, v, ns, last)
-    left = parked[BATCH:]
-    w.cursors[ns] = (seq, min([at, *(a for _, a in left)]), left)
+    else:
+        cursor = (g, clock, ())
+    if seq < floor <= cursor[0] and v not in ("floor_unscanned", "floor_rescanned_once"):
+        w.entries[ns] = None  # the cursor passes its floor: written before it moves
+    w.cursors[ns] = cursor
 
 
 def _rescan(w: World, lag: bool) -> None:
@@ -627,6 +633,24 @@ SCENARIOS: dict[str, tuple[Callable[[], World], tuple[Script, ...]]] = {
             (("pass",), ("pass",)),
         ),
     ),
+    # a2's first write, carried forward below the floor, settles after a rescan passed
+    # its identity, and its copy leaves with the floor unchanged before the cursor reads it
+    "dropped_after_rescan": (
+        lambda: _running(),
+        (
+            (
+                ("commit", "a3"),
+                ("commit", "a2"),
+                ("age",),
+                ("trim",),
+                ("pass",),
+                ("publish", "a2"),
+                ("age",),
+                ("trim",),
+                ("pass",),
+            ),
+        ),
+    ),
     "copy": (
         lambda: _running("a1"),
         (
@@ -662,8 +686,8 @@ BROKEN = {
     "no_margin": ("journal", LOST),
     "rescan_resumes": ("repository", LOST),
     "first_pass_skips_repositories": ("upgrade_repository", LOST),
-    "floor_ignored": ("dropped", LOST),
     "floor_unscanned": ("dropped_owed", LOST),
+    "floor_rescanned_once": ("dropped_after_rescan", LOST),
     "copy_stamp": ("copy", LOST),
 }
 

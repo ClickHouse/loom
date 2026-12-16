@@ -1618,7 +1618,8 @@ def _entry_widths(entry: tuple[str, int]) -> tuple[int, int]:
 async def _delete_namespace_cursors(org: str, namespaces: set[str], ch: _CHClient) -> None:
     """Under Postgres, the erased namespaces' cursors over their revisions and their rescan
     entries: the next pass reads each namespace from seq 0, past the erased seqs, which
-    read empty."""
+    read empty, and rescans it once its cursor passes a journal floor above zero, which
+    erasure keeps."""
     keys = sorted(k for ns in namespaces for k in (seq_key(org, ns), rescan_key(org, ns)))
     for part in chunks(keys):
         await ch.execute(

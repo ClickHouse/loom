@@ -362,9 +362,9 @@ class _RevisionPass:
             listed = tuple(seq for seq, _ in c.parked)
             shares.append(LinkShare(*scope, c.seq, self.generations[scope], share, listed, c.at))
         page = await store.revision_page(shares)
-        aged = {s for s, at in page.first_at.items() if at < self.clock - BEHIND_S}
-        dropped = {s for s, f in page.floors.items() if f > self.state.cursor(s).seq}
-        moved = await self._behind_rule(aged, dropped)
+        moved = await self._behind_rule(
+            [s for s, at in page.first_at.items() if at < self.clock - BEHIND_S]
+        )
         revisions = [r for r in page.revisions if (r.org, r.namespace) not in moved]
         heads = [h for h in page.heads if (str(h["org"]), str(h["namespace"])) not in moved]
         self.read += len(revisions)
@@ -384,27 +384,26 @@ class _RevisionPass:
             at = read[-1].committed_at if read else old.at
             seq = read[-1].seq if read else old.seq
             cursors[scope] = SeqCursor(seq, min([at, *(a for _, a in parked)]), parked)
+        # A cursor that passes its journal floor skips the revisions a drop took. They had
+        # settled before this page read the floor, so a rescan written now reads their rows.
+        passed = [
+            s for s, c in cursors.items() if self.state.cursor(s).seq < page.floors[s] <= c.seq
+        ]
+        await self.state.write_entries({rescan_key(*s): rescan_value(None) for s in passed})
         await self.state.write_cursors(cursors)
         return [s for s in scopes if self.state.cursor(s).behind(self.generations[s])]
 
-    async def _behind_rule(self, aged: set[Scope], dropped: set[Scope]) -> set[Scope]:
-        """The namespaces whose first unread revision is older than the queue keeps a write
-        (`aged`), or whose cursor is below their journal floor, so a drop may have taken
-        revisions after it (`dropped`): each whose link watermark is above its cursor
-        moves to it and is rescanned. A dropped one whose watermark is not above its
-        cursor is rescanned too and reads on, since the revisions a drop took had settled,
-        so ClickHouse holds their rows. Returns the namespaces moved; their revisions are
-        left to the rescan."""
+    async def _behind_rule(self, scopes: Sequence[Scope]) -> set[Scope]:
+        """Of the namespaces whose first unread revision is older than the queue keeps a
+        write, those whose link watermark is above their cursor are repositioned to it and
+        rescanned. Returns them; their revisions are left to the rescan."""
         marks = [
             m
-            for m in await self._marks(sorted(aged | dropped))
+            for m in await self._marks(scopes)
             if m.watermark > self.state.cursor((m.org, m.namespace)).seq
         ]
-        moved = {(m.org, m.namespace) for m in marks}
-        if rescanned := dropped - moved:
-            await self.state.write_entries({rescan_key(*s): rescan_value(None) for s in rescanned})
         await self._reposition(marks)
-        return moved
+        return {(m.org, m.namespace) for m in marks}
 
     async def rescans(self, deadline: float) -> None:
         """Rescan pages over the entries in (org, namespace) order, at least one a pass,

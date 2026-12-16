@@ -650,7 +650,7 @@ async def test_a_namespace_eight_days_behind_moves_to_its_watermark_and_is_resca
 
 
 @pytest.mark.asyncio
-async def test_a_cursor_below_its_journal_floor_moves_to_its_watermark_and_is_rescanned(
+async def test_a_cursor_that_passes_its_journal_floor_reads_on_and_is_rescanned(
     world: World,
 ) -> None:
     world.commit("o0", "n0")
@@ -661,26 +661,40 @@ async def test_a_cursor_below_its_journal_floor_moves_to_its_watermark_and_is_re
     world.floors[("o0", "n0")] = 3
     world.stored = [("o0", "n0", "a", "-", "-", "k2")]
     await _pass(world)
-    assert world.cursor("o0", "n0").seq == 4  # the watermark: nothing is owed
-    assert _mid("o0", "n0", 4) not in _linked(world)  # left to the rescan
+    assert world.log.index("ch:write rescan") < world.log.index("ch:write seq")
+    assert _linked(world) == {_mid("o0", "n0", 4), "k2"}  # read on by seq, then rescanned
+    assert world.cursor("o0", "n0").seq == 4 and "pg:watermarks" not in world.log
     assert "ch:rescan o0/n0" in world.log and "rescan/o0/n0" not in world.keys
 
 
 @pytest.mark.asyncio
-async def test_a_cursor_below_its_floor_with_its_next_row_owed_reads_on_and_is_rescanned(
+async def test_a_cursor_below_its_floor_is_rescanned_once_when_it_passes_the_floor(
     world: World,
 ) -> None:
+    # Fails before the fix: every page below the floor wrote the entry again, which
+    # restarted the namespace's rescan from its start until the cursor passed the floor.
     world.commit("o0", "n0")
     _handed_over(world)
-    world.commit("o0", "n0", n=2)
-    world.owed.add(("o0", "n0", 2))  # carried forward by the drop, which took seq 3
-    del world.revisions[("o0", "n0")][3]
-    world.floors[("o0", "n0")] = 3
-    world.stored = [("o0", "n0", "a", "-", "-", "k3")]
-    await _pass(world)
-    assert world.log.index("ch:write rescan") < world.log.index("ch:write seq")
-    assert _mid("o0", "n0", 2) in _linked(world)  # read on by seq
-    assert world.cursor("o0", "n0").seq == 3 and "ch:rescan o0/n0" in world.log
+    world.commit("o0", "n0", n=10)  # seqs 2 to 11, carried forward by a drop
+    world.owed.add(("o0", "n0", 2))  # so the watermark is not above the cursor
+    world.floors[("o0", "n0")] = 11
+    world.stored = _ids("o0", "n0", 6)
+    await _pass(world, batch=2)
+    assert world.log.count("pg:page") == 5 and _mid("o0", "n0", 2) in _linked(world)
+    assert [w for w in world.writes if w.get("rescan/o0/n0") == "{}"] == [{"rescan/o0/n0": "{}"}]
+    # written by the page that moved the cursor past the floor, before that cursor
+    at = world.log.index("ch:write rescan")
+    assert world.log[at - 2 : at + 2] == ["pg:page", "pg:heads", "ch:write rescan", "ch:write seq"]
+    rescanned = [h["mid"] for h in world.linked if h["mid"].startswith("k")]
+    assert rescanned == [i[5] for i in _ids("o0", "n0", 6)]  # read once, from its start
+    assert world.cursor("o0", "n0").seq == 11 and "rescan/o0/n0" not in world.keys
+    # a drop that raises the floor past the cursor starts a half-read rescan again
+    world.commit("o0", "n0", n=4)
+    del world.revisions[("o0", "n0")][13], world.revisions[("o0", "n0")][14]
+    world.floors[("o0", "n0")] = 14
+    world.keys["rescan/o0/n0"] = cursors.rescan_value(_ids("o0", "n0", 6)[1])
+    await _pass(world, batch=2)
+    assert {"k00", "k01"} <= _linked(world) and world.cursor("o0", "n0").seq == 15
 
 
 @pytest.mark.asyncio
