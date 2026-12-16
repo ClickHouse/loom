@@ -14,7 +14,7 @@ from server.core.errors import AssistantUnavailableError, AssistantUpstreamError
 from server.llm import agent as models
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
-from tests.unit._docs_tables import ROOT, section
+from tests.unit._docs_tables import ROOT, code_spans, section
 
 ARCHITECTURE = ROOT / "docs/architecture/assistant.md"
 
@@ -173,13 +173,9 @@ def test_the_architecture_page_describes_every_assistant_provider():
 
 
 def test_the_architecture_page_lists_every_streaming_model_module():
-    entry_points = section(ARCHITECTURE, "## Source entry points")
+    spans = set(code_spans(section(ARCHITECTURE, "## Source entry points")))
     modules = sorted(m.name for m in (ROOT / "server/llm").glob("agent*.py"))
-    assert [
-        m
-        for m in modules
-        if f"`{m}`" not in entry_points and f"`server/llm/{m}`" not in entry_points
-    ] == []
+    assert [m for m in modules if not {m, f"server/llm/{m}"} & spans] == []
 
 
 @pytest.mark.parametrize(
