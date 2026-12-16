@@ -1142,6 +1142,34 @@ async def test_a_megabyte_java_chunk_reads_in_linear_time(
     assert time.perf_counter() - started < 1.0
 
 
+def test_a_java_chunk_read_for_two_names_is_stripped_once() -> None:
+    """`lines_naming` answers each name with rows of its own, so a chunk that holds two
+    handlers' names comes back once per name: its code lines are read once per request."""
+    path = f"{JAVA_WEB}/UserRoutes.java"
+    lines = [
+        "RouterFunction<ServerResponse> r(UserHandler h) {",
+        "  return route()",
+        '    .GET("/u/{id}", h::get)',
+        '    .GET("/l", h::list)',
+        "    .build(); }",
+    ]
+    chunk = _chunk(path, 1, lines)
+    sites = [
+        _route(path, 3, "GET /u/{id}", FUNCTIONAL_CONFIDENCE),
+        _route(path, 4, "GET /l", FUNCTIONAL_CONFIDENCE),
+    ]
+    owners = {"UserHandler"}
+    with patch.object(cross_repo, "_code_lines", wraps=cross_repo._code_lines) as stripped:
+        keys = cross_repo._passing_keys(
+            [("get", sites), ("list", sites)],
+            [[dict(chunk)], [dict(chunk)]],
+            {"get": owners, "list": owners},
+            {},
+        )
+    assert keys == [*U_ID, *contracts.route_query_keys("GET /l")]
+    assert stripped.call_count == 1
+
+
 @pytest.mark.parametrize(
     ("fillers", "keys"), [(FACET_ROWS_LIMIT - 1, []), (FACET_ROWS_LIMIT - 2, U_ID)]
 )

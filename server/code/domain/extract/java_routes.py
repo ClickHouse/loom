@@ -608,8 +608,9 @@ def _a_use(source: bytes, match: re.Match[bytes]) -> bool:
 class _RouterWalk:
     """The functional routes of a file's roots: per root, the own-`return` scan, then the
     read chains from its one returned expression, one step per entry popped from the stack,
-    the step bound shared with the annotation walk through `out.each`. Each facet waits in
-    `kept` until every root is walked, and a cut walk gives none."""
+    the step bound shared with the annotation walk through `out.each` and with every
+    constant read through `values`. Each facet waits in `kept` until every root is walked,
+    and a cut walk gives none."""
 
     def __init__(self, dsl: _Dsl, values: Values, out: RouteFacets) -> None:
         self.dsl = dsl

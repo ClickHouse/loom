@@ -655,12 +655,14 @@ def _passing_keys(
     (name, sites) read and its chunks: a `.java` site's by `_java_passes` over its chunk's
     code lines, each chunk stripped once, any other's by `_passes` over its line. A scan
     over up to `MAX_REGISTRATION_NAMES` reads of 200 chunks each, kept off the event loop."""
-    code: dict[int, list[str] | None] = {}  # by chunk row
+    # by (path, start_line, end_line), which `lines_naming` reads once per name
+    code: dict[tuple[str, int, int], list[str] | None] = {}
 
     def code_lines(chunk: dict[str, Any]) -> list[str] | None:
-        if id(chunk) not in code:
-            code[id(chunk)] = _code_lines(chunk)
-        return code[id(chunk)]
+        key = (str(chunk["path"]), int(chunk["start_line"]), int(chunk["end_line"]))
+        if key not in code:
+            code[key] = _code_lines(chunk)
+        return code[key]
 
     keys: list[str] = []
     for (name, sites), rows in zip(reads, chunks, strict=True):

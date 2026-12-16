@@ -384,7 +384,10 @@ The index reads Java routes with these limits:
   package, and the file declares nothing of that name: under only `import …server.*`, a
   class of that name in the file's own package would take precedence. It reads no
   functional route from a file too large for its step bound: more than about 1,500
-  registrations written as chains, or about 500 inside builder lambdas.
+  registrations written as chains, or about 500 inside builder lambdas, fewer when their
+  paths name constants. Each constant read, in an annotation or a functional route and a
+  repeated one included, takes a step of the same bound, and a file whose reads spend it
+  keeps no later route.
 - **Files the parser does not fully read.** The index reads no route from a Java file
   holding syntax its parser does not read, such as an `import module` declaration, a
   statement before `super(…)`, or a template's `${…}` placeholders or `<#…>` directives: in

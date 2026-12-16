@@ -289,15 +289,26 @@ def test_each_constant_read_takes_a_step_of_the_bound(monkeypatch: pytest.Monkey
     assert mapping(5) == ["GET /x"]
     # the reads spend the bound, so the file keeps no route past it
     assert mapping(12) == []
+    # a value is read once and kept: the first `A0` takes 5 steps (A0, A1, A2, then the
+    # kept A2 and A1) and each later one 1, which leaves the route its steps; read afresh,
+    # the three would take 21 and spend the bound
+    monkeypatch.setattr(lane_tree, "MAX_ROUTE_STEPS", 12)
+    chain = (
+        SPRING
+        + "@RestController\nclass A {\n  static final String A0 = A1 + A1;\n"
+        + '  static final String A1 = A2 + A2;\n  static final String A2 = "/x";\n'
+        + "  @GetMapping({A0, A0, A0}) void m() {}\n}\n"
+    )
+    assert _names(chain) == ["GET /x/x/x/x"]
 
 
-@pytest.mark.parametrize("name", ["java-route-constant-references"])
-def test_a_constant_named_many_times_is_read_once(name: str, settings_override: Any) -> None:
+def test_a_constant_named_many_times_costs_linear_time(settings_override: Any) -> None:
     """One mapping names a `+` chain of constants that reaches `MAX_CONSTANT_DEPTH` once per
-    four characters: its value is read once and kept, and each name is a kept read charged
-    to the step bound, so the walk grows linearly and stays under a second at 4N."""
+    four characters. Each name is a read charged to the step bound, and the bound is what
+    keeps the walk linear: once it is spent, every later name is unread at once, so the
+    walk grows linearly and stays under a second at 4N."""
     settings_override(code_parse_timeout_s=600)  # the deadline the walk's parse sets
-    small, big = walk_cost(name, floor=0.1)
+    small, big = walk_cost("java-route-constant-references", floor=0.1)
     assert big < 0.1 or big < RATIO * small, (small, big)
     assert big < 1.0, (small, big)
 

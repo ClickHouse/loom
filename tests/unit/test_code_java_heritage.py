@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import ingest_edges, ingest_resolve
+from server.code.app.index import ingest_edges
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract import lang_java
 from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
@@ -416,7 +416,6 @@ class _PathsRepo(NameRepo):
 def test_the_heritage_pass_reads_candidates_only_for_bases_that_bind_across_files(
     src: str, asked: list[str]
 ) -> None:
-    ingest_resolve._LIVE_PATHS_CACHE.clear()  # the read is cached per namespace
     pf = _pf(f"package com.acme.a;\n{src}")
     repo: Any = _PathsRepo({})
     edges = asyncio.run(ingest_edges._java_heritage_edges(repo, "o", "n", pf))
