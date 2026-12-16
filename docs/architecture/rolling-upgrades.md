@@ -7428,7 +7428,22 @@ full stop covers it.
      `tests/integration/test_jobs_kinds_pg.py` checks the statements and the plans; the
      mixed-version gate does not check this rule.
 
-385. **History rules and the ledger row of an op whose namespace only its handler
+385. **The platform-admin listings and diagnostics keep to what the caller may read** (no
+     migration): N's `/v1/admin/bots.list` lists the bots of the orgs that admit the
+     caller, its `revocations` leaves out the rows that name an org that refuses the
+     caller, and its `workers.status` lists the repositories of the orgs that admit the
+     caller. N's `events.tail`, `budget.violations`, `consumers` and `fleet.cost` grouped
+     by namespace or agent leave out the rows of the restricted namespaces the caller may
+     not read, and its `audit.summary` naming one counts none of them. When a decision
+     cannot be read in one org, or the restricted set of an org a diagnostic reads, N
+     answers 503, and `workers.status` answers without its repositories. A call is
+     answered by the build of the replica it reaches, so each of these holds for every
+     call once every replica runs N. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_admin_listings_keep_to_admitted_orgs.py` and
+     `tests/unit/test_admin_diagnostics_restricted_namespaces.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+386. **History rules and the ledger row of an op whose namespace only its handler
      checks** (no migration, no stored form, no statement): N asks the history rules of
      a namespace the role gate does not check in the op's handler, once the handler has
      admitted the caller on it, and not at the transports' gate: for `memory.verify` by
