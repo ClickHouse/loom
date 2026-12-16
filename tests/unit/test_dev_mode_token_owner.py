@@ -447,6 +447,8 @@ OTHER_SPELLINGS = [
     ["writer\t"],
     ["admin", " Writer "],
     ["viewer", "WRITER"],
+    # U+0131 upper-cases to I and lower-cases to itself.
+    ["wrıter"],
 ]
 
 

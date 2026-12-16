@@ -351,9 +351,9 @@ def delegable_role(name: str | None) -> Role | None:
     role = rank_role(grant_rank(name))
     if role is not None:
         return role
-    # Another spelling of a grant role is no org-wide role: it takes the 422.
-    if grant_role(name) is None and name.strip().upper() in Role.__members__:
-        raise _refuse(f"{name.strip().lower()} is never delegated")
+    named = Role.__members__.get(name.strip().upper())
+    if named is not None and named > Role.ADMIN:
+        raise _refuse(f"{named.name.lower()} is never delegated")
     raise HTTPException(
         status_code=422,
         detail={

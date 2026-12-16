@@ -454,8 +454,9 @@ what was asked for, cut to what the caller's token allows and to the caller's li
 
 - the caller's org only (an org-wide `*` token names one);
 - `viewer`, `writer` or `admin` only, each named as written: any other spelling (another
-  case, white space around the name) is refused with 422 `VALIDATION_FAILED`; `org_admin`
-  and `platform_admin` are never delegated;
+  case, white space around the name) is refused with 422, `VALIDATION_FAILED` for `role`
+  and `roles` and the list of failed checks for an `ns_roles` value; `org_admin` and
+  `platform_admin` are never delegated;
 - on each named namespace, at most the person's live grant; a namespace without one is
   refused (403 naming it). A per-namespace child of a sign-in token (or of a flat
   `loom mint-token` token) takes that grant, as the gate admits the token there on its
