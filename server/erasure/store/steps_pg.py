@@ -3536,6 +3536,7 @@ _WRITE_TIMES = {
     _MIRRORS: "written_at",
     _RETIREMENTS: "queued_at",
     _EXCLUSIONS: "updated_at",
+    "loom.context_offloads": "created_at",  # every write sets it, a repeat's too
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or `loom migrate`
 # copied is stamped with the copy's now(). A revision with a row dated by the cut, in the
