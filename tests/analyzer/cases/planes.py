@@ -1732,6 +1732,33 @@ async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _brief_listing(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """session.brief_list's first read under each filter that adds a range or a join, then
+    the page's sections."""
+    from server.memory.store.session_briefs import ListFilters, listing, sections_for
+
+    filters = {
+        "none": ListFilters(),
+        "prefixes": ListFilters(owner_prefix="~u1~", key_prefixes=("work/", "auto/")),
+        "branch": ListFilters(repo="org/app", branch="main", saved_within_days=30),
+        "state": ListFilters(
+            project="p",
+            agent="a",
+            from_session="s",
+            repo="org/app",
+            saved_within_days=30,
+            state="closed",
+        ),
+    }[c["filters"]]
+    scope = (
+        ReadFilters(scope="own_user", user_id="u1", session_id=None)
+        if filters.owner_prefix
+        else WHOLE_NAMESPACE
+    )
+    await listing(ch, ORG, NS, filters=filters, limit=10, scope=scope)
+    await sections_for(ch, ORG, NS, ["work/x"])
+
+
 async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The two reads every stewardship op derives from: a namespace's newest assignment
     and review per target, and one target's newest rows with the namespace row."""
@@ -3616,6 +3643,12 @@ def cases() -> list[Case]:
             "server.memory.store.session_briefs",
             _brief_revision,
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
+        ),
+        Case(
+            "session_brief_listing",
+            "server.memory.store.session_briefs",
+            _brief_listing,
+            {"filters": ("none", "prefixes", "branch", "state")},
         ),
         Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
         Case(

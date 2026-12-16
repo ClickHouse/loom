@@ -431,7 +431,7 @@ can resume it.
 | ---------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | `session.brief_save`   | writer | Revise (or start) a brief from `events` (what happened since the last save), from `sections` the agent wrote, or both. |
 | `session.brief_get`    | viewer | Load a brief by `brief_key`, else the newest one a session wrote (`from_session`), else the newest for a `project`.    |
-| `session.brief_list`   | viewer | The namespace's briefs, newest first, one line each (`mine_only` for the caller's).                                    |
+| `session.brief_list`   | viewer | The namespace's briefs, newest first, one line each, filtered by key prefix, state, repository, branch and age.        |
 | `session.brief_delete` | writer | Delete a brief when its writer asks for it to be forgotten.                                                            |
 | `session.brief_close`  | writer | Close a workstream brief (`work/<name>`), or reopen it. A person's act: MCP refuses it.                                |
 
@@ -488,6 +488,22 @@ first line naming the workstream, its state and its branches. A name deleted and
 again starts open, with no branches from before: its branches and state count only the
 saves and closes stamped at or after its first save, so a save or close of the deleted
 brief stamped in that same millisecond still counts.
+
+**Listing.** `session.brief_list` serves each brief's key, revision, goal, status, who
+saved it and when, the repository of its newest save, and its branches (at most 10, with
+`branches_count` for them all) and repositories (at most 5) since it was created, with
+`closed_at` and `closed_by` for a closed workstream and `mine` when the caller saved its
+newest revision. Its filters combine: `project`, `mine_only` (the calling agent's
+briefs), `key_prefixes` (at most 4, such as `work/`, each behind the caller's owner
+prefix, so a token bound to one user lists only that user's briefs), `state` (`open`
+leaves closed workstreams out, `closed` keeps only them), `repo` (the newest save's),
+`branch` and `saved_within_days`. With `branch`, a brief is listed when a revision from
+that branch, and from `repo` when given, was saved since the brief was created, within
+`saved_within_days` when given, and `branch_saved_at` is the newest such revision; a
+name deleted and saved again is not listed for a branch only its earlier life was saved
+from. Without `branch`, `saved_within_days` bounds the newest save. The list reads the
+small columns of each brief's newest version first, and the sections, branches and marks
+of the page's briefs alone after it.
 
 **A run's summary.** A save that names a `run_id` adds the done items and dead ends it
 added to the brief to that run's change summary, unless `run.complete` sent the summary

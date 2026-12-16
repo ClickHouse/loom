@@ -148,6 +148,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "run.active": {"my_repos": "", "pr_number": ""},
     # A window, as for memory.search; `include_turns` as for knowledge.search.
     "search.query": {"include_turns": "", "since": "", "until": ""},
+    # A server a release behind lists the namespace's briefs unfiltered, closed workstreams
+    # among them, and names the filters in `ignored_args`; an empty list proves nothing.
+    "session.brief_list": {
+        "branch": "",
+        "key_prefixes": "",
+        "repo": "",
+        "saved_within_days": "",
+        "state": "",
+    },
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},

@@ -6866,6 +6866,18 @@ full stop covers it.
      `tests/unit/test_kind_edges.py` and `tests/integration/test_edge_declared_at.py`
      check the writes; the mixed-version gate does not check this rule.
 
+354. **`session.brief_list` filters and names branches** (no migration): N takes
+     `key_prefixes`, `state`, `repo`, `branch` and `saved_within_days`, and serves `repo`,
+     `branches_count`, `branches`, `repos`, `closed_at`, `closed_by`, `branch_saved_at` and
+     `mine` on each brief. N-1 does not know the filters: it lists the namespace's briefs
+     unfiltered, closed workstreams among them, names the filters in `ignored_args`, and
+     serves none of the new fields. `session.brief_list` is in `APPLIED_FIELDS`, so the
+     Python and TypeScript SDKs raise `NotAppliedError` on such an answer; any other
+     client checks `ignored_args` before it reads the list as filtered. N stores nothing,
+     so a rollback leaves nothing behind. `tests/unit/test_session_brief.py` and
+     `tests/integration/test_session_brief_list_reads.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

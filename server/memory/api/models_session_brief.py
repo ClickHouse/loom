@@ -17,12 +17,13 @@ reads the namespace — a teammate, Codex after Claude Code — can resume it.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
 from server.memory.api.models_common import _Identity
 from server.memory.domain.session_brief import (
+    BRIEF_KEY_PATTERN,
     STORED_KEY_MAX,
     STORED_KEY_PATTERN,
     BriefCheckout,
@@ -32,6 +33,8 @@ from server.memory.domain.session_brief import (
 from server.operations.base import MCP_HIDDEN
 
 MAX_EVENTS = 4000
+# Each prefix is one primary-key range of the list's read.
+KEY_PREFIXES_MAX = 4
 _KEY_OR_EMPTY = r"^$|" + STORED_KEY_PATTERN
 
 Trigger = Literal["precompact", "session_end", "stop", "manual", "model"]
@@ -210,6 +213,22 @@ class SessionBriefListInput(_Identity):
     from_session: str = Field(default="", max_length=200, json_schema_extra=MCP_HIDDEN)
     # At most this many briefs (1-50).
     limit: int = Field(default=10, ge=1, le=50)
+    # Only briefs whose key starts with one of these (at most 4), such as `work/`; empty = every
+    # key.
+    key_prefixes: list[Annotated[str, Field(pattern=BRIEF_KEY_PATTERN)]] = Field(
+        default_factory=list, max_length=KEY_PREFIXES_MAX
+    )
+    # `open` leaves out closed workstreams, `closed` keeps only them; `any` = both.
+    state: Literal["any", "open", "closed"] = "any"
+    # Only briefs saved from this repository: the newest save's, or with `branch` any revision's
+    # since the brief was created.
+    repo: str = Field(default="", max_length=300)
+    # Only briefs with a revision saved from this branch (and `repo`, when given) since the brief
+    # was created.
+    branch: str = Field(default="", max_length=200)
+    # Only briefs saved within this many days: with `branch`, a revision from it; else the newest
+    # save. 0 = any age.
+    saved_within_days: int = Field(default=0, ge=0, le=365)
 
 
 class SessionBriefSummary(BaseModel):
@@ -226,6 +245,23 @@ class SessionBriefSummary(BaseModel):
     updated_at: datetime | None = None
     age_seconds: int = 0
     brief_chars: int = 0
+    # Repository of the newest save.
+    repo: str = ""
+    # How many branches its revisions were saved from since it was created.
+    branches_count: int = 0
+    # Those branches, first reached first, at most 10.
+    branches: list[str] = Field(default_factory=list)
+    # The repositories its revisions were saved from since it was created, first reached first,
+    # at most 5.
+    repos: list[str] = Field(default_factory=list)
+    # When a person closed this workstream brief; None while open and for any other brief.
+    closed_at: datetime | None = None
+    # Who closed it, as `actor` reads.
+    closed_by: str = ""
+    # The newest revision saved from the requested `branch` (and `repo`); None without `branch`.
+    branch_saved_at: datetime | None = None
+    # True when the caller saved the newest revision.
+    mine: bool = False
 
 
 class SessionBriefListOutput(BaseModel):
