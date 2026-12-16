@@ -82,16 +82,21 @@ def _id(n: int) -> str:
 
 
 def _hypothesis(
-    agent: str, n: int, user_id: str = "u1", status: str = "active", **ends: str
+    agent: str,
+    n: int,
+    user_id: str = "u1",
+    status: str = "active",
+    on_expire: str = "",
+    **ends: str,
 ) -> str:
     """An insert of a hypothesis row at HYP's key that its writer marked refuted, its
     `expires_at` and `valid_to` given as SQL."""
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_type, value, status, version, tags, memory_id, expires_at, valid_to) VALUES "
-        f"('o', 'n', '{agent}', '{user_id}', '-', '{HYP['memory_key']}', 'hypothesis', 'v', "
-        f"'{status}', 1, {REFUTED!r}, '{_id(n)}', {ends.get('expires_at', 'NULL')}, "
-        f"{ends.get('valid_to', 'NULL')})"
+        "memory_type, value, status, version, tags, memory_id, expires_at, on_expire, "
+        f"valid_to) VALUES ('o', 'n', '{agent}', '{user_id}', '-', '{HYP['memory_key']}', "
+        f"'hypothesis', 'v', '{status}', 1, {REFUTED!r}, '{_id(n)}', "
+        f"{ends.get('expires_at', 'NULL')}, '{on_expire}', {ends.get('valid_to', 'NULL')})"
     )
 
 
@@ -108,6 +113,8 @@ async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
         _hypothesis("duplicate", 5, status="duplicate"),
         _hypothesis("superseded", 6, status="superseded"),
         _hypothesis("other-user", 7, user_id="u2"),
+        _hypothesis("demoted", 8, expires_at="now() - 86400", on_expire="demote"),
+        _hypothesis("unexpired", 9, expires_at="now() + 86400", valid_to="now() + 86400"),
     )
     monkeypatch.setattr(reads, "_default_client", lambda: ch)
     items = [_item("hypothesis", _id(1)), _item("hypothesis", _id(2))]
@@ -117,9 +124,18 @@ async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
     # Every row in the scope that holds its value; a superseded row and u2's never.
     key = [HYP["memory_key"]]
     held = await reads.kind_heads("o", "n", key, scope=USER, held=True)
-    assert [h.agent for h in held] == ["duplicate", "ended", "expired", "live", "proposed"]
+    assert [h.agent for h in held] == [
+        "demoted",
+        "duplicate",
+        "ended",
+        "expired",
+        "live",
+        "proposed",
+        "unexpired",
+    ]
+    # The served rows alone, the same as the Postgres twin's.
     served = await reads.kind_heads("o", "n", key, scope=USER)
-    assert [h.agent for h in served] == ["live"]
+    assert [h.agent for h in served] == ["demoted", "live", "unexpired"]
 
 
 async def test_the_postgres_heads_keep_the_served_rows_at_most_a_hundred_a_key(

@@ -1,9 +1,11 @@
-"""The kind and state a row of development knowledge carries on every read that serves
-it: a requirement, hypothesis or experiment row, and a decision while it is set aside.
-The state is read from the row's own tags (`record_kinds.state_of`), so serving it costs
-no statement.
+"""The kind and state a row of development knowledge carries on `memory.get`,
+`memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.stack`,
+`context.pack` and `namespace.worklist`: a requirement, hypothesis or experiment row, and a
+decision while it is set aside. The state is read from the row's own tags
+(`record_kinds.state_of`), so serving it costs no statement, except on the worklist, which
+reads its kind items' tags in one statement.
 
-Its own module, imported by every model that serves memory rows, as `models_trust` is.
+Its own module, imported by every model that serves it, as `models_trust` is.
 """
 
 from __future__ import annotations
