@@ -131,9 +131,11 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // `?mode=patterns&component=…&severity=…&issue=N`; path mode links `?path=a->b`;
   // `?seed=<entity>&panel=identity` opens the seed's Identity section (Open identity).
   graph: ["seed", "mode", "component", "severity", "issue", "path", "panel"],
-  // Repositories carries the open repository and its tab (`?tab=`), and a session's timeline
-  // (`?session=`, the session it is compared with and the hours it reads).
-  code: ["repo", "tab", "session", "compare", "hours"],
+  // Repositories carries the open repository and its tab (`?tab=`), the Catch up tab's area
+  // and starting point (`?scope=`, `?since=`), the PR whose review brief is open (`?pr=`),
+  // and a session's timeline (`?session=`, the session it is compared with and the hours it
+  // reads).
+  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours"],
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
@@ -165,8 +167,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
-  // their replays.
-  memories: ["memory"],
+  // their replays. Memories also carries the Status a link sets (`stage=proposed` is
+  // Undecided) and its tag filter (`tag`).
+  memories: ["memory", "stage", "tag"],
   // The Library also carries the marked section a link opens the document at (`?mark=`,
   // which the page reads once as the document opens and drops), the draft reviewed over
   // the open document (`draft`), the Has draft filter a link sets (`has_draft`), the place
@@ -202,8 +205,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?run_namespace=`), starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs, keeps the runs that were served one memory, document or skill
   // (`?served_key=`, with `?served_kind=` for the last two), and shows what one request
-  // served (`?request=`).
-  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request"],
+  // served (`?request=`). `?runs_tab=history` opens the list rather than the board of active
+  // runs: other pages own `tab`, and a navigation keeps the keys its destination owns.
+  // `?pr=` with `?pr_repo=` opens a pull request's review brief over the page.
+  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request", "runs_tab", "pr", "pr_repo"],
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
@@ -549,6 +554,12 @@ export interface AppState {
    *  they do not name (`reachedNamespaces`). null = not fetched / the fetch failed, which the
    *  role helpers treat as "unknown", not "no access". */
   myNamespaces: MyNamespaceEntry[] | null;
+  /** The boot's membership read has answered or failed. With `myNamespaces` still null, it
+   *  failed: a surface that reads every namespace of the person falls back to the selected
+   *  one (`fleetView`) rather than waiting for a list that never comes. */
+  membershipSettled: boolean;
+  /** Bumped after a task changes on the Tasks page: the counts it changed are read again. */
+  taskCountsSeq: number;
   /** Namespaces a platform admin opened by link or saved pick that no claim or active grant
    *  names (`server/auth/authz.py`'s platform reach). Every view and the picker read a
    *  namespace's kind from its row, so each is a token row with the kind `namespace.get` gave:
@@ -644,6 +655,9 @@ export interface AppState {
   /** The sidebar's latest badge answer for the current namespace, which it writes; the
    *  phone's More sheet reads it too. */
   adminBadges: AdminBadges | null;
+  /** How many of the viewer's own runs need them (the Runs rail badge, `useRunsBadge`); null
+   *  while not known, or when the server cannot count them. */
+  runsNeedYou: number | null;
   /** Review queue decisions made in this tab; the sidebar reads its badges again on each. */
   reviewDecisions: number;
   inspect: (
@@ -707,6 +721,8 @@ export const useStore = create<AppState>((set, get) => ({
   gateReason: null,
   sessionExpired: false,
   myNamespaces: null,
+  membershipSettled: false,
+  taskCountsSeq: 0,
   reachedNamespaces: [],
   deniedNamespace: null,
   reachRefused: null,
@@ -850,6 +866,7 @@ export const useStore = create<AppState>((set, get) => ({
   namespacePickerOpen: false,
   openNamespacePicker: (namespacePickerOpen) => set({ namespacePickerOpen }),
   adminBadges: null,
+  runsNeedYou: null,
   reviewDecisions: 0,
   inspect: (inspectedMemoryKey, opts) => {
     const { identity, deniedNamespace } = get();

@@ -8,7 +8,7 @@ import asyncio
 import logging
 import posixpath
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -325,6 +325,8 @@ async def _derive_edges(
             edges.extend(prisma_edges(pf))  # The relation graph
         if pf.lang in LANE_UNIT_LANGS:
             edges.extend(await _lane_site_edges(repo, org, ns, pf))
+        if pf.lang == "java":
+            edges.extend(await _java_heritage_edges(repo, org, ns, pf))
         if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
             edges.extend(await _simple_lane_edges(repo, org, ns, pf))
         return edges, misses
@@ -896,7 +898,8 @@ async def _ts_reference_edges(
 async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
     """A `LANE_UNIT_LANGS` lane's reference sites (an rpc's request type, a Ruby call)
     bound by `lane_units.bind_lane_sites` over the lane's gated name table — same-file
-    unique at 1.0, repository-unique at 0.6, nothing when ambiguous."""
+    unique at 1.0, repository-unique at 0.6, nothing when ambiguous; a lane's type sites
+    only to a type in a file their name can come from, read against the live path set."""
     from server.code.domain.extract.lane_units import bind_lane_sites
 
     lane = lane_module(pf.lang)
@@ -907,7 +910,39 @@ async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
     # a site that binds only inside its file needs no repository-wide candidates
     names = sorted({s[1] for s in sites if s[2] in rules and rules[s[2]].allow_repo_wide})
     table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang) if names else {}
-    return bind_lane_sites(pf, lane, sites, table)
+    present: Collection[str] = frozenset()
+    if hasattr(lane, "type_origins"):
+        live = await _live_paths(repo, org, ns, pf)
+        # a fake without the live set: fewer edges, never a wrong one
+        present = live if live is not None else set(pf.includes)
+    return bind_lane_sites(pf, lane, sites, table, present)
+
+
+async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
+    """A Java type's `extends` / `implements` names as `inherits` edges: same file 1.0,
+    0.6 for the one candidate declared in a file the name can come from (F1), nothing for a
+    library or `java.lang` name or an ambiguous one. `pf.inherits` stays empty: the stamped
+    walker would bind it again. Fails open: the file's stamped call edges are bound in the
+    same `_run`, which a failure here would drop with it."""
+    from server.code.domain.extract.lang_java import heritage_edges, heritage_sites
+
+    try:
+        heritage = heritage_sites(pf)
+        if not heritage.sites:
+            return []
+        # the bases that may bind in another file: F1 reads no candidate of its own, and a
+        # site under a type with a base of its own binds only in its file
+        names = sorted({s.base for s in heritage.sites if not s.holder})
+        if not names:
+            return heritage_edges(pf, heritage, {}, set())
+        table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang)
+        live = await _live_paths(repo, org, ns, pf)
+        # a fake without the live set: fewer edges, never a wrong one
+        present = live if live is not None else set(pf.includes)
+        return heritage_edges(pf, heritage, table, present)
+    except Exception as e:  # noqa: BLE001 — a heritage edge is never worth the file's call edges
+        logger.warning("code ingest: Java heritage failed for %s: %s", pf.path, e)
+        return []
 
 
 async def _ts_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:

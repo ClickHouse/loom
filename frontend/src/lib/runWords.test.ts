@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CheckSummary } from "../api";
+import type { CheckSummary, RunStateName } from "../api";
 import { repositoryText } from "../test/opNames";
 import {
   answeredViaWords,
@@ -8,10 +8,19 @@ import {
   decisionMaker,
   detailsHidden,
   failingCheck,
+  goalText,
+  INTENTS_EXPIRED,
   isMyActor,
   LINK_SOURCE_WORDS,
   linkedTo,
   linkSourceWords,
+  NO_CHECKS,
+  NO_CODE,
+  NO_DECISIONS,
+  NO_INTENTS,
+  NO_QUESTIONS,
+  NO_REQUIREMENTS,
+  overlapSentence,
   PENDING_CAUSE_WORDS,
   PLUGIN_CLIENTS,
   questionFor,
@@ -21,6 +30,7 @@ import {
   type StateFacts,
   summaryEmpty,
   UNREAD_QUESTION,
+  viaNamesMaker,
   visibleToLine,
   whoOf,
 } from "./runWords";
@@ -35,6 +45,16 @@ type Fixture = {
   unread_question: string;
   plugin_clients: string[];
   summary_empty: { plugin_active: string; plugin_closed: string; other: string };
+  section_empty: Record<string, string>;
+  now: string;
+  states: {
+    name: string;
+    own: boolean;
+    row: Omit<StateFacts, "state"> & { state: string; actor: string };
+    lead: string;
+    detail: string;
+  }[];
+  checks: { name: string; checks: CheckSummary[]; want: string }[];
 };
 // null in a frontend-only checkout, which has no tests tree.
 const text = await repositoryText("tests/fixtures", "run_words.json");
@@ -255,6 +275,26 @@ describe("the fixture's sentences", () => {
     expect(UNREAD_QUESTION).toBe(fixture.unread_question);
   });
 
+  // Fails when the dashboard words a state otherwise than `loom runs`, which answers the
+  // same cases.
+  it("words each state of the fixture as the CLI does", () => {
+    if (fixture === null) return;
+    const now = Date.parse(fixture.now);
+    for (const { name, own, row, lead, detail } of fixture.states) {
+      const words = stateWords({ ...row, state: row.state as RunStateName }, whoOf(row.actor, own), now);
+      expect({ name, lead: words.lead, detail: words.detail }).toEqual({ name, lead, detail });
+    }
+  });
+
+  // Fails when the dashboard words a run's checks otherwise than `loom runs`, a skipped name
+  // included.
+  it("words each checks case of the fixture as the CLI does", () => {
+    if (fixture === null) return;
+    for (const { name, checks, want } of fixture.checks) {
+      expect({ name, line: checksLine(checks) }).toEqual({ name, line: want });
+    }
+  });
+
   // Fails when the dashboard and the CLI disagree on which runs a plugin fills the summary
   // of, or on the words for a missing one.
   it("plugin clients and empty-summary words equal the fixture", () => {
@@ -268,6 +308,21 @@ describe("the fixture's sentences", () => {
     expect(summaryEmpty("active", "my-agent")).toBe(words.other);
   });
 
+  // Fails when a section of a run that holds nothing reads otherwise here than in
+  // `loom runs show`.
+  it("empty-section words equal the fixture", () => {
+    if (fixture === null) return;
+    expect({
+      checks: NO_CHECKS,
+      requirements: NO_REQUIREMENTS,
+      code: NO_CODE,
+      intents: NO_INTENTS,
+      intents_expired: INTENTS_EXPIRED,
+      decisions: NO_DECISIONS,
+      questions: NO_QUESTIONS,
+    }).toEqual(fixture.section_empty);
+  });
+
   // Fails when the maker's actor prefix (`human:`, `process:`) is printed: an answer records
   // its maker as the answering token's actor label.
   it("fills the maker an agent's answer names, with its run", () => {
@@ -278,6 +333,11 @@ describe("the fixture's sentences", () => {
       "answered by an agent's shell (Factory bot)",
     );
     expect(decisionMaker("claude-code")).toBe("claude-code");
+    // A maker not known leaves no empty parentheses.
+    expect(answeredViaWords("mcp", "")).toBe("answered by an agent");
+    expect(answeredViaWords("dashboard", "")).toBe("answered in the dashboard");
+    expect(viaNamesMaker("mcp")).toBe(true);
+    expect(viaNamesMaker("dashboard")).toBe(false);
     expect(answeredViaWords("", "anyone")).toBe("");
     expect(answeredViaWords("carrier_pigeon", "anyone")).toBe("");
   });
@@ -301,5 +361,42 @@ describe("the detail's lines", () => {
     expect(linkSourceWords("trailer")).toBe("by trailer");
     expect(linkSourceWords("carrier_pigeon")).toBe("");
     expect(linkedTo(812, "carrier_pigeon")).toBe("PR #812");
+  });
+});
+
+describe("overlapSentence", () => {
+  const overlap = { path: "billing/models.py", symbol: "", hidden: false };
+  // Fails when the board's overlap badge names the other run where it may not, or not at all.
+  it("names the other run, or only the viewer's own code when it is hidden", () => {
+    expect(
+      overlapSentence({
+        ...overlap,
+        symbol: "billing.models.Invoice",
+        actor: "human:alice",
+        client: "codex",
+        branch: "feat/invoice-rename",
+      }),
+    ).toBe("Overlap: billing.models.Invoice with alice (codex, feat/invoice-rename)");
+    expect(overlapSentence({ ...overlap, hidden: true })).toBe(
+      "Overlap: billing/models.py with another run (details hidden)",
+    );
+  });
+
+  it("names the viewer's other run and a service's run, and leaves out what is not known", () => {
+    expect(overlapSentence({ ...overlap, own: true, actor: "human:maya", client: "claude-code", branch: "main" })).toBe(
+      "Overlap: billing/models.py with your other run (claude-code, main)",
+    );
+    expect(overlapSentence({ ...overlap, actor: "process:sa:factory", client: "sdk-python", branch: "" })).toBe(
+      "Overlap: billing/models.py with a service run (sdk-python)",
+    );
+  });
+});
+
+describe("goalText", () => {
+  // Fails when the board and History show an off-the-record run's goal differently.
+  it("reads the plugin's off-the-record placeholder as a withheld goal", () => {
+    expect(goalText("(off the record)")).toBe("Goal withheld: off the record");
+    expect(goalText("rename the invoice total")).toBe("rename the invoice total");
+    expect(goalText(undefined)).toBe("");
   });
 });

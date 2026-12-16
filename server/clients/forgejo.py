@@ -114,7 +114,6 @@ async def _hydrate_pr(
     return MergedPR(
         number=int(pr["number"]),
         title=str(pr.get("title") or "")[:500],
-        body_excerpt=str(pr.get("body") or "")[:2000],
         author=str((pr.get("user") or {}).get("login") or ""),
         labels=[str(lb.get("name") or "") for lb in pr.get("labels") or []][:20],
         merge_commit_sha=str(pr.get("merge_commit_sha") or ""),

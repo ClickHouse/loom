@@ -345,6 +345,20 @@ async def head_facts(
     return await _newest(org, namespace, source_uris, True, ch, _HEAD_FACTS)
 
 
+# What a reader that labels a document it cites selects: its title and metadata, no text.
+_HEAD_LABELS = ("source_uri", "version", "superseded_at", "revision", "title", "tags", "metadata")
+
+
+async def head_labels(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each live source's newest row as `get_many_by_uris` finds it, `_HEAD_LABELS` only;
+    a deleted head is left out. Under the Postgres authority the newer of the head and the
+    ClickHouse row (`_newest`)."""
+    newest = await _newest(org, namespace, source_uris, False, ch, _HEAD_LABELS)
+    return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
+
+
 _SOURCE_METADATA = (
     "source_uri",
     "version",
@@ -1332,6 +1346,50 @@ async def list_with_chunk_counts(
         params=params,
     )
     return await _with_chunk_counts(org, page, ch)
+
+
+async def list_deleted(
+    org: str,
+    namespace: str,
+    *,
+    window_start: datetime,
+    before: tuple[datetime, str] | None,
+    uri_prefixes: Sequence[str] = (),
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    limit: int = 50,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's deleted documents deleted since `window_start`, newest deletion
+    first (then address, descending), from past `before` (deleted_at, source_uri); a
+    mirrored copy is left out. `exclude` as `list_with_chunk_counts` takes it. No text and
+    no preview is read."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "window_start": window_start,
+        "lim": int(limit),
+    }
+    where = prefixes_sql(params, uri_prefixes)
+    if before is not None:
+        params["c_at"], params["c_uri"] = before
+        where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
+    where += excluded_sql(params, exclude)
+    return await (ch or _default_client()).query_all(
+        f"""SELECT namespace, source_uri, title, description, tags, ingested_at,
+               superseded_at AS deleted_at, toString(doc_id) AS doc_id,
+               blob_path != '' AS has_blob, blob_size,
+               toString(blob_content_type) AS blob_content_type, original_filename,
+               source_link, JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
+               JSONExtractString(metadata, 'source_item_type') AS source_item_type,
+               JSONExtractString(metadata, 'ingested_format') AS ingested_format
+        FROM loom.documents FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND superseded_at IS NOT NULL AND superseded_at >= {{window_start:DateTime}}
+          AND NOT arrayExists(t -> startsWith(t, 'source-id:'), tags){where}
+        ORDER BY superseded_at DESC, source_uri DESC
+        LIMIT {{lim:UInt32}}""",
+        params=params,
+    )
 
 
 class DirectoryEntry(NamedTuple):

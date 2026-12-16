@@ -192,6 +192,75 @@ describe("DiscussionTurns", () => {
     expect(await screen.findByText("Participants: Ana Ruiz (ana@acme.com), Ben Cole")).toBeInTheDocument();
   });
 
+  it("marks the words a transcript's vendor scored low and lists them under the turn", async () => {
+    // "Ben: we ship Rusk, eighteen." after the first turn; "Rusk" and "eighteen" scored low.
+    const content = `${CONTENT}\n\nBen: we ship Rusk, eighteen.`;
+    const d = discussion({ confidence_available: true });
+    const spans = [
+      { char_start: 62, char_end: 66, asr_confidence: 0.42, offset_ms: 760_000 },
+      { char_start: 68, char_end: 76, asr_confidence: 0.31, offset_ms: 761_000 },
+    ];
+    vi.mocked(getKnowledge).mockResolvedValue(
+      answer(
+        {
+          ...d,
+          low_confidence_spans: spans,
+          turns: [turn(), turn({ turn_id: 2, speaker: "Ben", char_start: 49, char_end: 77, offset_start_ms: 756_000 })],
+        },
+        { content },
+      ),
+    );
+    const { container } = show(d);
+    expect(
+      await screen.findByText("Low confidence: Rusk (0.42) at 12:40, eighteen (0.31) at 12:41. Check the recording."),
+    ).toBeInTheDocument();
+    const marks = container.querySelectorAll("mark");
+    expect([...marks].map((m) => m.textContent)).toEqual([
+      "Rusk (low confidence 0.42, check the recording)",
+      "eighteen (low confidence 0.31, check the recording)",
+    ]);
+    // The note is text a screen reader reads in place, not only the pointer's tooltip.
+    expect(marks[0].querySelector(".sr-only")?.textContent).toBe(" (low confidence 0.42, check the recording)");
+    // Only the turn that holds the words lists them.
+    expect(screen.getAllByText(/^Low confidence:/)).toHaveLength(1);
+    expect(screen.queryByText("This store gives no confidence scores.")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("keeps each page's spans for its own turns", async () => {
+    const content = `${CONTENT}\n\nBen: we ship Rusk.`;
+    const d = discussion({ confidence_available: true });
+    vi.mocked(getKnowledge)
+      .mockResolvedValueOnce(answer({ ...d, turns: [turn()], next_turns_cursor: "c1" }, { content }))
+      .mockResolvedValueOnce(
+        answer(
+          {
+            ...d,
+            low_confidence_spans: [{ char_start: 62, char_end: 66, asr_confidence: 0.42, offset_ms: -1 }],
+            turns: [turn({ turn_id: 2, speaker: "Ben", char_start: 49, char_end: 67, offset_start_ms: 756_000 })],
+          },
+          { content },
+        ),
+      );
+    show(d);
+    await userEvent.click(await screen.findByRole("button", { name: "Show more turns" }));
+    // No offset of its own: the time the turn starts.
+    expect(await screen.findByText("Low confidence: Rusk (0.42) at 12:36. Check the recording.")).toBeInTheDocument();
+  });
+
+  it("says when a meeting's store gives no confidence scores", async () => {
+    const d = discussion();
+    vi.mocked(getKnowledge).mockResolvedValue(answer({ ...d, turns: [turn()] }));
+    show(d);
+    expect(await screen.findByText("This store gives no confidence scores.")).toBeInTheDocument();
+    cleanup();
+    const chat = discussion({ kind: "chat", recording_files: 0 });
+    vi.mocked(getKnowledge).mockResolvedValue(answer({ ...chat, turns: [turn({ offset_start_ms: null })] }));
+    show(chat);
+    expect(await screen.findByText("Ana: hello")).toBeInTheDocument();
+    expect(screen.queryByText("This store gives no confidence scores.")).toBeNull();
+  });
+
   it("shows no link for a recording without one", async () => {
     const d = discussion();
     vi.mocked(getKnowledge).mockResolvedValue(answer({ ...d, turns: [turn()] }));

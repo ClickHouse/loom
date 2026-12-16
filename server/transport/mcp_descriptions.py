@@ -102,8 +102,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "one call per fact.\n\n"
         "**Don't search before saving.** A stated fact is a write; the server dedups. "
         + revision_policy("memory.update")
-        + "\n\n**Other writes:** memory.pin guards a fact from later conflicting "
-        "writes, memory.lock from change or deletion; memory.apply changes many.\n\n"
+        + "\n\n**Other writes:** memory.lock guards a fact from change or deletion; "
+        "memory.apply changes many.\n\n"
         "**Auto-tag** scope words: billing → tags=['billing']. " + REPOSITORY_MEMORY_TAGS + "\n\n"
         "Do NOT save questions, code help, world knowledge, acknowledgements, "
         "hypotheticals or your own echoes.\n\n"
@@ -267,16 +267,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "**Call this when the user describes a relationship the saved "
         "text doesn't make obvious** — 'the API design was driven by "
         "the legal constraint', 'this bug blocks that deploy', 'X "
-        "supersedes Y'. Loom's co-occurrence graph won't see these "
-        "(the entities aren't in the same memory); the explicit edge "
-        "fixes that. READ BOTH memories first: similarity is a hint, not "
-        "a relationship. Give a precise `relation` (supports, depends_on, "
-        "caused, influenced, contradicts, refines, implements, validates, "
+        "supersedes Y'. Loom's co-occurrence graph won't see these; the explicit "
+        "edge fixes that. READ BOTH memories first: similarity is a hint, not "
+        "a relationship. Give a precise `relation` (supports, refutes, tests, "
+        "depends_on, caused, influenced, contradicts, refines, implements, validates, "
         "supersedes, blocks, fixes, derived_from; related_to only when nothing sharper "
         "fits), one sentence of `explanation`, the concrete `evidence` "
-        "behind it and your `confidence` in the relationship. from_key is "
-        "the subject. `contradicts` between two memories also opens a "
-        "conflict for review. Pass `tombstone=True` to rescind a prior link. "
+        "behind it and your `confidence`. from_key is the subject. `contradicts` "
+        "(two memories that cannot both hold) opens a conflict for review; "
+        "`refutes` is evidence against to_key and opens none. "
+        "Pass `tombstone=True` to rescind a prior link. "
         "`depends_on` and `derived_from` are watched (watches_upstream): when "
         "the memory at to_key changes, reads of the from_key memory say so; "
         "`from` is not a synonym. Writing an edge again whose upstream changed "
@@ -284,8 +284,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "upstream_changes to move it to what replaced the upstream), re-pointing "
         "it or removing it settles its note; do that only on the user's answer. "
         "If a reply's notes_settled is not empty and the user did not ask you to "
-        "settle, tell the user which upstream changes it cleared, so they can "
-        "re-check them. A key in upstream_not_live was replaced or removed: rest "
+        "settle, tell the user which upstream changes it cleared. "
+        "A key in upstream_not_live was replaced or removed: rest "
         "on its successor_key instead. upstream_unknown: no memory has that key "
         "yet; check it for a typo."
     ),
@@ -698,8 +698,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "'this must not be deleted / forgotten', 'protect this fact', "
         "'keep this exactly as is'.\n"
         "WHEN NOT: Keeping a fact ahead of later conflicting writes is "
-        "memory.pin; sharing it is memory.promote. Never lock on inferred "
-        "intent.\n"
+        "memory.set with pinned=true; sharing it is memory.promote. Never "
+        "lock on inferred intent.\n"
         "ARGS: memory_key, mode (read_only | no_delete), reason (required), "
         "optional until / ttl_seconds. Server fills identity."
     ),
@@ -888,18 +888,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "cite the route, not just the endpoint."
     ),
     "entity.history": (
-        "Which stored names read as the same entity: aliases, merges and splits, names marked "
-        "not an entity, and wrong joins a person undid. Identity is per namespace: a decision "
-        "applies only in the namespace it names. The `identity` block on a read names the "
-        "stored names it widened an asked name to, or that a person hid.\n"
+        "Which names are the same entity: aliases, merges, splits, wrong joins, not an entity; "
+        "a namespace admin changes identity in the dashboard. Identity is per namespace: a "
+        "decision applies only in the namespace it names. The `identity` block on a read names "
+        "the stored names it widened an asked name to, or that a person hid.\n"
         "WHEN: The user asks why two names read as one, why a name is missing from the graph, "
         "or who decided it. Send `entity` for one name's cluster (`members` lists at most 50 "
         "names, with `members_total`), `prefix` to find names, or neither for the namespace's "
         'lists. Send `decided_by: "person"` to answer who decided something: the default '
         "`all` with `entity` adds the automatic joins and the joins the upgrade separated.\n"
-        "WHEN NOT: Changing identity: a namespace admin decides it in the dashboard (Graph "
-        "view, select the name, then Identity; or Settings → Structure → Entity identity). "
-        "Tell the user which names and what is wrong.\n"
+        "WHEN NOT: Changing identity: the admin does it in Graph view (select the name, then "
+        "Identity) or in Settings → Structure → Entity identity. Tell the user which names and "
+        "what is wrong.\n"
         "ARGS: entity or prefix; decided_by; only (one list); limit; cursor (the previous "
         "`next_cursor`, sent with the same filters)."
     ),
@@ -2086,7 +2086,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "number, title, author, labels, and what reviewers said about that "
         "file — up to `reviews_per_pr` (default 3, 0 = none) human review "
         "comments per PR plus `review_count` — who knows this code and why "
-        "it last changed."
+        "it last changed; code.why answers why given lines exist, with the runs "
+        "and decisions behind them."
     ),
     "code.bisect_candidates": (
         "What introduced this? For a crash or wrong result with a known good and "
@@ -2759,6 +2760,20 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
         "`repo_group` adds `cross_repo`, the group's repositories that consume it. "
         "For a rename, call code.rename_plan."
+    ),
+    # A coding session records its choices under its run; the edge and precedent detail
+    # stays on `all`. A connection without the run header (Codex) is given its run id at
+    # session start. Settling an upstream note waits for the user, as in the core text:
+    # depends_on stays in the schema here.
+    "decision.record": (
+        "Record a choice between options: the outcome, why, and each rejected option as "
+        "'<option>, because <why it was rejected>', with the files it is about. A team "
+        "decision goes in the repository's trunk code namespace; if that write is refused, "
+        "in this session's namespace. Name a run_id only when your session start gives you "
+        "one; otherwise the session's run is used. Recording a flagged decision again, or "
+        "naming a depends_on key again, settles its note: do that only on the user's "
+        "answer; if notes_settled is not empty and the user did not ask you to settle, "
+        "tell the user which upstream changes it cleared."
     ),
     # Every save / don't-save / revision / TTL sentence is the core text; the
     # chat confirmation habit goes: the coding client shows the tool result

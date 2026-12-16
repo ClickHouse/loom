@@ -61,7 +61,8 @@ const read = (d: Draft | null, published = "# Runbook\nRun old.sh"): DraftRead =
   revision: 4,
 });
 
-const view = () => render(<DraftReview org="o" namespace="team" sourceUri={URI} draftId={ID} />);
+const view = () =>
+  render(<DraftReview org="o" namespace="team" sourceUri={URI} draftId={ID} writeReason={null} repository="" />);
 
 beforeEach(() => {
   vi.mocked(draftsApi.getDraft).mockResolvedValue(read(draft()));
@@ -126,6 +127,7 @@ describe("DraftReview", () => {
         draft({
           source_uri: "docs/runbook-v2.md",
           base_revision: 0,
+          creates: true,
           replaces: ["docs/runbook.md", "knowledge:ops/old.md"],
           review: review({
             live_revision: 0,
@@ -228,6 +230,46 @@ describe("DraftReview", () => {
     view();
     expect(await screen.findByText(/builds on revision 4/)).toBeInTheDocument();
     expect(screen.queryByText(/Publishing creates/)).not.toBeInTheDocument();
+  });
+
+  // Fails if a document Loom drafted from code does not name Loom as drafter and the person
+  // who asked for it, or reads as building on a revision.
+  it("shows the code byline of a new document", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue({
+      ...read(
+        draft({
+          source_uri: "code-doc:src",
+          author: "human:alice",
+          author_kind: "person",
+          base_revision: 0,
+          creates: true,
+          drafted_from: "code",
+          replaces: [],
+          review: review({ live_revision: 0, published_author: "", published_author_kind: "", published_at: null }),
+        }),
+        "",
+      ),
+      found: false,
+      revision: 0,
+    });
+    const { container } = view();
+    const byline = "Drafted from code by Loom at alice's request, 2 h ago; a new document";
+    expect(await screen.findByText(byline)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Not published" })).toBeInTheDocument();
+    expect(screen.getByText("Publishing creates code-doc:src")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if a redraft from code of a published document does not name Loom and the
+  // requester, or the revision it builds on.
+  it("shows the redraft byline", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(
+      read(draft({ author: "human:alice", author_kind: "person", drafted_from: "code", creates: false })),
+    );
+    view();
+    const byline = "Redrafted from code by Loom at alice's request, 2 h ago, builds on revision 4";
+    expect(await screen.findByText(new RegExp(`^${byline}`))).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Published revision 4" })).toBeInTheDocument();
   });
 
   // Fails if a character that renders as nothing is drawn raw or as plain text in the draft
@@ -414,5 +456,51 @@ describe("DraftReview", () => {
     expect(screen.getByRole("button", { name: "Publish" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
     useStore.setState({ whoami: null });
+  });
+});
+
+describe("DraftReview on a trunk", () => {
+  const MAINTAINER = "Needs maintainer on acme/shop. A maintainer of it can grant that.";
+  const onTrunk = (writeReason: string | null) =>
+    render(
+      <DraftReview
+        org="o"
+        namespace="code-shop"
+        sourceUri={URI}
+        draftId={ID}
+        writeReason={writeReason}
+        repository="acme/shop"
+      />,
+    );
+
+  // Fails if a reader is offered Publish and Reject the server refuses, or reads why in
+  // writer words a repository does not grant.
+  it("on a trunk a reader's Publish, Reject and note are disabled with Needs maintainer on acme/shop", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(read(draft({ review: null })));
+    const { container } = onTrunk(MAINTAINER);
+    const publish = await screen.findByRole("button", { name: "Publish" });
+    const reject = screen.getByRole("button", { name: "Reject" });
+    for (const b of [publish, reject]) {
+      expect(b).toHaveAttribute("aria-disabled", "true");
+      expect(b).toHaveAccessibleDescription(MAINTAINER);
+    }
+    expect(screen.getByLabelText(docsText("ui.review.note_optional"))).toBeDisabled();
+    expect(screen.getAllByText(MAINTAINER).length).toBeGreaterThan(0);
+    expect(screen.queryByText(docsText("ui.review.creates", { uri: URI }))).toBeNull();
+    await userEvent.click(publish);
+    expect(draftsApi.decideDraft).not.toHaveBeenCalled();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if a draft withheld from a reader reads as decided or erased.
+  it("a null draft on a trunk reads gone or maintainers only for a reader, gone for a maintainer", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(read(null));
+    onTrunk(MAINTAINER);
+    expect(
+      await screen.findByText("This draft is gone, or only maintainers of acme/shop can review it."),
+    ).toBeInTheDocument();
+    cleanup();
+    onTrunk(null);
+    expect(await screen.findByText("This draft is gone: decided more than 30 days ago, or erased")).toBeInTheDocument();
   });
 });

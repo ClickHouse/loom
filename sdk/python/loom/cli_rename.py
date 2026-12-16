@@ -48,6 +48,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from loom import _checkout, cli_output
+from loom._address import server_shown
 from loom.cli_curator import _line, _plural, _session_options
 from loom.cli_repo_groups import _agent, _mappings
 from loom.errors import AuthInvalid, ValidationError
@@ -152,7 +153,7 @@ async def _run(args: argparse.Namespace, base_url: str | None, top: str | None) 
             # says that one is needed.
             if agent.transport.has_credential:
                 raise
-            server = cli_output.server_shown(agent.transport.base_url)
+            server = server_shown(agent.transport.base_url)
             login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
             print(f"loom: not signed in to {_line(server)}; run {login}", file=sys.stderr)
             return 5

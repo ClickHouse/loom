@@ -23,6 +23,7 @@ from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.naming import SENTINEL
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.api.models_common import IdentityName, _Identity
+from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
@@ -216,13 +217,13 @@ class ContextBlock(BaseModel):
     source_count: int = 0
 
 
-class ContextUseGuidance(BaseModel):
+class ContextUseGuidance(DecisionTrustOptional):
     @model_serializer(mode="wrap")
     def _omit_unchanged(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
         if self.upstream_changed is None:
             data.pop("upstream_changed", None)
-        return data
+        return without_unset_trust(data, self)
 
     section: str
     citation: str

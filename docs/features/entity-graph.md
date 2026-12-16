@@ -26,7 +26,7 @@ Entity communities are off by default (`LOOM_ENTITY_COMMUNITIES_ENABLED`).
 | `loom.entity_communities`                                                | Community id per entity, per level.                                                                                                     |
 | `loom.entity_vectors`, `loom.entity_summaries`                           | Embeddings read by the entity legs of search.                                                                                           |
 | `loom.derived_facts`                                                     | Numeric facts with unit and date, for computed answers in search.                                                                       |
-| `memory.link` edges                                                      | Edges an agent or person asserts (`supports`, `depends_on`, `caused`, …); read by graph-mode search.                                    |
+| `memory.link` edges                                                      | Edges an agent or person asserts (`supports`, `refutes`, `depends_on`, `caused`, …); read by graph-mode search.                         |
 
 Edges and triples carry `valid_from` / `valid_to` (from the source memory's `valid_at` / `valid_to`) and an
 `invalid_at` stamp that retires them. A read with `as_of` sums only observations valid at that instant.
@@ -579,6 +579,9 @@ decision; a retry, or two admins deciding at once, write one decision.
   large to read whole answers 409 `cluster_too_large` for `same` and `different`.
 - When the identity cannot be read in time, the call answers 503 with reason `identity_unavailable` and writes
   nothing.
+- A caller below admin that reads the namespace gets 403 `AUTH_INSUFFICIENT` whose message ends with where a namespace
+  admin decides identity in the dashboard, so an HTTP or SDK client can tell its user. A caller that cannot read the
+  namespace gets the refusal any op answers it. Over MCP the op is refused with `OP_NOT_ON_MCP` and the same places.
 
 **Reading decisions.** `entity.history` with `entity` answers the name's cluster (each member with how it joined: the
 map's strategy and confidence, or the person decision that joined it, and its hidden state), the decisions that name

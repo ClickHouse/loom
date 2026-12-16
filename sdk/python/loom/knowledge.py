@@ -137,6 +137,17 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
 INGEST_DONE = frozenset({"ready", "partial", "failed", "cancelled"})
 
 
+# The name of a transcript upload in Loom's JSON form, whose file carries its own title.
+_TRANSCRIPT_JSON = ".transcript.json"
+
+
+def _default_title(name: str) -> str:
+    """The title `ingest_file` gives a file when its caller gives none: its name less the
+    extension; '' for a `.transcript.json` file, which the server titles by the file's
+    own `title`, else by its name."""
+    return "" if name.casefold().endswith(_TRANSCRIPT_JSON) else Path(name).stem
+
+
 def _source_fields(source_link: str | None, source_modified_at: str | None) -> dict[str, str]:
     """The source link and source date of a write, each sent only when given."""
     given = {"source_link": source_link, "source_modified_at": source_modified_at}
@@ -635,14 +646,15 @@ class KnowledgeClient:
     ) -> dict[str, Any]:
         """Upload a local file and ingest it, named as the ingest CLI names it:
         `source_uri` defaults to its `file://` path and `title` to its name less
-        the extension. With `wait`, returns the job's final `ingest_status`;
+        the extension, or for a `.transcript.json` file to the file's own `title`,
+        else its name. With `wait`, returns the job's final `ingest_status`;
         without, the `ingest` answer. `ingest_args` are `ingest`'s keywords,
         `source_link`, `source_modified_at` and `source_class` among them."""
         file = Path(path)
         # Read off the event loop: a large file must not stall the agent's other calls.
         data = await asyncio.to_thread(file.read_bytes)
         source_uri = source_uri or f"file://{await asyncio.to_thread(file.resolve)}"
-        ingest_args.setdefault("title", file.stem)
+        ingest_args.setdefault("title", _default_title(file.name))
         up = await self.upload(data, file.name)
         job = await self.ingest(up["upload_id"], source_uri=source_uri, **ingest_args)
         if not wait:
@@ -682,6 +694,7 @@ class KnowledgeClient:
         has_open_draft: bool = False,
         my_drafts: bool = False,
         protected: bool = False,
+        deleted_only: bool = False,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -729,10 +742,21 @@ class KnowledgeClient:
         those you hold a draft of from the last 30 days; either answers the drafts in
         `drafts`, and neither combines with `delimiter`. `protected=True` keeps the
         protected documents: those a person protected one by one and those under a
-        protected prefix; it does not combine with `delimiter`. Raises `NotAppliedError`
-        when the server that answered does not know `delimiter`, `stale`, `repo`, `mine`,
-        `holds_hidden_text`, `hidden_not_checked`, `exclude_replaced`, `has_open_draft`,
-        `my_drafts` or `protected`."""
+        protected prefix; it does not combine with `delimiter`.
+
+        `deleted_only=True` lists this namespace's deleted documents a restore can still
+        bring back, newest deletion first; with `uri_prefix`, `limit`, `cursor` and
+        `fields` only. Each row adds `deleted_at`, `deleted_reason` (`person`, `moved`,
+        `excluded`, `source_retired`, `store_retired`, `copy_expired`, or ''),
+        `deleted_source`, `deleted_by` and the decisions a restore brings back
+        (`decisions_retired`, `decisions_restorable`, `decisions_restorable_until`,
+        `decisions_restorable_ids`). An `excluded` document is let back in through
+        `knowledge.source.exclude` `remove`, not restored.
+
+        Raises `NotAppliedError` when the server that answered does not know `delimiter`,
+        `stale`, `repo`, `mine`, `holds_hidden_text`, `hidden_not_checked`,
+        `exclude_replaced`, `has_open_draft`, `my_drafts`, `protected` or
+        `deleted_only`."""
         payload = self._scope()
         payload.update(
             {
@@ -775,6 +799,8 @@ class KnowledgeClient:
             payload["my_drafts"] = True
         if protected:
             payload["protected"] = True
+        if deleted_only:
+            payload["deleted_only"] = True
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 

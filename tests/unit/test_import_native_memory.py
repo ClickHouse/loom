@@ -417,6 +417,21 @@ def test_dry_run_lists_entries_and_target(env: Env, capsys: pytest.CaptureFixtur
     assert "Undo this import" not in out
 
 
+def test_the_target_line_names_the_server_without_a_credential(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `into:` line of an import holds the `user:password@`, the query
+    or the fragment of the server's address."""
+    note(env.folder, "build.md", "make lint before a push")
+    assert imp(env, "--server-url", "https://robot:s3cret@loom.example/base?key=word#frag") == 0
+    out = out_of(capsys)
+    assert out.splitlines()[2] == (
+        "  into:    acme on https://loom.example/base as agent claude-code; "
+        "project notes tagged project:acme"
+    )
+    assert not any(mark in out for mark in ("robot", "s3cret", "key=word", "frag"))
+
+
 def test_dry_run_prints_no_hint_itself(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
     note(env.folder, "a.md", "one fact")
     args = _args(*BASE, "--client", "claude-code", "--project", str(env.project))
@@ -687,7 +702,7 @@ def test_apply_writes_imported_rows_with_tags(
     assert "Now served: 2 of 2 entries in acme." in out
     assert (
         f"Undo this import: loom import-native-memory --client claude-code --server-url "
-        f"http://x --namespace acme --agent claude-code --undo {batch} --apply"
+        f"http://x --org o --namespace acme --agent claude-code --undo {batch} --apply"
     ) in out
 
 
@@ -794,27 +809,30 @@ def test_interrupted_apply_names_its_undo(
     (tag,) = (t for t in env.loom.head(env.key("a"))["tags"] if t.startswith("import-batch:"))
     assert captured.err.splitlines()[-1] == (
         "Undo this import: loom import-native-memory --client claude-code --server-url "
-        f"http://x --namespace acme --agent claude-code --undo {tag[13:]} --apply"
+        f"http://x --org o --namespace acme --agent claude-code --undo {tag[13:]} --apply"
     )
 
 
-@pytest.mark.parametrize("case", ["defaults", "named", "profile"])
+@pytest.mark.parametrize("case", ["defaults", "no_org", "named", "profile"])
 def test_undo_command_names_where_the_rows_are(
     env: Env, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """Fails when the printed undo, run from another shell, could resolve another agent,
     org or server than the import wrote to, or sign there with another credential than
-    the `--profile` the import was given."""
-    argv: tuple[str, ...] = ("--server-url", DEFAULT_BASE_URL, "--token", TOKEN)
+    the `--profile` the import was given; or when it names an org for a `--token` that
+    names none."""
+    token = "t" if case == "no_org" else TOKEN
+    argv: tuple[str, ...] = ("--server-url", DEFAULT_BASE_URL, "--token", token)
     if case == "named":
         monkeypatch.setenv("LOOM_AGENT", "my agent")
         argv = ("--server-url", "https://loom.example.com/", "--org", "other", "--token", TOKEN)
     if case == "profile":
         argv = ("--server-url", "https://loom.example.com/", "--profile", "staging")
     args = _args(*argv, "--namespace", NS, "--client", "codex")
-    got = inm._target(args, TOKEN).undo_command("imp_0123456789abcdef")
+    got = inm.undo_command(inm._target(args, token), "imp_0123456789abcdef")
     where = {
-        "defaults": "--server-url http://localhost:7777 --namespace acme --agent codex",
+        "defaults": "--server-url http://localhost:7777 --org o --namespace acme --agent codex",
+        "no_org": "--server-url http://localhost:7777 --namespace acme --agent codex",
         "named": "--server-url https://loom.example.com --org other --namespace acme "
         "--agent 'my agent'",
         "profile": "--server-url https://loom.example.com --profile staging --namespace acme "
@@ -832,11 +850,36 @@ def test_the_printed_undo_names_its_server_whatever_the_shell_resolves(
     that has since signed in to another one would send the undo there."""
     home = empty_home(monkeypatch, tmp_path)
     args = _args("--server-url", DEFAULT_BASE_URL, "--namespace", NS, "--client", "codex")
-    undo = inm._target(args, TOKEN).undo_command("imp_0123456789abcdef")
+    undo = inm.undo_command(inm._target(args, TOKEN), "imp_0123456789abcdef")
     sign_in(home, default=("https://other.example", "T1"))
     later = _args(*shlex.split(undo)[2:], "--token", TOKEN)
     _client.connect(later)
     assert later.server_url == DEFAULT_BASE_URL
+
+
+def test_the_printed_undo_names_its_server_without_a_credential(env: Env) -> None:
+    """Fails when the undo prints the `user:password@` of the server the import wrote to,
+    or names another server than that one."""
+    address = "https://ci:s3cret@staging.example"
+    args = _args("--server-url", address, "--namespace", NS, "--client", "codex")
+    undo = inm.undo_command(inm._target(args, TOKEN), "imp_0123456789abcdef")
+    assert "s3cret" not in undo
+    assert _args(*shlex.split(undo)[2:]).server_url == "https://staging.example"
+
+
+def test_the_printed_undo_joins_a_value_that_begins_with_a_dash_to_its_option(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace or an agent that begins with `-`, read from the
+    environment, is printed as a word of its own, which the parser of the undo reads as
+    an option."""
+    monkeypatch.setenv("LOOM_AGENT", "-agent")
+    args = _args("--server-url", DEFAULT_BASE_URL, "--namespace=-team", "--client", "codex")
+    undo = inm.undo_command(inm._target(args, TOKEN), "imp_0123456789abcdef")
+    words = shlex.split(undo)
+    assert "--namespace=-team" in words and "--agent=-agent" in words
+    again = _args(*words[2:])
+    assert (again.namespace, again.undo) == ("-team", "imp_0123456789abcdef")
 
 
 @pytest.mark.parametrize("case", ["token", "env", "project_scope", "project_named", "flag"])
@@ -1874,7 +1917,11 @@ def test_key_gone_with_its_history_is_new(env: Env, capsys: pytest.CaptureFixtur
         ("undo_unknown_batch", 3, "ERROR: no rows of import imp_0000000000000000 in acme"),
         ("undo_with_project", 2, "ERROR: --undo takes no --project or --include-* flag"),
         ("undo_bad_batch", 2, "ERROR: --undo takes a batch id like imp_0123456789abcdef"),
-        ("no_token", 2, "ERROR: not signed in; run `loom login`, or pass --token"),
+        (
+            "no_token",
+            2,
+            "ERROR: not signed in; run `loom login --server http://x`, or pass --token",
+        ),
         ("agent", 2, "ERROR:"),
     ],
 )

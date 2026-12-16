@@ -1,7 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | rename-plan | suites | definitions |
-learnings | stewardship | tasks | git-hook | runs | guardrails | why | catch-up`:
+copy-rule | proposals | review | history | corrections | reports | worklist | holds |
+sources | memory | namespace | instructions | repo-group | docs | agent-use | rename-plan |
+suites | definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
+pr | catch-up | questions`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -123,10 +124,10 @@ prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `co
 writes `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,
 `loom git-hook uninstall` removes it and `loom git-hook status` says whether it is
 installed (`loom git-hook --help`).
-`loom runs list` prints a namespace's runs, `loom runs show` prints one with its
-figures, its grade and, with `--served`, what it was served, `loom runs grade` records
-whether a closed run's result held up, and `loom runs retract-credit` cancels a run's
-memory credit (`loom runs --help`).
+`loom runs` lists your active runs with their state, worktree, branch and checks, or with
+`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`
+prints a namespace's runs, `loom runs grade` records whether a closed run's result held
+up, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).
 
 `loom guardrails rules show` prints the extraction rules an org or a namespace runs
 under, `loom guardrails rules set` and `clear` change them, and `loom guardrails
@@ -137,9 +138,18 @@ saves (`loom guardrails --help`).
 changed them, the runs you can read linked to each, with their goal, decisions and
 checks, and the decisions linked to the file (`loom why --help`).
 
+`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,
+from the decisions of the runs behind it, with a preview and the command that applies it
+with gh, and with `--apply` writes it (`loom pr decisions --help`).
+
 `loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last
 catch-up there: the merged pull requests, oldest first by module, with the runs you can
 read behind each; at your terminal it remembers where you got to (`loom catch-up --help`).
+
+`loom questions` lists the questions agents asked you in the namespaces you read,
+`loom questions show` prints one with its options numbered, and `loom questions answer`
+and `loom questions dismiss` answer or close one by its id or the first characters of it
+(`loom questions --help`).
 
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
@@ -210,12 +220,16 @@ from loom import (
     cli_memory,
     cli_namespace,
     cli_output,
+    cli_pr_decisions,
     cli_proposals,
+    cli_questions,
     cli_rename,
     cli_repo_groups,
     cli_reports,
+    cli_review,
     cli_runs,
     cli_skill,
+    cli_sources,
     cli_stewardship,
     cli_suites,
     cli_tasks,
@@ -247,11 +261,13 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("skill", cli_skill),
     ("copy-rule", cli_copy_rule),
     ("proposals", cli_proposals),
+    ("review", cli_review),
     ("history", cli_history),
     ("corrections", cli_corrections),
     ("reports", cli_reports),
     ("worklist", cli_worklist),
     ("holds", cli_holds),
+    ("sources", cli_sources),
     ("memory", cli_memory),
     ("namespace", cli_namespace),
     ("instructions", cli_instructions),
@@ -268,7 +284,9 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("runs", cli_runs),
     ("guardrails", cli_guardrails),
     ("why", cli_why),
+    ("pr", cli_pr_decisions),
     ("catch-up", cli_catch_up),
+    ("questions", cli_questions),
 )
 
 COMMANDS = (
@@ -547,7 +565,10 @@ def _pointers_parser(sub: Any) -> None:
         help="written before each path: the checkout's directory under the agent's "
         "working directory, such as repo/",
     )
-    p.add_argument("--server", help="server URL (default: LOOM_BASE_URL or localhost)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
 
@@ -560,7 +581,10 @@ def _connect_parser(sub: Any) -> None:
     )
     p.add_argument("provider", choices=tuple(_CONNECT_KINDS))
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
-    p.add_argument("--server", help="server URL (default: the one `loom login` signed in to)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
 
 
 def _token_target(entries: list[Any], saves_to: str | None) -> tuple[Any, str | None]:
@@ -606,7 +630,10 @@ def _token_parser(sub: Any) -> None:
     common.add_argument(
         "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"
     )
-    common.add_argument("--server", help="server URL (default: the one `loom login` signed in to)")
+    common.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p = sub.add_parser(
         "token",
         help="make, list and revoke your tokens for CI and agents",
@@ -686,7 +713,10 @@ def _call_parser(sub: Any) -> None:
         help="print this help, or with an op name its reference",
     )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
-    p.add_argument("--server", help="server URL (default: LOOM_BASE_URL or localhost)")
+    p.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
     p.add_argument(
         "target",
         nargs="?",

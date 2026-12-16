@@ -42,10 +42,30 @@ _purge_lag: list[tuple[float, float]] = []
 # A process reports the lag for this long after its pass read it: one whose worker moved
 # to another process stops reporting a stale age.
 _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# The decision cascade's lags and when its pass read them (Unix seconds), set at each pass
+# of `decision_cascade` (`server/memory/app/decision_cascade.py`), keyed by gauge name:
+# the oldest gone document a mined decision still answers for, and the longest wait of a
+# decision removed for privacy for its purge.
+_lineage_lags: dict[str, tuple[float, float]] = {}
+CASCADE_LAG = "loom.decision.cascade.lag_s"
+DECISION_PURGE_LAG = "loom.decision.purge.lag_s"
 # (compiler tier, scope) -> the summed last runs of the entries this process runs it on
 # (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
 _code_tier_sweeps: dict[tuple[str, str], float] = {}
 _code_tier_sweep_lock = threading.Lock()
+# A workers pod's mirror disk in Postgres mode (`mirrors._publish_mirror_bytes`): heir ->
+# the used bytes that member would take were this pod lost, `all` -> the bytes used; and the
+# disk's size, None until measured. Empty on every other process.
+_code_mirror_bytes: dict[str, int] = {}
+_code_mirror_disk: int | None = None
+_code_mirror_lock = threading.Lock()
+
+# When the next compaction pass is due, an interval after the start of the last one with
+# no failed mask (Unix seconds), from the pass's last look
+# (`server/erasure/workers/reclaim.py`), and the monotonic time that reading stops being
+# reported.
+_compaction_due = 0.0
+_compaction_due_until = 0.0
 
 
 class _TTLCache:
@@ -127,6 +147,14 @@ CodeSeries = dict[str, list[tuple[float, dict[str, str]]]]
 # (`loom.table`, a closed list in otel_probes.STORAGE_TABLES) or per refreshable view
 # (`loom.view`). Each row names the threshold an operator DROP step waits on.
 _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "loom.knowledge.slack_follow_lag_seconds",
+        "slack_follow_lag_s",
+        "Seconds since the oldest follow-the-store time of the active Slack sources, by "
+        "check (walk: slack_changes_reflected_at; recent_replies: "
+        "slack_reply_edits_reflected_at); nothing while source sync is off",
+        "s",
+    ),
     (
         "loom.ch.table.rows_per_mark",
         "storage_rows_per_mark",
@@ -925,11 +953,40 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name=CASCADE_LAG,
+        callbacks=[_lineage_lag(CASCADE_LAG)],
+        description="Seconds the decision cascade is behind: the oldest document that left "
+        "every read while a decision mined from it is still served unjudged, a namespace "
+        "left with work since, or a namespace a pass did not reach since its last visit. "
+        "As the decision_cascade pass last read it, aged since; 0 with none.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name=DECISION_PURGE_LAG,
+        callbacks=[_lineage_lag(DECISION_PURGE_LAG)],
+        description="Seconds the oldest mined decision removed for privacy has waited for its "
+        "purge since it left every read, as the decision_cascade pass last read it, aged "
+        "since. 0 with none.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
         name="loom.repair.walk_age_seconds",
         callbacks=[_repair_walk_ages],
         description="Seconds since the current walk of a repair scan over loom.memory "
         "began, per worker (embedding_worker, entity_extractor). It grows past the "
         "walk's usual length when the walk stalls.",
+        unit="s",
+    )
+
+    # Set by the compaction pass in the lease holder; past two hours, a table's mask keeps
+    # failing, so masked rows, erased ones among them, may outlive the pass in its parts.
+    meter.create_observable_gauge(
+        name="loom.erasure.compaction_overdue_seconds",
+        callbacks=[_compaction_overdue],
+        description="Seconds past erasure_compaction_interval_hours since the start of the "
+        "last compaction pass in which no table's mask failed; 0 while on time",
         unit="s",
     )
 
@@ -1039,6 +1096,40 @@ def _register_code_tier_gauges(meter: Any) -> None:
             "ran in the last 7 days. A tier waits at most a sweep for an entry's run"
         ),
         unit="s",
+    )
+
+    def _mirror_bytes(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _code_mirror_lock:
+            items = list(_code_mirror_bytes.items())
+        return [Observation(b, attributes={"heir": heir}) for heir, b in items]
+
+    def _mirror_disk(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        disk = _code_mirror_disk
+        return [] if disk is None else [Observation(disk)]
+
+    meter.create_observable_gauge(
+        name="loom.code.mirror_bytes",
+        callbacks=[_mirror_bytes],
+        description=(
+            "Bytes used on the disk a workers pod keeps its git mirrors on in Postgres mode: "
+            "`all` for the total, and by `heir` the share the pod that would take them were "
+            "this one lost would hold, split by mirror size so checkouts count too. A pod's "
+            "peak after a loss is its total plus the most one peer hands it"
+        ),
+        unit="By",
+    )
+    meter.create_observable_gauge(
+        name="loom.code.mirror_disk_bytes",
+        callbacks=[_mirror_disk],
+        description=(
+            "Size of the disk a workers pod keeps its git mirrors on in Postgres mode: its "
+            "claim, which grows online"
+        ),
+        unit="By",
     )
     meter.create_observable_gauge(
         name="loom.code.tier_entries",
@@ -1418,6 +1509,19 @@ def set_purge_lag(lag_s: float) -> None:
         pass
 
 
+def set_compaction_due(due: float, *, fresh_for: float) -> None:
+    """Record when the next compaction pass is due, an interval after the start of the last
+    one in which no table's mask failed (Unix seconds), reported for `fresh_for` seconds.
+    Never raises."""
+    global _compaction_due, _compaction_due_until
+    try:
+        with _worker_failure_lock:
+            _compaction_due = float(due)
+            _compaction_due_until = time.monotonic() + float(fresh_for)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def _purge_lag_age(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
@@ -1429,6 +1533,50 @@ def _purge_lag_age(_options: Any) -> Any:
         for lag, at in items
         if now - at <= _PURGE_LAG_FRESH_S
     ]
+
+
+def set_lineage_lag(gauge: str, lag_s: float) -> None:
+    """Publish one of the decision cascade's lags (`CASCADE_LAG`, `DECISION_PURGE_LAG`).
+    Never raises."""
+    try:
+        with _worker_failure_lock:
+            _lineage_lags[gauge] = (max(0.0, float(lag_s)), time.time())
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _lineage_lag(gauge: str) -> Any:
+    def observe(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _worker_failure_lock:
+            got = _lineage_lags.get(gauge)
+        if got is None:
+            return []
+        lag, at = got
+        now = time.time()
+        if now - at > _PURGE_LAG_FRESH_S:
+            return []
+        return [Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)]
+
+    return observe
+
+
+def _compaction_overdue(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    from server.workers import leader
+
+    # A process that lost the workers' lease no longer runs the pass, and the holder's
+    # reading is the one that counts.
+    lease = leader.current()
+    if lease is not None and not lease.held:
+        return []
+    with _worker_failure_lock:
+        if time.monotonic() >= _compaction_due_until:
+            return []
+        due = _compaction_due
+    return [Observation(max(0.0, time.time() - due))]
 
 
 def _repair_walk_ages(_options: Any) -> Any:
@@ -1454,6 +1602,25 @@ def clear_code_tier_sweeps() -> None:
     """Stop exporting the sweeps: this process runs no more tier passes."""
     with _code_tier_sweep_lock:
         _code_tier_sweeps.clear()
+
+
+def set_code_mirror_bytes(by_heir: dict[str, int], *, used: int, disk: int) -> None:
+    """Publish a workers pod's used mirror disk bytes by heir and in total, and the disk's
+    size. Never raises."""
+    global _code_mirror_disk
+    try:
+        with _code_mirror_lock:
+            _code_mirror_bytes.clear()
+            _code_mirror_bytes.update({**by_heir, "all": int(used)})
+            _code_mirror_disk = int(disk)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def code_mirror_bytes() -> tuple[dict[str, int], int | None]:
+    """Snapshot of the mirror gauges (tests)."""
+    with _code_mirror_lock:
+        return dict(_code_mirror_bytes), _code_mirror_disk
 
 
 def code_tier_sweeps() -> dict[tuple[str, str], float]:

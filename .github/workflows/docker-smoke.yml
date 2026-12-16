@@ -15,7 +15,9 @@ on:
         "scripts/gates/sandbox-requirements.*",
         "frontend/**",
         "tests/fixtures/docker_provider_app.py",
+        "tests/fixtures/scip_jvm/**",
         "scripts/install-code-toolchains.sh",
+        "scripts/install-jvm-toolchain.sh",
         "scripts/code-toolchains/**",
         "scripts/serve.sh",
         "scripts/scip_harness/**",
@@ -55,7 +57,9 @@ on:
         "scripts/gates/sandbox-requirements.*",
         "frontend/**",
         "tests/fixtures/docker_provider_app.py",
+        "tests/fixtures/scip_jvm/**",
         "scripts/install-code-toolchains.sh",
+        "scripts/install-jvm-toolchain.sh",
         "scripts/code-toolchains/**",
         "scripts/serve.sh",
         "scripts/scip_harness/**",
@@ -242,12 +246,12 @@ jobs:
   sandbox-profile:
     # Where the shipped AppArmor profile first runs: the colours' security
     # options (dev/docker-compose.colour.yml) on Ubuntu 24.04 with its
-    # unprivileged user-namespace restriction left on, the probe and the
-    # hostile suite inside the production image. ci.yml's sandbox job runs on
+    # unprivileged user-namespace restriction left on, the probe, the hostile
+    # suite and the JVM tier inside the production image. ci.yml's sandbox job runs on
     # the host with that restriction off and tests bubblewrap, not the profile.
     name: Repository-job sandbox under the shipped profiles
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -290,6 +294,19 @@ jobs:
             -v "$RUNNER_TEMP/pylib:/pylib:ro" -e PYTHONPATH=/pylib -e PYTHONDONTWRITEBYTECODE=1 \
             -e LOOM_ENV_FILE= -e LOOM_TEST_REQUIRE_OWNER_CHECK=1 --entrypoint python loom:sandbox-ci \
             -m pytest -q -p no:cacheprovider tests/unit/test_scip_checkout_fetch_ref.py
+      # The worker's own steps on a Maven reactor: a full pass, the checkout's move and
+      # clean, a one-file window. The default bridge network: the egress relay needs a
+      # route to Maven Central.
+      - name: JVM tier under the profile
+        run: |
+          docker run --rm --user loom --pids-limit 8192 \
+            --security-opt seccomp=dev/seccomp/loom-repo-sandbox.json \
+            --security-opt apparmor=loom-repo-sandbox \
+            --security-opt systempaths=unconfined \
+            -w /app -v "$PWD:/src:ro" \
+            -e LOOM_ENV_FILE= -e LOOM_CODE_SANDBOX_REQUIRED=true -e PYTHONDONTWRITEBYTECODE=1 \
+            --entrypoint python loom:sandbox-ci \
+            /src/scripts/gates/docker_jvm_smoke.py --fixtures /src/tests/fixtures/scip_jvm
 
   census-drill:
     # Retiring a killed and replaced container's participants takes a

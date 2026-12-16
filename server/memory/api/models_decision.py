@@ -7,7 +7,9 @@ within a category. `decision.chain` walks caused / influenced / derived_from /
 depends_on edges upstream (what led here or what it rests on) and downstream (what
 this led to or what rests on it).
 `decision.outcome` records what actually happened and credits the memories
-the deciding run relied on. Handlers: server/memory/app/decision.py.
+the deciding run relied on. `decision.review` is a person's confirmation, correction or
+mark of a decision, or its withdrawal. Handlers: server/memory/app/decision.py, and
+server/memory/app/decision_review.py for decision.review.
 """
 
 from __future__ import annotations
@@ -20,9 +22,11 @@ from pydantic import BaseModel, Field
 from server.core.naming import SENTINEL
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import FileRefs, IdentityName
+from server.memory.api.models_trust import Confirmation, DecisionTrustOut, QuoteOut
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.provenance import DeclaredSourceClass
+from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS
 from server.operations.base import MCP_HIDDEN
 
 
@@ -132,10 +136,18 @@ class DecisionRecordOutput(BaseModel):
     next: str = ""
 
 
-class DecisionRow(BaseModel):
+class DecisionRow(DecisionTrustOut):
     memory_key: str
     # The namespace the decision is recorded in.
     namespace: str = ""
+    # The live row's id, content hash and version: feed memory.get_by_id without another
+    # read. '' and 0 when the row was not read.
+    memory_id: str = ""
+    content_sha256: str = ""
+    version: int = 0
+    # The outcome quote and its turn; null when the decision has none (recorded, or its
+    # edge holds no quote).
+    quote: QuoteOut | None = None
     category: str = ""
     scenario: str = ""
     reasoning: str = ""
@@ -146,6 +158,8 @@ class DecisionRow(BaseModel):
     run_id: str = ""
     realized_outcome: str = ""
     success: bool | None = None
+    # When the decision was made, ISO 8601: its valid_at (for a decision mined from a
+    # meeting or a chat, when its outcome was said), else when it was recorded.
     made_at: str = ""
     # "proposed" when the decision was recorded as put forward, not yet chosen or built, and
     # no outcome is recorded.
@@ -242,3 +256,77 @@ class DecisionOutcomeOutput(BaseModel):
     updated: bool
     # memories credited through the run ledger (run.complete memories_used).
     memories_credited: int = 0
+
+
+class CorrectFields(BaseModel):
+    # The decision's new outcome (1-1000 characters); unset keeps it.
+    outcome: str | None = Field(default=None, min_length=1, max_length=1000)
+    # The new reasoning (1-4000 characters); unset keeps it.
+    reasoning: str | None = Field(default=None, min_length=1, max_length=4000)
+    # The new rejected alternatives (at most 10, each kept to 300 characters); unset keeps
+    # them.
+    alternatives: list[str] | None = Field(default=None, max_length=10)
+    # Must equal the current category: a correction keeps the decision's key. To change it,
+    # record a new decision with decision.record (refused: key_change).
+    category: str | None = Field(default=None, max_length=120)
+    # Must equal the current scenario, as `category` (refused: key_change).
+    scenario: str | None = Field(default=None, max_length=2000)
+
+
+class DecisionReviewInput(BaseModel):
+    org: str
+    # The namespace the caller works in; the decision's own namespace is found from its id.
+    namespace: str
+    # The decision row's memory_id (memory.get_by_id, decision.precedents).
+    memory_id: str = Field(min_length=1, max_length=64)
+    # confirm: you confirm the decision as written (for a meeting or Slack decision: that
+    # the conversation decided it, not that you agree); correct: edit the outcome,
+    # reasoning or alternatives and confirm; reject: mark it wrong (it leaves search and is
+    # not mined again from this quote); withdraw: undo your own confirmation or mark (a
+    # namespace admin also reopens a decision another person marked wrong).
+    action: Literal["confirm", "correct", "reject", "withdraw"]
+    # The content_sha256 you read (64 hex); required for confirm, correct and reject,
+    # ignored for withdraw.
+    if_match_sha256: str = ""
+    # correct only (refused with another action: fields): the fields you changed.
+    fields: CorrectFields | None = None
+    # reject only (refused with another action: reason): why it is wrong (at most 500
+    # characters), shown to writers of the namespace.
+    reason: str = Field(default="", max_length=MAX_REASON_CHARS)
+    # A note kept with the review (at most 500 characters), shown to writers of the
+    # namespace.
+    note: str = Field(default="", max_length=MAX_NOTE_CHARS)
+
+
+class DecisionReviewOutput(BaseModel):
+    # False when no review record was written: a repeat of the same action by the same
+    # caller (a confirm at the same content, the rejecter's or the withdrawer's retry),
+    # which still finishes any write an earlier attempt left undone.
+    changed: bool
+    memory_id: str
+    # The decision's namespace (the audit row is filed under it).
+    namespace: str
+    # The row's version and content hash after the action.
+    version: int
+    content_sha256: str
+    # The decision's status: active, or rejected after a reject.
+    status: str
+    # The decision's confirmation after the action.
+    confirmation: Confirmation
+    # The review record written, or for a repeat the record that stands; '' when none.
+    review_id: str = ""
+    # Who that record names: `human:<subject>` for a person, `process:<subject>` for a
+    # service account, whose confirm is recorded as a process's check.
+    actor: str = ""
+    # How many open check flags this confirm or correction marked as checked.
+    check_flags_reviewed: int = 0
+    # The content_sha256 the action was taken on (the hash you sent; for withdraw, the
+    # row's hash when it was read).
+    sha256_before: str = ""
+    # True when one of your verified emails is among the recorded emails of the meeting's
+    # attendees or of the people in the Slack conversation.
+    participant: bool = False
+    # True when this withdraw reopened a decision marked wrong.
+    reopened: bool = False
+    # True when a namespace admin's withdraw undid another person's mark.
+    as_admin: bool = False

@@ -6,6 +6,7 @@ posts stored session text, which a deployment with mirrored sources must keep re
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
 import time
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from email.message import Message
 from typing import Any, Final
 
-from server.cli._client import count_notes, error_line, renewed
+from server.cli._client import count_notes, error_line, renewed, server_shown
 from server.cli._ingest_off_record import LedgerMark
 
 # not a setting: a 429 is refused before any work, so a resend is safe
@@ -29,6 +30,11 @@ _READERS_PAGE: Final = 500
 _THREAD_PAGE: Final = 1000
 # not a setting: 10 million turns at 1,000 a page; a cursor that never ends stops here
 _MAX_THREAD_PAGES: Final = 10_000
+
+
+# What a call says of an address the standard library builds no request from. The
+# exception's text quotes part of the address, so its class alone is named.
+_NO_REQUEST: Final = f"no request can be sent to this address ({http.client.InvalidURL.__name__})"
 
 
 def _error_body(e: urllib.error.HTTPError) -> bytes:
@@ -102,11 +108,14 @@ def post_op(
         raw = _error_body(e)
         line = error_line(e.code, str(e.reason), raw)
         return OpReply(e.code, {}, line, 6, _retry_after(e.headers), _detail_reason(raw))
+    except http.client.InvalidURL:
+        return OpReply(0, {}, _NO_REQUEST, 7)
     except urllib.error.URLError as e:  # before OSError: it is one
         return OpReply(0, {}, f"network error: {e.reason}", 7)
     except OSError as e:  # a read timeout, a dropped connection
+        shown = server_shown(base)
         return OpReply(
-            0, {}, f"no answer from {base} within {timeout:.0f} s ({type(e).__name__})", 1
+            0, {}, f"no answer from {shown} within {timeout:.0f} s ({type(e).__name__})", 1
         )
     try:
         parsed = json.loads(raw or b"{}")
@@ -136,8 +145,9 @@ def checked_ops(
         print(f"ERROR: could not check server capabilities: {r.error}", file=sys.stderr)
         return r.rc, {}
     if op not in fields:
+        shown = server_shown(base)
         print(
-            f"ERROR: server at {base} does not support {op}; upgrade the server before {purpose}",
+            f"ERROR: server at {shown} does not support {op}; upgrade the server before {purpose}",
             file=sys.stderr,
         )
         return 4, {}
@@ -179,12 +189,15 @@ def post_turn(
     except urllib.error.HTTPError as e:
         print(f"ERROR: {where} failed: {http_error_line(e)}", file=sys.stderr)
         return 6, {}
+    except http.client.InvalidURL:
+        print(f"ERROR: {where}: {_NO_REQUEST}", file=sys.stderr)
+        return 7, {}
     except urllib.error.URLError as e:
         print(f"ERROR: {where} network error: {e}", file=sys.stderr)
         return 7, {}
     except OSError as e:  # a read timeout or a dropped connection after connect
         print(
-            f"ERROR: {where}: no answer from {base} ({type(e).__name__}: {e}); "
+            f"ERROR: {where}: no answer from {server_shown(base)} ({type(e).__name__}: {e}); "
             f"{written} turn(s) were written before it",
             file=sys.stderr,
         )

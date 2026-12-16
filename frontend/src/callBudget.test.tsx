@@ -18,6 +18,7 @@ import { Recent } from "./views/Recent";
 import { Documents } from "./views/Documents";
 import { CodeView } from "./views/Code";
 import { Tasks } from "./views/Tasks";
+import { TaskInboxBell } from "./components/TaskInboxBell";
 import { ReviewQueue } from "./views/admin/ReviewQueue";
 import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
@@ -89,7 +90,11 @@ const GENERIC = {
   counts: [],
 };
 
-function stubNetwork(): () => Map<string, number> {
+const memoryRow = (namespace: string): MyNamespaceEntry => ({ ...mine[0], namespace });
+// The same body with one question inbox: the page reads its open and closed questions apart.
+const QUESTION_INBOX = { ...GENERIC, inboxes: [{ ...GENERIC.inboxes[0], inbox: "questions-team" }] };
+
+function stubNetwork(body: object = GENERIC): () => Map<string, number> {
   const calls = new Map<string, number>();
   vi.stubGlobal(
     "fetch",
@@ -97,17 +102,17 @@ function stubNetwork(): () => Map<string, number> {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const path = url.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
       calls.set(path, (calls.get(path) ?? 0) + 1);
-      return new Response(JSON.stringify(GENERIC), { status: 200, headers: { "Content-Type": "application/json" } });
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     }),
   );
   return () => calls;
 }
 
-function seed(view: View) {
+function seed(view: View, namespaces: MyNamespaceEntry[] = mine) {
   useStore.setState({
     authed: true,
     whoami,
-    myNamespaces: mine,
+    myNamespaces: namespaces,
     identity: { org: ORG, namespace: NS, agent: "loom-ui" },
     view,
     memoriesVersion: 0,
@@ -125,7 +130,18 @@ async function settle() {
 }
 
 /** page → the POST paths it may issue on load, and how many times each. */
-const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Record<string, number> }> = {
+const BUDGET: Record<
+  string,
+  {
+    render: () => JSX.Element;
+    view: View;
+    allow: Record<string, number>;
+    /** The answer every call gets, when not GENERIC. */
+    body?: object;
+    /** The membership list, when not `mine`. */
+    mine?: MyNamespaceEntry[];
+  }
+> = {
   Setup: {
     render: () => <Setup />,
     view: "setup",
@@ -152,7 +168,6 @@ const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Rec
     // out-of-date memories once (`memory.health` with `events_only`, no scan of the rows).
     allow: {
       "/v1/memory.list": 1,
-      "/v1/conflicts.list": 1,
       "/v1/namespace.guide_get": 1,
       "/v1/memory.health": 1,
     },
@@ -184,6 +199,31 @@ const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Rec
     view: "tasks",
     allow: { "/v1/inbox.list": 1, "/v1/task.counts": 1, "/v1/task.list": 1 },
   },
+  // A question inbox reads its open questions and its most recently asked closed ones.
+  "Tasks on a question inbox": {
+    render: () => <Tasks />,
+    view: "tasks",
+    body: QUESTION_INBOX,
+    allow: { "/v1/inbox.list": 1, "/v1/task.counts": 1, "/v1/task.list": 2 },
+  },
+  // The page's rail and questions tile and the header's bell share one count.
+  "Tasks + the bell": {
+    render: () => (
+      <>
+        <TaskInboxBell />
+        <Tasks />
+      </>
+    ),
+    view: "tasks",
+    allow: { "/v1/inbox.list": 1, "/v1/task.counts": 1, "/v1/task.list": 1 },
+  },
+  // One count for the selected namespace and the questions of every namespace read.
+  "the bell reads task.counts once for the whole fleet": {
+    render: () => <TaskInboxBell />,
+    view: "memories",
+    mine: [memoryRow(NS), memoryRow("factory"), memoryRow("bench")],
+    allow: { "/v1/task.counts": 1 },
+  },
   // The queue reads its rows and counts them fresh; the sidebar's badge takes that count
   // instead of asking again. The restate flags are one audit read.
   "Review queue + Sidebar": {
@@ -205,6 +245,8 @@ const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Rec
       "/v1/agents.connected": 1,
       // Whether upstream notes wait: one events-only health read the tab and the dot share.
       "/v1/memory.health": 1,
+      // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
+      "/v1/run.active": 1,
     },
   },
   "Sidebar + Header (every page)": {
@@ -230,6 +272,8 @@ const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Rec
       "/v1/code.repos": 1,
       "/v1/health": 1,
       "/v1/task.counts": 1,
+      // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
+      "/v1/run.active": 1,
     },
   },
 };
@@ -250,10 +294,45 @@ describe("call budget: each page asks each question once on load", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
   });
 
+  it.each([
+    ["own_user", true, "proxy"],
+    ["own_user", false, "proxy"],
+    ["own_session", true, "proxy"],
+    ["own_user", true, "browser"],
+    ["own_session", true, "browser"],
+  ] as const)(
+    "Memories skips forbidden counts under %s, pinned %s, %s token",
+    async (read_scope, read_user_pinned, source) => {
+      const calls = stubNetwork();
+      seed("memories");
+      if (source === "proxy") {
+        useStore.setState({ whoami: { ...whoami, read_scope, read_user_pinned } });
+      } else {
+        const claims = { read_scope, read_user_id: "u1" };
+        localStorage.setItem("loom_token_v1", `h.${btoa(JSON.stringify(claims))}.s`);
+      }
+      render(
+        <>
+          <Sidebar />
+          <Recent />
+        </>,
+      );
+      await settle();
+      const pinnedUser = read_scope === "own_user" && read_user_pinned;
+      expect(calls().has("/v1/memory.list")).toBe(pinnedUser);
+      expect(calls().has("/v1/conflicts.list")).toBe(pinnedUser);
+      expect(calls().has("/v1/memory.auto_retirements")).toBe(pinnedUser);
+      expect(calls().has("/v1/cost.budget_status")).toBe(true);
+      for (const op of ["memory.health", "skill.list", "namespace.worklist", "agents.connected"]) {
+        expect(calls().has(`/v1/${op}`), op).toBe(false);
+      }
+    },
+  );
+
   for (const [page, spec] of Object.entries(BUDGET)) {
     it(`${page}`, async () => {
-      const calls = stubNetwork();
-      seed(spec.view);
+      const calls = stubNetwork(spec.body);
+      seed(spec.view, spec.mine);
       render(spec.render());
       await settle();
       const seen = Object.fromEntries(Array.from(calls().entries()).filter(([p]) => p.startsWith("/v1/")));

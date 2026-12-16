@@ -21,7 +21,17 @@ import pytest
 from loom.cli_docs_covering import CHANGED_CALLS, CHANGED_FILES_MAX
 
 from tests.unit.cli_notes import NOTED, NOTES
-from tests.unit.docs_cli import BASE_URL, Reply, ScriptedServer, Wire, checkout, docs, wiring
+from tests.unit.docs_cli import (
+    BASE_URL,
+    NoRepository,
+    Reply,
+    ScriptedServer,
+    Wire,
+    checkout,
+    docs,
+    holds_user_info,
+    wiring,
+)
 
 OP = "knowledge.covering"
 FILE = "src/auth/token.ts"
@@ -488,6 +498,36 @@ def test_changed_stops_at_an_unknown_repository(
         {"files": [{"path": "src/a.ts", "answer": unknown()}], "left_out": 0},
     )
     assert len(server.sent(OP)) == 1
+
+
+def test_the_checkouts_repository_is_asked_for_and_named_without_its_origins_user_info(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A path, a path under `--json` and `--changed`, in a checkout whose origin's URL
+    holds user info. Fails when the `repo` sent to knowledge.covering, the note printed
+    for a repository the server does not know, or the answer printed under `--json`
+    holds it."""
+    root = tmp_path / "widgets"
+    changed_checkout(root)
+    git(root, "remote", "set-url", "origin", "https://ci:made-up@github.com/acme/widgets.git")
+    monkeypatch.chdir(root)
+    named = "https://github.com/acme/widgets.git"
+    note = f"{named}: not checked: unknown to this server, or you cannot read it"
+    server = wired(NoRepository())
+    of_path = docs(capsys, "covering", FILE)
+    of_changed = docs(capsys, "covering", "--changed")
+    code, out, err = docs(capsys, "covering", FILE, "--json")
+    assert [(b["repo"], b["path"]) for b in server.sent(OP)] == [
+        (named, FILE),
+        (named, "src/a.ts"),
+        (named, FILE),
+    ]
+    assert of_path == of_changed == (2, f"{note}\n", "")
+    assert (code, err) == (2, "")
+    printed = json.loads(out)
+    assert (printed["repo"], printed["checked"]["repo"]) == (named, named)
+    assert printed["checked"]["note"] == note
+    assert not holds_user_info(server, out)
 
 
 def test_a_path_prints_the_notes_after_its_sections_and_json_prints_none(

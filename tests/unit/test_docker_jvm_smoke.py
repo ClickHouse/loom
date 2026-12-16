@@ -1,0 +1,213 @@
+"""The JVM tier's docker smoke drives the worker's steps in order and fails on the first
+broken one. The harness is faked (it writes the delta a real pass would), and so is the
+checkout's move (git checkout and clean, without a repository job); the fixture, the
+git repositories and the entry's directories are real."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts.gates import docker_jvm_smoke as smoke
+from server.code.app.index.tier_health import ToolOutputError
+from server.code.workers import scip_jvm_delta as w
+from server.settings import settings
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "scip_jvm"
+REACTOR = smoke.FIXTURES["reactor"]
+_LINE = re.compile(
+    r"jvm-smoke reactor (full|window) wall_s=\d+\.\d cpu_s=(-1|\d+\.\d) "
+    r"cgroup_peak_mb=(-1|\d+) cache_mb=(\d+) documents=(\d+) roots=(\S*)"
+)
+
+
+class _Fakes:
+    """The calls the smoke made, in order, and what the fakes do. Each harness call adds
+    2.5 s to the container's CPU time when `cgroup` holds a cpu.stat."""
+
+    def __init__(self, cgroup: Path) -> None:
+        self.cgroup = cgroup
+        self.calls: list[tuple[str, ...]] = []
+        self.raises: Exception | None = None
+        self.full_paths = dict(REACTOR.full)
+        self.clean = True
+
+    async def harness(
+        self,
+        checkout: Path,
+        base: str,
+        head: str,
+        dirs: w.JvmDirs,
+        tools: Any,
+        *,
+        cfg: Any,
+        kept: Path | None = None,
+    ) -> str:
+        assert kept is None  # the smoke keeps every source
+        self.calls.append(("harness", base, head))
+        if self.raises is not None:
+            raise self.raises
+        await asyncio.to_thread(self._write, checkout, base, head, dirs)
+        return ">> jvm build: java-mod (maven)\n>> jvm build: scala-mod (maven)\n"
+
+    def _write(self, checkout: Path, base: str, head: str, dirs: w.JvmDirs) -> None:
+        if (stat := self.cgroup / "cpu.stat").exists():
+            used = int(stat.read_text().split()[1])
+            stat.write_text(f"usage_usec {used + 2_500_000}\nuser_usec 0\n")
+        if base == "--full":
+            names = {p: [q] for p, q in self.full_paths.items()}
+        else:
+            names = {REACTOR.edit: [REACTOR.full[REACTOR.edit], REACTOR.extra]}
+        files = [
+            {"path": p, "symbols": [{"qualified_name": q} for q in qs]} for p, qs in names.items()
+        ]
+        delta = {"delta_version": 3, "commit": head, "files": files}
+        (dirs.work / "delta.json").write_text(json.dumps(delta))
+        # what a build leaves in the checkout, which the move must clean
+        (checkout / "java-mod" / "target").mkdir(exist_ok=True)
+        (checkout / "java-mod" / "target" / "Greeter.class").write_bytes(b"\xca\xfe")
+
+    async def move_checkout(self, checkout: Path, target: str, *, timeout_s: float) -> None:
+        self.calls.append(("move", target))
+        await asyncio.to_thread(self._move, checkout, target)
+
+    def _move(self, checkout: Path, target: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(checkout), "checkout", "-q", "--force", target], check=True
+        )
+        if self.clean:
+            subprocess.run(["git", "-C", str(checkout), "clean", "-ffdxq"], check=True)
+
+
+@pytest.fixture
+def fakes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Fakes:
+    f = _Fakes(tmp_path / "cgroup")
+    monkeypatch.setattr(smoke, "ROOT", tmp_path / "jvm-smoke")
+    monkeypatch.setattr(smoke, "sandbox_available", lambda: True)
+    monkeypatch.setattr(smoke, "_CGROUP", f.cgroup)
+    monkeypatch.setattr(settings, "code_sandbox_required", True)
+    monkeypatch.setattr(settings, "code_scip_jvm_cache", "")  # restored after the smoke sets it
+    tools = w._Tools(tmp_path / "scip-java", tmp_path / "jdk", "/usr/bin:/bin", [])
+    monkeypatch.setattr(w, "_tools", lambda: (tools, ""))
+    monkeypatch.setattr(w, "_run_harness", f.harness)
+    monkeypatch.setattr(smoke.tier_checkout, "move_checkout", f.move_checkout)
+    return f
+
+
+def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, list[str]]:
+    rc = smoke.main(["--fixtures", str(FIXTURES), *args])
+    return rc, capsys.readouterr().out.splitlines()
+
+
+def _head(tmp_path: Path) -> str:
+    upstream = tmp_path / "jvm-smoke" / "reactor" / "upstream"
+    return subprocess.run(
+        ["git", "-C", str(upstream), "rev-parse", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_arguments() -> None:
+    with pytest.raises(SystemExit) as no_fixtures:
+        smoke._parse([])
+    assert no_fixtures.value.code == 2
+    with pytest.raises(SystemExit) as unknown:
+        smoke._parse(["--fixtures", "f", "--only", "gradle"])
+    assert unknown.value.code == 2
+    args = smoke._parse(["--fixtures", "f", "--only", "reactor"])
+    assert (args.fixtures, args.only) == (Path("f"), "reactor")
+
+
+def test_a_line_per_pass_and_the_checkout_moved_between(
+    fakes: _Fakes, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes.cgroup.mkdir()
+    (fakes.cgroup / "memory.peak").write_text(f"{300 << 20}\n")
+    (fakes.cgroup / "cpu.stat").write_text("usage_usec 7000000\nuser_usec 0\n")
+    rc, lines = _run(capsys, "--only", "reactor")
+    assert rc == 0, lines
+    head2 = _head(tmp_path)
+    head1 = fakes.calls[0][2]
+    assert fakes.calls == [("harness", "--full", head1), ("move", head2), ("harness", head1, head2)]
+    full, checkout, window = lines
+    assert re.fullmatch(r"jvm-smoke reactor checkout checkout_s=\d+\.\d", checkout)
+    for line, stage, documents in ((full, "full", "2"), (window, "window", "1")):
+        found = _LINE.fullmatch(line)
+        assert found, line
+        assert found.groups() == (stage, "2.5", "300", "0", documents, "java-mod,scala-mod")
+    # the worker's cleanup ran after each pass: the entry keeps its marker alone
+    entry = tmp_path / "jvm-smoke" / "cache" / "smoke" / "jvm-reactor"
+    assert entry.is_dir() and not (entry / "work").exists()
+
+
+def test_without_cgroup_v2_cpu_and_peak_are_minus_1(
+    fakes: _Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, lines = _run(capsys)
+    assert rc == 0, lines
+    assert " cpu_s=-1 cgroup_peak_mb=-1 " in lines[0]
+
+
+def test_a_failed_harness_fails_the_full_pass(
+    fakes: _Fakes, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes.raises = ToolOutputError("jvm harness exited 1: mvn failed", kind="jvm_build")
+    rc, lines = _run(capsys)
+    assert (rc, lines) == (1, ["FAIL reactor full: jvm harness exited 1: mvn failed"])
+    assert [c[0] for c in fakes.calls] == ["harness"]
+    assert not (tmp_path / "jvm-smoke" / "cache" / "smoke" / "jvm-reactor" / "work").exists()
+
+
+def test_a_name_missing_from_the_full_delta_fails_it(
+    fakes: _Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    del fakes.full_paths["scala-mod/src/main/scala/example/User.scala"]
+    rc, lines = _run(capsys)
+    assert rc == 1
+    assert lines[-1] == (
+        "FAIL reactor full: scala-mod.src.main.scala.example.User::User.greet not in the "
+        "delta at scala-mod/src/main/scala/example/User.scala"
+    )
+    assert [c[0] for c in fakes.calls] == ["harness"]
+
+
+def test_a_checkout_left_unclean_fails_the_window(
+    fakes: _Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes.clean = False
+    rc, lines = _run(capsys)
+    assert rc == 1
+    assert lines[-2:] == [
+        "FAIL reactor window: the checkout is not clean after move_checkout:",
+        "?? java-mod/target/",
+    ]
+    assert [c[0] for c in fakes.calls] == ["harness", "move"]
+
+
+@pytest.mark.parametrize(
+    ("target", "name", "value", "reason"),
+    [
+        (smoke, "sandbox_available", lambda: False, "no repository-job sandbox in this container"),
+        (settings, "code_sandbox_required", False, "LOOM_CODE_SANDBOX_REQUIRED is not true"),
+    ],
+    ids=["no-sandbox", "sandbox-not-required"],
+)
+def test_each_sandbox_guard_fails_before_any_fixture(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target: object,
+    name: str,
+    value: object,
+    reason: str,
+) -> None:
+    # the fixture passes both guards, so each case fails on its own guard alone
+    monkeypatch.setattr(target, name, value)
+    rc, lines = _run(capsys)
+    assert (rc, lines) == (1, [f"FAIL sandbox: {reason}"])
+    assert fakes.calls == []

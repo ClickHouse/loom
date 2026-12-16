@@ -1712,6 +1712,8 @@ ORG_FIELDS = {
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
     "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
+    "usage.month.orgs": "a platform admin's (require_platform_admin); reads this cell's meter "
+    "rows alone, so an org with none here answers an empty month",
 }
 
 
@@ -1816,7 +1818,10 @@ def test_a_validation_refusal_writes_no_code_trace_for_an_org_the_cell_does_not_
     monkeypatch.setattr(tenancy, "_held", {"held"})
     for org in ("beta", "held"):
         common.schedule_code_trace_validation_failure(
-            "code.search", {"org": org, "namespace": "ns", "query": "q"}, [{"loc": ["x"]}]
+            "code.search",
+            {"org": org, "namespace": "ns", "query": "q"},
+            [{"loc": ["x"]}],
+            {"org": org, "namespace": "ns", "agent": "-", "user_id": "-", "session_id": "-"},
         )
     assert traced == ["held"]
 

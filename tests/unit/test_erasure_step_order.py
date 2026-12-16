@@ -253,7 +253,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("context_blobs.tombstone", ((L, "loom.context_blobs"),)),
     ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
-    ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
+    ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
@@ -290,6 +290,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
     ("stewardship.delete", ((D, "loom.stewardship_events"),)),
+    ("decision_reviews.delete", ((D, "loom.decision_reviews"),)),
     (
         "schema_checks.delete",
         (
@@ -513,6 +514,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DISCUSSION_TURNS_USER,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
+    ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     (
         "schema_checks.scrub",
         (
@@ -553,7 +555,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.session_brief_revisions"),
         ),
     ),
-    ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
+    ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
     (
         "code_search_trace.delete",
@@ -627,7 +629,13 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
 def _with_tail(
     trace: list[tuple[str, tuple[tuple[str, str], ...]]], backends: list[str]
 ) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
-    return trace + [(b, _SILENT) for b in backends] + [("verify.residue", _SILENT)]
+    return [
+        *trace,
+        *[(b, _SILENT) for b in backends],
+        # no namespace of the fakes is held, so the step records no wait
+        ("erasure_hold_waits.record", _SILENT),
+        ("verify.residue", _SILENT),
+    ]
 
 
 def _claims(

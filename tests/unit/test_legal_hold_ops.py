@@ -23,6 +23,7 @@ from server.core.errors import (
     ValidationError,
     error_class,
 )
+from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.identity.api.models import NamespaceRegisterInput
 from server.knowledge.api.models_legal_holds import (
     HoldTargetInput,
@@ -72,8 +73,7 @@ def release(hold_id: str = "H-7", **kw: Any) -> Any:
 
 @pytest.fixture
 def placing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A build that places holds, on a fleet that is ready."""
-    monkeypatch.setattr(legal_holds, "PLACES_HOLDS", True)
+    """A fleet that is ready."""
 
     async def ready() -> bool:
         return True
@@ -95,32 +95,28 @@ def corpus(world: HoldsWorld) -> HoldsWorld:
 # ---- the placement gate ----
 
 
-def test_place_on_a_build_that_places_no_hold_is_refused_before_anything(
-    corpus: HoldsWorld,
-) -> None:
-    with pytest.raises(PreconditionFailedError) as e:
-        place(_src("a"))
-    assert e.value.extra["reason"] == "holds_not_in_release"
-    assert e.value.message == legal_holds.PLACE_NOT_IN_RELEASE
-    assert error_class(e.value.code, e.value.status_code) == ("input", False)
-    assert corpus.fleet_reads == [] and corpus.leases_taken == [] and corpus.writes == []
-
-
 def test_update_adding_targets_is_refused_like_a_placement(corpus: HoldsWorld) -> None:
     corpus.seed(7, ("source", "a"))
-    with pytest.raises(PreconditionFailedError) as e:
+    corpus.fleet = False
+    with pytest.raises(OverloadedError) as e:
         update(add_targets=[_src("b")])
-    assert e.value.extra["reason"] == "holds_not_in_release"
+    assert e.value.extra["reason"] == "holds_not_ready"
     assert corpus.writes == []
 
 
-def test_list_answers_not_in_release(corpus: HoldsWorld) -> None:
-    out = asyncio.run(
-        legal_holds.handle_knowledge_legal_hold_list(
-            KnowledgeLegalHoldListInput(org=ORG, namespace=NS)
+def test_list_answers_the_placement(corpus: HoldsWorld) -> None:
+    def listed() -> Any:
+        return asyncio.run(
+            legal_holds.handle_knowledge_legal_hold_list(
+                KnowledgeLegalHoldListInput(org=ORG, namespace=NS)
+            )
         )
-    )
-    assert out.placement == "not_in_release" and out.holds == []
+
+    corpus.fleet = False
+    out = listed()
+    assert out.placement == "rolling_out" and out.holds == []
+    corpus.fleet = True
+    assert listed().placement == "open"
 
 
 def test_removing_a_target_and_release_are_not_refused_by_the_gate(corpus: HoldsWorld) -> None:
@@ -141,14 +137,15 @@ def test_a_place_dry_run_is_answered_without_lease_gate_or_write(corpus: HoldsWo
     assert corpus.leases_taken == [] and corpus.writes == [] and corpus.fleet_reads == []
 
 
-def test_placement_rolling_out_answers_holds_not_ready(
-    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(legal_holds, "PLACES_HOLDS", True)
+def test_placement_rolling_out_answers_holds_not_ready(corpus: HoldsWorld) -> None:
+    corpus.fleet = False
     with pytest.raises(OverloadedError) as e:
         place(_src("a"))
     assert e.value.extra == {"retry_after_s": 30, "reason": "holds_not_ready"}
     assert e.value.message == legal_holds.PLACE_NOT_READY
+    assert error_class(e.value.code, e.value.status_code)[1] is True
+    assert corpus.fleet_reads == [HOLD_WAITS_MIGRATION]
+    assert corpus.leases_taken == [] and corpus.writes == []
     assert asyncio.run(legal_holds.placement()) == "rolling_out"
 
 
@@ -693,6 +690,7 @@ class _SeenClient:
         self.sequential.append(sequential_reads_active())
 
 
+@pytest.mark.legal_holds  # the real store reads, not the autouse stubs
 def test_a_read_of_stored_holds_targets_reads_past_every_cache() -> None:
     """get, a release's preview and list read a hold's row sequentially: the statements
     that read its targets inside do too, so a lagging replica never answers what an older
@@ -708,9 +706,16 @@ def test_a_read_of_stored_holds_targets_reads_past_every_cache() -> None:
         await real_store.documents_page(ORG, NS, 7, after="", limit=1, ch=client)
         await real_store.let_go(ORG, NS, 7, ["k"], ch=client)
         await real_store.on_hold_by_source(ORG, [NS], ch=client)
+        await real_store.would_run_counts(ORG, NS, 7, ["k"], ch=client)
+        await real_store.would_run_addresses(ORG, NS, 7, ["k"], [("a", "x")], limit=1, ch=client)
+        await real_store.still_held_addresses(ORG, NS, 7, ["k"], limit=1, ch=client)
+        await real_store.deferred_counts(ORG, [NS], ch=client)
+        await real_store.deferred_on_document_targets(ORG, [NS], ch=client)
+        await real_store.deferred_causes(ORG, NS, ["h"], ch=client)
+        await real_store.held_count_of_source(ORG, NS, "a", ch=client)
 
     asyncio.run(reads())
-    assert client.sequential == [True] * 6
+    assert client.sequential == [True] * 13
 
 
 def test_unreadable_holds_answer_503(corpus: HoldsWorld) -> None:
@@ -915,9 +920,10 @@ def test_a_cursor_whose_key_is_not_a_namespace_and_number_is_refused(
         _list(cursor=encode_bound_key(scope, key))
 
 
-def test_a_page_of_holds_over_50_namespaces_takes_five_statements(corpus: HoldsWorld) -> None:
-    """The page, its namespaces' row counts, and one combination read, one presence
-    read and one source list for every hold's coverage, however many namespaces."""
+def test_a_page_of_holds_over_50_namespaces_takes_seven_statements(corpus: HoldsWorld) -> None:
+    """The page, its namespaces' row counts, one combination read, one presence read
+    and one source list for every hold's coverage, and two reads of what waits on them,
+    however many namespaces."""
     names = [f"n{i:02}" for i in range(50)]
     for ns in names:
         corpus.source("a", ns=ns)
@@ -934,6 +940,8 @@ def test_a_page_of_holds_over_50_namespaces_takes_five_statements(corpus: HoldsW
         "page_source_combos",
         "page_document_presence",
         "active_sources_in",
+        "deferred_counts",
+        "deferred_on_document_targets",
     ]
 
 
@@ -957,3 +965,115 @@ def test_a_hold_naming_two_sources_counts_a_document_once(corpus: HoldsWorld) ->
     (hold,) = _list().holds
     assert hold.documents == 33
     assert {c.target: c.documents for c in hold.coverage} == {"source:a": 32, "source:b": 2}
+
+
+# ---- what waits on a hold (deferred removal records) ----
+
+
+def _get(**kw: Any) -> Any:
+    body = KnowledgeLegalHoldGetInput(org=ORG, namespace=NS, hold_id="H-7", **kw)
+    return asyncio.run(legal_holds.handle_knowledge_legal_hold_get(body))
+
+
+@pytest.fixture
+def deferrals(world: HoldsWorld) -> HoldsWorld:
+    """H-7 over five documents, two of whose deletions wait; one of those is also under
+    H-9."""
+    world.source("a")
+    for n in range(1, 6):
+        world.doc(f"u{n}", "a", title=f"U{n}")
+    world.seed(7, ("source", "a"))
+    world.seed(9, ("document", "u2"))
+    world.defer("u2", "a", "source_retired")
+    world.defer("u4", "a", "retention")
+    return world
+
+
+def test_get_waiting_only_lists_the_documents_whose_deletion_waits(deferrals: HoldsWorld) -> None:
+    deferrals.statements.clear()
+    out = _get(waiting_only=True)
+    assert [(d.source_uri, d.deferred_cause, d.also_held_by) for d in out.documents] == [
+        ("u2", "source_retired", ["H-9"]),
+        ("u4", "retention", []),
+    ]
+    page = deferrals.statements[deferrals.statements.index("documents_page") :]
+    assert page.count("active_rows") == 1 and page.count("deferred_causes") == 1
+
+
+def test_get_lists_every_covered_document_with_its_cause(deferrals: HoldsWorld) -> None:
+    out = _get(documents=True)
+    assert [d.source_uri for d in out.documents] == ["u1", "u2", "u3", "u4", "u5"]
+    assert {d.source_uri: d.deferred_cause for d in out.documents}["u1"] is None
+
+
+def test_a_record_whose_cause_has_no_evaluator_is_listed(deferrals: HoldsWorld) -> None:
+    deferrals.defer("u5", "a", "optout")  # no evaluator on this build
+    out = _get(waiting_only=True)
+    assert "u5" in [d.source_uri for d in out.documents]
+
+
+def test_get_if_removed_lists_what_removing_the_targets_lets_go(world: HoldsWorld) -> None:
+    world.source("a")
+    world.doc("u1", "a")
+    world.doc("u2", "a")
+    world.doc("u3")
+    world.seed(7, ("source", "a"), ("document", "u2"), ("document", "u3"))
+    out = _get(if_removed=[_src("a")])
+    assert [d.source_uri for d in out.documents] == ["u1"]
+    with pytest.raises(BadConfigError) as e:
+        _get(if_removed=[_src("b")])
+    assert e.value.extra["reason"] == "unknown_target"
+
+
+def test_get_if_removed_on_a_released_hold_is_refused(world: HoldsWorld) -> None:
+    world.doc("u1")
+    world.seed(7, ("document", "u1"), state="released")
+    with pytest.raises(BadConfigError) as e:
+        _get(if_removed=[_doc("u1")])
+    assert e.value.extra["reason"] == "hold_released"
+
+
+def test_a_get_cursor_is_bound_to_its_filters(deferrals: HoldsWorld) -> None:
+    first = _get(waiting_only=True, limit=1)
+    assert first.next_cursor
+    with pytest.raises(ValidationError):
+        _get(documents=True, limit=1, cursor=first.next_cursor)
+    removed = _get(if_removed=[_src("a")], limit=1)
+    with pytest.raises(ValidationError):
+        _get(documents=True, limit=1, cursor=removed.next_cursor)
+    assert _get(waiting_only=True, limit=1, cursor=first.next_cursor).documents[0].source_uri == (
+        "u4"
+    )
+
+
+def test_a_cursor_without_filters_keeps_the_scope_it_had() -> None:
+    """A page with no filter binds its cursor as before, so one issued by the build before
+    this one goes on."""
+    scope = legal_holds._get_scope(ORG, NS, 7, False, None)
+    assert scope == ("knowledge.legal_hold.get", ORG, NS, "7")
+
+
+def test_list_and_get_count_the_deletions_waiting_on_each_hold(deferrals: HoldsWorld) -> None:
+    deferrals.defer("u9", "", "retention")  # by address only
+    deferrals.seed(9, ("document", "u2"), ("document", "u9"))
+    holds = {h.hold_id: h.deferred_deletions for h in _list().holds}
+    # H-7 by its source; H-9 by its document targets, u2's record counted under both.
+    assert holds["H-7"] == {"retention": 1, "source_retired": 1}
+    assert holds["H-9"] == {"retention": 1, "source_retired": 1}
+    assert _get().hold.deferred_deletions == holds["H-7"]
+
+
+def test_a_released_hold_counts_nothing_waiting(deferrals: HoldsWorld) -> None:
+    deferrals.seed(7, ("source", "a"), state="released", version=2)
+    assert _get().hold.deferred_deletions == {}
+
+
+def test_unread_waiting_counts_leave_the_field_out(
+    deferrals: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def down(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("clickhouse is down")
+
+    monkeypatch.setattr(legal_holds.store, "deferred_counts", down)
+    (hold, *_) = _list().holds
+    assert hold.deferred_deletions is None

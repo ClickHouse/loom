@@ -752,6 +752,13 @@ export interface PostingsState {
   reset_requested_at: string | null;
 }
 
+/** Decisions the cascade handled after their documents were removed. */
+export interface CascadeCounts {
+  retired: number;
+  deleted: number;
+  kept: number;
+}
+
 /** A section the server could not read is null (or empty) and named in `skipped`. */
 export interface KnowledgeInspection {
   org: string;
@@ -803,6 +810,9 @@ export interface KnowledgeInspection {
   memory_findings: MemoryFindingRef[];
   /** Absent from a server that does not report anchors. */
   anchors?: AnchorTotals;
+  /** The decisions the cascade retired, deleted for good and kept after their document was
+   *  removed; null when unread, absent from a server a release behind. */
+  cascade?: CascadeCounts | null;
   skipped: string[];
   /** Inputs this server does not know (a release behind), named rather than refused. */
   ignored_args?: string[];

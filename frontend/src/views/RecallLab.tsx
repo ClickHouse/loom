@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -13,6 +13,7 @@ import {
   searchMemory,
   listSearchTraceLog,
   type Coverage,
+  type Identity,
   type MyNamespaceEntry,
   type SearchHit,
   type SearchTraceLogRow,
@@ -24,6 +25,7 @@ import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { REQUEST, REQUEST_LINK } from "../lib/runsWords";
 import { useStore, useIdentity } from "../lib/state";
 import { PageContainer } from "../layout/PageContainer";
+import { MemoryReadScope } from "../components/MemoryReadScope";
 import { MemoryTabs } from "../components/MemoryTabs";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
@@ -36,6 +38,7 @@ import { ApiError } from "../lib/errors";
 import { errorLine, humanizeError } from "../lib/errorWords";
 import {
   KEYWORD_PAGE,
+  searchReadIds,
   keywordThenRanked,
   namesWriter,
   parseSearchQuery,
@@ -601,6 +604,14 @@ function TakenUpHits({ answer, scoresShown }: { answer: TakenUp; scoresShown: bo
 // Recall Lab — the "why did this rank here" surface: the rows the Memories list shows for a
 // search, in its order, each with what put it there.
 export function RecallLab() {
+  return (
+    <MemoryReadScope active="recall">
+      {(reader, fields) => <RecallView reader={reader}>{fields}</RecallView>}
+    </MemoryReadScope>
+  );
+}
+
+function RecallView({ reader, children }: { reader: Identity; children?: ReactNode }) {
   const identity = useIdentity();
   // A run's "Recall history for this run" opens the lab with the run filter set. The
   // filter lives on the history tab, so the page has to land there (and move there when
@@ -726,6 +737,7 @@ export function RecallLab() {
           // What the namespace held then, by meaning and by words. The keyword read lists
           // today's text and the writer lookup reads today's rows, so neither is made.
           const then = await searchMemory(identity, q, {
+            ...searchReadIds(reader),
             top_k: 50,
             legs: ["memory"],
             known_as_of: knownAsOf ?? undefined,
@@ -764,6 +776,7 @@ export function RecallLab() {
         const scoped = scope === "taken_up";
         let requestId = "";
         const search = searchMemory(identity, q, {
+          ...searchReadIds(reader),
           top_k: 50,
           explain: true,
           legs: ["memory"],
@@ -774,7 +787,7 @@ export function RecallLab() {
           },
         });
         search.catch(() => {}); // awaited below; a rejection before then is not unhandled
-        const kw = await listMemories(identity, KEYWORD_PAGE, {
+        const kw = await listMemories(reader, KEYWORD_PAGE, {
           contains: q,
           // `sensitivity` comes with every entry; naming it would 422 on an older replica
           fields: ["memory_key", "memory_type", "value", "agent", "user_id", "session_id", "version_text"],
@@ -882,7 +895,7 @@ export function RecallLab() {
         const lookup = async () => {
           for (let item = lookups[next++]; item && !ac.signal.aborted; item = lookups[next++]) {
             const [id, h] = item;
-            const writer = await resolveSearchWriter(identity, h, ac.signal).catch(() => undefined);
+            const writer = await resolveSearchWriter(reader, h, ac.signal).catch(() => undefined);
             if (!writer || ac.signal.aborted) continue;
             const named = rowIdOf(identity.namespace, { ...h, ...writer });
             setRows((cur) => {
@@ -920,7 +933,7 @@ export function RecallLab() {
       ac.abort();
       clearTimeout(t);
     };
-  }, [query, identity, attempt, knownAsOf, asOf, scope]);
+  }, [query, identity, reader, attempt, knownAsOf, asOf, scope]);
 
   const showResults = !abstain || showWeak;
   // Where a report of the search on screen is filed: the namespace it read.
@@ -971,6 +984,7 @@ export function RecallLab() {
           <ScopeBadge kind="namespace" value={identity.namespace} />
         </PageHeader>
         <MemoryTabs active="recall" />
+        {children}
         <h2 className="flex items-center gap-2 text-text">
           <Icon name="flask" size="md" aria-hidden="true" /> Recall
         </h2>
@@ -1009,7 +1023,7 @@ export function RecallLab() {
               time={time}
               onChange={setTime}
               coverage={coverage}
-              scope={{ org: identity.org, namespace: identity.namespace }}
+              scope={children ? null : { org: identity.org, namespace: identity.namespace }}
             />
           </div>
           <ListToolbar label="Score a query" count={count}>

@@ -13,7 +13,7 @@ from typing import Any
 
 from server.core import usage_counters, write_deadline
 from server.core.datetimes import naive_utc_now
-from server.core.errors import RequestDeadlineError
+from server.core.errors import RequestDeadlineError, ValidationError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_scope
@@ -195,10 +195,18 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
 async def handle_memory_reject(
     input: MemoryRejectInput,
 ) -> MemoryRejectOutput:
-    """Mark a memory's live rows 'rejected' (`reject_by_identity`)."""
+    """Mark a memory's live rows 'rejected' (`reject_by_identity`). The decision
+    extractor's rows are refused before any write: decision.review marks a mined decision
+    wrong, with a record of who marked it and the quote refused with it."""
 
     from server.core.ch import get_client
+    from server.memory.domain.lineage import EXTRACTOR_AGENT
+    from server.memory.domain.review_copy import ERROR_COPY
+    from server.memory.domain.review_state import USE_DECISION_REVIEW
 
+    if (input.agent, input.user_id) == (EXTRACTOR_AGENT, "-"):
+        reason = USE_DECISION_REVIEW
+        raise ValidationError(ERROR_COPY[reason], reason=reason, field="agent")
     await reject_by_identity(
         input.org,
         input.namespace,

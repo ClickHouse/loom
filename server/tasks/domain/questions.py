@@ -26,8 +26,10 @@ from server.memory.domain.trust import fold_principal
 QUESTION_KIND: Final = "question"
 # Every question waits in an inbox whose name starts with this.
 QUESTION_INBOX_PREFIX: Final = "questions-"
-# The `created_by` of a default inbox `question.ask` registers. No token is this subject.
-QUESTION_INBOX_CREATOR: Final = "process:question_inbox"
+# The `created_by` of a default inbox `question.ask` registers. A token's actor is
+# `human:` or `process:` (`trust.actor_for`), so no token is this one and no principal
+# owns the inbox (`owner_subject`).
+QUESTION_INBOX_CREATOR: Final = "system:question_inbox"
 # The `owner_agent` of a default inbox: no agent pulls it, a person answers.
 QUESTION_INBOX_AGENT: Final = "questions"
 # The open questions one run may hold; the next ask is refused.
@@ -39,8 +41,9 @@ RESERVED_CHOICES: Final = frozenset({"other", "recommended"})
 # The precedents a brief and an answer name.
 SHOWN_PRECEDENTS: Final = 3
 # The actor of an answered question's `done` event and its row's `last_actor`: the
-# answerer is named in the decision alone, so the task holds no answerer.
-ANSWER_ACTOR: Final = "process:question_answer"
+# answerer is named in the decision alone, so the task holds no answerer. No token's
+# actor either, as QUESTION_INBOX_CREATOR.
+ANSWER_ACTOR: Final = "system:question_answer"
 # What an answered question's `outcome` holds: the choice and the decision record version
 # the answer wrote, never the answer's text, its note or who gave it. A settled question's
 # holds SETTLED_OUTCOME_KEYS, naming the precedent's version.

@@ -366,11 +366,11 @@ position read takes the highest `version` among the caller's rows of the scope
 back and one older than the TTL reads as none. A list from a date or a commit can end
 before the caller's position: its newest pull request is then not written, and the
 answer says `already_past`. It reads with sequential consistency: the call after a
-"mark as caught up" may land on another replica. The row is a waited insert
-(`batched_insert_settings`), never queued with the read batch, which can drop rows under
-load: an answer says `remembered: true` only once the row is written. The setting and
-the replica gate below apply as to every receipt, and a user erasure deletes the rows by
-their `actor`, a namespace erasure with the namespace.
+"mark as caught up" may land on another replica. The row is a waited async insert with
+the request window (`async_insert_settings`), never queued with the read batch, which
+can drop rows under load: an answer says `remembered: true` only once the row is
+written. The setting and the replica gate below apply as to every receipt, and a user
+erasure deletes the rows by their `actor`, a namespace erasure with the namespace.
 
 ### A read scope that does not resolve
 
@@ -1309,7 +1309,7 @@ flowchart LR
   (`LIGHTWEIGHT_PURGE_TABLES` in `server/erasure/store/mutations.py`). A namespace's or a
   reader's rows sit in every monthly part, so an `ALTER TABLE … DELETE` would rewrite the
   whole table for one erasure. The rows leave every read at once; their bytes leave at
-  the part's next merge, when the reclaim worker applies the mask, or with the part.
+  the part's next merge, when the compaction pass applies the mask, or with the part.
 - A user erasure reads `user_id` and `actor` of every receipt of the org, which no key
   or index narrows to one reader: for the step's count, for its delete when the count is
   not zero, and for the census count. The step's count and a user census's counts run

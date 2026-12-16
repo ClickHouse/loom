@@ -36,6 +36,7 @@ from server.identity.api.models_namespace_catalog import (
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, honours_read_scope
 from server.knowledge.api.models_anchors import CheckStateOut
 from server.knowledge.api.models_inspect import (
+    DECISIONS_OF_MAX,
     AnchorTotals,
     CheckTextResult,
     ConfirmShares,
@@ -447,6 +448,20 @@ class Stubs:
             return PageMarks(org, {k: DocumentMarks(k, None, (), ()) for k in keys}, {}, {}, {})
 
         monkeypatch.setattr(ki, "document_decision_tally", decisions)
+        # The decisions the cascade handled, and what a removal would do to them.
+        self.cascade: Any = ki.decision_lineage.CascadeTally(retired=3, deleted=1, kept=2)
+        self.effects: Any = {}
+
+        async def cascade_counts(org: str, ns: str) -> Any:
+            self.calls.setdefault("cascade_counts", []).append((org, ns))
+            return self._answer(self.cascade)
+
+        async def removal_effects(org: str, ns: str, uris: list[str]) -> Any:
+            self.calls.setdefault("removal_effects", []).append((org, ns, uris))
+            return {u: self._answer(self.effects).get(u, (0, 0)) for u in uris}
+
+        monkeypatch.setattr(ki.decision_lineage, "cascade_counts", cascade_counts)
+        monkeypatch.setattr(ki.decision_lineage, "removal_effects", removal_effects)
         monkeypatch.setattr(ki, "handle_namespace_audit", audit)
         monkeypatch.setattr(ki.marks_read, "marks_for", marks_for)
         # The living sections read stores of their own (test_inspect_living_totals.py).
@@ -2446,3 +2461,81 @@ async def test_a_bad_repo_path_is_refused_with_its_index(stubs: Stubs, path: str
     assert caught.value.extra == {"reason": "bad_repo_path", "index": 1}
     assert caught.value.message.startswith("check_texts[1]: repo_path ")
     assert stubs.calls == {}
+
+
+@pytest.mark.asyncio
+async def test_the_report_counts_the_decisions_the_cascade_handled(stubs: Stubs) -> None:
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert out.cascade is not None
+    assert (out.cascade.retired, out.cascade.deleted, out.cascade.kept) == (3, 1, 2)
+    assert stubs.calls["cascade_counts"] == [("o", "ns")]
+
+
+@pytest.mark.asyncio
+async def test_an_unread_cascade_is_named_in_skipped_and_the_report_still_answers(
+    stubs: Stubs,
+) -> None:
+    stubs.cascade = RuntimeError("down")
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert out.cascade is None
+    assert "cascade: RuntimeError" in out.skipped
+    assert out.documents.live > 0
+
+
+@pytest.mark.asyncio
+async def test_decisions_of_answers_alone_one_entry_per_address_in_request_order(
+    stubs: Stubs,
+) -> None:
+    """Fails when a removal preview reads a section of the namespace, answers out of the
+    order the addresses were sent in, answers an address twice, or drops one that cites no
+    decision."""
+    stubs.effects = {"docs/b.md": (2, 1)}
+    out = await ki.handle_knowledge_inspect(
+        _inp(decisions_of=["docs/b.md", "docs/none.md", "docs/b.md"])
+    )
+    assert set(stubs.calls) == {"removal_effects"}
+    assert stubs.calls["removal_effects"] == [("o", "ns", ["docs/b.md", "docs/none.md"])]
+    assert [
+        (e.source_uri, e.decisions_unfrozen, e.decisions_frozen) for e in out.removal_effects
+    ] == [("docs/b.md", 2, 1), ("docs/none.md", 0, 0)]
+    assert out.listed == [] and out.findings == [] and out.cascade is None
+    assert "listed: not read for removal effects" in out.skipped
+    assert all(line.endswith(": not read for removal effects") for line in out.skipped)
+
+
+@pytest.mark.parametrize(
+    ("fields", "extra", "words"),
+    [
+        (
+            {"source_uri": "docs/a.md"},
+            {"fields": ["decisions_of", "source_uri"]},
+            "do not combine",
+        ),
+        (
+            {"finding": "anchor_broken", "sample_cursor": "abc"},
+            {"fields": ["decisions_of", "finding", "sample_cursor"]},
+            "answered alone",
+        ),
+        (
+            {"check_texts": [{"repo": "acme/app", "repo_path": "a.md", "content": "x"}]},
+            {"fields": ["decisions_of", "check_texts"]},
+            "answered alone",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_decisions_of_with_another_modes_field_is_refused(
+    stubs: Stubs, fields: dict[str, Any], extra: dict[str, Any], words: str
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        await ki.handle_knowledge_inspect(_inp(decisions_of=["docs/b.md"], **fields))
+    assert caught.value.extra == {"reason": "field_combination", **extra}
+    assert words in caught.value.message
+    assert stubs.calls == {}
+
+
+def test_decisions_of_takes_at_most_the_preview_bound() -> None:
+    bound = DECISIONS_OF_MAX
+    _inp(decisions_of=[f"d{i}.md" for i in range(bound)])
+    with pytest.raises(pydantic.ValidationError):
+        _inp(decisions_of=[f"d{i}.md" for i in range(bound + 1)])

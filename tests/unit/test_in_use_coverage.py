@@ -35,8 +35,13 @@ EXEMPT: dict[str, str] = {
         "on the doc_ids it removed, and a later owner's documents carry new ones"
     ),
     "loom.legal_holds": (
-        "a matter and its targets, no document text; the namespace erasure scrubs a "
-        "released hold to its number, and this build places no hold, so none is active"
+        "a matter and its targets, no document text; a namespace with an active hold is "
+        "never removed, and the namespace erasure scrubs a released hold to its number"
+    ),
+    "loom.erasure_hold_waits": (
+        "addresses an erasure waits on, no content; each row finishes when the release runs "
+        "the erasure's remaining steps, and a waiting row's document is a live row of the "
+        "name, which the check reads"
     ),
     # derived
     "loom.chunk_supersessions": _DERIVED,
@@ -72,6 +77,10 @@ EXEMPT: dict[str, str] = {
         "is that namespace's, naming only an address here"
     ),
     "loom.document_link_targets": "the reverse index of loom.document_links, filled by its view",
+    "loom.decision_sources": (
+        "an edge belongs to a decision with the matching memory id, whose rows the lookup "
+        "reads; the cited namespace identifies the document on that edge"
+    ),
     "loom.namespace_snapshots": "counts and the source name of a snapshot; its payload is never stored",
     "loom.llm_response_cache": _DERIVED,
     "loom.code_answers": "an answer cache kept with its index's retired registry row; the memory rows it quotes are read",
@@ -132,6 +141,18 @@ EXEMPT: dict[str, str] = {
 }
 
 PG_EXEMPT: dict[str, str] = {
+    "loom.cursors": (
+        "a document source's sync state (stamps, statuses, counters, upstream ids) and the "
+        "boot copy's record under org ''; each row names the registry source id it was "
+        "written for and every read passes the id of the source it holds, so a later owner "
+        "of the name reads none of an earlier source's state, restored or not, and the "
+        "namespace erasure deletes them"
+    ),
+    "loom.cursor_entries": (
+        "the map entries of a loom.cursors row, read only through that row once its source "
+        "id matches, replaced by the next write of the current source, and deleted with it "
+        "by the namespace erasure"
+    ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",

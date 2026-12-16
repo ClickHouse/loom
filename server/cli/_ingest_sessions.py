@@ -9,7 +9,6 @@ import hashlib
 import math
 import re
 import secrets
-import shlex
 import shutil
 import sys
 import tempfile
@@ -23,12 +22,18 @@ from pathlib import Path
 from typing import Final, Literal, TextIO
 
 from server.cli._client import (
-    NOT_SIGNED_IN,
+    SDK_SERVER_OPTIONS,
     agent_mode,
     connect,
+    given_token_org,
     jwt_claims,
     loom_config,
+    not_signed_in,
+    option,
+    printed_command,
     refused_for_agent,
+    sdk_words,
+    server_shown,
 )
 from server.cli._ingest_extract import Window, extracts, window_body, windows
 from server.cli._ingest_http import (
@@ -116,7 +121,6 @@ _UNDO_ALONE: Final = (
     "select",
     "extract",
 )
-NO_TOKEN = f"ERROR: {NOT_SIGNED_IN}, or pass --token or set LOOM_API_KEY."
 EXPORT_ONLY = "ERROR: --list, --title, --since, --until and --select require a .zip export."
 _SETTING = "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS"
 
@@ -354,6 +358,15 @@ class ImportTarget:
     batch: str
     token: str = field(default="", repr=False)
     profile: str = ""  # the `--profile` the run was given
+    # The org the `--token` the run was given signs for; '' for a run given none.
+    token_flag_org: str = ""
+    # The `--server` and `--profile` a printed `loom call` carries (`sdk_words`).
+    session: tuple[str, ...] = ()
+
+
+def no_token(args: argparse.Namespace) -> str:
+    """What a command that needs a token says when it found none."""
+    return f"ERROR: {not_signed_in(args)}, or pass --token or set LOOM_API_KEY."
 
 
 def _token_org(token: str) -> str:
@@ -375,6 +388,8 @@ def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTar
         batch=batch,
         token=token,
         profile=str(_arg(args, "profile") or ""),
+        token_flag_org=given_token_org(args),
+        session=tuple(sdk_words(args, SDK_SERVER_OPTIONS)),
     )
 
 
@@ -383,15 +398,18 @@ def undo_line(target: ImportTarget) -> str:
     server is always named, since a shell given none resolves its own, from its
     `LOOM_BASE_URL`, its `loom login` session or its config file. The `--profile` is
     named when the import was given one, so the undo signs with that session on its
-    server, and the org when it is not the token's. The line holds no token, and no
+    server, and the org when it is not the token's, or when the import was given
+    `--token`, which the shell of the undo need not resolve, and that token names an org.
+    The line holds no token, no `user:password@` of the server's address, and no
     `--apply`: as printed it counts the batch's turns."""
-    argv = ["loom", "ingest-transcript", "--undo", target.batch, "--namespace", target.namespace]
-    argv += ["--server-url", target.base]
+    argv = ["loom", "ingest-transcript", "--undo", target.batch]
+    argv += option("--namespace", target.namespace)
+    argv += option("--server-url", server_shown(target.base))
     if target.profile:
-        argv += ["--profile", target.profile]
-    if target.org != _token_org(target.token):
-        argv += ["--org", target.org]
-    return "undo: " + shlex.join(argv)
+        argv += option("--profile", target.profile)
+    if target.org != _token_org(target.token) or target.token_flag_org:
+        argv += option("--org", target.org)
+    return "undo: " + printed_command(argv)
 
 
 @dataclass
@@ -533,11 +551,17 @@ def session_export_turns(
 
 
 def recording_off_line(
-    org: str, namespace: str, policy: NamespacePolicy | None, who: Readers | None
+    org: str,
+    namespace: str,
+    policy: NamespacePolicy | None,
+    who: Readers | None,
+    session: Sequence[str] = (),
 ) -> str:
-    """Recording is off: who turns it on, and how."""
+    """Recording is off: who turns it on, and how. The call names its org in a field, so
+    `session` is the `--server` and `--profile` of `sdk_words`."""
     head = f"Record conversations is off for {namespace}, so nothing is stored."
-    call = f"loom call conversation.set_logging org={org} namespace={namespace} enabled=true"
+    fields = [f"org={org}", f"namespace={namespace}", "enabled=true"]
+    call = printed_command(["loom", "call", "conversation.set_logging", *fields], session)
     if policy is not None and policy.own:
         return f"{head} Turn it on: {call}"
     known = (policy.owner_email if policy else "", *(who.admins if who else ()))
@@ -566,7 +590,7 @@ def finish_import(target: ImportTarget, tally: Tally, done: str, *, use_import: 
     went through conversation.import) and the undo line when a turn was written, or may
     have been by the post an error stopped on."""
     if tally.logging_off:
-        print(recording_off_line(target.org, target.namespace, None, None))
+        print(recording_off_line(target.org, target.namespace, None, None, target.session))
         print(f"stopped after {tally.written} turn(s)")
     elif not tally.rc:
         print(done)
@@ -941,7 +965,7 @@ def _read_target(run: _Run) -> int | None:
         return None
     print(f"target: namespace {t.namespace}: {_who(run)}")
     if run.policy is not None and not run.policy.recording:
-        print(recording_off_line(t.org, t.namespace, run.policy, run.who))
+        print(recording_off_line(t.org, t.namespace, run.policy, run.who, t.session))
         _nothing_to_apply(run.args)
         return 0
     return None
@@ -1252,7 +1276,7 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
             full = _apply_session(run, head, info, total)
             if total.rc or total.logging_off:
                 if total.logging_off:
-                    print(recording_off_line(t.org, t.namespace, run.policy, run.who))
+                    print(recording_off_line(t.org, t.namespace, run.policy, run.who, t.session))
                     print(f"stopped after {total.written} turn(s)")
                 return _stopped(run, total, total.rc)
             stored += total.written > before
@@ -1307,7 +1331,7 @@ def run_sessions(
     if not args.dry_run and refused_for_agent(source):
         return 2
     if not args.dry_run and not token:
-        print(NO_TOKEN, file=sys.stderr)
+        print(no_token(args), file=sys.stderr)
         return 2
     if not args.dry_run and not _arg(args, "namespace"):
         return _usage("--apply needs --namespace")
@@ -1401,7 +1425,7 @@ def run_undo(args: argparse.Namespace) -> int:
     if refused_for_agent(source):
         return 2
     if not token:
-        print(NO_TOKEN, file=sys.stderr)
+        print(no_token(args), file=sys.stderr)
         return 2
     target = import_target(args, token, str(args.undo))
     ns, batch = target.namespace, target.batch

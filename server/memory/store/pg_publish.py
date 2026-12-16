@@ -21,7 +21,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import pg, pg_lease, rmt_carry
+from server.core import jobs, pg, pg_lease, rmt_carry
 from server.core.ch_writes import (
     Partition,
     batched_insert_settings,
@@ -64,12 +64,6 @@ async def read_partitions() -> dict[str, Partition | None]:
     )
     keys = {str(r["name"]): str(r["partition_key"]) for r in rows}
     return {t: partition_of(keys.get(t, "")) for t in SENT_TABLES}
-
-
-def blocks(rows: list[dict[str, Any]], partition: Partition | None) -> list[list[dict[str, Any]]]:
-    """`rows` in one insert, or for a partitioned table in blocks of at most 100
-    partitions (`partition_blocks`)."""
-    return [rows] if partition is None else partition_blocks(rows, partition)
 
 
 class WriterNotWired(RuntimeError):
@@ -127,11 +121,13 @@ async def commit(
     idempotent: bool = False,
     publisher_lease: bool = True,
     refuse_values: bool = False,
+    caused: Sequence[jobs.Spec] = (),
 ) -> Committed:
     """The commit alone; `publish` sends it. `idempotent`: these are the op's own rows,
     which the request's idempotency key records as committed (another write the request
     makes is not the op's answer).
     `publisher_lease` False: nobody publishes it here, so the delivery worker may at once.
+    `caused`: the jobs the rows cause, enqueued in the commit.
 
     A batch the namespace review rule judges holds its organisation's policy generations
     from before the read of the rule to the commit. A rule turned on in between moves
@@ -169,6 +165,7 @@ async def commit(
             idempotency=idempotency.bound_key() if idempotent else None,
             publisher_lease=publisher_lease,
             refuse_values=refuse_values,
+            caused=caused,
         )
     except AdmissionMoved as moved:
         # Generations the caller captured are the caller's to capture again.
@@ -212,24 +209,25 @@ async def publish_rows(
     partitions: Mapping[str, Partition | None] | None = None,
     held: int = 0,
 ) -> BaseException | None:
-    """The memory rows and the audit rows of these deliveries into ClickHouse, then
-    each target cleared under its holder's token, but those of `held`, which the caller
-    clears (a publication lane's memory rows, once its confirm). The audit rows are
-    already durable in Postgres: an audit row ClickHouse refuses stays owed and does not
-    fail a request's publish (the delivery worker sends it again); a memory row it
-    refuses fails the call; the audit rows' error is returned, for the delivery worker to
-    count once its search documents are in (LOOM_PG_DELIVERY_MAX_ATTEMPTS). `retried`:
-    an earlier attempt may have stored some of the audit rows, which are not inserted
-    again. `partitions`: a partitioned table's rows go in blocks (`blocks`)."""
+    """The memory rows and the audit rows of these deliveries into ClickHouse, then each
+    target cleared under its holder's token, but those of `held`, which the caller clears (a
+    publication lane's memory rows, once its confirm). The memory rows' send is a
+    delivery's, which takes no fence (`insert_memory_versions`). The audit rows are already
+    durable in Postgres: an audit row ClickHouse refuses stays owed and does not fail a
+    request's publish (the delivery worker sends it again); a memory row it refuses fails
+    the call; the audit rows' error is returned, for the delivery worker to count once its
+    search documents are in (LOOM_PG_DELIVERY_MAX_ATTEMPTS). `retried`: an earlier attempt
+    may have stored some of the audit rows, which are not inserted again. `partitions`: a
+    partitioned table's rows go in blocks (`partition_blocks`)."""
     ch = ch or _default_client()
     split = partitions or {}
 
     async def memory_rows() -> None:
-        for block in blocks([dict(r) for r in rows], split.get("memory")):
+        for block in partition_blocks([dict(r) for r in rows], split.get("memory")):
             await insert_memory_versions(block, ch=ch, published=True)
 
     async def audit_rows() -> None:
-        for block in blocks([dict(a) for a in audits], split.get("audit_log")):
+        for block in partition_blocks([dict(a) for a in audits], split.get("audit_log")):
             await insert_audit_rows(block, ch=ch, retried=retried)
 
     with pg_lease.leased(deadline):
@@ -262,14 +260,14 @@ async def retire_old_vectors(
     """Retire the vectors below each row's version, which its delivery owes
     (`OLD_VECTORS`), under the lease ending at `deadline`, and clear the target once they
     are in. The tombstones hold no text (`retire_vectors_for_keys(bare=True)`): a
-    redaction can purge the key while one is in flight."""
+    redaction can purge the key while one is in flight. A delivery's send: no fence."""
     from server.core.ch import sequential_reads
     from server.memory.store.embeddings import retire_vectors_for_keys
 
     # A retirement reads first: on a replica that has what landed before it.
     with pg_lease.leased(deadline), sequential_reads():
         await retire_vectors_for_keys(
-            [(identity_key(r), int(r["version"])) for r in rows], ch=ch, bare=True
+            [(identity_key(r), int(r["version"])) for r in rows], ch=ch, bare=True, delivered=True
         )
     await pg_memory.complete(seqs, pg_memory.OLD_VECTORS, tokens=tokens)
 

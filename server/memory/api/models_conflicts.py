@@ -18,10 +18,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.operations.base import MCP_HIDDEN
-from server.operations.read_projection import ProjectedRow
+from server.operations.read_projection import ProjectedRow, project
 
 # What settles a marked conflict; `conflicts.propose_revision` suggests only these.
 SettleDecision = Literal["revise", "contract", "allow"]
@@ -50,7 +51,11 @@ class ConflictsListInput(BaseModel):
     fields: list[str] | None = None
 
 
-class _ConflictRow(ProjectedRow):
+class _ConflictRow(ProjectedRow, DecisionTrustOptional):
+    @model_serializer(mode="wrap")
+    def _project_trust(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return project(without_unset_trust(handler(self), self), self._projection)
+
     memory_id: str
     memory_key: str
     memory_type: str

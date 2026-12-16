@@ -8,6 +8,7 @@ import {
   CAUSE_WORDS,
   causeBy,
   causeWords,
+  conflictsLine,
   holdErrorCopy,
   holdLink,
   letGoSentence,
@@ -17,6 +18,7 @@ import {
   placeHoldItems,
   runSentences,
   usePlacement,
+  waitingDeletions,
 } from "./legalHolds";
 
 vi.mock("../api/legalHolds", async (importOriginal) => ({
@@ -101,6 +103,36 @@ describe("cause words", () => {
     expect(causeBy("rule")).toBe("by an exclusion rule");
     expect(causeWords("something_new")).toBe("something_new");
     expect(causeBy("something_new")).toBe("for privacy");
+  });
+});
+
+describe("waitingDeletions", () => {
+  it("totals the causes above 0 and words each, by the source's kind when given", () => {
+    const counts = { retention: 2, store_deleted: 1, rule: 0 };
+    expect(waitingDeletions(counts)).toEqual({
+      total: 3,
+      byCause: "retention passed 2, deleted at the source 1",
+    });
+    expect(waitingDeletions(counts, "recording").byCause).toBe("retention passed 2, deleted at Zoom 1");
+  });
+
+  it.each([undefined, null, {}])("counts nothing for %j", (counts) => {
+    expect(waitingDeletions(counts)).toEqual({ total: 0, byCause: "" });
+  });
+});
+
+describe("conflictsLine", () => {
+  it("words the documents past their source's retention, and nothing at 0 or unread", () => {
+    expect(conflictsLine({ conflicts: { past_retention: 3 }, documents: 31 })).toBe(
+      "3 of these documents are past their source's retention. The hold keeps them until it is released; then they are deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 1 }, documents: 1 })).toBe(
+      "This document is past its source's retention. The hold keeps it until it is released; then it is deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 1 }, documents: 4 })).toMatch(/^1 of these documents is past/);
+    expect(conflictsLine({ conflicts: { past_retention: 0 }, documents: 4 })).toBe("");
+    expect(conflictsLine({ conflicts: null, documents: 4 })).toBe("");
+    expect(conflictsLine({ documents: 4 })).toBe("");
   });
 });
 

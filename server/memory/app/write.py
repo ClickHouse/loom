@@ -110,8 +110,8 @@ def _guard_existing_row(
     first, then the pin: a pinned row is never evicted by a write that does not itself pin —
     409 PINNED_CONFLICT, the same refusal a close write against a pinned peer gets, applied
     also to the same key the peer search excludes. memory.update (keeps the pin) and
-    memory.pin (re-pins) are the explicit ways to change a pinned value. A dry run answers
-    the refusal as a verdict instead of raising.
+    memory.set with pinned=true (re-pins) are the explicit ways to change a pinned value.
+    A dry run answers the refusal as a verdict instead of raising.
     """
     assert_own_row(existing, op="memory.set")  # a code-namespace member's own rows
     if existing is None:
@@ -137,7 +137,7 @@ def _guard_existing_row(
             "message": (
                 f"memory.set: {input.memory_key!r} is pinned; a write that does not "
                 "pin never replaces it. Change it with memory.update (keeps the pin) "
-                "or memory.pin (re-pins), or store the new fact under its own key."
+                "or memory.set with pinned=true (re-pins), or store the new fact under its own key."
             ),
             "pinned_blocker_id": blocker,
             "peer_ids": [blocker],
@@ -160,7 +160,7 @@ def _pinned_dry_run_output(
         conflict_verdict="rejected",
         next=(
             f"verdict=rejected: {input.memory_key!r} is pinned; change it with "
-            "memory.update or memory.pin."
+            "memory.update or memory.set with pinned=true."
         ),
         noop=True,
         dry_run=True,

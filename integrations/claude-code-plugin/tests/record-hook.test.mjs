@@ -31,6 +31,8 @@ import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { agentLine, confirmationText } from "../lib/session-switches.mjs";
 import { writeRecording } from "../lib/recording.mjs";
+import { askedDecisionsNotice } from "../lib/asked-decisions.mjs";
+import { onceNotice } from "../lib/attention.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HOOK = path.join(root, "hooks", "loom-record.mjs");
@@ -260,6 +262,37 @@ test("a tool call's hook returns while the server has answered nothing, and the 
     await arrived(loom, ["observe.record"]);
     // The payload stays on disk only while the scripts are at work on it.
     assert.ok(await until(() => handedOff(box).length === 0), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a shell call that runs the listing script posts no observation; the next tool call does", async () => {
+  const box = sandbox();
+  const loom = await heldLoom({ now: ["observe.record"] });
+  try {
+    const hookEnv = env(box, loom.url, { LOOM_MODE: "both" });
+    // The loom-runs skill's call: its output is the person's runs and questions.
+    const listing =
+      'LR="${CLAUDE_PLUGIN_ROOT:-$(ls -d ~/.codex/plugins/cache/loom/loom/*/ 2>/dev/null | sort -V | tail -1)}"; ' +
+      'LU="${LR%/}/bin/loom-runs.mjs"; LN="${LR%/}/bin/loom-node"; sh "$LN" "$LU" list';
+    const listed = await runLauncher(
+      ["PostToolUse"],
+      hookEnv,
+      payload("PostToolUse", box, {
+        tool_input: { command: listing },
+        tool_response: { stdout: "Your active Loom runs" },
+      }),
+    );
+    assert.deepEqual(listed, { code: 0, stdout: "", stderr: "" });
+    await runLauncher(["PostToolUse"], hookEnv, payload("PostToolUse", box));
+    await arrived(loom, ["observe.record"]);
+    assert.ok(await quiet(box), `left behind: ${handedOff(box)}`);
+    const observed = loom.bodies.filter((b) => b.op === "observe.record").map((b) => b.raw);
+    assert.equal(observed.length, 1);
+    assert.match(observed[0], /npm test/);
+    assert.ok(!loom.bodies.some((b) => b.raw.includes("loom-runs.mjs") || b.raw.includes("Your active Loom runs")));
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -2587,6 +2620,119 @@ test("a question's permission prompt adds nothing to the wait its PreToolUse not
     assert.deepEqual(prompt, { code: 0, stdout: "", stderr: "" });
     assert.deepEqual(handedOff(box), []);
     assert.deepEqual(fs.readFileSync(markerFile(box)), before);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+// The person's answer to the agent's question, recorded beside the report
+// that clears the wait (lib/asked-decisions.mjs).
+const ASKED = JSON.parse(
+  fs.readFileSync(path.join(root, "tests/fixtures/hook-payloads/claude-code/ask-user-question-answered.json"), "utf8"),
+);
+const askedCall = (box, event) =>
+  payload(event, box, {
+    tool_name: "AskUserQuestion",
+    tool_input: ASKED.tool_input,
+    tool_use_id: ASKED.tool_use_id,
+    ...(event === "PostToolUse" ? { tool_response: ASKED.tool_response } : {}),
+  });
+const decisions = (loom) => loom.bodies.filter((b) => b.op === "decision.record").map((b) => JSON.parse(b.raw));
+
+/** Ask and answer once; resolves the reports and the decisions the copy sent. */
+async function askAndAnswer(box, loom, hookEnv) {
+  loom.bodies.length = 0;
+  for (const event of ["PreToolUse", "PostToolUse"]) {
+    const r = await runLauncher([event], hookEnv, askedCall(box, event));
+    assert.equal(r.code, 0, r.stderr);
+  }
+  await until(() => reports(loom).some((body) => body.waiting === ""));
+  await recorded(box);
+  // The copy sends its decisions beside the report: give them time to land.
+  await new Promise((r) => setTimeout(r, 300));
+  return { reports: reports(loom), decisions: decisions(loom) };
+}
+
+test("an answered question is recorded as a decision beside the report that clears its wait", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    writeRecording(loom.url, "acme", "agent-test", true, { tmp: box.tmp });
+    const sent = await askAndAnswer(box, loom, env(box, loom.url));
+    assert.ok(sent.reports.some((body) => body.waiting === "asked_in_session"));
+    await until(() => decisions(loom).length === 2);
+    const [first, second] = decisions(loom);
+    assert.deepEqual(
+      [first.scenario, first.outcome, first.answered_via, first.run_id, first.session_id, first.decision_maker],
+      ["Which parser should the fix target?", "YAML", "in_session", `cc-${SESSION}`, "-", ""],
+    );
+    assert.deepEqual(
+      [first.org, first.namespace, first.category, first.stage],
+      ["acme", "agent-test", "question", "decided"],
+    );
+    assert.equal(second.outcome, "JSON; YAML");
+    assert.equal("user_id" in first, false);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("while recording reads off, an answer waits for the notice; the code mode and the option record none", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    writeRecording(loom.url, "acme", "agent-test", false, { tmp: box.tmp });
+    const held = await askAndAnswer(box, loom, env(box, loom.url));
+    assert.ok(held.reports.length > 0);
+    assert.deepEqual(held.decisions, []);
+    // A session start told the person once in this scope.
+    const notice = askedDecisionsNotice({
+      recording: false,
+      namespace: "agent-test",
+      client: "claude-code",
+      memory: true,
+      ledger: true,
+      env: {},
+    });
+    assert.ok(
+      onceNotice(notice, { scopeKey: `${loom.url}|acme|agent-test`, durable: path.join(box.home, ".loom", "state") }),
+    );
+    await askAndAnswer(box, loom, env(box, loom.url));
+    assert.ok(await until(() => decisions(loom).length === 2), `seen: ${loom.ops.join(", ")}`);
+    // The code plane alone, or the capture turned off: the report, no decision.
+    for (const extra of [codeMode(loom.url), { CLAUDE_PLUGIN_OPTION_CAPTURE_ASKED_DECISIONS: "false" }]) {
+      const quiet = await askAndAnswer(box, loom, env(box, loom.url, extra));
+      assert.ok(quiet.reports.some((body) => body.waiting === ""));
+      assert.deepEqual(quiet.decisions, []);
+    }
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("off the record, an answered question sends only the report that clears its wait", async () => {
+  const box = sandbox();
+  offRecord(box);
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    writeRecording(loom.url, "acme", "agent-test", true, { tmp: box.tmp });
+    const sent = await askAndAnswer(box, loom, env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off" }));
+    onlyMarks(loom);
+    assert.deepEqual(sent.decisions, []);
+    assert.deepEqual(
+      loom.bodies.map((b) => b.op),
+      sent.reports.map(() => "run.progress"),
+    );
+    assert.equal(sent.reports.at(-1).waiting, "");
   } finally {
     await loom.close();
     await removeSandbox(box);

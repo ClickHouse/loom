@@ -44,6 +44,7 @@ from server.code.domain.index.state import (
     STAGE_KEY,
 )
 from server.core.background import gather_or_cancel
+from server.core.ch import sequential_reads
 from server.core.errors import error_kind
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
@@ -173,14 +174,14 @@ def restrict_dir(path: str) -> None:
 
 
 def restrict_entry(cfg: Any) -> None:
-    """`repo_dir_mode` on the entry's bare mirror and on every compiler-tier checkout it may
-    have (`checkout_for` each producer). Sync: callers run it in a thread."""
-    from server.code.app.index.producer_inference import PRODUCERS
+    """`repo_dir_mode` on the entry's bare mirror and on every compiler tier's checkout
+    (`checkout_for` each tier producer). Sync: callers run it in a thread."""
+    from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
     from server.code.domain.index.repos import checkout_for
 
     restrict_dir(cfg.git_dir)
     if cfg.scip_checkout_dir or settings.code_scip_checkout_dir:
-        for producer in PRODUCERS:
+        for producer in TIER_PRODUCERS:
             restrict_dir(checkout_for(cfg, producer))
 
 
@@ -833,7 +834,11 @@ async def _finish(repo: Any, org: str, ns: str, head: str, total: int) -> str:
 
 
 async def _write_embed_stage(repo: Any, org: str, ns: str, **detail: Any) -> str:
-    embeddable, embedded = await repo.chunk_embed_coverage(org, ns)
+    """The stage the vector coverage gives, `ready` or `embedding`, written. The coverage is
+    read with sequential consistency: a replica that has not seen the writes of the last
+    slice or backfill shows no chunks, which would count as full coverage."""
+    with sequential_reads():
+        embeddable, embedded = await repo.chunk_embed_coverage(org, ns)
     coverage = embedding_coverage(embeddable, embedded)
     reached = "ready" if is_searchable(coverage) else "embedding"
     await set_stage(
@@ -849,11 +854,36 @@ async def _write_embed_stage(repo: Any, org: str, ns: str, **detail: Any) -> str
     return reached
 
 
+async def enter_embedding(repo: Any, org: str, ns: str) -> bool:
+    """A full backfill has ended its index phase: an entry still `queued` is `embedding`
+    from here. Written BEFORE the first watermark, so a run that ends after the watermark
+    leaves a stage `maybe_finish_embedding` finishes; a `queued` entry with a watermark
+    and no such write is what an older build's `--limit` sample leaves, and no pass may
+    certify it. Any other stage is left to its writer. Returns whether the entry is
+    `embedding` now, moved here or already there.
+
+    The stage is read with sequential consistency: a replica that has not seen the
+    `queued` row of a new entry yet answers with no stage, the run would then write the
+    watermark over it, and no pass moves a `queued` entry that has a watermark."""
+    with sequential_reads():
+        stage = await repo.get_state(org, ns, STAGE_KEY)
+    if stage == "queued":
+        await set_stage(repo, org, ns, "embedding")
+        return True
+    return bool(stage == "embedding")
+
+
+async def settle_embedding_stage(repo: Any, org: str, ns: str) -> str:
+    """The stage a full backfill ends on once its watermark is written: `ready` or
+    `embedding`, from the vector coverage."""
+    return await _write_embed_stage(repo, org, ns)
+
+
 async def maybe_finish_embedding(cfg: Any, repo: Any) -> str:
     """Called by the ingest pass for a self-service entry whose first index is
     built: while the stage is `embedding`, re-read the coverage and either
-    move to `ready` or refresh the percentage the card shows. Returns the
-    stage after the call ("" when the entry is not in that stage)."""
+    move to `ready` or refresh the percentage the card shows. Returns the stage
+    after the call ("" when the entry is not in that stage)."""
     stage = await repo.get_state(cfg.org, cfg.namespace, STAGE_KEY)
     if stage != "embedding":
         return ""

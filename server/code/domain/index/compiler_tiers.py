@@ -3,10 +3,11 @@
 Each compiler-tier producer keeps its own watermark in `code_index_state`
 (`watermark_key_for` in code_scip_apply: scip-clang advances `scip_commit`,
 scip-typescript `scip_commit_ts`, scip-go `scip_commit_go`, scip-python
-`scip_commit_py`). Reading the C++ and Python keys by name would make a TypeScript or Go
-repository report a tier it does not run and hide the one it does. This table is the one
-place that says, per producer, which key to read, what to call it and which workers move
-it; the status handler and the UI's Health tab read it.
+`scip_commit_py`, scip-java `scip_commit_jvm`). Reading the C++ and
+Python keys by name would make a TypeScript or Go repository report a tier it does not
+run and hide the one it does. This table is the one place that says, per producer, which
+key to read, what to call it and which workers move it; the status handler and the UI's
+Health tab read it.
 """
 
 from __future__ import annotations
@@ -23,6 +24,9 @@ class TierSpec(NamedTuple):
     watermark_key: str
     workers: tuple[str, ...]
     note: str
+    # What code.index_status says of the tier while its worker is switched off, in place
+    # of the text that asks for the switch: for a worker off by default on purpose.
+    off_note: str = ""
 
 
 # Order is the order the cards are shown in when several tiers are live.
@@ -59,8 +63,23 @@ TIERS: tuple[TierSpec, ...] = (
         ("code_scip_py_delta", "code_scip_apply"),
         "Per-merge delta in the tier's working tree; a first run indexes the tree.",
     ),
+    TierSpec(
+        "jvm",
+        "scip-java",
+        "Java / Scala",
+        "scip_commit_jvm",
+        ("code_scip_jvm_delta", "code_scip_apply"),
+        "Per-merge delta in the tier's working tree, a Maven build per module; a first run "
+        "indexes the tree. Uploads through code.scip_ingest move it too.",
+        "scip-java's worker is off by default in this release "
+        "(LOOM_CODE_SCIP_JVM_DELTA_ENABLED): turned on, it runs the repository's Maven build "
+        "on every merge and downloads every dependency on each pass.",
+    ),
 )
 WATERMARK_KEYS: tuple[str, ...] = tuple(t.watermark_key for t in TIERS)
+# Every compiler tier's producer: the loops over the checkouts an entry may have
+# (checkout_for each) walk these.
+TIER_PRODUCERS: tuple[str, ...] = tuple(t.producer for t in TIERS)
 
 # The source files each producer emits documents for. An entry can run more than one
 # tier (Python and TypeScript in one repository); compiler rows carry no producer
@@ -84,6 +103,7 @@ SUFFIXES: dict[str, tuple[str, ...]] = {
     "typescript": (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
     "go": (".go",),
     "python": (".py", ".pyi"),
+    "jvm": (".java", ".scala"),
 }
 
 
@@ -162,6 +182,7 @@ def _value(state: IndexState, key: str) -> str:
 __all__ = [
     "SUFFIXES",
     "TIERS",
+    "TIER_PRODUCERS",
     "WATERMARK_KEYS",
     "TierSpec",
     "compiler_tiers",

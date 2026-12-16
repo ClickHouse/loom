@@ -384,12 +384,14 @@ def test_skills_find_the_codex_plugin_root_under_the_loom_marketplace() -> None:
         assert glob.startswith(".codex/plugins/cache/loom/loom/*/"), f"{path}: {glob}"
 
 
-def test_loom_switch_skill_is_user_only() -> None:
-    """No model invokes the switch skill on its own, under either host: Claude
-    Code reads `disable-model-invocation`, Codex reads `agents/openai.yaml`.
-    A switch is the person's, never the agent's."""
+@pytest.mark.parametrize("name", ["loom-switch", "loom-runs"])
+def test_user_only_skills_are_user_only(name: str) -> None:
+    """No model invokes these skills on its own, under either host: Claude Code
+    reads `disable-model-invocation`, Codex reads `agents/openai.yaml`. A switch
+    is the person's, never the agent's, and the runs listing puts other runs'
+    data into the context only when the person asks for it."""
     for root in (CLAUDE, CODEX):
-        skill = root / "skills" / "loom-switch"
+        skill = root / "skills" / name
         text = (skill / "SKILL.md").read_text()
         front = text.split("\n---\n", 1)[0]
         assert re.search(r"^disable-model-invocation: true$", front, re.MULTILINE), root.name

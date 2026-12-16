@@ -208,6 +208,9 @@ export function isProxyMode(): boolean {
 
 export interface WhoAmI {
   authenticated: boolean;
+  /** The server's read limits, including for a token a proxy supplies. */
+  read_scope?: "own_user" | "own_session";
+  read_user_pinned?: boolean;
   subject?: string;
   org?: string;
   namespaces?: string[];
@@ -259,6 +262,8 @@ export interface FactScopeFields {
 export interface MemoryListEntry extends FactScopeFields {
   version_text?: string;
   memory_key: string;
+  /** The row's id; absent from a server a release behind. */
+  memory_id?: string;
   memory_type: string; // semantic/episodic/procedural/preference + custom types
   confidence: number;
   version: number;
@@ -636,7 +641,7 @@ async function send(
  *  that is not JSON (a proxy's page in place of Loom's answer) is an ApiError that says so,
  *  not the parser's words: the dashboard passes a SyntaxError through only for text the
  *  person typed or a file they picked. */
-async function readJson<T>(r: Response): Promise<T> {
+export async function readJson<T>(r: Response): Promise<T> {
   try {
     const body: unknown = await r.json();
     observe(body);
@@ -707,9 +712,134 @@ export async function countMemories(id: Identity, opts: RequestOpts = {}): Promi
   return r.total ?? 0;
 }
 
+/** Where a decision came from: a meeting transcript, a Slack thread or channel-day, any
+ *  other document, or `decision.record` by an agent or a person. */
+export type DecisionOrigin = "meeting" | "chat" | "document" | "recorded";
+
+/** A mined decision's outcome quote as the document holds it, with the turn it was said in
+ *  (`QuoteOut`). Offsets count from the start of the turn's own recording file. */
+export interface DecisionQuote {
+  text: string;
+  /** null when the document has no turn map or the quote was not located. */
+  turn_id: number | null;
+  /** '' when unknown. */
+  speaker: string;
+  offset_start_ms: number | null;
+  offset_end_ms: number | null;
+  said_at: string | null;
+  /** The chat message's own link; '' for meetings. */
+  permalink: string;
+  /** 1-based; 0 for chat, a Meet export and a quote with no turn. */
+  recording_file: number;
+  /** 0 when not known. */
+  recording_files: number;
+  /** "12:34 into the recording", "0:05 into recording 2 of 2", "12:34 into the meeting";
+   *  '' with no offset. The one offset text a surface prints. */
+  offset_text: string;
+  /** The recording's share link (opens at its start), the transcript's own link, or the
+   *  chat message; '' when none is known or the document's namespace is not readable. */
+  link: string;
+  /** What `link` opens; '' with no link. A meeting whose recording link is not kept links
+   *  its transcript, where no offset applies. */
+  link_kind: "recording" | "transcript" | "chat" | "";
+  time_precision: "turn" | "marker" | "section";
+  /** "10:00–15:00" for a quote with no turn in a meeting with one recording file; else ''. */
+  section_window: string;
+}
+
+/** A word of a meeting decision to check against the recording. */
+export interface DecisionCheckFlag {
+  category: "number" | "name" | "term" | "term_near";
+  text: string;
+  field: "outcome" | "reasoning" | "scenario" | "alternatives" | "quote";
+  quote_index: number | null;
+  char_start: number;
+  char_end: number;
+  offset_ms: number | null;
+  said_at: string | null;
+  suggestion: string;
+  reviewed: boolean;
+}
+
+/** A person who confirmed a decision's current content (`ConfirmedBy`). */
+export interface DecisionConfirmer {
+  /** `human:<subject>`, case-folded; `human:<erased>` once a user erasure reached them. */
+  actor: string;
+  at: string;
+  /** Their verified email was on the item's participant list. */
+  participant: boolean;
+}
+
+/** Whether a person stands behind a decision at its current content, folded from its
+ *  review records (`Confirmation`). */
+export interface DecisionConfirmation {
+  /** corrected: the current content is a reviewer's correction. */
+  state: "unconfirmed" | "confirmed" | "corrected";
+  /** Newest first, one entry per person. */
+  by: DecisionConfirmer[];
+  /** A service account checked the current content; not a confirmation. */
+  process_checked: boolean;
+  /** A person confirmed an earlier content. */
+  stale_review: boolean;
+  /** A steward asked for evidence after the newest confirmation. */
+  needs_evidence: boolean;
+  /** The standing mark that keeps the decision out; null when none stands. */
+  marked_wrong: { actor: string; at: string } | null;
+}
+
+/** One review record of a decision, served with `include_reviews` (`ReviewEntry`). */
+export interface DecisionReview {
+  review_id: string;
+  /** confirm | correct | reject | withdraw | cleared | process_checked | needs_evidence */
+  action: string;
+  /** decision.review | memory.verify | stewardship.review | upgrade */
+  via: string;
+  actor: string;
+  at: string;
+  participant: boolean;
+  /** A correction's changed field names; ["as_admin"] on an admin's withdraw. */
+  fields: string[];
+  /** A correction's text before and after it; null when that version is no longer kept. */
+  before: string | null;
+  after: string | null;
+  /** Served to writers of the namespace only; '' otherwise. */
+  reason: string;
+  note: string;
+  /** A withdraw's undone review_id. */
+  withdraws: string;
+}
+
+/** The fields a decision row carries on a read by key or by id; absent on every other row
+ *  and from a server a release behind. */
+export interface DecisionTrustFields {
+  origin?: DecisionOrigin;
+  confirmation?: DecisionConfirmation;
+  /** The review records, oldest first, on a read with `include_reviews`. */
+  reviews?: DecisionReview[] | null;
+  check_flags?: DecisionCheckFlag[];
+  /** The outcome quote of a mined decision; null for a recorded one. */
+  quote?: DecisionQuote | null;
+  /** The document the decision was mined from was removed while a person kept the
+   *  decision. */
+  source_gone?: boolean;
+  /** On a read of one decision: the review actions (decision.review) the caller may take,
+   *  absent from a server a release behind. */
+  review_actions?: string[];
+  /** action -> why it is closed to the caller, for the actions shown closed. */
+  review_refusals?: Record<string, string>;
+  /** action -> the sentence a person reads for that refusal; the dashboard has none of
+   *  its own. */
+  review_refusal_text?: Record<string, string>;
+  /** One of the caller's verified emails is on the meeting's or Slack conversation's
+   *  participant list. */
+  caller_participant?: boolean;
+  /** The action of the caller's standing review: "confirm", "correct" or "" for none. */
+  caller_review?: string;
+}
+
 /** Wire shape returned by /v1/memory.get. `found=false` means the row
  *  doesn't exist; gate on it before reading the other fields. */
-export interface MemoryDetail extends FactScopeFields {
+export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   found: boolean;
   memory_id?: string;
   value: unknown;
@@ -901,7 +1031,7 @@ export interface EventRef {
 /** One memory by its org-wide id (`memory.get_by_id`), the shape a conflict's
  *  `conflict_with` names its peer by. `found` is false when no live row carries the id
  *  or the caller cannot read its namespace. */
-export interface MemoryById {
+export interface MemoryById extends DecisionTrustFields {
   found: boolean;
   content_sha256?: string;
   memory_id: string;
@@ -1139,37 +1269,6 @@ export async function getBudgetStatus(
 
 export type Visibility = "private" | "public";
 
-export interface SelfSignupResponse {
-  token: string;
-  namespace: string;
-  // Personal namespace + the explicit one — what the user now owns.
-  namespaces: string[];
-  org: string;
-  subject: string;
-  expires_at: string | null;
-}
-
-// Password sign-in: classic email-or-namespace + password → JWT.
-export interface LoginResponse {
-  token: string;
-  subject: string;
-  org: string;
-  namespaces: string[];
-  expires_at: string | null;
-}
-
-/** `org`: the org whose account signs in; empty for the org host's, else the default org. */
-export async function loginWithPassword(identifier: string, password: string, org = ""): Promise<LoginResponse> {
-  const r = await fetch("/v1/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(org ? { identifier, password, org } : { identifier, password }),
-    signal: boundedSignal(),
-  });
-  if (!r.ok) throw await apiErrorFromResponse(r);
-  return readJson(r);
-}
-
 // Admin claim-release: revoke the grants on a namespace whose owner lost their token and
 // deactivate it. The name stays reserved.
 export interface ClaimReleaseResponse {
@@ -1177,27 +1276,6 @@ export interface ClaimReleaseResponse {
   namespace: string;
   previous_owner: string;
   grants_revoked: number;
-}
-
-/** Mint a JWT for a chosen namespace. Returns 404 if LOOM_SELF_SIGNUP=off. */
-export async function selfSignup(
-  namespace: string,
-  opts: { org?: string; ttl_days?: number; email?: string; password?: string } = {},
-): Promise<SelfSignupResponse | null> {
-  const body: Record<string, unknown> = { namespace };
-  if (opts.org) body["org"] = opts.org;
-  if (opts.ttl_days) body["ttl_days"] = opts.ttl_days;
-  if (opts.email) body["email"] = opts.email;
-  if (opts.password) body["password"] = opts.password;
-  const r = await fetch("/v1/auth/self-signup", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: boundedSignal(),
-  });
-  if (r.status === 404) return null; // self-signup disabled
-  if (!r.ok) throw await apiErrorFromResponse(r);
-  return readJson(r);
 }
 
 export interface MyNamespaceEntry {
@@ -1446,7 +1524,7 @@ export interface JoinResponse {
 
 export type CodeId = { org: string; namespace: string };
 // Every reader of the shared repository list — the Repositories page, its cards, the
-// bell, Setup — reads these; two keys (scip_py_lag, has_maintainer) nothing reads stay on
+// bell, Setup, the review brief drawer — reads these; two keys (scip_py_lag, has_maintainer) nothing reads stay on
 // the server. `tier_health` and `documents` are not named: the server always sends them,
 // and a replica of the build before either, during a rolling upgrade, refuses a field it
 // does not have.
@@ -1478,6 +1556,7 @@ const CODE_REPOS_FIELDS = [
   "embedding_coverage",
   "searchable",
   "docs_namespace",
+  "primary_namespace",
   "bound_trackers",
 ];
 /** `code.repos` as the Repositories page reads it: the rows, and whether the page adds and
@@ -1564,3 +1643,4 @@ export * from "./api/facts";
 export * from "./api/tracker";
 export * from "./api/assistant";
 export * from "./api/skills";
+export * from "./api/signIn";

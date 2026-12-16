@@ -275,10 +275,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
-    # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`).
+    # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
+    # learnings page deletes by key from one of the two learnings tables.
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
+        ("_delete_by_keys", "DELETE FROM", "{table}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -296,6 +298,15 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_graph", "DELETE FROM", "{table}"): 1,
         ("delete_links", "DELETE FROM", "{table}"): 1,
         ("delete_after_graph", "DELETE FROM", "{table}"): 1,
+    },
+    # The older versions of a hold released scrubbed, by literal (hold number, version).
+    "server/knowledge/store/legal_holds.py": {
+        ("delete_older_versions", "DELETE FROM", "{TABLE}"): 1
+    },
+    # A namespace erasure's source controls, changes and kept items, over the fixed list of
+    # those three tables.
+    "server/knowledge/store/source_controls.py": {
+        ("delete_namespaces", "DELETE FROM", "{table}"): 1
     },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
@@ -404,9 +415,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("in_database_sql", "INSERT INTO", "loom.{table}"): 1,
         ("delete_off_model", "DELETE FROM", "loom.{table}"): 1,
     },
-    # The link table, or the event refs table the same sweep and drop are given.
+    # The link table, or the event refs table the same sweep and drop are given, in each
+    # mode.
     "server/memory/store/code_links.py": {
         ("_drop_unlinkable", "DELETE FROM", "{table}"): 1,
+        ("_drop_unlinkable_pg", "DELETE FROM", "{table}"): 1,
     },
     # Any plane's RMT table whose old tombstones a sweep or purge leg pages.
     "server/core/tombstone_purge.py": {("purge_tombstones", "DELETE FROM", "{table}"): 1},

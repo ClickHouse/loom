@@ -32,7 +32,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
     "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
-    "knowledge.source.update": {"repo": "", "members_notified": ""},
+    "knowledge.source.update": {"repo": "", "members_notified": "", "read_again": ""},
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
     # `replaces_linked`. `change_note` and `expected_draft_sha256` change no answer field
@@ -66,12 +66,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
         "check_texts": "",
+        "decisions_of": "",
         "document_budget_bytes": "",
         "finding": "",
         "sample_cursor": "",
         "section_budget_bytes": "",
     },
     "knowledge.list": {
+        "deleted_only": "",
         "delimiter": "",
         "exclude_replaced": "",
         "has_open_draft": "",
@@ -112,6 +114,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # A server a release behind answers every hit, whatever its date, and names the date
+    # window in `ignored_args`.
+    "memory.search": {"since": "", "until": ""},
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
@@ -123,7 +128,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
     "run.active": {"my_repos": "", "pr_number": ""},
-    "search.query": {"include_turns": ""},
+    # A window, as for memory.search; `include_turns` as for knowledge.search.
+    "search.query": {"include_turns": "", "since": "", "until": ""},
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},

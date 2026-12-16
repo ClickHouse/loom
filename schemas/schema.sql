@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 256 tables + 6 views + 26 materialized views.
+-- Counts: 261 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (256)
+-- Tables (261)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1921,6 +1921,34 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, dataset_id, doc_version)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 1024;
 
+-- loom.decision_reviews
+CREATE TABLE IF NOT EXISTS loom.decision_reviews
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `memory_id` UUID,
+    `at` DateTime64(3, 'UTC'),
+    `review_id` String,
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `memory_key` String,
+    `action` LowCardinality(String),
+    `via` LowCardinality(String),
+    `actor` String,
+    `participant` UInt8 DEFAULT 0,
+    `sha256_before` String DEFAULT '',
+    `sha256_after` String DEFAULT '',
+    `fields` Array(LowCardinality(String)) DEFAULT [],
+    `reason` String DEFAULT '',
+    `note` String DEFAULT '',
+    `withdraws` String DEFAULT '',
+    INDEX idx_at_minmax at TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, memory_id, at)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.decision_sources
 CREATE TABLE IF NOT EXISTS loom.decision_sources
 (
@@ -2887,6 +2915,31 @@ PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, agent, user_id, entity_text, memory_key)
 SETTINGS index_granularity = 256, min_bytes_for_wide_part = 134217728, non_replicated_deduplication_window = 1000;
 
+-- loom.erasure_hold_waits
+CREATE TABLE IF NOT EXISTS loom.erasure_hold_waits
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `erasure_id` UUID,
+    `source_uri` String,
+    `source_name` LowCardinality(String) DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `scope_type` LowCardinality(String),
+    `reference` String DEFAULT '',
+    `hold_ids` Array(UInt32),
+    `turns` UInt32 DEFAULT 0,
+    `suppression_entry` String DEFAULT '',
+    `state` LowCardinality(String),
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `finished_at` Nullable(DateTime64(3, 'UTC')),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, erasure_id, source_uri)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.erasure_requests
 CREATE TABLE IF NOT EXISTS loom.erasure_requests
 (
@@ -2912,6 +2965,7 @@ CREATE TABLE IF NOT EXISTS loom.erasure_requests
     `actor` String DEFAULT '',
     `census` String DEFAULT '',
     `mirror_marked` Bool DEFAULT false,
+    `storage_clear_at` Nullable(DateTime) DEFAULT NULL,
     PROJECTION by_scope
     (
         SELECT
@@ -3317,6 +3371,78 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_schema_checks
 ENGINE = MergeTree
 ORDER BY (org, namespace, target_kind, target_key, agent, at)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.knowledge_source_changes
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_changes
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_name` LowCardinality(String),
+    `source_id` UUID,
+    `change_id` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `cause` LowCardinality(String),
+    `rule_id` String DEFAULT '',
+    `state` LowCardinality(String),
+    `deletes_at` DateTime64(3, 'UTC'),
+    `documents` UInt32,
+    `by_type` String DEFAULT '{}',
+    `previous` String DEFAULT '{}',
+    `next` String DEFAULT '{}',
+    `confirmed_by` String,
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `changed_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_name, change_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_source_controls
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_controls
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_name` LowCardinality(String),
+    `source_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `retention_days` UInt16 DEFAULT 0,
+    `retention_scope` LowCardinality(String) DEFAULT '',
+    `follow_store` UInt8 DEFAULT 0,
+    `recording_links` UInt8 DEFAULT 0,
+    `optout_reaction` String DEFAULT '',
+    `updated_by` String DEFAULT '',
+    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_name)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_source_kept_items
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_kept_items
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_name` LowCardinality(String),
+    `source_id` UUID,
+    `item_id` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `item_time` DateTime64(3, 'UTC'),
+    `reason` String,
+    `recorded_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_name, item_id)
+TTL toDateTime(recorded_at) + toIntervalDay(90)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.knowledge_source_listings
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_listings

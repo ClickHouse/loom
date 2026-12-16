@@ -22,12 +22,14 @@ import type {
   RunSummaryWire,
 } from "../../api";
 import { CopyButton } from "../../components/CopyButton";
+import { DecisionDate } from "../../components/DecisionTrust";
 import { RequirementList, RunStateChip, VisibleToLine } from "../../components/RunBits";
 import { ListTime, Panel, SectionHeading } from "../../components/ui";
 import { canReadNamespace } from "../../lib/namespace";
 import * as words from "../../lib/runWords";
 import { BACK_TO_RUN } from "../../lib/runsWords";
-import { savePick, useStore } from "../../lib/state";
+import { openQuestion } from "../../lib/questions";
+import { useStore } from "../../lib/state";
 
 const RESULT_STATE: Record<CheckResult, BadgeState> = {
   pass: "success",
@@ -51,17 +53,10 @@ function oldestWaiting(questions: readonly QuestionSummary[]): QuestionSummary |
     );
 }
 
-/** Opens a question on the Tasks page, in its inbox's namespace: a switch first when that is
- *  not the page's, as the namespace picker switches. */
+/** Opens a question on the Tasks page, in its inbox's namespace. Back reopens the run only
+ *  from the namespace it was opened in: a switch drops it. */
 function answerInTasks(q: QuestionSummary): void {
-  const { identity, setIdentity, navigate } = useStore.getState();
-  const elsewhere = !!identity && !!q.inbox_namespace && q.inbox_namespace !== identity.namespace;
-  if (elsewhere) {
-    setIdentity({ ...identity, namespace: q.inbox_namespace });
-    savePick(q.inbox_namespace);
-  }
-  // Back reopens the run only from the namespace it was opened in: a switch dropped it.
-  navigate("tasks", { query: { inbox: q.inbox, task: q.question_id }, ...(elsewhere ? {} : { back: BACK_TO_RUN }) });
+  openQuestion(q.inbox_namespace, q.inbox, q.question_id, BACK_TO_RUN);
 }
 
 function AnswerInTasks({ question }: { question: QuestionSummary }) {
@@ -265,7 +260,21 @@ function ChecksSection({
   );
 }
 
-function CodeSection({ code }: { code: RunCode }) {
+/** Opens a pull request's review brief, by its repository (`owner/name`). */
+export type OpenPr = (repo: string, pr: number) => void;
+
+function CodeSection({
+  code,
+  repo,
+  repoId,
+  onOpenPr,
+}: {
+  code: RunCode;
+  /** The run's repository, and its id: a PR of that repository opens its review brief. */
+  repo: string;
+  repoId: string;
+  onOpenPr?: OpenPr;
+}) {
   const pending = new Map(code.pending.map((p) => [`${p.repo_id}\n${p.sha}`, p.cause]));
   if (code.prs.length === 0 && code.commits.length === 0) {
     return (
@@ -282,7 +291,14 @@ function CodeSection({ code }: { code: RunCode }) {
             const how = words.linkSourceWords(p.source);
             return (
               <li key={`${p.repo_id}\n${p.pr_number}`} className="flex flex-wrap items-center gap-2">
-                <span>{words.prLabel(p.pr_number)}</span>
+                {/* Another repository's PR names no repository to open its brief in. */}
+                {onOpenPr && repo && p.repo_id === repoId ? (
+                  <Link component="button" type="button" size="sm" onClick={() => onOpenPr(repo, p.pr_number)}>
+                    {words.prLabel(p.pr_number)}
+                  </Link>
+                ) : (
+                  <span>{words.prLabel(p.pr_number)}</span>
+                )}
                 {p.merged ? (
                   <span className="text-text-muted">
                     {words.MERGED} <ListTime time={p.merged_at} />
@@ -382,7 +398,7 @@ function DecisionsSection({ decisions, namespace }: { decisions: readonly RunDec
                 )}
                 <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
                   {via && <span>{via}</span>}
-                  <ListTime time={d.made_at} />
+                  <DecisionDate madeAt={d.made_at} origin={d.origin} />
                   <Link
                     component="button"
                     type="button"
@@ -505,10 +521,13 @@ export function RunDetailSections({
   detail,
   namespace,
   status,
+  onOpenPr,
 }: {
   detail: RunGetResponse;
   namespace: string;
   status: RunStatus;
+  /** Opens a PR's review brief; without it a PR number is text. */
+  onOpenPr?: OpenPr;
 }) {
   const unread = unreadParts(detail.degraded);
   const orUnread = (part: UnreadPart, section: ReactNode) =>
@@ -529,7 +548,16 @@ export function RunDetailSections({
           "checks",
           <ChecksSection checks={detail.checks} runs={detail.check_runs ?? []} requirements={detail.requirements} />,
         )}
-      {detail.code !== undefined && orUnread("code", <CodeSection code={detail.code} />)}
+      {detail.code !== undefined &&
+        orUnread(
+          "code",
+          <CodeSection
+            code={detail.code}
+            repo={detail.state?.repo ?? ""}
+            repoId={detail.state?.repo_id ?? ""}
+            onOpenPr={onOpenPr}
+          />,
+        )}
       {detail.intents !== undefined &&
         orUnread("intents", <IntentsSection intents={detail.intents} expired={detail.intents_expired === true} />)}
       {detail.decisions !== undefined &&

@@ -51,6 +51,7 @@ from server.memory.app.decision import (
     handle_decision_precedents,
     handle_decision_record,
 )
+from server.memory.app.decision_trust import apply_trust
 from server.memory.app.decisions import decision_key, fields_without_key_text
 from server.memory.app.provenance import label_actor
 from server.memory.domain.decision_provenance import DecisionProvenance
@@ -724,20 +725,7 @@ async def _answer_for(
 
 def _precedent_views(found: Sequence[DecisionRow], brief: Brief) -> list[QuestionPrecedent]:
     if found:
-        return [
-            QuestionPrecedent(
-                memory_key=r.memory_key,
-                namespace=r.namespace,
-                scenario=r.scenario,
-                outcome=r.outcome,
-                similarity=r.similarity,
-                decision_maker=r.decision_maker,
-                answered_via=r.answered_via,
-                addressed_to=r.addressed_to,
-                made_at=r.made_at,
-            )
-            for r in found[:SHOWN_PRECEDENTS]
-        ]
+        return [_precedent_view(r) for r in found[:SHOWN_PRECEDENTS]]
     return [
         QuestionPrecedent(
             memory_key=str(p.get("memory_key") or ""),
@@ -746,6 +734,23 @@ def _precedent_views(found: Sequence[DecisionRow], brief: Brief) -> list[Questio
         )
         for p in brief.precedents[:SHOWN_PRECEDENTS]
     ]
+
+
+def _precedent_view(r: DecisionRow) -> QuestionPrecedent:
+    """A precedent search found, with the decision row's trust fields."""
+    view = QuestionPrecedent(
+        memory_key=r.memory_key,
+        namespace=r.namespace,
+        scenario=r.scenario,
+        outcome=r.outcome,
+        similarity=r.similarity,
+        decision_maker=r.decision_maker,
+        answered_via=r.answered_via,
+        addressed_to=r.addressed_to,
+        made_at=r.made_at,
+    )
+    apply_trust(view, r)
+    return view
 
 
 def _next(status: str, question_id: str, inbox: str, answer: QuestionAnswer | None) -> str:

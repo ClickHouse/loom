@@ -81,8 +81,17 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "kept. This skill",
         ),
         Edit(
-            "nothing to read first; a Loom\ndefect is `improve-loom-for-my-repo`.",
-            "nothing to read first.",
+            "nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
+            "nothing\nto read first.",
+        ),
+        # Without the plugin no session start names the trunk or, under Codex, the run.
+        Edit(
+            "trunk code namespace (the session\n",
+            "trunk code namespace\n"
+            "(`primary_namespace` on its `code.repos` entry); if that write is refused for\n"
+            "your role (`AUTH_INSUFFICIENT`), record it again without `namespace`, in this\n"
+            "session's. Name `run_id` only for a run your `run.begin` returned.\n",
+            until="gives\nyou one.\n",
         ),
         Edit(
             "the primer's `<namespace_guide>` (data its writers keep)",
@@ -165,6 +174,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "when the\n  session primer says your checkout is behind,",
             "when\n  your checkout is at another commit,",
+        ),
+        Edit(
+            "(Claude Code needs no `run_id`; under Codex pass the run id from the "
+            "session's context)",
+            "(pass `run_id`: the id your `run.begin` returned)",
         ),
     ),
     "loom-code/reference.md": (

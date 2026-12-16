@@ -181,6 +181,7 @@ from server.memory.store.records import (
     decision_keys_for_runs,
     decision_record_versions,
     live_writer_record,
+    run_decision_keys,
     supersede_active_record,
     tombstone_decision_records,
 )
@@ -403,6 +404,7 @@ __all__ = [
     "profile_keys_built_from",
     "purge_decision_records",
     "redact_versions",
+    "run_decision_keys",
     "run_scrubs",
     "scrub_shared_copies",
     "shared_copies",

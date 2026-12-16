@@ -9,6 +9,8 @@ import { listTime } from "./format";
 import { displaySubject } from "./grantSubject";
 import { parseChTime } from "./chTime";
 import { isRecord } from "./guards";
+import { QUESTION_KIND, questionState } from "./questions";
+import { QUESTION_STATUS_WORDS, questionFor } from "./runWords";
 import { stateLabel } from "./stewardship";
 
 // ------------------------------------------------------------------ time
@@ -61,7 +63,9 @@ export const GROUP_META: Record<Group, { label: string; color: string; hint: str
   closed: { label: "Closed", color: "var(--color-surface-3)", hint: "done · won't do · failed · cancelled" },
 };
 
-const CLOSED_STATUSES: readonly TaskStatus[] = ["done", "wont_do", "failed", "cancelled"];
+export const CLOSED_STATUSES: readonly TaskStatus[] = ["done", "wont_do", "failed", "cancelled"];
+/** Every status a task can wait or run in: the open read of a question inbox. */
+export const OPEN_STATUSES: readonly TaskStatus[] = ["triage", "todo", "in_progress", "blocked", "deferred"];
 
 export function groupOf(status: TaskStatus | string): Group {
   if (status === "blocked" || status === "deferred") return "waiting";
@@ -110,8 +114,9 @@ export const ATTENTION_META: Record<Attention, { label: string }> = {
   soon: { label: `Lease ending ≤${LEASE_SOON_MINUTES} min` },
 };
 
+/** A question waits on a person too, but the questions tile counts it, never this one. */
 export function matchesAttention(
-  r: Pick<TaskListRow, "status" | "blocked_on" | "lease_until">,
+  r: Pick<TaskListRow, "status" | "blocked_on" | "lease_until" | "kind">,
   key: Attention,
   now = Date.now(),
 ): boolean {
@@ -119,7 +124,7 @@ export function matchesAttention(
     case "triage":
       return r.status === "triage";
     case "human":
-      return r.status === "blocked" && r.blocked_on === "human";
+      return r.status === "blocked" && r.blocked_on === "human" && r.kind !== QUESTION_KIND;
     case "failed":
       return r.status === "failed";
     case "soon":
@@ -128,7 +133,7 @@ export function matchesAttention(
 }
 
 export function attentionCounts(
-  rows: readonly Pick<TaskListRow, "status" | "blocked_on" | "lease_until">[],
+  rows: readonly Pick<TaskListRow, "status" | "blocked_on" | "lease_until" | "kind">[],
   now = Date.now(),
 ): Record<Attention, number> {
   const out: Record<Attention, number> = { triage: 0, human: 0, failed: 0, soon: 0 };
@@ -268,22 +273,33 @@ export function firstUrl(obj: Record<string, unknown> | null | undefined): strin
   return null;
 }
 
-export function sublineOf(
-  r: Pick<
-    TaskListRow,
-    | "status"
-    | "reason"
-    | "blocked_on"
-    | "resume_at"
-    | "not_before"
-    | "from_agent"
-    | "from_subject"
-    | "created_at"
-    | "outcome"
-  >,
-  now = Date.now(),
-  progressNote?: string,
-): Subline | null {
+type SublineFields = Pick<
+  TaskListRow,
+  | "status"
+  | "reason"
+  | "blocked_on"
+  | "resume_at"
+  | "not_before"
+  | "deadline"
+  | "from_agent"
+  | "from_subject"
+  | "created_at"
+  | "outcome"
+  | "kind"
+  | "q_addressed_to"
+>;
+
+/** A question's line: whom it is for (when the server says), and its state once it is not
+ *  simply open ("For you · Expired", "For anyone · Answered"). */
+function questionSubline(r: SublineFields, now: number, subject: string): Subline | null {
+  const state = questionState(r, now);
+  const status = state === "open" ? "" : QUESTION_STATUS_WORDS[state];
+  if (r.q_addressed_to === undefined) return status ? { text: status } : null;
+  return { text: questionFor(r.q_addressed_to, subject), suffix: status ? `· ${status}` : undefined };
+}
+
+export function sublineOf(r: SublineFields, now = Date.now(), progressNote?: string, subject = ""): Subline | null {
+  if (r.kind === QUESTION_KIND) return questionSubline(r, now, subject);
   switch (r.status) {
     case "blocked":
       return { text: `blocked on ${r.blocked_on || "a person"}${r.reason ? `: ${r.reason}` : ""}`, italic: true };
@@ -336,6 +352,15 @@ export const STATUS_META: Record<TaskStatus, { label: string; dot: string }> = {
   cancelled: { label: "cancelled", dot: "var(--color-text-muted)" },
 };
 
+/** A status as its pill reads, in sentence case. A closed question reads as the question's
+ *  status: "Answered", "Settled by precedent", "Dismissed". */
+export function taskStatusWords(status: TaskStatus, kind?: string, outcome?: Record<string, unknown>): string {
+  if (kind === QUESTION_KIND && groupOf(status) === "closed")
+    return QUESTION_STATUS_WORDS[questionState({ status, deadline: null, outcome }, 0)];
+  const { label } = STATUS_META[status] ?? STATUS_META.todo;
+  return label[0].toUpperCase() + label.slice(1);
+}
+
 export const PRIORITY_LABEL: Record<number, string> = { 1: "P1 urgent", 2: "P2 high", 3: "P3 normal", 4: "P4 low" };
 
 // --------------------------------------------------------------- actions
@@ -359,7 +384,9 @@ export type TaskAction =
   | "reassign"
   | "edit"
   | "reopen"
-  | "dismiss";
+  | "dismiss"
+  | "answer"
+  | "dismiss_question";
 
 /** The kind of the weekly reminder Loom posts to a namespace's inbox
  *  (`server/tasks/domain/reminders.py`). */
@@ -371,6 +398,8 @@ export const REMINDER_KIND = "namespace_reminder";
  *  and a reassign of the kind. */
 export function actionsFor(status: TaskStatus, kind?: string): TaskAction[] {
   if (kind === REMINDER_KIND) return status === "blocked" ? ["dismiss", "cancel"] : [];
+  // A question is answered or dismissed while it waits; the server offers no other move.
+  if (kind === QUESTION_KIND) return status === "blocked" ? ["answer", "dismiss_question"] : [];
   switch (status) {
     case "triage":
       return ["accept", "wont_do", "edit", "reassign", "cancel"];
@@ -391,6 +420,9 @@ export function actionsFor(status: TaskStatus, kind?: string): TaskAction[] {
   }
 }
 
+/** The moves on a question: `question.answer`'s role gates them, not the inbox's. */
+export const QUESTION_ACTIONS: ReadonlySet<TaskAction> = new Set(["answer", "dismiss_question"]);
+
 export const ACTION_LABEL: Record<TaskAction, string> = {
   accept: "Accept",
   start: "Start",
@@ -406,6 +438,8 @@ export const ACTION_LABEL: Record<TaskAction, string> = {
   edit: "Edit brief",
   reopen: "Reopen",
   dismiss: "Dismiss",
+  answer: "Answer",
+  dismiss_question: "Dismiss",
 };
 
 /** A move's name in a menu: the ones that open the action dialog end in "…". */
@@ -444,7 +478,10 @@ export function actionDone(action: TaskAction, title: string): string {
     case "reopen":
       return `Reopened ${t}`;
     case "dismiss":
+    case "dismiss_question":
       return `Dismissed ${t}`;
+    case "answer":
+      return `Answered ${t}`;
   }
 }
 
@@ -459,6 +496,7 @@ export const DIALOG_ACTIONS: ReadonlySet<TaskAction> = new Set([
   "cancel",
   "reassign",
   "reopen",
+  "dismiss_question",
 ]);
 
 /** What dropping a task on a group does: the first of the group's entry moves

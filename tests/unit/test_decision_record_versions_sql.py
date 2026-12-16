@@ -81,7 +81,9 @@ async def test_a_missed_version_is_read_once_more_with_sequential_consistency(
     async def versions(org: str, ns: str, refs: Any) -> list[DecisionRecord]:
         reads.append((list(refs), sequential_reads_active()))
         return [
-            DecisionRecord(k, json.dumps({"outcome": r}), datetime(2026, 6, 1), False, r)
+            DecisionRecord(
+                k, json.dumps({"outcome": r}), datetime(2026, 6, 1), False, r, ("a", "-", "-")
+            )
             for k, r in refs
             if r in held
         ]

@@ -388,3 +388,139 @@ describe("a hold", () => {
     await waitFor(() => expect(go).toBeEnabled());
   });
 });
+
+describe("waiting deletions", () => {
+  const WAITING_HOLD: LegalHold = { ...HOLD, deferred_deletions: { retention: 2, store_deleted: 1, rule: 0 } };
+  const DOCS = [
+    {
+      source_uri: "kb://eng/plan-0312.md",
+      title: "Weekly planning 2026-03-12",
+      item_time: "2026-03-12T15:00:00Z",
+      target: "source:weekly-planning",
+      deferred_cause: "retention",
+      also_held_by: [],
+    },
+    {
+      source_uri: "kb://eng/plan-0402.md",
+      title: "Weekly planning 2026-04-02",
+      item_time: "2026-04-02T15:00:00Z",
+      target: "source:weekly-planning",
+      deferred_cause: "store_deleted",
+      also_held_by: ["H-9"],
+    },
+  ];
+
+  it("counts a hold's waiting deletions in the list, by cause in the tooltip", async () => {
+    seed();
+    vi.mocked(listLegalHolds).mockResolvedValue(list([WAITING_HOLD, { ...HOLD, hold_id: "H-8" }]));
+    page();
+    const count = await screen.findByText("3");
+    expect(count).toHaveAttribute("title", "retention passed 2, deleted at the source 1");
+    expect(screen.getByRole("columnheader", { name: "Waiting deletions" })).toBeInTheDocument();
+  });
+
+  it("lists the hold's waiting documents with their cause and the other holds that keep them", async () => {
+    seed();
+    window.history.replaceState(null, "", "/admin/legal-holds?hold=H-7&hold_ns=eng");
+    vi.mocked(getLegalHold).mockImplementation(async (_scope, body) =>
+      body.waiting_only
+        ? { hold: WAITING_HOLD, documents: DOCS, next_cursor: null }
+        : { hold: WAITING_HOLD, documents: [DOCS[0]], next_cursor: null },
+    );
+    page();
+    expect(
+      await screen.findByText("3 documents wait to be deleted (retention passed 2, deleted at the source 1)."),
+    ).toBeInTheDocument();
+    expect(await screen.findByText(/deleted at the source · Also under H-9/)).toBeInTheDocument();
+    expect(screen.getByText(/Waits to be deleted: retention passed/)).toBeInTheDocument();
+    expect(vi.mocked(getLegalHold)).toHaveBeenCalledWith(
+      { org: "acme", namespace: "eng" },
+      { hold_id: "H-7", documents: true, waiting_only: true, limit: 100 },
+      expect.anything(),
+    );
+  });
+
+  it("names the erasures waiting on a hold in the list and its panel, linking to the Erasures tab", async () => {
+    seed();
+    const held: LegalHold = {
+      ...HOLD,
+      waiting_erasures: [
+        { erasure_id: "6a1f0c3e-0000-4000-8000-000000000001", reference: "PRIV-4411", documents: 1, turns: 3 },
+        { erasure_id: "7b2e1d4f-0000-4000-8000-000000000002", reference: "", documents: 2, turns: 0 },
+      ],
+    };
+    vi.mocked(listLegalHolds).mockResolvedValue(list([held]));
+    page();
+    expect(await screen.findByText("PRIV-4411 (1), 7b2e1d4f (2)")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Waiting erasures" })).toBeInTheDocument();
+    cleanup();
+
+    window.history.replaceState(null, "", "/admin/legal-holds?hold=H-7&hold_ns=eng");
+    vi.mocked(getLegalHold).mockResolvedValue({
+      hold: held,
+      documents: [
+        {
+          source_uri: "docs://a",
+          title: "A",
+          item_time: null,
+          target: "source:weekly-planning",
+          waiting_erasure: "PRIV-4411",
+        },
+      ],
+      next_cursor: null,
+    });
+    page();
+    expect(await screen.findByRole("heading", { name: "Waiting erasures" })).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "PRIV-4411" });
+    expect(link.getAttribute("href")).toContain("tab=erasures");
+    expect(screen.getByText(/1 document · 3 turns/)).toBeInTheDocument();
+    expect(await screen.findByText(/Waits to be erased: PRIV-4411/)).toBeInTheDocument();
+  });
+
+  it("reads no waiting documents for a hold that has none", async () => {
+    seed();
+    window.history.replaceState(null, "", "/admin/legal-holds?hold=H-7&hold_ns=eng");
+    page();
+    await screen.findByRole("heading", { level: 1, name: "H-7 · eng · Matter 2026-14" });
+    expect(screen.queryByText("Waiting deletions")).toBeNull();
+    expect(vi.mocked(getLegalHold)).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a removal's documents with what it lets go, once opened", async () => {
+    seed();
+    window.history.replaceState(null, "", "/admin/legal-holds?hold=H-7&hold_ns=eng");
+    vi.mocked(updateLegalHold).mockResolvedValue({ hold: HOLD, would_run: WAITING, changed: false });
+    const user = userEvent.setup();
+    page();
+    await user.click(await screen.findByRole("button", { name: "Remove source weekly-planning from H-7" }));
+    const dialog = await screen.findByRole("dialog");
+    const summary = await within(dialog).findByText("Show the documents");
+    expect(vi.mocked(getLegalHold)).toHaveBeenCalledTimes(1);
+    vi.mocked(getLegalHold).mockResolvedValue({ hold: HOLD, documents: DOCS, next_cursor: null });
+    await user.click(summary);
+    expect(await within(dialog).findByText(/Stays under H-9/)).toBeInTheDocument();
+    expect(vi.mocked(getLegalHold)).toHaveBeenLastCalledWith(
+      { org: "acme", namespace: "eng" },
+      {
+        hold_id: "H-7",
+        documents: true,
+        waiting_only: true,
+        if_removed: [{ kind: "source", value: "weekly-planning" }],
+        limit: 100,
+      },
+      expect.anything(),
+    );
+  });
+
+  it("offers no documents when nothing waits", async () => {
+    seed();
+    window.history.replaceState(null, "", "/admin/legal-holds?hold=H-7&hold_ns=eng");
+    vi.mocked(releaseLegalHold).mockResolvedValue({ released: false, would_run: NOTHING, hold: HOLD });
+    const user = userEvent.setup();
+    page();
+    await user.click(await screen.findByRole("button", { name: "Release…" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("button", { name: "Release" });
+    expect(within(dialog).queryByText("Show the documents")).toBeNull();
+  });
+});

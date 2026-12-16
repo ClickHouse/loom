@@ -520,3 +520,209 @@ def test_cause_words_match_the_server() -> None:
     assert dict(cli_holds.CAUSE_WORDS) == dict(hold_causes.CAUSE_WORDS)
     assert cli_holds.cause_words("store_deleted", "slack") == "deleted at Slack"
     assert cli_holds.cause_by("unknown") == "for privacy"
+
+
+def test_show_prints_the_waiting_deletions_by_cause(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A hold counts across source kinds, so `{store}` reads "the source"; a cause at 0
+    is left out."""
+    waiting = {"retention": 2, "store_deleted": 1, "source_retired": 1, "rule": 0}
+    hold = {**HOLD, "deferred_deletions": waiting}
+    wired((200, {"hold": hold, "documents": [], "next_cursor": None}))
+    code, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal")
+    assert code == 0
+    assert out.splitlines()[2] == (
+        "Covers 32 documents · waiting deletions: 4 (retention passed 2, "
+        "deleted at the source 1, source retired 1)"
+    )
+
+
+@pytest.mark.parametrize("deferred", [{}, None], ids=["none", "unread"])
+def test_show_prints_no_waiting_deletions_when_none_are_counted(
+    wired: Any, capsys: pytest.CaptureFixture[str], deferred: Any
+) -> None:
+    wired((200, {"hold": {**HOLD, "deferred_deletions": deferred}, "documents": []}))
+    _, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal")
+    assert out.splitlines()[2] == "Covers 32 documents"
+
+
+def test_show_waiting_lists_the_documents_with_their_cause_and_other_holds(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    documents = [
+        {
+            "source_uri": "kb://eng/plan-0312.md",
+            "title": "Weekly planning 2026-03-12",
+            "item_time": "2026-03-12T15:00:00Z",
+            "target": "source:weekly-planning",
+            "deferred_cause": "retention",
+            "also_held_by": [],
+        },
+        {
+            "source_uri": "kb://eng/plan-0402.md",
+            "title": "Weekly planning 2026-04-02",
+            "item_time": "2026-04-02T15:00:00Z",
+            "target": "source:weekly-planning",
+            "deferred_cause": "store_retired",
+            "also_held_by": ["H-9", "H-12"],
+        },
+    ]
+    wire = wired((200, {"hold": HOLD, "documents": documents, "next_cursor": None}))
+    code, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal", "--waiting")
+    assert code == 0
+    assert out.splitlines()[3:] == [
+        "kb://eng/plan-0312.md · Weekly planning 2026-03-12 · 2026-03-12 15:00 UTC · "
+        "retention passed",
+        "kb://eng/plan-0402.md · Weekly planning 2026-04-02 · 2026-04-02 15:00 UTC · "
+        "gone from the source · stays under H-9, H-12",
+    ]
+    _, body = wire.calls[0]
+    assert body["documents"] is True and body["waiting_only"] is True
+    assert "if_removed" not in body
+
+
+@pytest.mark.parametrize(
+    ("erasures", "line"),
+    [
+        (
+            [{"erasure_id": "e-1", "reference": "PRIV-4411", "documents": 2, "turns": 0}],
+            "Waiting erasures: PRIV-4411 (2 documents)",
+        ),
+        (
+            [
+                {"erasure_id": "e-1", "reference": "PRIV-4411", "documents": 1, "turns": 14},
+                {"erasure_id": "e-2", "reference": "", "documents": 3, "turns": 1},
+            ],
+            "Waiting erasures: PRIV-4411 (1 document, 14 turns); e-2 (3 documents, 1 turn)",
+        ),
+    ],
+    ids=["documents", "turns"],
+)
+def test_show_prints_the_erasures_waiting_on_the_hold(
+    wired: Any, capsys: pytest.CaptureFixture[str], erasures: list[Any], line: str
+) -> None:
+    """An erasure is named by its reference, else its id; turns only when it has some."""
+    wired((200, {"hold": {**HOLD, "waiting_erasures": erasures}, "documents": []}))
+    code, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal")
+    assert code == 0
+    assert out.splitlines()[2:4] == ["Covers 32 documents", line]
+
+
+def test_show_prints_no_waiting_erasures_line_when_none_wait(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"hold": {**HOLD, "waiting_erasures": []}, "documents": []}))
+    _, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal")
+    assert "Waiting erasures" not in out
+
+
+def test_show_documents_names_the_erasure_waiting_on_each(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    documents = [
+        {
+            "source_uri": "kb://eng/plan-0312.md",
+            "title": "Weekly planning 2026-03-12",
+            "target": "source:weekly-planning",
+            "waiting_erasure": "PRIV-4411",
+            "also_held_by": ["H-9"],
+        },
+        {"source_uri": "kb://eng/plan-0402.md", "title": "", "target": "source:weekly-planning"},
+    ]
+    wired((200, {"hold": HOLD, "documents": documents, "next_cursor": None}))
+    code, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal", "--documents")
+    assert code == 0
+    assert out.splitlines()[3:] == [
+        "kb://eng/plan-0312.md · Weekly planning 2026-03-12 · erasure PRIV-4411 waits · "
+        "stays under H-9",
+        "kb://eng/plan-0402.md · -",
+    ]
+
+
+def test_show_if_removed_sends_the_targets_and_implies_documents(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired((200, {"hold": HOLD, "documents": [], "next_cursor": None}))
+    argv = ["show", "H-7", "--namespace", "legal", "--if-removed-source", "weekly-planning"]
+    code, out, _ = _run(capsys, *argv, "--if-removed-document", "docs://acme-msa.pdf")
+    assert code == 0 and "List the documents with" not in out
+    _, body = wire.calls[0]
+    assert body["documents"] is True and "waiting_only" not in body
+    assert body["if_removed"] == [
+        {"kind": "source", "value": "weekly-planning"},
+        {"kind": "document", "value": "docs://acme-msa.pdf"},
+    ]
+
+
+def test_show_without_the_new_flags_sends_what_it_sent_before(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired((200, {"hold": HOLD, "documents": [], "next_cursor": None}))
+    _run(capsys, "show", "H-7", "--namespace", "legal", "--documents")
+    sent = wire.calls[0][1]
+    assert (sent["documents"], sent["limit"]) == (True, 100)
+    assert not {"waiting_only", "if_removed"} & sent.keys()
+
+
+def test_a_release_dry_run_prints_how_to_list_what_waits(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"released": False, "would_run": WAITING, "hold": HOLD}))
+    _, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal", "--dry-run")
+    lines = out.splitlines()
+    listed = lines.index(
+        "List them with: loom holds show H-7 --namespace legal --documents --waiting"
+    )
+    assert lines[listed + 1] == "Nothing was changed (--dry-run). Release it with:"
+
+
+def test_an_update_dry_run_lists_what_its_removals_let_go(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"changed": False, "would_run": WAITING, "hold": HOLD}))
+    argv = ["update", "H-7", "--namespace", "legal", "--remove-source", "weekly-planning"]
+    _, out, _ = _run(capsys, *argv, "--remove-document", "docs://a b.md", "--dry-run")
+    assert (
+        "List them with: loom holds show H-7 --namespace legal --documents --waiting "
+        "--if-removed-source weekly-planning --if-removed-document 'docs://a b.md'"
+    ) in out.splitlines()
+
+
+def test_a_dry_run_with_nothing_waiting_prints_no_list_line(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"released": False, "would_run": NOTHING, "hold": HOLD}))
+    _, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal", "--dry-run")
+    assert "List them with" not in out
+
+
+def test_off_a_terminal_the_preview_prints_no_list_line(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    wired((422, refusal))
+    _, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal")
+    assert "List them with" not in out
+
+
+@pytest.mark.parametrize(
+    ("conflicts", "documents", "said"),
+    [
+        ({"past_retention": 0}, 3, None),
+        (None, 3, None),
+        ({"past_retention": 1}, 1, "This document is past its source's retention."),
+        ({"past_retention": 1}, 3, "1 of these documents is past its source's retention."),
+        ({"past_retention": 214}, 300, "214 of these documents are past their source's retention."),
+    ],
+)
+def test_a_hold_warns_of_what_it_keeps_past_its_sources_retention(
+    conflicts: dict[str, int] | None, documents: int, said: str | None
+) -> None:
+    lines = cli_holds.conflicts_lines({"conflicts": conflicts, "documents": documents})
+    if said is None:
+        assert lines == []
+    else:
+        (line,) = lines
+        assert line.startswith(said) and "until it is released" in line

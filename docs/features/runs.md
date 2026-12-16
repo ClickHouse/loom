@@ -107,7 +107,7 @@ client reported. Set the budget in the run's first `run.begin`.
 The first `run.get` in a session that finds an active run over budget also carries the mentor hint
 `run_over_budget`, which the plugins hand to the model as advice. A closed run still reports `over_budget` but gets
 no hint. Like every mentor hint it is said once per session, and a caller that sends no session (the SDK, plain
-HTTP) shares one per namespace and web process, so decide on `over_budget`, not the hint.
+HTTP) shares one per namespace, user and web process, so decide on `over_budget`, not the hint.
 
 Limits:
 
@@ -183,10 +183,10 @@ stored empty, and a `dropped` item so emptied is left out.
 **Reading.** `run.get` answers `summary` (null when the run has none), `requirements` in
 the order given, each with `covered`: true when a check naming it passed and no later
 check of the same name failed or errored ([checks](#checks)), and `decisions`: the
-decisions recorded with the run's `run_id`, newest first, at most 50. A decision record names its run only in its fields, so finding a
-run's decisions reads every active decision record of the namespace; a value that does
-not parse reads as none, and a decision read that fails leaves `decisions` empty and
-lists `run_get: decisions_failed` in `degraded`.
+decisions recorded with the run's `run_id`, newest first, at most 50. A run's decisions
+are found through the run-id field of their records, without reading the text of the
+namespace's other decision records; a decision read that fails leaves `decisions` empty
+and lists `run_get: decisions_failed` in `degraded`.
 
 **Erasure.** The summary and requirements live on the run's row and leave with it. A
 `user_id` erasure deletes the runs filed under that user id; a run filed under no user,
@@ -198,13 +198,14 @@ leaves the run. A `namespace` erasure deletes both
 
 ## Before you start
 
-| Capability                                                                   | Needs                                                                                                                                                                                                                                                 | Without it                                                                                                                                                                                     |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Live state of a run                                                          | A Loom token and a client that calls `run.progress`: the Claude Code and Codex plugins, the Python SDK's `run.scope`, or your own calls                                                                                                               | A run that reports none reads `unknown` (`no_live_signal`) whatever its age                                                                                                                    |
-| Radius overlaps and `changed_on_trunk`                                       | The repository in the code index, and a token that reads its code namespace                                                                                                                                                                           | `run.intent` answers same-path and same-symbol overlaps in namespaces you read, none placed by the code index, with `cause: repo_not_indexed`; `run.get` lists no intent the code index placed |
-| Commits and PRs linked to merged pull requests                               | A client that reports `commits` or `pr_number` (the Claude Code and Codex plugins, the Python SDK, a CI job or your own calls) for a run with a repository, and the `code_pr_history` worker (`LOOM_CODE_PR_HISTORY_ENABLED`) syncing that repository | The commits stay `pending` in `run.get`'s `code`, with the cause                                                                                                                               |
-| Runs of a PR by number                                                       | A run that reported the pull request itself, or links the `code_pr_history` worker resolved in a repository whose code index you read                                                                                                                 | `run.active` with `pr_number` does not list the run                                                                                                                                            |
-| Across people: overlaps with a teammate's run in a namespace you do not read | The other run begun with `presence: on`, its repository in the code index, a token that reads the repository's code namespace (admin on it to see who), and `LOOM_RUN_PRESENCE_SCOPE` not `off`                                                       | Only the runs of namespaces you read are answered; any other run is left out and not counted                                                                                                   |
+| Capability                                                                   | Needs                                                                                                                                                                                                                                                 | Without it                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Live state of a run                                                          | A Loom token and a client that calls `run.progress`: the Claude Code and Codex plugins, Cline's hooks, the Python SDK's `run.scope`, or your own calls                                                                                                | A run that reports none reads `unknown` (`no_live_signal`) whatever its age                                                                                                                                                                                                                                 |
+| Radius overlaps and `changed_on_trunk`                                       | The repository in the code index, and a token that reads its code namespace                                                                                                                                                                           | `run.intent` answers same-path and same-symbol overlaps in namespaces you read, none placed by the code index, with `cause: repo_not_indexed`; `run.get` lists no intent the code index placed                                                                                                              |
+| Commits and PRs linked to merged pull requests                               | A client that reports `commits` or `pr_number` (the Claude Code and Codex plugins, the Python SDK, a CI job or your own calls) for a run with a repository, and the `code_pr_history` worker (`LOOM_CODE_PR_HISTORY_ENABLED`) syncing that repository | The commits stay `pending` in `run.get`'s `code`, with the cause                                                                                                                                                                                                                                            |
+| Runs of a PR by number                                                       | A run that reported the pull request itself, or links the `code_pr_history` worker resolved in a repository whose code index you read                                                                                                                 | `run.active` with `pr_number` does not list the run                                                                                                                                                                                                                                                         |
+| Across people: overlaps with a teammate's run in a namespace you do not read | The other run begun with `presence: on`, its repository in the code index, a token that reads the repository's code namespace (admin on it to see who), and `LOOM_RUN_PRESENCE_SCOPE` not `off`                                                       | Only the runs of namespaces you read are answered; any other run is left out and not counted                                                                                                                                                                                                                |
+| Across people: a teammate's run in full (goal, summary, decisions, commands) | Read on the namespace the run was recorded in: a shared team namespace (the plugin's namespace setting) or a grant                                                                                                                                    | A maintainer of the repository sees a run linked to its pull requests as presence: its person, client, checks and requirement coverage, with "Details hidden" ([linked-run presence](#linked-run-presence)). Anyone else reads "No run you can read is linked.", the same sentence as when no run is linked |
 
 ## Live state
 
@@ -273,16 +274,18 @@ cannot read, or that the server opened itself (an `mcp-` or curator id) answers 
 ### How a call names its run
 
 `run.progress` and `run.get` act on the run their `run_id` names. An agent inside a
-coding client does not know its run's id, so `run.intent` takes `run_id` as optional and
-finds the run in this order:
+coding client does not know its run's id, so `run.intent` and
+[`question.ask`](tasks-and-decisions.md#questions) take `run_id` as optional and find the
+run in this order:
 
 1. The `run_id` the call names, in the call's namespace.
 2. Else the run the `X-Loom-Run-Id` header names, when that run is active in the call's
    namespace. The Python SDK's run scope sends the header over HTTP, and an orchestrator
    can send it on the MCP connection of an agent it started under its run. Over MCP the
-   header names the run of `run.intent` only: every other MCP call files its reads under
-   the session's run ([MCP sessions](#mcp-sessions)), and a connection to the
-   `assistant` toolset names no run with it.
+   header names the run of `run.intent` and `question.ask`, and by its own rule that of a
+   `decision.record` that names no run ([MCP sessions](#mcp-sessions)); every other MCP
+   call files its reads under the session's run, and a connection to the `assistant`
+   toolset names no run with it.
 3. Else the call is refused with 422 `RUN_REQUIRED`: pass `run_id`.
 
 The header is a claim, not an address: a header that names a run that is absent, closed
@@ -330,12 +333,30 @@ reports a state; it never stops, reassigns or messages a run.
   only where the namespace records conversations; the checks its shell calls ran
   ([checks](#checks)); and the commits and pull request they made
   ([commits and pull requests](#commits-and-pull-requests)). A session off the record
-  reports only its turn and wait.
+  reports only its turn and wait. The person's answer to a question the agent asked in
+  the session is also recorded as the run's decision
+  ([client coverage of questions](tasks-and-decisions.md#client-coverage)).
 - The Codex plugin does the same for its `cx-<session_id>` run, but reports no wait on a
   question asked in the session: Codex has no event for it. An interrupted turn needs
   Codex 0.150 or later. Codex tells its hooks no exit status, so its checks come from
   summary lines alone, and it reads HEAD back after every `git commit`.
-- Cline's hooks begin no run.
+- Cline's hooks ([`integrations/cline`](../../integrations/cline/README.md)) begin the
+  task's run (`cc-<task id>`, client `cline`) at its first prompt with the checkout's
+  repository, branch, `HEAD` and merge base, report each prompt, and before a file's
+  first edit send its path while `run_intent_hook` is on
+  ([before an edit](#before-an-edit)). Cline has no event for a turn's end, so its runs
+  read `working` while active and only `repeated_failure` makes one `stuck`; nor for an
+  edit's result, so a file whose call before the edit was not made or not answered stays
+  unrecorded; nor for a task's end, so the run
+  [closes when idle](#a-run-its-client-never-completes). A task off the record sends
+  only its run's mark, as in the Claude Code plugin, but the agent learns of a switch
+  with its next tool call that goes on; a held Loom tool call ends its turn, and its
+  line, led by the switch's answer, reaches the person and never the model; and an
+  `off-record` kept nowhere because the temp directory cannot be written does not stop
+  its prompt
+  ([off the record under Cline](../../integrations/cline/README.md#off-the-record)).
+  The primer runs at the task's first tool call, after its first prompt began the run,
+  so the task whose primer first shows the presence notice keeps its own presence off.
 - GitHub Copilot, Cursor and the other clients that reach Loom only through MCP tools or
   the code hook begin no run of their own, and `run.active` does not list their MCP
   sessions' `mcp-` runs. An agent in one that begins a run with `run.begin` reads
@@ -510,7 +531,7 @@ The answer also carries `namespaces_read` (the namespace and each named one read
 `generated_at`. `repos_read` lists each repository presence was asked for, with your
 `audience` on it (`maintainer`, `reader` or `none`) and the `cause` when no presence was
 read. A cause that holds for the whole call (`scope_off`, `task_filter`, `pr_filter`)
-asks no grant, so its `audience` is `none`:
+reports no audience, so its `audience` is `none`:
 
 | `cause`           | When                                                                                                      |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
@@ -520,11 +541,59 @@ asks no grant, so its `audience` is `none`:
 | `no_access`       | you cannot read the repository's code index, or the code index does not hold it                           |
 | `registry_unread` | the code registry could not be read, so no repository's presence was read                                 |
 | `task_filter`     | the call filters by `task_id`, which presence does not show, so no run of another namespace is listed     |
-| `pr_filter`       | the call names `pr_number`, which lists the runs linked to that pull request alone                        |
+| `pr_filter`       | the call names `pr_number`: no other run's presence is read, and the pull request's runs are tiered alone |
 
 The Python SDK calls it as `agent.run.active(...)`; a server that predates the op
 answers 404, and the SDK raises `NotAppliedError` when a server that predates presence
 ignored `my_repos`.
+
+From a terminal, `loom runs` lists your active runs in the namespaces you read
+([which namespaces a person's view reads](#which-namespaces-a-persons-view-reads)),
+grouped by repository, one row a run, then how many runs of others each repository
+holds:
+
+```text
+acme/api
+RUN          WORKTREE    STATE                                              CLIENT       BRANCH     CHECKS
+cc-1a2b3c4d  ~/wt/api    Waiting on you: permission prompt shown 5 min ago  claude-code  fix/retry  pytest failing, 3 in a row; ruff passing
+cx-99887766  ~/wt/api-2  Working: last activity just now                    codex        main       -
+1 run by others on acme/api: --all shows them
+```
+
+- **Rows.** `RUN` is the start of the run's id that `loom runs show` takes, longer when
+  two listed runs share it. `WORKTREE` is the directory your run works in, with your home
+  directory as `~`. `STATE` is the [state](#states) in the dashboard's words, with the
+  time it names; `CHECKS` is each check name's newest result, a skipped one left out. At a
+  terminal the rows are cut to its width and `CLIENT` is left out below 100 columns;
+  piped, nothing is cut.
+- **Others' runs.** `--all` lists them too, each with its person. A run of a namespace you
+  do not read whose presence you see ([who sees a run](#who-sees-a-run)) reads "Details
+  hidden" in place of its worktree.
+- **Filters.** `--state waiting|stuck|working|unknown|closed` keeps the runs in a state
+  and repeats; `closed` lists the runs closed in the last hour. `--repo` keeps one
+  repository's runs, and `--namespace`, which repeats, names the namespaces to read; one
+  you cannot read is left out and named on standard error.
+- **Watch.** `--watch` lists again every 10 seconds, or every `--interval` seconds (5 to
+  3,600), until Ctrl-C. A poll that fails, its read of your namespaces included, keeps
+  the last list under a "Could not reach Loom" line, prints the error on standard error,
+  and retries, waiting twice as long after each failure in a row, up to a minute or
+  `--interval` when it is longer. After the first list, a poll answered by a server that
+  does not serve `run.active` or a field the list sends, as an older server can during a
+  [rolling upgrade](../architecture/rolling-upgrades.md), fails the same way. A refusal a
+  retry cannot fix, such as a refused token, or an operation not served at the first
+  poll, ends it with exit 2.
+- **JSON.** `--json` prints `run.active`'s answer; with `--watch`, one line a poll, and
+  `{"error", "at", "retry_in_s"}` for a poll that failed.
+
+`loom runs show <run>` prints one run: its goal, its state with whose run it is, its
+client, branch and worktree and, on your own run, who sees it; then its summary, checks,
+requirements, commits and pull requests, intents, decisions and questions, its grade and
+its figures. `<run>` is a run id; the start of one, four characters or more, matched
+against the runs active or closed in the last day, which exits 2 listing the runs when
+it matches several and names the run it opened on standard error when its id is longer;
+or `.` or a directory, for your active run whose worktree holds it, the deepest of
+several. An id no run of the fleet starts with is read in `--namespace`, else in your
+token's namespace first, then in the rest of the fleet.
 
 ### Runs of a pull request
 
@@ -541,13 +610,21 @@ runs = await agent.run.active(
   `ONE_REPO_REQUIRED`. A reference that names no repository id lists no run.
 - **Every namespace you read.** The runs come from every namespace the caller reads,
   whichever `namespaces` names; `namespaces_read` still lists the namespace and the named
-  ones read. A run in a namespace the caller cannot read is left out and not counted, so
-  an empty list says nothing about it. No presence of another namespace's run is read:
-  `repos_read` names the repository with the cause `pr_filter`.
+  ones read. `repos_read` names the repository with the cause `pr_filter` and the
+  audience `none`: no other run of the repository is read as presence.
+- **Presence of the others.** An active run in a namespace the caller cannot read is
+  listed with `presence_only` true when the caller may see its presence on the pull
+  request ([linked-run presence](#linked-run-presence)), with the presence fields of
+  [who sees a run](#who-sees-a-run). A closed one is not listed: its presence is in the
+  code answers, which show no branch, state or intents of it. Nor is one begun again
+  since with `presence: off` or off the record, which the repository's presence does not
+  show either. Any other is left out and not counted, so an empty list says nothing
+  about it. A call with `task_id` lists no
+  presence row: presence does not show a run's task.
 - **Closed runs.** The runs are filtered as any `run.active` call is: active runs only by
-  default, and with `closed_within_seconds` those closed in up to 30 days, which needs no
-  `task_id` here. `states`, `mine`, `actors`, `clients` and `task_id` keep the runs that
-  match.
+  default, and with `closed_within_seconds` also the runs you read that closed in up to
+  30 days, which needs no `task_id` here. `states`, `mine`, `actors`, `clients` and
+  `task_id` keep the runs that match.
 - **Links you may see.** In a repository whose code index the caller reads, every link
   counts, those the `code_pr_history` worker resolved included. In any other, only a run
   that reported the pull request itself (`pr_number` on `run.progress` or
@@ -556,6 +633,11 @@ runs = await agent.run.active(
 - **No live state left.** A run with no live-state row, which expires 30 days after the
   run's last report, takes its person and client from its links and its identity and
   status from its run row, with no branch.
+
+`loom runs --pr <n>` lists the runs of a pull request of the repository `--repo` names,
+or of the checkout's origin, active or closed in the last 30 days, every person's, as
+`--all` lists them. With no run it says "No run you can read is linked. Runs are shared
+through a team namespace or a grant."
 
 Each run carries `pr_numbers`, the pull request asked for; a call without `pr_number`
 answers runs without it. A server that does not filter by pull request answers every run
@@ -581,12 +663,58 @@ from the person's memberships (`namespace.list_mine`):
    namespace filter.
 
 Until the membership list is known, and when the rule keeps no namespace, the view reads
-nothing. When the membership read fails, it reads the selected namespace alone, when that
-is a memory namespace. A namespace the person no longer reads does not break the view:
+nothing; the coding plugins' `loom-runs` listing reads the configured namespace instead,
+which the server reads only where the caller may. When the membership read fails, it reads the selected namespace alone, when that
+is a memory namespace; a view that polls, such as `loom runs --watch`, fails that poll
+instead when the failure can pass, and reads the list again at the next. A namespace the person no longer reads does not break the view:
 `run.active` (`namespaces`) and `task.counts` (`question_namespaces`) leave one the
 caller cannot read out of `namespaces_read` and `question_namespaces_read` instead of
 refusing the call. The cases every implementation of the rule is tested against are in
 `tests/fixtures/fleet_namespaces.json`.
+
+### On the dashboard
+
+The Runs page opens on its **Active** tab, a board of the runs in the namespaces you read
+([which namespaces](#which-namespaces-a-persons-view-reads)), read with one `run.active`
+call: `my_repos`, `with_intents`, the runs closed in the last hour, at most 200. The
+**History** tab (`/runs?runs_tab=history`) lists the selected namespace's runs; an address that
+names an agent, a served item or a request opens it.
+
+- **Groups.** Your runs come first, under one heading a repository. Other people's runs
+  in each repository sit in a closed "Other people" group, open when you have no active
+  run. The runs closed in the last hour are in a closed "Completed" group.
+- **A row** shows the run's state, the working directory on your runs or the person on
+  others', and the goal, which opens the run's detail over the board. Under it: what the
+  run is doing, its client, branch, namespace (when the board reads more than one),
+  checks, overlaps, open questions, pull requests and, on your runs, who sees them. A
+  presence row ([who sees a run](#who-sees-a-run)) names the person, client and branch
+  and opens no detail; it says whom to ask for read.
+- **Open questions.** On your run, "Answer 2 open questions" opens the oldest one you can
+  read (`oldest_question`); on another person's run the count opens it without asking you
+  to answer. When every open question waits in an inbox you do not read, the count opens
+  nothing and says so.
+- **Overlaps.** One overlap is a warning badge naming the file or symbol and the other
+  run; several are a button, "3 overlaps", that lists them. The count is of overlaps, one a
+  file or symbol, not of runs: one other run can overlap on several files.
+- **Filters.** Person, client, state and repository are fields of the read (`mine`,
+  `actors`, `clients`, `states`, `repos`), so they cover every run the server holds. A
+  pull request number lists the [runs of that pull request](#runs-of-a-pull-request) in
+  the repository chosen, or the only one in view, closed ones up to 30 days old included;
+  a server that does not filter by pull request lists none and says it needs a newer
+  server. With more than 20 namespaces, a namespace filter reaches the rest.
+- **Compare.** Select 2 to 4 runs you can read and choose **Compare**: the dialog reads
+  each with `run.get` and lays out the files each edited or declared side by side,
+  marking those only one run has, then each run's checks, commits and pull requests, and
+  outcome. **Compare runs of this task** on a row compares the 4 most recently active
+  runs of its task and says how many it left out.
+- **Refresh.** The board reads again every 15 seconds while the tab is visible. The
+  Refresh control sets 60 seconds or pauses it, and the browser keeps the choice.
+- **The rail badge.** The sidebar's Runs entry, and the Runs tab on a phone, count your
+  runs, in the namespaces you read, that need you: a question (in an inbox or in the
+  session), a permission prompt or a task blocked on a person, and stuck runs. A run whose
+  turn ended, waiting for your next prompt, is not counted. The count is read after the
+  page paints and every minute while the tab is visible (`run.active` with `mine` and
+  `states`); a server without `run.active` shows no badge.
 
 ## Intents and overlaps
 
@@ -716,6 +844,46 @@ days after it was last reported, and `run.get` lists the run's own under `intent
 caller who cannot read the repository's code index, without the rows the code index placed
 (a caller, a symbol at its file), as `repo_not_indexed` answers no other run's.
 
+### Before an edit
+
+The Claude Code and Codex plugins record the files a session's run changes and tell the
+agent of other active runs on the same code. While `GET /v1/health` answers
+`run_intent_hook: true` (`LOOM_RUN_INTENT_HOOK_ENABLED`), the hook before an edit sends
+`run.intent` with the checkout-relative path of each file the edit changes that the run
+has not recorded yet, and waits at most 800 ms for the answer. A timeout, an error or a
+404 adds nothing and never stops the edit; after two timeouts with no answer between them
+the hook stops asking for the rest of the session. The step after each tool call records
+a file no answer recorded: every file while the server answers `run_intent_hook: false`,
+and a file whose call before the edit timed out. A server whose health answer does not
+name `run_intent_hook` (a release without run intents) gets no `run.intent` from the
+plugins at all. After an edit in an indexed checkout the plugin also sends the edit's
+diff outline, which records the symbols it touches, and tells the agent of the
+`same_symbol` and `radius` overlaps it answers, which a call that names only the file
+cannot find. A session that went off the record once sends no diff outline for the rest
+of its life, since the file's diff can hold a change made while it was off: the step
+after the edit records the file's path alone. A `git mv` or `git rm` records each file
+it moved or removed, a directory's files included.
+
+Each overlap reaches the agent once per run, at most three a call, as one line:
+
+```text
+Loom: alice's claude-code run on branch feat/invoice-rename (active 4 min ago) is changing `billing.Invoice.total`, which this file calls. Keep going unless your edit changes `total`'s signature or how this file calls it. If it does, tell your person first and name that run.
+```
+
+An overlap with a hidden run names nothing of that run:
+
+```text
+Loom: Another active run on this repository is changing `billing.Invoice.total`, which this file calls (details hidden). Keep going unless your edit changes `total`'s signature or how this file calls it. If it does, tell your person first that another run is changing `total`. Maintainers of acme/billing can see which run.
+```
+
+A run of the session's own namespace that declared a `summary` adds it, quoted, with its
+double quotes made single, and cut to 200 characters, as `Its declared intent: "…"`; a
+run of another namespace never does.
+The warning is advice: the agent keeps going unless its change touches the other run's
+work, and then tells its person first. A `same_symbol` line comes after the edit that
+changed the symbol, so it asks the agent to tell its person. `LOOM_RUN_LEDGER=off` stops
+the calls and the lines; a session off the record sends none.
+
 ## Who sees a run
 
 The readers of a run's namespace see the whole run. People outside it see a run only
@@ -756,8 +924,53 @@ for its runs `visible_to` names more people than see them, never fewer.
 
 A run shows nothing outside its namespace when its person begins it with
 `presence: off` (`presence="off"` in the Python SDK) or off the record, which forces
-`off`. Teammates who want each other's whole runs, goals and summaries included, share
+`off`.
+
+The Claude Code and Codex plugins begin a run with `presence: on` only after a session
+start told the person, once per server, namespace and repository, who sees their active
+runs on it: "Maintainers of _owner/name_ see your active Loom runs on it: …", or under
+`readers` "Everyone who reads _owner/name_'s code index sees …", with what they see, what
+they never see and how to turn it off. The notice is shown only where the server shows
+presence and its code index holds the repository; a server that widens the scope to
+`readers` shows it again, and until then the runs begin with `presence: off`. The plugin
+option `run_presence=false`, or `LOOM_RUN_PRESENCE=off`, makes every run that starts from
+then on begin with `presence: off`. Teammates who want each other's whole runs, goals and summaries included, share
 a team namespace: its readers see every run in it in full.
+
+### Linked-run presence
+
+A run linked to a pull request ([commits and pull requests](#commits-and-pull-requests))
+shows its presence to the same people as an active run, under the same scope: a
+maintainer of the pull request's repository, and under `readers` every reader of its code
+index. The code answers that list a pull request's runs (`code.why`, `code.history`,
+`code.review_brief` and `code.catch_up`) list such a run with `presence_only` true and
+only:
+
+- its id, namespace, client, person (`started_by`), start, outcome, pull request and how
+  it was linked (`link_source`);
+- its checks, each with its name, latest result and streak;
+- its requirements' ids, each with whether a check naming it passed (`covered`).
+
+Never its agent, goal, summary, requirement text, decisions or commands. `loom why`
+and `loom catch-up` print its checks and "Details hidden" with whom to ask for read.
+`run.active` with `pr_number` lists the run while it is active, with the presence fields
+of an active run ([runs of a pull request](#runs-of-a-pull-request)).
+
+A run shows its presence on a pull request only when its link carries it: the run was
+begun with `presence: on`, and it reported the pull request itself or the
+`code_pr_history` worker linked it from the run's commits or branch. A run that only a
+`Loom-Run` trailer links shows nothing outside its namespace: whoever writes a pull
+request's body or a commit message can name any run in a trailer. A run linked to two
+pull requests takes each link's presence. A restricted namespace's runs show nothing
+outside it.
+
+Anyone else, and everyone when the scope is `off`, reads the answer as if the run were
+not linked: the run is not counted, and a `code.why` answer with no other run reads
+`no_readable_run`, which the surfaces print as "No run you can read is linked. Runs are
+shared through a team namespace or a grant." A grant that cannot be verified counts as
+no, and names `identity: run_visibility_unverified` under `degraded`: the run is never
+shown in full, a maintainer sees it as presence when its link carries presence, and
+anyone else sees nothing.
 
 ## Commits and pull requests
 
@@ -1329,6 +1542,10 @@ loom call run.revision_runs namespace=team-metrics key=metric/active-users \
 loom call run.revision_runs namespace=team-kb report_id=<report id>
 ```
 
+From a terminal, `loom history revisions <key> --namespace <ns>` prints one line a
+revision (`--kind`, `--since`, `--until`, `--limit`, `--run-namespace`, and
+`--report <id>` in place of the key).
+
 ```python
 answer = await agent.run.revision_runs("deploy_window")
 print(answer["statement"])
@@ -1525,6 +1742,10 @@ loom call run.compare_revisions namespace=team-metrics key=metric/active-users \
 loom call run.compare_revisions namespace=team-kb kind=document key=handbook/leave.md \
   baseline=3 compared=4 task_set:='{"model":["m-large"]}'
 ```
+
+From a terminal, `loom history compare <key> <baseline> <compared> --namespace <ns>`
+prints one line a side; a field of `task_set` is a `task_set.<field>=<value>` token after
+the versions.
 
 ```python
 answer = await agent.run.compare_revisions(
@@ -1909,7 +2130,8 @@ worker closes such a run once no request has named it for
   a run when its request ledger row carries the run's id, under any token and in any
   namespace: a `run_id` in the body, or the `X-Loom-Run-Id` header over HTTP. Over MCP
   a read is labelled with the session's run, so there only a call that passes the
-  run's `run_id` names it.
+  run's `run_id`, or a `decision.record` that takes the run `X-Loom-Run-Id` claims,
+  names it.
 - **What the close records.** `status` is `completed` and `metadata.closed_by` is
   `idle`. The close judges nothing: its outcome is `none`, so no memory is credited, and
   the run's memories are kept whatever `LOOM_MEMORY_RUN_COMPLETE_RETAIN` says.
@@ -1937,7 +2159,8 @@ call begins one, and `DELETE /mcp` or the `mcp_session_run_sweep` worker closes
 it (see [MCP](../reference/mcp.md)). A call is run-scoped when its op takes a
 `run_id` (`run.*` and `code.*` apart), or when it is a read that writes a
 [read receipt](../architecture/read-receipts.md), so a session that only reads
-documents has a run too. A write that names no run carries the session's run
+documents has a run too. The startup recall an `initialize` makes begins none, so a
+connection that never calls a tool has no run. A write that names no run carries the session's run
 (`working_memory.*` and `conversation.update` apart, where `run_id` scopes or
 binds the row, and `session.brief_save`, where it names the run whose summary the save
 fills), and a read is labelled with it: its receipts, its request
@@ -1948,6 +2171,20 @@ the calls that are filed otherwise, and those that begin no run.
 about another namespace's item is filed without the session's run, and a report
 in the default namespace waits for the run's row inside its latency budget and
 is filed without the run when the row is not written by then.
+
+A `decision.record` that names no run carries the run the `X-Loom-Run-Id` header claims
+instead, when that run is an active run of the caller in the connection's default
+namespace. A header naming a closed run, another principal's run or a run of another
+namespace leaves the session's run. The Claude Code plugin sends its `cc-` run in the
+header, with the token its hooks began that run under, so a decision recorded through
+MCP in a plugin session carries the plugin's run. Recorded in the session's namespace,
+it is listed by the run's `run.get` and by the views of the runs linked to the pull
+request that run opens. Recorded in another namespace, such as a team decision in the
+repository's trunk code namespace, it carries the run too, but those views read the
+run's own namespace. A positive check is kept for 60 seconds per MCP session and token,
+so a decision recorded in that window can carry a run that closed in it. A connection
+without the header, such as the Codex plugin's, names its run with `run_id`; over HTTP a
+`decision.record` carries only the `run_id` it names.
 
 `run.begin` over MCP opens a second run under an id of its own, which the
 agent passes on its writes. A `run_id` on a read filters to the run's own rows,
@@ -2139,6 +2376,14 @@ show one notice, "No run you can read has this id.", and neither prints the id o
 namespace the address carried. A namespace the reader holds no role on opens the page
 that says so, as for [every address](dashboard.md#a-pages-address-and-its-namespace).
 
+From a terminal, `loom runs show <run_id> --namespace <ns>` prints the run as `run.get`
+reads it, and with `--served` what it was served. `loom runs list --namespace <ns>`
+lists the namespace's runs, one line a run, with each run's grade.
+`loom runs grade <run_id> pass --namespace <ns>` records a grade on a closed run, `pass`
+or `fail`, and writes at once. `loom runs retract-credit <run_id> --namespace <ns>`
+cancels the usage credit the run gave the memories it relied on, and is a dry run until
+`--apply`.
+
 ## The Loom-Run trailer
 
 A commit can name the run that made it in a `Loom-Run:` trailer. The trailer is opt-in,
@@ -2157,6 +2402,24 @@ git log -1 --format=%B         # ends with: Loom-Run: triage-1234
 loom git-hook status           # whether the block is installed and LOOM_RUN_ID is set
 loom git-hook uninstall
 ```
+
+In a Claude Code session the plugin sets the variable: at session start it adds
+`export LOOM_RUN_ID='cc-<session id>'` to the file Claude Code names in
+`CLAUDE_ENV_FILE`, whose text Claude Code runs before each shell command of the session.
+With the block installed, every commit the session makes names its run. The first start
+exports the id the plugin derives, before any `run.begin`; when the server answered
+another id, the session's next start, at a resume or after a compaction, exports that
+one. When Claude Code itself starts with `LOOM_RUN_ID` set to a run id, as a script that
+begins a run and starts the agent sets it, the start exports that id instead, so the
+session's commits name the script's run, also in a session the script resumes. A start
+adds a line only when its id is not the last one the file sets, and the last line wins in
+the shell. The plugin sets none on Windows, with `LOOM_RUN_LEDGER=off`, or for a session
+that starts off the record. A session that goes off the record later keeps the id in its
+shell. Codex and the other clients name no such file, so their commits carry
+no trailer unless the shell that runs `git commit` sets the variable. The commits a plugin
+reports still resolve by the other rules of
+[commits and pull requests](#commits-and-pull-requests): the pull request the run named,
+the branch, the pull request's head, or a push to the trunk.
 
 - The run id is the only thing the block writes to git. A value longer than 128
   characters, or holding a character other than a letter, a digit or `.`, `_`, `:`, `-`,
@@ -2242,19 +2505,21 @@ run. A reader of the history opens the run a trailer names with
 
 One row an action, one column a surface. A cell that names no way to take the action says why.
 
-| Action                                                       | Op and fields                                                                                                                                                              | MCP                                                                                                                                                          | Python SDK                                                                 | TypeScript SDK                                 | CLI                                                                                                                                                                                        | Dashboard                                                                                                                                                                                     | Claude Code plugin                                                                                                                                                                                                                                                                      | Codex plugin                                                                                                                    |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Begin a run with repository, branch, head, task and presence | `run.begin` with `repo`, `branch`, `head_sha`, `base_commit`, `task_id`, `presence`                                                                                        | `loom_run_begin` on the `atomic` toolset; `loom_op` with `op="run.begin"`; accepted but not listed                                                           | `RunClient.begin(...)`                                                     | `client.run.begin(...)`                        | `loom call run.begin`                                                                                                                                                                      | None: a client opens its own run.                                                                                                                                                             | Begins the session's run at its first prompt with `repo`, `branch`, `head_sha`, `base_commit` and `presence: off`; no `task_id`                                                                                                                                                         | Begins the session's run at its first prompt with `repo`, `branch`, `head_sha`, `base_commit` and `presence: off`; no `task_id` |
-| Report live state, waits, checks, commits and a pull request | `run.progress` with `doing`, `turn_open`, `waiting`, `signal_seq`, `last_action`, `repo`, `branch`, `head_sha`, `base_commit`, `task_id`, `checks`, `commits`, `pr_number` | `loom_op` with `op="run.progress"`                                                                                                                           | `RunClient.progress(...)`, `RunScope.progress(...)`, `RunScope.check(...)` | `client.run.progress(...)`                     | `loom call run.progress`                                                                                                                                                                   | None: a client reports its own run.                                                                                                                                                           | Reports the turn at each prompt and Stop, `waiting` at a permission prompt or a question the agent asks, `last_action` after tool calls, `doing` where the namespace records conversations, with `signal_seq`; the `checks` each shell call ran, as it ends; no commits or pull request | As Claude Code, with no wait on a question asked in the session and checks from summary lines only                              |
-| Read one run                                                 | `run.get` (`state`, `own`, `summary`, `requirements`, `checks`, `check_runs`, `code`, `intents`, `intents_expired`, `decisions`, `questions`)                              | `loom_run_get` on the `all` toolset; `loom_op` with `op="run.get"`                                                                                           | `RunClient.get(...)`                                                       | `client.run.get(...)`                          | `loom call run.get`                                                                                                                                                                        | The run's replay on the Runs page (`?run=`, with `run_namespace` for another namespace's run): its state, summary, checks and requirements, commits and PRs, intents, decisions and questions | None: the plugin reads no run.                                                                                                                                                                                                                                                          | None: the plugin reads no run.                                                                                                  |
-| Report checks from CI                                        | `run.progress` with `run_id` and `checks` whose `source` is `ci`                                                                                                           | `loom_op` with `op="run.progress"`                                                                                                                           | `RunClient.progress(...)`                                                  | `client.run.progress(...)`                     | `loom call run.progress`                                                                                                                                                                   | None: a CI job reports its own checks.                                                                                                                                                        | None: a CI job reports its own checks.                                                                                                                                                                                                                                                  | None: a CI job reports its own checks.                                                                                          |
-| List active runs with their state                            | `run.active` with `namespaces`, `repos`, `my_repos`, `with_intents`, `states`, `mine`, `actors`, `clients`, `task_id`, `closed_within_seconds`, `stuck_idle_seconds`       | `loom_run_active` on the `tasks` toolset; `loom_op` with `op="run.active"`                                                                                   | `RunClient.active(...)`                                                    | `client.run.active(...)`                       | `loom call run.active`                                                                                                                                                                     | None: the Runs page lists no live state.                                                                                                                                                      | None: the plugin reads no run.                                                                                                                                                                                                                                                          | None: the plugin reads no run.                                                                                                  |
-| Change the deployment's run settings                         | `/v1/admin/settings.set` with `run_stuck_idle_seconds`, `run_stuck_fail_streak` or `run_presence_scope`, as a platform admin                                               | None: MCP serves no admin route.                                                                                                                             | `DeploymentClient.set_setting(...)`                                        | None: the TypeScript SDK sends no admin route. | `loom settings set run_stuck_idle_seconds <seconds>`, `loom settings set run_stuck_fail_streak <n>`, `loom settings set run_presence_scope <scope>`, run with the deployment's environment | Deployment settings (`/admin/settings`), for a platform admin                                                                                                                                 | None: the plugin changes no setting.                                                                                                                                                                                                                                                    | None: the plugin changes no setting.                                                                                            |
-| Record what a run is changing and hear of overlaps           | `run.intent` with `paths`, `symbols`, `diff`, `source`, `summary`, `repo`, `branch`, `run_id`                                                                              | `loom_op` with `op="run.intent"`, which takes the run from the `X-Loom-Run-Id` header when the call names none                                               | `RunClient.intent(...)`, `RunScope.intent(...)`                            | `client.run.intent(...)`                       | `loom call run.intent`                                                                                                                                                                     | None: a client records its own run's intents; the run's replay shows them.                                                                                                                    | None: the plugin records no intents.                                                                                                                                                                                                                                                    | None: the plugin records no intents.                                                                                            |
-| Find the runs of a pull request                              | `run.active` with one entry in `repos`, `pr_number`, `closed_within_seconds`                                                                                               | `loom_run_active` on the `tasks` toolset; `loom_op` with `op="run.active"`                                                                                   | `RunClient.active(...)`                                                    | `client.run.active(...)`                       | `loom call run.active`                                                                                                                                                                     | None: the Runs page lists no live state.                                                                                                                                                      | None: the plugin reads no run.                                                                                                                                                                                                                                                          | None: the plugin reads no run.                                                                                                  |
-| Close a run with a summary, checks and commits               | `run.complete` with `summary`, `checks`, `commits`, `pr_number`                                                                                                            | `loom_run_complete` on the `atomic` toolset; `loom_op` with `op="run.complete"`                                                                              | `RunClient.complete(...)`                                                  | `client.run.complete(...)`                     | `loom call run.complete`                                                                                                                                                                   | None: a client closes its own run.                                                                                                                                                            | Closes the session's run at its end with the session's `checks` and the `commits` made since the run began, at most 50; no `summary` or `pr_number`                                                                                                                                     | As Claude Code                                                                                                                  |
-| Fill a run's summary from a saved brief                      | `session.brief_save` with `run_id`                                                                                                                                         | `loom_op` with `op="session.brief_save"`; `run_id` accepted but not listed                                                                                   | None: `BriefsClient.save` names no run.                                    | `client.session.briefSave(...)`                | `loom call session.brief_save`                                                                                                                                                             | None: the dashboard saves no brief.                                                                                                                                                           | Names the session's run in each brief it saves at a compaction and at the session's end                                                                                                                                                                                                 | As Claude Code                                                                                                                  |
-| Choose who sees a run's presence                             | `run.begin` with `presence` (`on` or `off`); `LOOM_RUN_PRESENCE_SCOPE` decides who outside the namespace sees a run that chose `on`                                        | `loom_run_begin` on the `atomic` toolset; `loom_op` with `op="run.begin"`; `presence` is accepted but not listed: the run's person chooses it, not the agent | `RunClient.begin(...)`, which sends `on` unless told otherwise             | `client.run.begin(...)`                        | `loom call run.begin`                                                                                                                                                                      | None: a client opens its own run.                                                                                                                                                             | Sends `presence: off`: the plugin asks no person yet                                                                                                                                                                                                                                    | Sends `presence: off`: the plugin asks no person yet                                                                            |
+| Action                                                       | Op and fields                                                                                                                                                              | MCP                                                                                                                                                          | Python SDK                                                                 | TypeScript SDK                                 | CLI                                                                                                                                                                                        | Dashboard                                                                                                                                                                                                                   | Claude Code plugin                                                                                                                                                                                                                                                                         | Codex plugin                                                                                                                                                                                         |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Begin a run with repository, branch, head, task and presence | `run.begin` with `repo`, `branch`, `head_sha`, `base_commit`, `task_id`, `presence`                                                                                        | `loom_run_begin` on the `atomic` toolset; `loom_op` with `op="run.begin"`; accepted but not listed                                                           | `RunClient.begin(...)`                                                     | `client.run.begin(...)`                        | `loom call run.begin`                                                                                                                                                                      | None: a client opens its own run.                                                                                                                                                                                           | Begins the session's run at its first prompt with `repo`, `branch`, `head_sha`, `base_commit` and `presence`; no `task_id`                                                                                                                                                                 | Begins the session's run at its first prompt with `repo`, `branch`, `head_sha`, `base_commit` and `presence`; no `task_id`                                                                           |
+| Report live state, waits, checks, commits and a pull request | `run.progress` with `doing`, `turn_open`, `waiting`, `signal_seq`, `last_action`, `repo`, `branch`, `head_sha`, `base_commit`, `task_id`, `checks`, `commits`, `pr_number` | `loom_op` with `op="run.progress"`                                                                                                                           | `RunClient.progress(...)`, `RunScope.progress(...)`, `RunScope.check(...)` | `client.run.progress(...)`                     | `loom call run.progress`                                                                                                                                                                   | None: a client reports its own run.                                                                                                                                                                                         | Reports the turn at each prompt and Stop, `waiting` at a permission prompt or a question the agent asks, `last_action` after tool calls, `doing` where the namespace records conversations, with `signal_seq`; the `checks` each shell call ran and the commits and pull request it made   | As Claude Code, with no wait on a question asked in the session and checks from summary lines only                                                                                                   |
+| Read one run                                                 | `run.get` (`state`, `own`, `summary`, `requirements`, `checks`, `check_runs`, `code`, `intents`, `intents_expired`, `decisions`, `questions`)                              | `loom_run_get` on the `all` toolset; `loom_op` with `op="run.get"`                                                                                           | `RunClient.get(...)`                                                       | `client.run.get(...)`                          | `loom runs show <run>`, which also takes the start of a run id or `.` for your run in this worktree; `loom call run.get`                                                                   | The run's replay on the Runs page (`?run=`, with `run_namespace` for another namespace's run): its state, summary, checks and requirements, commits and PRs, intents, decisions and questions                               | None: the plugin reads no single run. `/clickhouse-loom:loom-runs` lists your active runs with the id `loom runs show` takes                                                                                                                                                               | None: the plugin reads no single run. `$loom-runs` lists your active runs with the id `loom runs show` takes                                                                                         |
+| Report checks from CI                                        | `run.progress` with `run_id` and `checks` whose `source` is `ci`                                                                                                           | `loom_op` with `op="run.progress"`                                                                                                                           | `RunClient.progress(...)`                                                  | `client.run.progress(...)`                     | `loom call run.progress`                                                                                                                                                                   | None: a CI job reports its own checks.                                                                                                                                                                                      | None: a CI job reports its own checks.                                                                                                                                                                                                                                                     | None: a CI job reports its own checks.                                                                                                                                                               |
+| List active runs with their state                            | `run.active` with `namespaces`, `repos`, `my_repos`, `with_intents`, `states`, `mine`, `actors`, `clients`, `task_id`, `closed_within_seconds`, `stuck_idle_seconds`       | `loom_run_active` on the `tasks` toolset; `loom_op` with `op="run.active"`                                                                                   | `RunClient.active(...)`                                                    | `client.run.active(...)`                       | `loom runs`, `loom runs --all --state waiting`, `loom runs --watch`; `loom call run.active`                                                                                                | The Runs page's Active tab: your runs and other people's in the namespaces you read, filtered by person, client, state and repository, read again every 15 seconds; the sidebar's Runs badge counts your runs that need you | `/clickhouse-loom:loom-runs` (`bin/loom-runs.mjs list`), only when you run it: your active runs in the session's namespace, grouped by repository with their state, worktree, branch and checks, and a count of those in the other namespaces you read                                     | `$loom-runs`, only when you run it: the same listing                                                                                                                                                 |
+| Change the deployment's run settings                         | `/v1/admin/settings.set` with `run_stuck_idle_seconds`, `run_stuck_fail_streak` or `run_presence_scope`, as a platform admin                                               | None: MCP serves no admin route.                                                                                                                             | `DeploymentClient.set_setting(...)`                                        | None: the TypeScript SDK sends no admin route. | `loom settings set run_stuck_idle_seconds <seconds>`, `loom settings set run_stuck_fail_streak <n>`, `loom settings set run_presence_scope <scope>`, run with the deployment's environment | Deployment settings (`/admin/settings`), for a platform admin                                                                                                                                                               | None: the plugin changes no setting.                                                                                                                                                                                                                                                       | None: the plugin changes no setting.                                                                                                                                                                 |
+| Record what a run is changing and hear of overlaps           | `run.intent` with `paths`, `symbols`, `diff`, `source`, `summary`, `repo`, `branch`, `run_id`                                                                              | `loom_op` with `op="run.intent"`, which takes the run from the `X-Loom-Run-Id` header when the call names none                                               | `RunClient.intent(...)`, `RunScope.intent(...)`                            | `client.run.intent(...)`                       | `loom call run.intent`                                                                                                                                                                     | None: a client records its own run's intents; the run's replay shows them.                                                                                                                                                  | Sends `paths` before a file's first edit while `run_intent_hook` is on, after it while off, and `diff` after an edit in an indexed checkout, both with `source: edited`, and every file a `git mv` or `git rm` moved; prints each overlap once per run ([before an edit](#before-an-edit)) | As Claude Code                                                                                                                                                                                       |
+| Find the runs of a pull request                              | `run.active` with one entry in `repos`, `pr_number`, `closed_within_seconds`                                                                                               | `loom_run_active` on the `tasks` toolset; `loom_op` with `op="run.active"`                                                                                   | `RunClient.active(...)`                                                    | `client.run.active(...)`                       | `loom runs --pr <n> --repo <repo>`; `loom call run.active`                                                                                                                                 | The PR number filter on the Runs page's Active tab, in the repository chosen                                                                                                                                                | No hook reads them; asked to review PR N, the agent reads the pull request's runs from `code.review_brief` (`runs`), as the `loom-code` skill says                                                                                                                                         | As Claude Code                                                                                                                                                                                       |
+| Close a run with a summary, checks and commits               | `run.complete` with `summary`, `checks`, `commits`, `pr_number`                                                                                                            | `loom_run_complete` on the `atomic` toolset; `loom_op` with `op="run.complete"`                                                                              | `RunClient.complete(...)`                                                  | `client.run.complete(...)`                     | `loom call run.complete`                                                                                                                                                                   | None: a client closes its own run.                                                                                                                                                                                          | Closes the session's run at its end with the session's `checks` and the `commits` made since the run began, at most 50; no `summary` or `pr_number`                                                                                                                                        | As Claude Code                                                                                                                                                                                       |
+| Fill a run's summary from a saved brief                      | `session.brief_save` with `run_id`                                                                                                                                         | `loom_op` with `op="session.brief_save"`; `run_id` accepted but not listed                                                                                   | `BriefsClient.save(...)`, with `run_id` or inside a `RunScope`             | `client.session.briefSave(...)`                | `loom call session.brief_save`                                                                                                                                                             | None: the dashboard saves no brief.                                                                                                                                                                                         | Names the session's run in each brief it saves at a compaction and at the session's end                                                                                                                                                                                                    | As Claude Code                                                                                                                                                                                       |
+| Choose who sees a run's presence                             | `run.begin` with `presence` (`on` or `off`); `LOOM_RUN_PRESENCE_SCOPE` decides who outside the namespace sees a run that chose `on`                                        | `loom_run_begin` on the `atomic` toolset; `loom_op` with `op="run.begin"`; `presence` is accepted but not listed: the run's person chooses it, not the agent | `RunClient.begin(...)`, which sends `on` unless told otherwise             | `client.run.begin(...)`                        | `loom call run.begin`                                                                                                                                                                      | None: a client opens its own run.                                                                                                                                                                                           | Sends `presence: on` once a session start told the person who sees it; the plugin option `run_presence` or `LOOM_RUN_PRESENCE=off` sends `off`                                                                                                                                             | As Claude Code, with `LOOM_RUN_PRESENCE=off`                                                                                                                                                         |
+| Compare runs                                                 | `run.get` once a run, then the runs' `intents`, `checks`, `code` and `state` side by side                                                                                  | `loom_run_get` on the `all` toolset; `loom_op` with `op="run.get"`, once a run                                                                               | `RunClient.get(...)`, once a run                                           | `client.run.get(...)`, once a run              | `loom runs show <run>`, once a run; `loom call run.get`, once a run                                                                                                                        | Compare on the Runs page's Active tab, for 2 to 4 selected runs or a row's task: the files each run edited or declared, its checks, commits and PRs, and outcome                                                            | None: the plugin compares no runs.                                                                                                                                                                                                                                                         | None: the plugin compares no runs.                                                                                                                                                                   |
+| Add a Loom-Run trailer to commits                            | None: git writes it, and the PR history reads it from a merged pull request ([the Loom-Run trailer](#the-loom-run-trailer))                                                | None: the trailer comes from a checkout's git hook, not a call.                                                                                              | None: no method; the SDK's `python -m loom git-hook install` installs it   | None: the TypeScript SDK installs no hook.     | `loom git-hook install`, `loom git-hook uninstall`, `loom git-hook status`; the shell that runs `git commit` exports the run's id in `LOOM_RUN_ID`                                         | None: the hook lives in a local checkout.                                                                                                                                                                                   | Exports the session's run id in `LOOM_RUN_ID` through `CLAUDE_ENV_FILE` at session start, so with the block installed each commit the session makes names its run; none on Windows, with `LOOM_RUN_LEDGER=off` or off the record ([the Loom-Run trailer](#the-loom-run-trailer))           | None: Codex names no environment file, so its commits carry no trailer unless the shell sets `LOOM_RUN_ID`; they link by the pull request the run named, the branch, its head or a push to the trunk |
 
 ## Operations
 
@@ -2338,19 +2603,19 @@ rather than merged.
 
 ## Settings
 
-| Setting                                                       | Effect                                                                                                                                                                                             |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MEMORY_RUN_COMPLETE_RETAIN`                             | The `retain` mode when a call does not name one (`keep`).                                                                                                                                          |
-| `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS`                        | How far out `retain=expire` sets the expiry (7 days).                                                                                                                                              |
-| `LOOM_RUN_IDLE_CLOSE_SECONDS`                                 | How long no request names an open run before the server closes it (4 hours; `0` = never).                                                                                                          |
-| `LOOM_RUN_STUCK_IDLE_SECONDS`                                 | How long a run with an open turn reports nothing before it reads `stuck` (30 minutes; `0` = never).                                                                                                |
-| `LOOM_RUN_STUCK_FAIL_STREAK`                                  | How many results in a row of one check name that failed or errored make a run read `stuck` (3; `0` = never).                                                                                       |
-| `LOOM_RUN_INTENT_HOOK_ENABLED`                                | Advertised in `GET /v1/health` as `run_intent_hook` (on), for a coding plugin to call `run.intent` before a file's first edit only while it is on. No plugin calls it.                             |
-| `LOOM_RUN_PRESENCE_SCOPE`                                     | Who sees the presence of a run outside its namespace: `maintainers` (the default), `readers` or `off` ([who sees a run](#who-sees-a-run)). Advertised in `GET /v1/health` as `run_presence_scope`. |
-| `LOOM_SEARCH_TRACE_LOG_ENABLED`                               | Records every search under its `run_id`, which `recalled` is derived from. Off by default because it logs query text.                                                                              |
-| `LOOM_USAGE_FOLD_ENABLED`                                     | The `usage_fold` worker that turns used / evidence / harm events into ranking.                                                                                                                     |
-| `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT`, `…_HALF_LIFE_DAYS` | How much, and for how long, reliance lifts a row in search.                                                                                                                                        |
-| `LOOM_CURATOR_ENABLED`, `LOOM_CURATOR_CADENCE_SECONDS`        | The worker that writes [curator pass](#curator-passes) rows (off), and the seconds between a namespace's passes.                                                                                   |
+| Setting                                                       | Effect                                                                                                                                                                                                           |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_RUN_COMPLETE_RETAIN`                             | The `retain` mode when a call does not name one (`keep`).                                                                                                                                                        |
+| `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS`                        | How far out `retain=expire` sets the expiry (7 days).                                                                                                                                                            |
+| `LOOM_RUN_IDLE_CLOSE_SECONDS`                                 | How long no request names an open run before the server closes it (4 hours; `0` = never).                                                                                                                        |
+| `LOOM_RUN_STUCK_IDLE_SECONDS`                                 | How long a run with an open turn reports nothing before it reads `stuck` (30 minutes; `0` = never).                                                                                                              |
+| `LOOM_RUN_STUCK_FAIL_STREAK`                                  | How many results in a row of one check name that failed or errored make a run read `stuck` (3; `0` = never).                                                                                                     |
+| `LOOM_RUN_INTENT_HOOK_ENABLED`                                | Whether the coding plugins call `run.intent` before a file's first edit (on), advertised in `GET /v1/health` as `run_intent_hook`. Off: they record the path after the edit ([before an edit](#before-an-edit)). |
+| `LOOM_RUN_PRESENCE_SCOPE`                                     | Who sees the presence of a run outside its namespace: `maintainers` (the default), `readers` or `off` ([who sees a run](#who-sees-a-run)). Advertised in `GET /v1/health` as `run_presence_scope`.               |
+| `LOOM_SEARCH_TRACE_LOG_ENABLED`                               | Records every search under its `run_id`, which `recalled` is derived from. Off by default because it logs query text.                                                                                            |
+| `LOOM_USAGE_FOLD_ENABLED`                                     | The `usage_fold` worker that turns used / evidence / harm events into ranking.                                                                                                                                   |
+| `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT`, `…_HALF_LIFE_DAYS` | How much, and for how long, reliance lifts a row in search.                                                                                                                                                      |
+| `LOOM_CURATOR_ENABLED`, `LOOM_CURATOR_CADENCE_SECONDS`        | The worker that writes [curator pass](#curator-passes) rows (off), and the seconds between a namespace's passes.                                                                                                 |
 
 See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-expiry),
 [run coordination](../reference/configuration.md#run-coordination),
@@ -2421,4 +2686,7 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 - [Read receipts](../architecture/read-receipts.md) — the revision of an item a run's
   read carried.
 - [Run coordination](../architecture/run-coordination.md) — the live-state table, its
-  version rule, the state rules and their erasure.
+  version rule, the state rules, their erasure and the statements that
+  [measure use](../architecture/run-coordination.md#measuring-use).
+- [Parallel coding agents on one repository](../use-cases/parallel-coding-agents.md) —
+  the journeys that use runs, overlaps and questions together.

@@ -8,10 +8,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shlex
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import cli
 from loom._person_only import LIMIT_TEXT
 from loom.cli_docs import CLI_TEXT
 from loom.cli_docs_review import actor_label
@@ -203,7 +206,7 @@ def _published(revision: int, **more: Any) -> dict[str, Any]:
             f"published the links of draft 3f2a9c1e of {URI}; revision 6 stays live",
         ),
         (
-            {"base_revision": 0, "replaces": ["old.md"]},
+            {"base_revision": 0, "replaces": ["old.md"], "creates": True},
             {"live_revision": 0},
             3,
             f"Publish draft 3f2a9c1e, creating {URI}? [y/N] ",
@@ -317,7 +320,9 @@ def test_a_new_documents_draft_says_what_it_creates_and_replaces(
     document and name what publishing marks replaced, and one the reader cannot replace,
     named as the draft names it, which refuses the publish."""
     new = "runbooks/deploy-v2.md"
-    held = _draft(source_uri=new, base_revision=0, replaces=[URI, "knowledge:ops/old.md"])
+    held = _draft(
+        source_uri=new, base_revision=0, replaces=[URI, "knowledge:ops/old.md"], creates=True
+    )
     review = _review() | {
         "clears_marks": [],
         "after_draft_marks": [],
@@ -347,6 +352,41 @@ def test_a_new_documents_draft_says_what_it_creates_and_replaces(
         "  knowledge:hr/pay.md: you cannot replace it, so publishing is refused\n"
     ) in out
     assert "--- no published document\n+++ draft 3f2a9c1e (ci-bot (agent))\n" in out
+
+
+def test_a_code_drafts_row_names_loom_and_the_requester(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A document Loom drafted from code names Loom as drafter and the caller as
+    requester, in the listing and the diff's header, and its first version reads as a new
+    document; fails when it reads as the requester's own edit of revision 0."""
+    uri = "code-doc:src"
+    first = _draft(
+        source_uri=uri,
+        author="human:alice",
+        author_kind="person",
+        base_revision=0,
+        creates=True,
+        drafted_from="code",
+    )
+    again = _draft(OTHER, source_uri="code-doc:lib", author="human:alice", author_kind="person") | {
+        "drafted_from": "code"
+    }
+    review = _review() | {"clears_marks": [], "after_draft_marks": [], "outdates": []}
+    read = {"found": False, "draft": first | {"content": "# src\n", "review": review}}
+    wired(ScriptedServer(knowledge_list=[page(drafts=[first, again])], knowledge_get=[read]))
+    code, out, _ = docs(capsys, "drafts", "--namespace", "team")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[0].startswith("[1] code-doc:lib  77777777 Loom, from code at alice's request, ")
+    assert lines[0].endswith(', base revision 6, 40 bytes: "waits for the health check⟨U+200B⟩"')
+    assert lines[1].startswith(f"[2] {uri}  3f2a9c1e Loom, from code at alice's request, ")
+    assert lines[1].endswith(', a new document, 40 bytes: "waits for the health check⟨U+200B⟩"')
+    code, out, _ = docs(capsys, "diff", "--row", "2")
+    assert code == 0
+    assert "Drafted from code by Loom at alice's request against no published document\n" in out
+    assert "A new document; written " in out and f"Publishing creates {uri}\n" in out
+    assert "+# src\n" in out
 
 
 def test_the_diff_names_the_sources_publishing_records(
@@ -549,6 +589,28 @@ def test_review_policy_prints_then_applies_with_the_stored_owner_and_tags(
         "tags": tags,
         "document_review": "agent_drafts",
     }
+
+
+def test_a_row_that_is_not_saved_names_the_drafts_listing_of_its_run(
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Fails when the refusal of a row the saved drafts listing lacks names
+    `loom docs drafts` without the `--org`, `--server` or `--profile` the run was given
+    (run as printed, it lists the drafts of the default session's server and org), or
+    names one for a run given none."""
+    login = {"server": BASE_URL, "access_token": "t", "expires_at": int(time.time()) + 3600}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"work": login}}))
+    server = wired(ScriptedServer())
+    session = ["--server", BASE_URL, "--profile", "work"]
+    listing = shlex.join(["loom", "docs", "drafts", "--org", "acme", *session])
+    refusal = (
+        "loom docs diff: no row 2 in a drafts listing from this server and org; run `{}` first\n"
+    )
+    assert docs(capsys, "diff", "--row", "2", *session) == (2, "", refusal.format(listing))
+    assert session_of(listing) == ("acme", BASE_URL, "work")
+    assert cli.main(["docs", "diff", "--row", "2"]) == 2
+    assert capsys.readouterr().err == refusal.format("loom docs drafts")
+    assert server.bodies == {}
 
 
 def test_the_printed_commands_carry_the_session_options(

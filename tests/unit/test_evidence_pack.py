@@ -309,3 +309,29 @@ def test_a_cut_meeting_line_keeps_its_turn_labels() -> None:
     fitted = cut_to_fit([_meeting("Ben: " + "word " * 300)], [""], char_budget=600)
     out = pack_evidence(fitted, char_budget=600).rendered
     assert f"{_TURNS}] Ben: word" in out and len(out) <= 600
+
+
+_UNSURE = "Low-confidence words, check the recording: Rusk at 12:40 into the recording"
+
+
+def test_an_after_line_prints_right_after_its_items_line_as_its_continuation() -> None:
+    item = replace(_meeting("Ben: we ship Rusk"), after=(_UNSURE,))
+    other = EvidenceItem("memory:ns/b", "other fact", score=-1.0)
+    lines = pack_evidence([item, other], char_budget=4000).rendered.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.endswith("Ben: we ship Rusk"))
+    # Indented, so it can never pass as an item of its own.
+    assert lines[at + 1] == f"  {_UNSURE}"
+    assert lines[at + 2] == "- [memory:ns/b] other fact"
+
+
+def test_an_after_line_is_budgeted_and_leaves_with_its_item() -> None:
+    item = replace(_meeting("Ben: we ship Rusk"), after=(_UNSURE,))
+    whole = pack_evidence([item], char_budget=4000).rendered
+    assert pack_evidence([item], char_budget=len(whole)).rendered == whole
+    # One character short: the item is left out whole, never printed without its line.
+    short = pack_evidence([item], char_budget=len(whole) - 1)
+    assert _UNSURE not in short.rendered and "Rusk" not in short.rendered
+    # A cut shortens the text and keeps the line.
+    fitted = cut_to_fit([replace(item, text="Ben: " + "word " * 300)], [""], char_budget=800)
+    out = pack_evidence(fitted, char_budget=800).rendered
+    assert "] Ben: word" in out and out.endswith(f"\n  {_UNSURE}") and len(out) <= 800

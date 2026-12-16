@@ -9,25 +9,17 @@ from server.memory.domain.refusals import fingerprint, matches, tokens
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_erasure_captures_clickhouse_history_under_both_authorities(monkeypatch, native):
-    from server.core import pg
-    from server.erasure.store import refusals
+def _capture_reads(monkeypatch) -> tuple[list[tuple[str, str, str]], list[list[str]]]:
+    """The statements the erasure captures send to an empty ClickHouse, each as its table,
+    its text and its query tag, and the names of each fence they take."""
+    from contextlib import asynccontextmanager
 
-    monkeypatch.setattr(pg, "enabled", lambda: native)
-    assert "loom.memory_versions" in dict(refusals._sources())
-
-
-async def test_the_delivered_capture_reads_only_the_delivered_tables_under_its_own_tag(
-    monkeypatch,
-):
-    """The capture after `pg_memory.delete`'s wait takes no Keeper fence and reads only
-    what a delivery writes, tagged apart from the refusal step."""
     from server.core import lease_writes
     from server.core.ch import current_query_tag
     from server.erasure.store import refusals
 
     read: list[tuple[str, str, str]] = []
+    fences: list[list[str]] = []
 
     class CH:
         async def query_all(self, sql, params=None, *, settings=None):
@@ -35,15 +27,74 @@ async def test_the_delivered_capture_reads_only_the_delivered_tables_under_its_o
             read.append((table, sql, current_query_tag()))
             return []
 
-    def fenced(*a, **kw):
-        raise AssertionError("took a Keeper fence")
+    @asynccontextmanager
+    async def fenced(names, **kw):
+        fences.append(names)
+        yield lambda uncertain: None
 
     monkeypatch.setattr(refusals, "_default_client", CH)
     monkeypatch.setattr(lease_writes, "fenced_many", fenced)
+    return read, fences
+
+
+def _paged(read: list[tuple[str, str, str]]) -> list[str]:
+    return [table for table, sql, _ in read if "page_key" in sql]
+
+
+async def test_the_refusal_step_reads_history_but_not_the_delivered_tables(monkeypatch):
+    """Under Postgres the refusal step drains the scope's fences and pages every source
+    but what a delivery writes: `memory.refusals.delivered` reads those, once nothing a
+    removed delivery sent can still land."""
+    from server.core import pg
+    from server.erasure.store import refusals
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    read, fences = _capture_reads(monkeypatch)
+    assert await refusals.capture_user("o", "alice") == 0
+    assert await refusals.capture_namespace("o", "n") == 0
+    assert len(fences) == 2  # each capture's drain
+    others = {table for table, _ in refusals._sources()} - set(refusals._DELIVERED)
+    assert set(_paged(read)) == others
+    assert {tag for *_, tag in read} == {"erasure.memory_refusals"}
+
+
+async def test_under_clickhouse_alone_the_refusal_step_reads_every_table(monkeypatch):
+    """A ClickHouse-authority saga runs no second capture, so its refusal step pages
+    memory rows and search documents too."""
+    from server.core import pg
+    from server.erasure.store import refusals
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    read, fences = _capture_reads(monkeypatch)
+    assert await refusals.capture_user("o", "alice") == 0
+    assert len(fences) == 1
+    assert set(_paged(read)) == {table for table, _ in refusals._sources()}
+
+
+async def test_under_postgres_the_two_captures_read_each_source_once(monkeypatch):
+    """Each source query of `_sources()` is paged by exactly one of the two captures."""
+    from server.core import pg
+    from server.erasure.store import refusals
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    read, _ = _capture_reads(monkeypatch)
+    await refusals.capture_namespace("o", "n")
+    await refusals.capture_delivered_by_namespace("o", "n")
+    assert sorted(_paged(read)) == sorted(table for table, _ in refusals._sources())
+
+
+async def test_the_delivered_capture_reads_only_the_delivered_tables_under_its_own_tag(
+    monkeypatch,
+):
+    """The capture after `pg_memory.delete`'s wait takes no fence and reads only what a
+    delivery writes, tagged apart from the refusal step."""
+    from server.erasure.store import refusals
+
+    read, fences = _capture_reads(monkeypatch)
     assert await refusals.capture_delivered_by_user("o", "alice") == 0
     assert await refusals.capture_delivered_by_namespace("o", "n") == 0
-    pages = {table for table, sql, _ in read if "page_key" in sql}
-    assert pages == {"loom.memory_versions", "loom.memory_embeddings"}
+    assert fences == []
+    assert set(_paged(read)) == {"loom.memory_versions", "loom.memory_embeddings"}
     assert {tag for *_, tag in read} == {"erasure.memory_refusals_delivered"}
 
 

@@ -8,6 +8,7 @@ import argparse
 import base64
 import dataclasses
 import json
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -90,6 +91,19 @@ def _install(*argv: str, token: str = TOKEN) -> int:
     return cli._cmd_install(
         parser.parse_args([*argv, "--token", token, "--server-url", "https://loom.test"])
     )
+
+
+def _parsed(*argv: str) -> argparse.Namespace:
+    """`loom install <argv>` parsed: none of `_install`'s flags."""
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    return parser.parse_args(list(argv))
+
+
+def _hook_line(out: str) -> str:
+    """The command of the one `To add the code hook:` line in `out`."""
+    [line] = [line for line in out.splitlines() if line.startswith("To add the code hook: ")]
+    return line.removeprefix("To add the code hook: ")
 
 
 def _remove(*clients: str) -> int:
@@ -497,6 +511,185 @@ def test_the_first_install_prints_what_the_hook_does_and_records(
     assert block in out
 
 
+def test_the_printed_removal_names_the_entry_the_run_wrote(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the removal a run given `--name` prints leaves the name out: run as
+    printed it removes the entry `loom`, not the one this run wrote."""
+    assert _install("--client", "copilot", "--name", "loom-staging") == 0
+    removal = "  Remove: loom install --remove --client copilot --name loom-staging\n"
+    assert removal in capsys.readouterr().out
+
+
+def test_a_printed_install_command_writes_the_entry_of_the_run_that_printed_it(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a run prints to add the code hook leaves out the server,
+    the entry name or the toolset that run was given, or lets a shell run it with
+    another token: run as printed it would write an entry `loom` for the default server
+    with the saved token. Fails too when the line prints the token."""
+    settings = home / ".gemini" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text("{}\n")
+    (home / ".loom").mkdir()
+    (home / ".loom" / "token").write_text("another-token\n")
+    assert _install("--name", "loom-staging", "--toolset", "core") == 0
+    line = _hook_line(capsys.readouterr().out)
+    words = shlex.split(line)
+    assert words[-2:] == ["--token", "<token>"] and TOKEN not in line
+    again = _parsed(*words[2:-2])
+    assert (again.client, again.server_url, again.name, again.toolset) == (
+        ["gemini"],
+        "https://loom.test",
+        "loom-staging",
+        "core",
+    )
+    # Run as printed, the placeholder still in place, it is refused and writes nothing.
+    before = settings.read_bytes()
+    assert cli._cmd_install(_parsed(*words[2:])) == 2
+    assert settings.read_bytes() == before
+    assert not (home / ".loom" / "config.json").exists()
+    # The person puts the token in place of the placeholder.
+    assert cli._cmd_install(_parsed(*words[2:-1], TOKEN)) == 0
+    entries = json.loads(settings.read_text())["mcpServers"]
+    assert list(entries) == ["loom-staging"]
+    assert entries["loom-staging"]["httpUrl"].startswith("https://loom.test/mcp")
+    assert TOKEN in json.dumps(entries["loom-staging"])
+
+
+def test_a_printed_install_command_names_nothing_a_later_run_resolves(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run that named no server and took its token from the environment
+    prints an option or a placeholder: the next run in that shell resolves both."""
+    (home / ".gemini").mkdir()
+    (home / ".gemini" / "settings.json").write_text("{}\n")
+    monkeypatch.setenv("LOOM_API_KEY", TOKEN)
+    assert cli._cmd_install(_parsed()) == 0
+    assert _hook_line(capsys.readouterr().out) == "loom install --client gemini"
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://robot:s3cret@loom.test",
+        "https://loom.test/mcp?robot=s3cret",
+        "https://loom.test/#robot-s3cret",
+    ],
+    ids=["user and password", "query", "fragment"],
+)
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry run"])
+def test_a_run_never_prints_a_credential_of_its_address(
+    home: Path, address: str, dry_run: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run given an address that holds a `user:password@`, a query or a
+    fragment prints any part of it: in the command that adds the code hook, in the
+    line that names the server, or in what a dry run prints. Fails too when the printed
+    command leaves the option out: run as printed it would install the default server."""
+    (home / ".gemini").mkdir()
+    (home / ".gemini" / "settings.json").write_text("{}\n")
+    argv = ["--token", TOKEN, "--server-url", address, *(["--dry-run"] if dry_run else [])]
+    assert cli._cmd_install(_parsed(*argv)) == 0
+    printed = capsys.readouterr()
+    for stream in (printed.out, printed.err):
+        assert "s3cret" not in stream and "robot" not in stream
+    assert shlex.split(_hook_line(printed.out)) == [
+        "loom",
+        "install",
+        "--client",
+        "gemini",
+        "--server-url",
+        "<server-url>",
+        "--token",
+        "<token>",
+    ]
+
+
+def test_a_dry_run_for_a_named_client_prints_no_credential_of_its_address(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a dry run for a client named with `--client`, whose code hook it
+    installs, prints the `user:password@` of its address: in the entry it would merge
+    into the client's JSONC file, or in what it would write to ~/.loom/config.json."""
+    argv = ["--client", "opencode", "--dry-run", "--token", TOKEN]
+    assert cli._cmd_install(_parsed(*argv, "--server-url", "https://robot:s3cret@loom.test")) == 0
+    printed = capsys.readouterr()
+    for stream in (printed.out, printed.err):
+        assert "s3cret" not in stream and "robot" not in stream
+    # Both previews are printed, each with the address it would store less the credential.
+    assert '"url": "https://loom.test/mcp?toolset=coding"' in printed.out
+    assert '"url": "https://loom.test",\n' in printed.out
+
+
+def test_a_dry_run_of_the_claude_code_capture_previews_no_credential_of_its_address(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `env` block a dry run previews for Claude Code's settings holds
+    the `user:password@` of the address. The `claude plugin install` line printed below
+    the preview is another program's command, which stores the address it names."""
+    address = "https://robot:s3cret@loom.test"
+    assert cli._install_claude_code_capture(address, TOKEN, dry_run=True)
+    preview, kept, _ = capsys.readouterr().out.partition("  (every other key in the file is kept")
+    assert kept
+    assert json.loads(preview.partition("\n")[2]) == {
+        "env": {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": "<token>"}
+    }
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        ["--server-url", "<server-url>", "--token", TOKEN],
+        ["--server-url", "https://loom.test", "--token", "<token>"],
+        ["--server-url", "<server-url>", "--token", "<token>"],
+        ["--server-url", "<server-url>/", "--token", TOKEN],
+        ["--server-url", "https://loom.test", "--token", " <token> "],
+    ],
+    ids=["address", "token", "both", "address and a slash", "token, padded"],
+)
+def test_install_refuses_a_placeholder_left_in_a_printed_command(
+    home: Path, given: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom install` given a placeholder a printed command holds, as a
+    quoted word or by a runner that uses no shell, stores it as the server's address or
+    as the token, in the client's entry or in ~/.loom/config.json. The value is judged
+    as the command uses it: without white space around it or a slash after the address."""
+    settings = home / ".gemini" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text("{}\n")
+    assert cli._cmd_install(_parsed("--client", "gemini", *given)) == 2
+    printed = capsys.readouterr()
+    assert printed.out == "" and len(printed.err.splitlines()) == 1
+    assert "placeholder" in printed.err and TOKEN not in printed.err
+    assert settings.read_text() == "{}\n"
+    assert not (home / ".loom").exists()
+
+
+def test_a_saved_token_that_is_not_text_stops_no_run_between_its_writes(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run given `--token` ends after it wrote a client's entry and before
+    the code hook because a saved token file holds bytes that are not text, or when what
+    a printed command carries is read after the first write."""
+    settings = home / ".gemini" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text("{}\n")
+    (home / ".loom").mkdir()
+    (home / ".loom" / "token").write_bytes(b"\xff\xfe\x00")
+    assert _install() == 0
+    assert shlex.split(_hook_line(capsys.readouterr().out))[-2:] == ["--token", "<token>"]
+    assert "loom" in json.loads(settings.read_text())["mcpServers"]
+    settings.write_text("{}\n")
+
+    def stop(*args: object) -> list[str]:
+        raise RuntimeError("read after a write")
+
+    monkeypatch.setattr(cli, "_carried", stop)
+    with pytest.raises(RuntimeError):
+        _install()
+    assert settings.read_text() == "{}\n"
+
+
 def test_a_dry_run_writes_nothing(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _install("--client", "gemini", "copilot", "opencode", "--dry-run") == 0
     assert not any(p.is_file() for p in home.rglob("*"))
@@ -711,7 +904,11 @@ def test_auto_detect_offers_the_code_hook_to_a_cursor_with_only_transcript_captu
     assert [p.startswith("Add the Loom code hook for Cursor (Grok Build)?") for p in asked] == (
         [True] if terminal else []
     )
-    assert ("To add the code hook: loom install --client cursor\n" in out) is not terminal
+    printed = (
+        "To add the code hook: loom install --client cursor "
+        "--server-url https://loom.test --token '<token>'\n"
+    )
+    assert (printed in out) is not terminal
     assert json.loads(path.read_text())["hooks"] == capture
 
 
@@ -792,7 +989,8 @@ def test_record_sessions_for_a_cursor_without_its_hook_says_how_to_install_captu
 ) -> None:
     line = (
         "cursor: transcript capture installs with Cursor's code hook: "
-        "loom install --client cursor --record-sessions\n"
+        "loom install --client cursor --record-sessions "
+        "--server-url https://loom.test --token '<token>'\n"
     )
     (home / ".cursor").mkdir()
     assert _install(*argv, "--record-sessions") == 0
@@ -827,6 +1025,15 @@ def test_no_record_sessions_for_a_cursor_without_its_hook_says_capture_stays_on(
     assert line in capsys.readouterr().out
     assert hooks_json.read_bytes() == written
     assert "sessionEnd" in json.loads(written)["hooks"]
+    # A run given another server names it; the token is the one a later run resolves.
+    other = _parsed(
+        *argv, "--no-record-sessions", "--token", TOKEN, "--server-url", "https://other.test"
+    )
+    assert cli._cmd_install(other) == 0
+    assert (
+        "it out: loom install --client cursor --no-record-sessions "
+        "--server-url https://other.test\n"
+    ) in capsys.readouterr().out
 
 
 def test_a_users_own_session_hook_is_not_taken_for_loom_capture(

@@ -90,7 +90,9 @@ LABELS: dict[str, Text] = {
     ".claude/skills/loom-dev-setup": Text(),
     ".claude/skills/loom-file-issue": Text(
         # `memory.search` stands in an example issue title, which is about that op.
-        operation=_names("memory.search loom_code_bisect_candidates loom_tracker_duplicate_check"),
+        operation=_names(
+            "memory.search loom_code_bisect_candidates tracker.duplicate_check loom_op"
+        ),
     ),
     ".claude/skills/loom-investigate-ci": Text(),
     ".claude/skills/loom-pre-push": Text(),
@@ -105,9 +107,10 @@ LABELS: dict[str, Text] = {
     ),
     "integrations/claude-code-plugin/skills/loom-code": Text(
         operation=_names(
-            "code.callers code.diagram code.enclosing code.grep code.history code.impact",
-            "code.outline code.pr_check code.read code.rename_plan code.repos code.search",
-            "code.symbol code.test_gate code.trace code.verify",
+            "code.callers code.catch_up code.diagram code.enclosing code.grep code.history",
+            "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
+            "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
+            "code.why question.ask run.intent",
             "loom_code_ask loom_code_callers loom_code_context_pack loom_code_enclosing",
             "loom_code_grep loom_code_impact loom_code_outline loom_code_rename_plan",
             "loom_code_search loom_code_symbol loom_op",
@@ -123,9 +126,8 @@ LABELS: dict[str, Text] = {
             "memory.record.write memory.set memory.set_from_messages memory.update",
             "memory.update_by_id memory.verify memory_schema.register namespace.audit",
             "namespace.browse namespace.guide_get namespace.guide_set namespace.validate",
-            "policy.check search.query tracker.duplicate_check working_memory.set",
-            "loom_memory_delete loom_memory_get loom_memory_set loom_memory_update loom_op",
-            "loom_search",
+            "policy.check search.query working_memory.set loom_memory_delete loom_memory_get",
+            "loom_memory_set loom_memory_update loom_op loom_search",
         ),
         # An example value: a memory key that carries its project's name.
         not_an_operation=_names("loom_deploy_window"),
@@ -170,11 +172,29 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-status": Text(
         operation=_names("memory.get"),
     ),
+    # The listing names the calls it never makes, each in a code span.
+    "integrations/claude-code-plugin/skills/loom-runs": Text(
+        operation=_names("decision.record question.answer task.cancel task.complete"),
+    ),
     "integrations/claude-code-plugin/skills/loom-switch": Text(),
-    # The served copy drops the plugin's passages, and `code.repos` with them.
+    # The served copy tells the agent to pass the id `run.begin` returned.
+    "server/transport/served_skills/loom-code": Text(
+        operation=_names(
+            "code.callers code.catch_up code.diagram code.enclosing code.grep code.history",
+            "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
+            "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
+            "code.why question.ask run.begin",
+            "run.intent loom_code_ask loom_code_callers loom_code_context_pack",
+            "loom_code_enclosing loom_code_grep loom_code_impact loom_code_outline",
+            "loom_code_rename_plan loom_code_search loom_code_symbol loom_op",
+        ),
+    ),
+    # The served copy drops the plugin's passages; it names `code.repos` for the trunk
+    # and `run.begin` for a run in place of the session start.
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
-            "blacklist.add conflicts.resolve context.offload context.pack decision.record",
+            "blacklist.add code.repos conflicts.resolve context.offload context.pack",
+            "decision.record",
             "knowledge.corrections.open knowledge.covering knowledge.delete knowledge.get",
             "knowledge.reports.submit knowledge.search knowledge.synthesize knowledge.upsert",
             "memory.apply_everywhere memory.delete memory.get memory.get_by_id memory.health",
@@ -182,9 +202,9 @@ LABELS: dict[str, Text] = {
             "memory.record.write memory.set",
             "memory.set_from_messages memory.update memory.update_by_id memory.verify",
             "memory_schema.register namespace.audit namespace.browse namespace.guide_get",
-            "namespace.guide_set namespace.validate policy.check search.query",
-            "tracker.duplicate_check working_memory.set loom_memory_delete loom_memory_get",
-            "loom_memory_set loom_memory_update loom_op loom_search",
+            "namespace.guide_set namespace.validate policy.check run.begin search.query",
+            "working_memory.set loom_memory_delete loom_memory_get loom_memory_set",
+            "loom_memory_update loom_op loom_search",
         ),
         # An example value, as in the plugin's text.
         not_an_operation=_names("loom_deploy_window"),
@@ -229,9 +249,11 @@ LABELS: dict[str, Text] = {
     # The three portable copies add a connection check, which names `mentor.guide`.
     "skills/loom-code": Text(
         operation=_names(
-            "code.callers code.diagram code.enclosing code.grep code.history code.impact",
-            "code.outline code.pr_check code.read code.rename_plan code.repos code.search",
-            "code.symbol code.test_gate code.trace code.verify mentor.guide loom_code_ask",
+            "code.callers code.catch_up code.diagram code.enclosing code.grep code.history",
+            "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
+            "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
+            "code.why mentor.guide question.ask",
+            "run.begin run.intent loom_code_ask",
             "loom_code_callers loom_code_context_pack loom_code_enclosing loom_code_grep",
             "loom_code_impact loom_code_outline loom_code_rename_plan loom_code_search",
             "loom_code_symbol loom_op",
@@ -247,9 +269,9 @@ LABELS: dict[str, Text] = {
             "memory.record.write memory.set memory.set_from_messages memory.update",
             "memory.update_by_id memory.verify memory_schema.register mentor.guide",
             "namespace.audit namespace.browse namespace.guide_get namespace.guide_set",
-            "namespace.validate policy.check search.query tracker.duplicate_check",
-            "working_memory.set loom_memory_delete loom_memory_get loom_memory_set",
-            "loom_memory_update loom_op loom_search",
+            "namespace.validate policy.check run.begin search.query working_memory.set",
+            "loom_memory_delete loom_memory_get loom_memory_set loom_memory_update loom_op",
+            "loom_search",
         ),
         # An example value, as in the plugin's text.
         not_an_operation=_names("loom_deploy_window"),
@@ -274,13 +296,13 @@ MIRRORS: dict[str, str] = {
             "loom-mentor",
             "loom-optimize",
             "loom-promote",
+            "loom-runs",
             "loom-session",
             "loom-setup",
             "loom-status",
             "loom-switch",
         )
     },
-    "server/transport/served_skills/loom-code": f"{_PLUGIN}/loom-code",
 }
 
 

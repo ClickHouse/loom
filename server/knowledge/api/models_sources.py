@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -15,6 +16,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
 from server.knowledge.domain.assigned_source import (
@@ -23,6 +25,7 @@ from server.knowledge.domain.assigned_source import (
     MAX_ITEM_ID_BYTES,
 )
 from server.knowledge.domain.mcp_worker_source import WorkerMode
+from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
 from server.knowledge.domain.sources import (
@@ -38,6 +41,191 @@ from server.knowledge.domain.sources import (
 # A pasted link is short; anything longer is no link to a folder or a page.
 MAX_LINK_CHARS = 2048  # not a setting: the wire's bound on one link
 _Link = Annotated[str, Field(max_length=MAX_LINK_CHARS)]
+
+
+# ---------------------------------------------------------------------------------------
+# Source retention (`knowledge.source.set_retention`; docs/architecture/source-governance.md)
+# ---------------------------------------------------------------------------------------
+
+
+class RetentionByType(BaseModel):
+    """Documents by item type."""
+
+    meeting_transcript: int = 0
+    slack_thread: int = 0
+    slack_channel_day: int = 0
+    other_document: int = 0
+
+
+class WouldDelete(BaseModel):
+    """What a retention change deletes for good when it applies, counted as of `as_of`."""
+
+    documents: int = Field(
+        ...,
+        description="Documents the change deletes for good when it applies; held documents "
+        "are counted in documents_on_hold instead.",
+    )
+    by_type: RetentionByType = Field(..., description="documents by item type.")
+    decisions_deleted: int = Field(
+        ..., description="Mined decisions deleted with them, those no person kept."
+    )
+    restorable: Literal[False] = Field(
+        False, description="Always false: these deletions cannot be restored."
+    )
+    decisions_kept: int = Field(
+        ...,
+        description="Mined decisions a person kept (pinned, confirmed, edited or with an "
+        "outcome), which stay and read 'source gone'.",
+    )
+    decisions_exact: bool = Field(
+        True,
+        description="False when the change deletes more than 5,000 documents: "
+        "decisions_deleted and decisions_kept then count the decisions of the first 5,000 "
+        "only and are lower bounds.",
+    )
+    documents_on_hold: int | None = Field(
+        None,
+        description="Counted documents under a legal hold, deleted when the hold is "
+        "released; namespace admins only.",
+    )
+    unknown_time: int = Field(
+        ..., description="Documents in scope with no item time, which retention never deletes."
+    )
+    as_of: AwareDatetime = Field(..., description="The moment the counts describe, UTC.")
+    expires_at: AwareDatetime = Field(
+        ..., description="When the preview's hash stops confirming the change, UTC."
+    )
+    preview_sha256: str = Field(
+        "", description="The hash a confirming call sends; only a dry run answers one."
+    )
+
+
+class PendingChange(BaseModel):
+    """A confirmed change that deletes a source's documents when its hour has passed."""
+
+    id: str = Field(..., description="The change's id, as `cancel_pending` names it.")
+    cause: str = Field(
+        ...,
+        description="retention, store_check, or rule:<rule id> (rule alone for a non-admin).",
+    )
+    deletes_at: AwareDatetime = Field(
+        ..., description="When the change applies and its documents are deleted, UTC."
+    )
+    documents: int = Field(..., description="Documents it deletes then, never counting a held one.")
+    by_type: RetentionByType = Field(..., description="documents by item type.")
+    previous: dict[str, Any] | None = Field(
+        None, description="The values a cancel keeps; namespace admins only."
+    )
+    next: dict[str, Any] | None = Field(
+        None, description="The values the change sets when it applies; namespace admins only."
+    )
+    confirmed_by: str | None = Field(None, description="Who confirmed it; namespace admins only.")
+
+
+class EffectiveRetention(BaseModel):
+    """The retention that deletes a source's documents first."""
+
+    days: int = Field(..., description="Days the documents are kept.")
+    owner: Literal["source", "namespace", "org"] = Field(
+        ..., description="Whose setting it is: the source's, the namespace's or the org's."
+    )
+    clock: Literal["item_time", "ingest_time"] = Field(
+        ...,
+        description="What the days count from: an item's own time (source retention) or "
+        "when Loom stored it (namespace and org retention).",
+    )
+
+
+class SourceRetentionInput(BaseModel):
+    """The retention a source starts with (`knowledge.source.add`)."""
+
+    retention_days: int | None = Field(
+        None,
+        ge=0,
+        le=MAX_RETENTION_DAYS,
+        description="Days after an item's own time its copy is deleted for good; 0 or unset: "
+        "no source retention.",
+    )
+    retention_scope: Literal["discussions", "all"] | None = Field(
+        None,
+        description="discussions (meeting transcripts and Slack items) or all documents; "
+        "unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear "
+        "need all).",
+    )
+
+
+class KnowledgeSourceSetRetentionInput(BaseModel):
+    """Set, preview or cancel one source's retention: a partial update. A change that
+    deletes stored documents needs `confirm` equal to the source's name and the
+    `preview_sha256` of an unexpired dry run, and waits one hour as a pending change that
+    `cancel_pending` cancels. Namespace admin; not served on MCP."""
+
+    org: str = Field(..., description="The org.")
+    namespace: str = Field(..., description="The namespace the source's documents live in.")
+    name: str = Field(..., description="The source name.")
+    retention_days: int | None = Field(
+        None,
+        ge=0,
+        le=MAX_RETENTION_DAYS,
+        description="Days after an item's own time its copy is deleted for good; 0 clears "
+        "source retention; unset leaves it.",
+    )
+    retention_scope: Literal["discussions", "all"] | None = Field(
+        None, description="discussions or all; unset leaves it."
+    )
+    cancel_pending: str = Field(
+        "",
+        max_length=32,
+        description="The id of the source's pending retention change to cancel; nothing else "
+        "may be sent with it; default none.",
+    )
+    dry_run: bool = Field(
+        False, description="Answer would_delete and a preview_sha256, and write nothing."
+    )
+    confirm: str = Field(
+        "",
+        max_length=64,
+        description="The source's name; needed when the change deletes at least one document.",
+    )
+    preview_sha256: str = Field(
+        "", max_length=64, description="The hash of an unexpired dry run of the same values."
+    )
+
+
+class RetentionValues(BaseModel):
+    retention_days: int
+    retention_scope: str
+
+
+_RETENTION_UNREADABLE = (
+    "True when Loom could not read the source's stored retention: retention_days and "
+    "retention_scope then show the defaults, not the stored values, and the source stays "
+    "blocked until its retention is saved again."
+)
+
+
+class KnowledgeSourceSetRetentionOutput(BaseModel):
+    name: str = Field(..., description="The source name.")
+    retention_days: int = Field(
+        ..., description="Days in force now; a pending change's value is in pending_change.next."
+    )
+    retention_scope: str = Field(..., description="The scope in force now.")
+    effective_retention: EffectiveRetention | None = Field(
+        None, description="The retention that deletes the source's documents first; null: none."
+    )
+    changed: bool = Field(..., description="Whether the call wrote anything.")
+    would_delete: WouldDelete | None = Field(
+        None, description="A dry run's counts; null otherwise."
+    )
+    pending_change: PendingChange | None = Field(
+        None, description="The source's pending retention change; null: none."
+    )
+    previous: RetentionValues | None = Field(
+        None,
+        description="The values in force before a call that changed them at once; null otherwise.",
+    )
+    restored: str = Field("", description="What a cancel kept, as a sentence.")
+    retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
 
 
 class KnowledgeSourceChannel(BaseModel):
@@ -98,15 +286,19 @@ class KnowledgeSourceSync(BaseModel):
     requested_at: str = ""
     # When the worker last finished a sync pass on the source, ISO UTC; '' = never.
     last_synced_at: str = ""
-    # How that sync pass ended: ok, failed, rate_limited or credential_invalid; for a
-    # source assigned to a worker subject ok, importing (the listing goes on in the next
-    # sync pass), failed (retried by itself), needs_reconnect or blocked (a person must
-    # act, then ask for a sync) or revoked (access was withdrawn at the provider: assign the
-    # source again); '' = never run.
+    # How that sync pass ended: ok, failed, rate_limited or credential_invalid, or
+    # blocked while Loom cannot read what governs the source's documents (nothing is
+    # fetched, written or deleted until it can); for a source assigned to a worker subject
+    # ok, importing (the listing goes on in the next sync pass), failed (retried by
+    # itself), needs_reconnect or blocked (a person must act, then ask for a sync) or
+    # revoked (access was withdrawn at the provider: assign the source again); '' = never
+    # run.
     status: str = ""
-    # Why an assigned source's sync pass ended `blocked` (tool_not_allowed, server_off,
-    # mapping_changed) or `failed` (rate_limited, upstream_unavailable, timeout,
-    # protocol, internal); '' for another status and for every other source.
+    # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
+    # holds_unreadable or suppression_unreadable for a source whose copies live in the
+    # namespace (the first one found); for an assigned source tool_not_allowed,
+    # server_off or mapping_changed, or why its sync pass `failed` (rate_limited,
+    # upstream_unavailable, timeout, protocol, internal); '' otherwise.
     reason: str = ""
     # When an assigned source's worker last completed a sync pass without an error, ISO
     # UTC; '' = never, and for every other source.
@@ -175,9 +367,31 @@ class KnowledgeSourceSync(BaseModel):
         "bound past which its copies are withheld, `delete` when less often than the bound past "
         "which they are deleted; empty when neither, and for every other source.",
     )
-    # When an assigned source's next sync pass is due, ISO UTC; '' while it waits for a
-    # person or is paused, and for every other source.
-    next_due_at: str = ""
+    next_due_at: str = Field(
+        default="",
+        description="For a source assigned to a worker subject: when its next sync pass is "
+        "due, ISO UTC; empty while it waits for a person or is paused. For a source whose "
+        "last sync pass ended rate_limited (a Slack source): the earliest time its next "
+        "request goes out. Empty for every other source.",
+    )
+    slack_changes_reflected_at: str = Field(
+        default="",
+        description="Slack only: every change Slack's history shows (a message deleted or "
+        "edited, a thread deleted, a reply added or deleted) made before this time is "
+        "reflected in Loom, ISO UTC. It moves about once a day, once Loom has reread each "
+        "readable channel. Empty until each was reread once.",
+    )
+    slack_reply_edits_reflected_at: str = Field(
+        default="",
+        description="Slack only: every edit of a reply made before this time, in a thread "
+        "with a message in the last 7 days, is reflected in Loom, ISO UTC; usually about 20 "
+        "hours behind now. Empty until Loom has reread every such thread once.",
+    )
+    slack_old_reply_edits_reflected_at: str = Field(
+        default="",
+        description="Slack only: the same for threads with no message in the last 7 days; "
+        "usually 7 days or more behind now.",
+    )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
     documents_seen: int = 0
@@ -448,11 +662,50 @@ class KnowledgeSourceEntry(BaseModel):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     # Legal holds, answered to a namespace admin only: whether a hold names the source
-    # (its documents can't be deleted or moved), the holds that name it ("H-7"), and how
-    # many of its documents any hold preserves (by the source or by address).
+    # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
+    # many of its documents any hold preserves (by the source or by address), and per
+    # cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
+    deferred_deletions: dict[str, int] | None = None
+    # Source retention (docs/architecture/source-governance.md); a source whose copies live
+    # elsewhere takes none and answers the defaults.
+    retention_days: int = Field(
+        0, description="Days after an item's own time its copy is deleted for good; 0: none."
+    )
+    retention_scope: str = Field(
+        "",
+        description="What retention reaches: discussions or all; '' for a source that takes "
+        "no retention.",
+    )
+    effective_retention: EffectiveRetention | None = Field(
+        None,
+        description="The retention that deletes the source's documents first: its own, its "
+        "namespace's or its org's; null: none.",
+    )
+    retention_unknown_time: int = Field(
+        0,
+        description="Documents in scope with no item time, which retention never deletes, "
+        "as of the source's last governance pass.",
+    )
+    retention_pending: int = Field(
+        0,
+        description="Documents past retention and not deleted yet, as of the source's last "
+        "governance pass; held documents count for namespace admins only.",
+    )
+    pending_changes: list[PendingChange] = Field(
+        default_factory=list,
+        description="Confirmed changes that delete the source's documents when their hour "
+        "has passed; previous, next and confirmed_by for namespace admins only.",
+    )
+    retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    cascade: CascadeCounts | None = Field(
+        None,
+        description="Decisions mined from this source's documents that were retired, deleted "
+        "for good or kept after their document was removed; null when the counts could not "
+        "be read.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -673,6 +926,11 @@ class KnowledgeSourceAddInput(BaseModel):
         "added later. A thread is read when its first message is inside the window; one "
         "started earlier is never read, even when people reply to it later.",
     )
+    retention: SourceRetentionInput | None = Field(
+        None,
+        description="Shared credential only: retention in force before the source's first "
+        "sync pass; default none.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -797,9 +1055,16 @@ class KnowledgeSourceUpdateInput(BaseModel):
     members_notified: bool | None = Field(
         None,
         description="slack only: true says the caller posted the notice in each channel "
-        "added; required with add_items or add_links on a slack source (without it the call "
-        "checks the channels and answers the notice, writing nothing), recorded in the audit "
-        "log, and refused on MCP: a person gives it.",
+        "added or read again; required with add_items, add_links or read_again on a slack "
+        "source (without it the call checks the channels and answers the notice, writing "
+        "nothing), recorded in the audit log, and refused on MCP: a person gives it.",
+    )
+    read_again: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_SLACK_CHANNELS,
+        description="slack only: channel ids the source holds to check and read again from "
+        "now, each with its backfill_days before; after a channel turned private, was shared, "
+        "deleted, archived or the app was removed. Needs members_notified.",
     )
 
 
@@ -914,6 +1179,13 @@ class KnowledgeSourceExclusion(BaseModel):
     title: str = ""
 
 
+class SourceDecisions(BaseModel):
+    """Decisions mined from a source's live documents, by what a removal would do."""
+
+    unfrozen: int = 0
+    frozen: int = 0
+
+
 class KnowledgeSourceInspectOutput(BaseModel):
     # The source's name.
     name: str
@@ -1004,11 +1276,51 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     # Legal holds, answered to a namespace admin only: whether a hold names the source
-    # (its documents can't be deleted or moved), the holds that name it ("H-7"), and how
-    # many of its documents any hold preserves (by the source or by address).
+    # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
+    # many of its documents any hold preserves (by the source or by address), and per
+    # cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
+    deferred_deletions: dict[str, int] | None = None
+    # Source retention (docs/architecture/source-governance.md); a source whose copies live
+    # elsewhere takes none and answers the defaults.
+    retention_days: int = Field(
+        0, description="Days after an item's own time its copy is deleted for good; 0: none."
+    )
+    retention_scope: str = Field(
+        "",
+        description="What retention reaches: discussions or all; '' for a source that takes "
+        "no retention.",
+    )
+    effective_retention: EffectiveRetention | None = Field(
+        None,
+        description="The retention that deletes the source's documents first: its own, its "
+        "namespace's or its org's; null: none.",
+    )
+    retention_unknown_time: int = Field(
+        0,
+        description="Documents in scope with no item time, which retention never deletes, "
+        "as of the source's last governance pass.",
+    )
+    retention_pending: int = Field(
+        0,
+        description="Documents past retention and not deleted yet, as of the source's last "
+        "governance pass; held documents count for namespace admins only.",
+    )
+    pending_changes: list[PendingChange] = Field(
+        default_factory=list,
+        description="Confirmed changes that delete the source's documents when their hour "
+        "has passed; previous, next and confirmed_by for namespace admins only.",
+    )
+    retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    # Decisions mined from this source's documents that the cascade retired, deleted for
+    # good or kept after their document was removed.
+    cascade: CascadeCounts = Field(default_factory=CascadeCounts)
+    # Decisions mined from this source's live documents: those a removal would retire or
+    # delete, and those a person stands behind that would stay. Approximate: a row a
+    # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
+    decisions: SourceDecisions = Field(default_factory=SourceDecisions)
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1129,6 +1441,9 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     # always zero for a mirrored source because its counts are withheld. That includes a
     # worker source in a mirror.
     documents_pending: int = 0
+    # With `delete_documents`: the source's live documents a legal hold preserves. They
+    # stay until the hold is released, then are retired. Zero without it.
+    documents_on_hold: int = 0
     copies: str = Field(default="", description=_COPIES)
 
 

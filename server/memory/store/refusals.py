@@ -14,14 +14,19 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    nullcontext,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC
 from functools import partial
 from typing import Any
 
-from server.core import lease_writes, leases, pg
+from server.core import lease_writes, leases, pg, rmt_carry
 from server.core.ch import sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
@@ -1617,6 +1622,10 @@ def _publication_values(
     return values
 
 
+def _unfenced(uncertain: bool) -> None:
+    """A send with no fence leaves nothing to expire, whatever its outcome."""
+
+
 @asynccontextmanager
 async def publication(
     ch: _CHClient,
@@ -1625,11 +1634,27 @@ async def publication(
     embeddings: bool = False,
     committed: bool = False,
     retired: list[dict[str, Any]] | None = None,
+    delivered: bool = False,
 ) -> AsyncIterator[Sequence[Mapping[str, Any]]]:
-    """Hold the policy admission through the complete memory/vector send."""
-    async with lease_writes.fenced_many(
-        [], slots=fence_slots(rows), ch=_lease_client(ch), wait_s=_admission_wait_s()
-    ) as mark:
+    """Hold the policy admission through the complete memory/vector send.
+
+    Under Postgres a delivery's send (`delivered`) takes no fence, only the refusal locks
+    and checks: its delivery lease bounds it (`pg_lease.leased`), and an erasure waits
+    that lease out before `memory.refusals.delivered` captures what it landed. One sent
+    outside a lease raises before any refusal lock or insert. Every other sender, and every
+    sender under ClickHouse alone, holds the fence through its send."""
+    unfenced = delivered and pg.enabled()
+    if unfenced and not rmt_carry.sent_under_lease():
+        # Nothing would bound when its insert starts, so the capture could miss it.
+        raise RuntimeError("a delivery's send runs under its delivery lease (pg_lease.leased)")
+    fence: AbstractAsyncContextManager[Callable[[bool], None]] = (
+        nullcontext(_unfenced)
+        if unfenced
+        else lease_writes.fenced_many(
+            [], slots=fence_slots(rows), ch=_lease_client(ch), wait_s=_admission_wait_s()
+        )
+    )
+    async with fence as mark:
         if pg.enabled():
             from server.memory.store import pg_memory
             from server.memory.store.rows import identity_key

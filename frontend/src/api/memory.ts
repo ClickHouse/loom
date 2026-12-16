@@ -60,7 +60,7 @@ export async function listMemories(
     asOf?: string;
     cursor?: string;
   } & RequestOpts = {},
-): Promise<MemoryListResponse> {
+): Promise<MemoryListResponse & { hiddenProfiles?: number }> {
   // Without an agent the Memories view shows every agent's rows, so it sends `agent=*` to
   // drop the server's per-agent filter.
   const out = await post<MemoryListResponse>(
@@ -99,10 +99,10 @@ export async function listMemories(
   // Profile sections have their own /profile view — exclude from the
   // generic Memories list by default. Pass include_profile=true to opt in.
   if (!opts.include_profile) {
-    return {
-      ...out,
-      entries: (out.entries || []).filter((e) => e.memory_type !== "profile"),
-    };
+    const rows = out.entries ?? [];
+    const entries = rows.filter((e) => e.memory_type !== "profile");
+    // The pager still advances over these rows and the server counts them.
+    return { ...out, entries, hiddenProfiles: rows.length - entries.length };
   }
   return out;
 }
@@ -128,6 +128,8 @@ export async function memoryChanges(
     {
       org: id.org,
       namespace: id.namespace,
+      ...(id.user_id && id.user_id !== "*" ? { user_id: id.user_id } : {}),
+      ...(id.session_id && id.session_id !== "*" ? { session_id: id.session_id } : {}),
       since,
       limit: opts.limit ?? 200,
       ...(opts.until ? { until: opts.until } : {}),
@@ -179,6 +181,8 @@ export async function getMemory(
   key: string,
   opts: {
     include_recall_breakdown?: boolean;
+    /** A decision's review records, oldest first, in `reviews`. */
+    include_reviews?: boolean;
     known_as_of?: string;
     as_of?: string;
     version?: string;
@@ -186,6 +190,7 @@ export async function getMemory(
 ): Promise<MemoryDetail> {
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
+  if (opts.include_reviews) body["include_reviews"] = true;
   // A read at another time: the answer carries `verdict` and `coverage`, and is today's
   // row from a server that does not read the fields, which answers without `coverage`.
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
@@ -196,21 +201,23 @@ export async function getMemory(
 }
 
 /** `omit_high_value`: a high row answers without its value, and no sensitive read is
- *  audited, for a view that only names the row. */
+ *  audited, for a view that only names the row. `include_reviews`: a decision's review
+ *  records, oldest first, in `reviews`. */
 export async function getMemoryById(
   org: string,
   memoryId: string,
-  opts: { omit_high_value?: boolean } & RequestOpts = {},
+  opts: { omit_high_value?: boolean; include_reviews?: boolean } & RequestOpts = {},
 ): Promise<MemoryById> {
   const body: Record<string, unknown> = { org, memory_id: memoryId };
   if (opts.omit_high_value) body["omit_high_value"] = true;
+  if (opts.include_reviews) body["include_reviews"] = true;
   return post<MemoryById>("/v1/memory.get_by_id", body, opts.signal);
 }
 
-/** POST /v1/memory.bulk_get — N keys in one CH round-trip. `agent: "*"` is the
- *  namespace-wide lookup the Memories list needs: the page mixes writers, and under the
- *  wildcard the server opens the unset user/session axes the same way memory.get does.
- *  `results` holds the hits keyed by memory_key; `missing` the keys with no live row. */
+/** Read a page of keys in one call. With `agent: "*"`, an omitted user or session
+ *  matches all values just like an explicit `"*"`. Named IDs still narrow the read.
+ *  Only the newest matching row answers for each key, so check its writer before
+ *  using the value as a preview. */
 export async function bulkGetMemories(
   id: Identity,
   keys: string[],
@@ -285,7 +292,7 @@ export function rowIdentity(
 
 /** The `source_trace` prefixes the server writes itself and refuses from a caller
  *  (`server.memory.domain.delete_marks.caller_trace`). */
-const RESERVED_TRACES = ["memory.delete_version:", "copy_rule:", "correction:"];
+const RESERVED_TRACES = ["memory.delete_version:", "copy_rule:", "correction:", "decision_cascade:"];
 
 /** The fields of a row read with `getMemory` that a write of a new version of it sends
  *  back. memory.set and memory.pin build the whole version from their input, so a field

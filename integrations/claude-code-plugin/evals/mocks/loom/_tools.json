@@ -1,6 +1,114 @@
 {
   "tools": [
     {
+      "name": "loom_decision_record",
+      "description": "Record a choice between options: the outcome, why, and each rejected option as '<option>, because <why it was rejected>', with the files it is about. A team decision goes in the repository's trunk code namespace; if that write is refused, in this session's namespace.",
+      "inputSchema": {
+        "properties": {
+          "namespace": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scenario": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reasoning": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "outcome": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "alternatives": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "confidence": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "type": "number"
+          },
+          "stage": {
+            "default": "decided",
+            "enum": [
+              "decided",
+              "proposed"
+            ],
+            "type": "string"
+          },
+          "decision_maker": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "caused_by": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "influenced_by": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "valid_at": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "source_resource_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "scenario",
+          "reasoning",
+          "outcome"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "loom_memory_delete",
       "description": "WHAT: Tombstone a memory by key (14-day recovery in the dashboard). The row is found across every agent and session in the namespace; `found: false` = no live row — `tombstoned: false` is never success. WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.",
       "inputSchema": {
@@ -181,6 +289,7 @@
             "type": "string"
           },
           "pinned": {
+            "description": "Keep a standing fact ('always remember X') over later conflicting writes; default false.",
             "type": "boolean"
           },
           "if_match_sha256": {

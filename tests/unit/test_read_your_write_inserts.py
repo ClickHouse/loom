@@ -171,7 +171,8 @@ BATCHED_TABLES = [
     ("server/memory/app/projections.py", "loom.entity_triple_rows", "request"),
     ("server/memory/store/entity_type_rows.py", "loom.entity_type_rows", "request"),
     ("server/memory/store/entity_identity.py", "loom.entity_name_keys", "request"),
-    ("server/memory/store/read_receipts.py", "loom.read_receipts", "background"),
+    # The read batch's flush, and the catch-up position a request writes and waits on.
+    ("server/memory/store/read_receipts.py", "loom.read_receipts", "either"),
     ("server/memory/store/exposure_ledger.py", "loom.memory_exposures", "background"),
     ("server/memory/store/served.py", "loom.memory_served_daily", "background"),
     ("server/memory/store/usage.py", "loom.memory_usage_events", "either"),

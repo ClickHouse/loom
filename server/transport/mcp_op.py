@@ -35,8 +35,13 @@ from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
-from server.transport.arg_check import bounded_json_string_size, names_fit
-from server.transport.mcp_config import _ok
+from server.transport.arg_check import (
+    bounded_json_string_size,
+    names_fit,
+    quoted_name,
+    shown_name,
+)
+from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
 from server.transport.mcp_ledger import emit_token_refusal
 
 LOOM_OP_TOOL_NAME = "loom_op"
@@ -311,6 +316,17 @@ _INSTEAD: dict[str, str] = {
     "memory.copy_rule.delete": _COPY_RULE_PERSON,
     "knowledge.legal_hold.update": _LEGAL_HOLD_PERSON,
     "knowledge.legal_hold.release": _LEGAL_HOLD_PERSON,
+    "decision.review": (
+        "this needs the user: only a person confirms a decision or withdraws a confirmation. "
+        "Ask them to open the decision in the dashboard, where its panel offers Confirm, or "
+        "to run `loom review show <memory_id>`, naming its memory_id. "
+        f"{_NO_WORKAROUND}"
+    ),
+    "knowledge.source.set_retention": (
+        "only a namespace admin changes a source's retention, with `loom sources retention` "
+        "(the SDK CLI), and cancels a pending deletion there or in the dashboard's Library → "
+        "Sources: tell the user, and read the retention with knowledge.source.inspect"
+    ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
@@ -352,12 +368,11 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
-    # The refusal names the dashboard places where a namespace admin decides identity.
+    # The dashboard places, as the op's HTTP role refusal names them.
     "entity.decide": (
-        "this needs the user: a namespace admin decides identity in the dashboard (Graph "
-        "view, select the name, then Identity; or Settings → Structure → Entity identity). "
-        "Tell the user which names and what you believe is wrong, such as 'not the same as "
-        "…'. Don't look for another route, token or credential to do it yourself"
+        f"this needs the user. {OPERATIONS_BY_NAME['entity.decide'].refused_instead} Tell "
+        "the user which names and what you believe is wrong, such as 'not the same as …'. "
+        f"{_NO_WORKAROUND}"
     ),
 }
 
@@ -423,7 +438,7 @@ def hidden_refusal(
 
 def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
     """The refusal of a `loom_op` call carrying `keys` beside the ones it `reads`. The keys
-    are named only when they can be echoed (`names_fit`), as a private op's are."""
+    are named only when they can be listed (`names_fit`)."""
     body: dict[str, Any] = {"code": "UNKNOWN_ARGUMENT", "hint": hint}
     if names_fit(keys):
         named = ", ".join(repr(k) for k in keys)
@@ -452,9 +467,18 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
     )
 
 
-# not a setting: the fixed request ID allowance for an op that retains no payload.
-_MAX_PRIVATE_REQUEST_ID_BYTES = 4096
-PRIVATE_REQUEST_ID_ERROR = "Request ID is invalid or too large for this operation"
+# not a setting: the fixed allowance for a request's ID, which every answer to it repeats.
+_MAX_REQUEST_ID_BYTES = 4096
+REQUEST_ID_ERROR = (
+    "The request id must be a string of valid UTF-8 and at most 4,096 bytes of escaped JSON, "
+    f"other than {_TRANSPORT_ERROR_ID!r}, or an integer of at most 128 bits written without a "
+    "fraction or an exponent"
+)
+# The refusal of a `loom_op` help query that cannot be listed (`shown_name`).
+HELP_QUERY_ERROR = (
+    "loom_op help 'query' must be valid UTF-8 and at most 2,046 bytes, counted as the longer "
+    "of its escaped JSON and its percent-encoded form; nothing ran"
+)
 
 
 def private_op_name(req: dict[str, Any]) -> str | None:
@@ -481,15 +505,21 @@ def private_op_name(req: dict[str, Any]) -> str | None:
     return None
 
 
-def invalid_private_request_id(req: dict[str, Any]) -> bool:
-    """Check calls that need a bounded ID before routing or refusal."""
-    if private_op_name(req) is None or "id" not in req:
-        # A notification has no ID to bound and gets no response.
+def invalid_request_id(req: dict[str, Any]) -> bool:
+    """Whether no answer can return the request's ID: it is not a string that encodes as
+    UTF-8 within `_MAX_REQUEST_ID_BYTES` as escaped JSON, nor an integer of at most 128
+    bits, or it is the transport's own (`_TRANSPORT_ERROR_ID`), which no request owns.
+    Checked before routing or any refusal that repeats the ID."""
+    if "id" not in req:
+        # A request with no `id` member has no ID to bound.
         return False
 
     request_id = req.get("id")
     if isinstance(request_id, str):
-        return bounded_json_string_size(request_id, _MAX_PRIVATE_REQUEST_ID_BYTES) is None
+        return (
+            request_id == _TRANSPORT_ERROR_ID
+            or bounded_json_string_size(request_id, _MAX_REQUEST_ID_BYTES) is None
+        )
     if type(request_id) is int:
         return request_id.bit_length() > 128
     return True
@@ -524,7 +554,7 @@ def route(
     """`(req, None)` unchanged unless it is a `loom_op` call; the rewritten
     `tools/call` for a real op; or `(req, response)` for help, and for the refusal of a
     hidden, unknown or unrouted op, a key the call's kind does not read
-    (`_envelope_refusal`) or a non-object `arguments`.
+    (`_envelope_refusal`), a help query that cannot be listed or a non-object `arguments`.
     `auth` is the verified token (None in open mode) a refusal is ledgered as.
     ``toolset`` and ``schema_profile`` are the URL's selectors."""
     if not isinstance(req, dict) or req.get("method") != "tools/call":
@@ -541,12 +571,18 @@ def route(
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
     if name.lower() in _HELP:
+        hint = 'call {"op": "help", "query": "<words>"}'
         if stray := _stray(args, _HELP_KEYS):
-            reads = "loom_op help reads only op and query"
-            body = _envelope_refusal(stray, reads, 'call {"op": "help", "query": "<words>"}')
+            body = _envelope_refusal(stray, "loom_op help reads only op and query", hint)
+            return req, _result(req.get("id"), body, error=True)
+        query = str(args.get("query") or "")
+        # The word match runs only on a query that can be listed, as the close-match
+        # search below runs only on such a name.
+        if query and shown_name(query) is None:
+            body = {"error": HELP_QUERY_ERROR, "code": "VALIDATION_FAILED", "hint": hint}
             return req, _result(req.get("id"), body, error=True)
         invocation.name_call("loom_op.help")
-        return req, _result(req.get("id"), catalog(str(args.get("query") or ""), toolset=toolset))
+        return req, _result(req.get("id"), catalog(query, toolset=toolset))
     # a hidden op is not here, so its name gets hidden_refusal
     op = _named(name)
     writes = routes_writes(toolset)
@@ -557,9 +593,11 @@ def route(
         if op is not None:  # a write on a read-only connection
             emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP)
         routed = [o.name for o in ALL_OPERATIONS if _routed(o, writes)]
-        near = difflib.get_close_matches(name, routed, n=5, cutoff=0.6)
+        # The search is linear in the name: it runs only on a name the answer can repeat.
+        searched = shown_name(name) is not None
+        near = difflib.get_close_matches(name, routed, n=5, cutoff=0.6) if searched else []
         body = {
-            "error": f"no op {name!r} reachable here"
+            "error": f"no op {quoted_name(name)} reachable here"
             + (" on a read-only connection" if op is not None else ""),
             "code": UNKNOWN_OP,
             "did_you_mean": near,

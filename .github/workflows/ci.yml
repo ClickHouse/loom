@@ -126,6 +126,10 @@ jobs:
       # checkout's section as the server does, is the server module byte for byte.
       - name: generated loom/_section_split.py is current
         run: python scripts/codegen/sdk_section_split.py --check
+      # The plugins' copy of the `loom pr decisions` lines is generated from
+      # sdk/python/loom/pr_lines.py; a change to a line must regenerate it.
+      - name: plugin copy of the pr decisions lines is current
+        run: python scripts/codegen/pr_lines.py --check
       # The Codex plugin's hook scripts, library and skills are copies of the
       # Claude Code plugin's; a change to one must be synced. The check compares
       # bytes and the executable bit.
@@ -424,10 +428,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap util-linux
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-user --ro-bind / / true
-      - name: pytest hostile sandbox suite
+      # The runner image's Maven and JDK: a JVM build compiles inside the sandbox.
+      - name: Check Maven and a JDK
+        run: mvn -v
+      - name: pytest hostile sandbox suite and the sandboxed JVM build
         env:
           LOOM_TEST_REQUIRE_SANDBOX: "1"
-        run: pytest tests/unit/test_repo_job_sandbox_hostile.py -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+        run: pytest tests/unit/test_repo_job_sandbox_hostile.py tests/unit/test_jvm_build.py -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
 
   schema-check:
     name: schema.sql in sync with migrations
@@ -1234,6 +1241,9 @@ jobs:
           tests/integration/test_run_presence_leakage.py
           tests/integration/test_decision_provenance.py
           tests/integration/test_questions.py
+          tests/integration/test_cli_questions.py
+          tests/integration/test_plugin_run_ledger.py::test_the_person_is_told_of_their_own_questions_and_the_agent_of_none
+          tests/integration/test_plugin_run_ledger.py::test_an_answer_in_the_session_is_the_persons_decision_on_the_run
           tests/integration/test_run_retract_credit.py
           tests/integration/test_mcp_session_run_scope.py
           tests/integration/test_read_receipts_narrowed_token.py
@@ -1603,6 +1613,7 @@ jobs:
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py
+          tests/integration/test_usage_cost_live.py
           tests/integration/test_worker_refused_picks.py
           tests/integration/test_knowledge_pg_heads.py
           tests/integration/test_document_purge.py
@@ -1611,7 +1622,10 @@ jobs:
           tests/integration/test_knowledge_guarded_writes.py::test_fifty_guarded_upserts_store_one_under_postgres
           tests/integration/test_decision_lineage.py
           tests/integration/test_decision_lineage_survivors.py
+          tests/integration/test_decision_cascade.py
           tests/integration/test_decision_purge.py
+          tests/integration/test_decision_origin.py
+          tests/integration/test_decision_time.py
           tests/integration/test_knowledge_pg_datasets.py
           tests/integration/test_knowledge_pg_jobs.py
           tests/integration/test_knowledge.py
@@ -1620,6 +1634,8 @@ jobs:
           tests/integration/test_knowledge_bulk.py
           tests/integration/test_knowledge_bulk_delete.py
           tests/integration/test_legal_holds.py
+          tests/integration/test_legal_hold_deferral.py
+          tests/integration/test_erasure_legal_holds.py
           tests/integration/test_knowledge_get.py
           tests/integration/test_knowledge_grep.py::test_grep_under_the_postgres_authority
           tests/integration/test_knowledge_covering.py::test_postgres_deleted_head_is_not_covered
@@ -1676,6 +1692,7 @@ jobs:
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
+          tests/integration/test_decision_review.py
           tests/integration/test_consolidation_run_ids.py
           tests/integration/test_run_summary.py
           tests/integration/test_decision_provenance.py
@@ -1694,9 +1711,11 @@ jobs:
           tests/integration/test_graph_walk_support.py
           tests/integration/test_graph_marks_postgres.py
           tests/integration/test_suites_postgres.py
+          tests/integration/test_source_states_postgres.py
           tests/integration/test_erasure.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_erasure_ledger_fences_pg.py
+          tests/integration/test_erasure_compaction_pass_ch.py
           tests/integration/test_discussion_turns.py::test_a_postgres_authority_write_keeps_its_turn_map
           tests/integration/test_sql_surface_live_ch.py
           tests/integration/test_pg_clickhouse_live_ch.py
@@ -1712,6 +1731,7 @@ jobs:
           tests/integration/test_past_time_list.py::test_list_refused_value_withheld_on_a_page_of_many_users
           tests/integration/test_pg_memory_reads_from_heads.py
           tests/integration/test_pg_head_readers.py
+          tests/integration/test_memory_code_links_pg.py
           tests/integration/test_pg_content_keys.py
           tests/integration/test_pg_commit_generation.py
           tests/integration/test_pg_file_rows.py
@@ -1756,8 +1776,14 @@ jobs:
           tests/integration/test_org_scan_slots_pg.py
           tests/integration/test_budget_warning_claims_pg.py
           tests/integration/test_lease_rows_pg.py
+          tests/integration/test_supervisor_election_pg.py
           tests/integration/test_jobs_pg.py
+          tests/integration/test_delete_version_jobs_pg.py
+          tests/integration/test_pg_publish_jobs.py
+          tests/integration/test_mode_steps_pg.py
+          tests/integration/test_delete_checks_boot_pg.py
           tests/integration/test_knowledge_job_leases_pg.py
+          tests/integration/test_pg_learnings_erasure.py
           tests/integration/test_instance_transfers_pg.py
           tests/integration/test_instance_transfers_ch.py::test_an_org_exports_downloads_uploads_and_imports
           tests/integration/test_instance_transfers_ch.py::test_a_boot_under_the_postgres_authority_carries_the_ledger_into_jobs
@@ -1967,7 +1993,8 @@ jobs:
       # read ClickHouse rows and run on that job. The presence leakage file holds no
       # Postgres row either, but runs here too: the reads that answer a run across
       # namespaces are checked under auth in both storage modes, as the tenant-isolation
-      # files are.
+      # files are. The plugin's question cases record a person's in-session answer as a
+      # decision on their run, which writes memory under the authority.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -1992,6 +2019,8 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice
           tests/integration/test_copy_rule_preview.py::test_a_rule_with_served_to_runs_under_the_postgres_authority
+          tests/integration/test_plugin_run_ledger.py::test_the_person_is_told_of_their_own_questions_and_the_agent_of_none
+          tests/integration/test_plugin_run_ledger.py::test_an_answer_in_the_session_is_the_persons_decision_on_the_run
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.

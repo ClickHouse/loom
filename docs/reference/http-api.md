@@ -28,6 +28,12 @@ auth on, call the API with `curl`, an SDK or MCP.
 | `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `shape_budgets_p99_ms`, `held_budget_ms`, `held_shape_budgets_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`.                                                                                                                                                                                                 |
 | `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles` (as minted), `wielded_roles` (the flat roles the checks count: `roles` with a `platform_admin` the token does not [wield](../architecture/security.md#who-wields-platform_admin) counted as `writer`; a token with `ns_roles` acts by those), `is_service_account`, `delegated` (the token carries a `creator` and acts within that account's live grants), `kid`, `exp`, `iat`; `{"authenticated": false}` without one. |
 
+When the token [limits reads](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)
+to one user or session, `GET /v1/whoami` also returns `read_scope` (`own_user` or
+`own_session`) and `read_user_pinned`. If `read_user_pinned` is true, omit `user_id`
+on reads and the server supplies it. The response leaves out the pinned ID.
+For `own_session`, supply a `session_id` as well.
+
 ### Health and keys
 
 | Method and path                            | Auth | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -315,13 +321,21 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
   write it would have made is not the one asked for.
+- A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
+  the keys the op has no field for cannot all be listed: one is empty or not
+  valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of
+  its JSON and its header form plus two. The refusal names no key. So
+  `ignored_args` and the header always name every key the op did not read. About
+  a hundred names of 16 characters fit.
 - The nested objects of `memory.apply` (`target`, `target.filter`,
   `target.search`, each entry of `target.rows` and the `expire`, `lock`, `label`
   and `demote` blocks) refuse
   a key they have no field for with `422 VALIDATION_FAILED`: a filter the
   caller did not write must not select rows. The key's entry in
   `detail.errors` has the type `extra_forbidden` and the key's path as `loc`
-  (`["target", "filter", "tag_any"]`). The call is refused before it runs, with
+  (`["target", "filter", "tag_any"]`), where a key longer than 64 characters is its
+  first 63 and `…` ([the error envelope](./errors.md#the-error-envelope-over-http)).
+  The call is refused before it runs, with
   `dry_run` on or off. Over MCP the refusal also names the field a near miss
   most likely meant ([MCP errors](./mcp.md#errors)).
 - A field removed from the wire is treated as unknown: served, and named in
@@ -334,7 +348,8 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
 
 `X-Loom-Ignored-Args` joins percent-encoded UTF-8 names with commas. Decode each
 component after splitting the header. JSON `ignored_args` retains the original names.
-Ordinary field names such as `unknown_field` have the same header spelling.
+Ordinary field names such as `unknown_field` have the same header spelling. The unread
+keys take at most 2,046 bytes of the header.
 
 Operations and fields can change between releases. Nothing keeps a registry of removed
 fields: `ignored_args` is how a client finds out that the server no longer reads something it

@@ -14,6 +14,7 @@ from server.core import leases
 from server.erasure.app import replay
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import restore_reconcile as knowledge_restore
+from server.knowledge.app import source_states_boot
 from server.memory.app import restore_reconcile as memory_restore
 from tests.unit.test_connected_source_authority import _KEY
 from tests.unit.test_connected_source_operations import _World
@@ -190,6 +191,8 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(knowledge_restore, "held_sources", empty)
     monkeypatch.setattr(knowledge_restore, "dataset_sources_lost", empty)
     monkeypatch.setattr(knowledge_restore, "publish_held", publish)
+    monkeypatch.setattr(source_states_boot, "copy_at_boot", zero)
+    monkeypatch.setattr(knowledge_restore, "request_full_listings", zero)
 
 
 @pytest.mark.parametrize("restored", ("clickhouse", "postgres"))

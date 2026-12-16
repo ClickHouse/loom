@@ -224,6 +224,7 @@
           "branch",
           "head_sha",
           "session_id",
+          "run_id",
           "trigger",
           "if_revision"
         ]
@@ -801,11 +802,19 @@
               "body",
               "options"
             ],
+            "pr_block": [
+              "body",
+              "options"
+            ],
             "precedents": [
               "body",
               "options"
             ],
             "record": [
+              "body",
+              "options"
+            ],
+            "review": [
               "body",
               "options"
             ]
@@ -1276,6 +1285,10 @@
               "options"
             ],
             "source_rotate": [
+              "body",
+              "options"
+            ],
+            "source_set_retention": [
               "body",
               "options"
             ],
@@ -2538,6 +2551,15 @@
             ]
           }
         },
+        "usage": {
+          "class": "UsageOps",
+          "methods": {
+            "month": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "webhook": {
           "class": "WebhookOps",
           "methods": {
@@ -3086,6 +3108,16 @@
           "source_resource_id",
           "source_class",
           "answered_via"
+        ],
+        "review": [
+          "memory_id",
+          "action",
+          "if_match_sha256",
+          "outcome",
+          "reasoning",
+          "alternatives",
+          "reason",
+          "note"
         ]
       }
     },
@@ -3519,7 +3551,8 @@
           "exclude_replaced",
           "has_open_draft",
           "my_drafts",
-          "protected"
+          "protected",
+          "deleted_only"
         ],
         "outline": [
           "source_uri",
@@ -3979,6 +4012,8 @@
           "known_as_of",
           "as_of",
           "stated_dates_only",
+          "since",
+          "until",
           "include_tags",
           "include_usage",
           "include_duplicates",
@@ -4440,6 +4475,9 @@
           "inboxes",
           "limit",
           "newest_first"
+        ],
+        "open_inboxes": [
+          "namespaces"
         ],
         "wait": [
           "question_id",

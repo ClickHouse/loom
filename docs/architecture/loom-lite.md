@@ -173,9 +173,10 @@ live settings changed under Admin → Settings win over all of those.
 | `LOOM_COPY_RULE_RUNS_BEHIND_INTERVAL_SECONDS` | `900`                        | requests share the one process: a copy rule backlog waits 15 minutes |
 | `LOOM_CODE_SCIP_*_ENABLED`                    | `false`                      | Lite installs no SCIP producer: no compiler tier runs (below)        |
 
-The five compiler-tier switches are `LOOM_CODE_SCIP_DELTA_ENABLED`,
+The six compiler-tier switches are `LOOM_CODE_SCIP_DELTA_ENABLED`,
 `LOOM_CODE_SCIP_FULL_ENABLED`, `LOOM_CODE_SCIP_TS_DELTA_ENABLED`,
-`LOOM_CODE_SCIP_PY_DELTA_ENABLED` and `LOOM_CODE_SCIP_GO_DELTA_ENABLED`. A producer
+`LOOM_CODE_SCIP_PY_DELTA_ENABLED`, `LOOM_CODE_SCIP_GO_DELTA_ENABLED` and
+`LOOM_CODE_SCIP_JVM_DELTA_ENABLED`. A producer
 found on a host short of memory would re-run its whole job every pass (scip-python holds
 about 15 GB). An install upgraded from a release that ran a tier stops running it, and
 its compiler rows go stale as files change: set the tier's switch (for C++ both
@@ -187,7 +188,8 @@ note, and one without is noted as having no applied upload, with `code.scip_stat
 for a batch already sent.
 
 The code plane's other working directories (`LOOM_CODE_SCIP_CHECKOUT_DIR`,
-`LOOM_CODE_SCIP_LOCK_DIR`, `LOOM_CODE_SCIP_GO_MODCACHE`) move under `<data>/var/` too
+`LOOM_CODE_SCIP_LOCK_DIR`, `LOOM_CODE_SCIP_GO_MODCACHE`, `LOOM_CODE_SCIP_JVM_CACHE` as
+`var/jvmcache`) move under `<data>/var/` too
 (`server.settings.LITE_DIRECTORIES`). Auth off resolves to the single-user identity
 provider, and auth on to trust-network, as on the standalone stack. The assistant's
 provider and model are defaulted together: a setting that names

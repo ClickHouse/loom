@@ -34,6 +34,21 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+// The review brief drawer reads on its own (its own tests cover it): here, what it is opened with.
+vi.mock("./code/ReviewBriefDrawer", () => ({
+  ReviewBriefDrawer: (p: {
+    open: boolean;
+    prNumber: number;
+    target: { repo: string };
+    layer?: string;
+    onOpenChange: (v: boolean) => void;
+  }) =>
+    p.open ? (
+      <button type="button" onClick={() => p.onOpenChange(false)}>
+        {`Close the brief of PR #${p.prNumber} in ${p.target.repo} (${p.layer})`}
+      </button>
+    ) : null,
+}));
 
 const row = (over: Partial<RunRow>): RunRow => ({
   run_id: "r-listed",
@@ -82,7 +97,7 @@ const answer = (run: RunRow | null): RunGetResponse => ({
 });
 
 const SCOPE = { org: "dev", namespace: "ns" };
-const HOME = "/runs?namespace=ns";
+const HOME = "/runs?namespace=ns&runs_tab=history";
 const address = () => window.location.pathname + window.location.search;
 const MISSING = NO_RUN_HERE;
 
@@ -126,6 +141,19 @@ describe("Runs keeps the open run in its address", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(list()).toHaveFocus());
     expect(address()).toBe(HOME);
+  });
+
+  // Fails when a PR the address names opens no brief, or one under the run it was opened over.
+  it("opens the PR's review brief the address names, over the run, and closing drops it", async () => {
+    show(`${HOME}&run=r-linked&pr=812&pr_repo=acme/api`);
+    await screen.findByRole("dialog", { name: "restore the backup" });
+    const close = await screen.findByRole("button", {
+      name: "Close the brief of PR #812 in acme/api (confirm)",
+    });
+    // The stub stands outside the run's dialog, which leaves no pointer to the page under it.
+    act(() => close.click());
+    await waitFor(() => expect(address()).toBe(`${HOME}&run=r-linked`));
+    expect(screen.getByRole("dialog", { name: "restore the backup" })).toBeInTheDocument();
   });
 
   // Fails when a refused read draws anything a missing run does not: a notice of its own,
@@ -216,7 +244,7 @@ describe("Runs keeps the open run in its address", () => {
     await screen.findByRole("dialog", { name: "restore the backup" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(address()).toBe("/runs?namespace=other");
+    expect(address()).toBe("/runs?namespace=other&runs_tab=history");
     await screen.findByRole("button", { name: "fix the thing" });
     expect(getRun.mock.calls.map(([id]) => id.namespace)).toEqual(["ns"]);
     expect(screen.queryByText(MISSING)).toBeNull();
@@ -255,7 +283,7 @@ describe("Runs keeps the open run in its address", () => {
     await screen.findByRole("dialog", { name: "restore the backup" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "third", agent: "loom-ui" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(address()).toBe("/runs?namespace=third");
+    expect(address()).toBe("/runs?namespace=third&runs_tab=history");
     expect(getRun).toHaveBeenCalledTimes(1);
   });
 
@@ -522,7 +550,7 @@ describe("Runs starts from the agent its address names", () => {
     await screen.findByRole("button", { name: "Curator pass (scheduled)" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
     await screen.findByRole("button", { name: "fix the thing" });
-    expect(address()).toBe("/runs?namespace=other");
+    expect(address()).toBe("/runs?namespace=other&runs_tab=history");
     expect(asked().at(-1)?.[0]).toBe("");
   });
 
@@ -636,7 +664,7 @@ describe("Runs starts from the memory its address names", () => {
     await screen.findByRole("button", { name: "fix the thing" });
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
     await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
-    expect(address()).toBe("/runs?namespace=other");
+    expect(address()).toBe("/runs?namespace=other&runs_tab=history");
   });
 
   // Fails when the page without the key sends one.
@@ -659,7 +687,8 @@ describe("Runs starts from the memory its address names", () => {
     await waitFor(() => expect(asked().at(-1)).toEqual(["deploy/window", ""]));
     expect(chip()).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(address()).toBe(`${HOME}&served_key=deploy%2Fwindow`);
+    expect(address()).toBe("/runs?namespace=ns&served_key=deploy%2Fwindow");
+    expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
     // Back to the entry without the key lists every run again.
     window.history.replaceState(null, "", HOME);
     act(() => void window.dispatchEvent(new PopStateEvent("popstate")));

@@ -22,6 +22,10 @@ whether it is live (`live`). A redaction or an anonymize marker is no new claim.
 dependent decision the realized-outcome clause is left out (`decision_statement.
 premise_text`), so recording an outcome neither moves `T` nor settles a note.
 
+The delta reads of a namespace's decision keys (the keys whose versions changed, and those
+whose live rows lapsed, since a cursor) take their cursor and answer types from here, and
+`merge_change_reads` joins their rows and records statements on one frontier.
+
 Pure: no I/O. The store builds `Version` values; the caller reads the text of the
 versions `SameClaims` asks for, only where two hashes differ.
 """
@@ -478,3 +482,64 @@ def _departure(
         then,
         successor_id=leave.superseded_by or leave.duplicate_of,
     )
+
+
+class ChangeCursor(NamedTuple):
+    """Where a delta read of a namespace's decision keys starts: after (version, key) in
+    that order. `key == ""` starts at `version` itself (every key is longer than '')."""
+
+    version: int  # epoch ns, as `next_version` stamps it
+    key: str = ""
+
+
+NO_UNTIL: Final = 2**64 - 1  # a delta read with no upper version bound
+
+
+class DecisionChanges(NamedTuple):
+    """One delta read of a namespace's decision keys."""
+
+    changes: list[tuple[str, int]]  # (key, its newest version read), oldest first
+    frontier: ChangeCursor | None  # cut: where the next read starts; None: read to the end
+
+
+def merge_change_reads(
+    reads: Sequence[tuple[Sequence[tuple[str, int]], bool]], *, limit: int
+) -> DecisionChanges:
+    """One answer from statements over the same window, each `(key, version)` rows oldest
+    first by (version, key) and each cut at its limit or not.
+
+    A cut statement read nothing past its last (version, key), so the answer stops at the
+    smallest such point among the cut statements: an entry past it is dropped and read
+    again from there (`frontier`), and no change only one statement sees is skipped. A
+    key in several statements takes its latest version at or before the frontier. The
+    merged list keeps its oldest `limit` entries, `limit` at least 1 (a caller answers a
+    limit of 0 itself); when more are dropped, the frontier moves back to the last one
+    kept."""
+    cuts = [(rows[-1][1], rows[-1][0]) for rows, cut in reads if cut and rows]
+    frontier = min(cuts, default=None)
+    newest: dict[str, int] = {}
+    for rows, _cut in reads:
+        for key, version in rows:
+            if frontier is None or (version, key) <= frontier:
+                newest[key] = max(version, newest.get(key, 0))
+    ordered = sorted(newest.items(), key=lambda kv: (kv[1], kv[0]))
+    if len(ordered) > limit:
+        ordered = ordered[:limit]
+        frontier = (ordered[-1][1], ordered[-1][0])
+    return DecisionChanges(ordered, ChangeCursor(*frontier) if frontier is not None else None)
+
+
+class LapseCursor(NamedTuple):
+    """Where a lapse read starts: after (at, key) in that order; `key == ""` starts at `at`
+    itself. A read up to `until` (excluded) that was not cut leaves `LapseCursor(until)`."""
+
+    at: datetime  # naive UTC, to the second (the lapse columns are DateTime)
+    key: str = ""
+
+
+class DecisionLapses(NamedTuple):
+    """One lapse read of a namespace's live decision rows."""
+
+    keys: list[tuple[str, datetime]]  # (key, its first lapse in the window), oldest first
+    frontier: LapseCursor | None  # cut: where the next read starts; None: read to `until`
+    ahead: datetime | None  # the earliest lapse at or after `until`; None with none or when cut

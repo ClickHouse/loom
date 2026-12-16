@@ -38,6 +38,7 @@ from server.memory.api.models_conflicts import (
     _ConflictRow,
 )
 from server.memory.app import capture_review, definition_allow, webhooks
+from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import review_policy
@@ -208,6 +209,9 @@ async def handle_conflicts_list(
         rows = rows[: input.limit]
     # The cursor is the located page's, whichever of its rows are served.
     next_before = int(rows[-1]["version"]) if has_next else None
+    # A row that is not high and has no value: its located version was gone before its
+    # value was read. The next read lists it at its head.
+    served = [r for r in rows if r["sensitivity"] == HIGH or r["value"] is not None]
     out_rows = [
         _ConflictRow(
             memory_id=str(r["memory_id"]),
@@ -223,11 +227,15 @@ async def handle_conflicts_list(
             sensitivity=r["sensitivity"],
             capture_origin=str(r.get("capture_origin") or ""),
         )
-        for r in rows
-        # A row that is not high and has no value: its located version was gone before
-        # its value was read. The next read lists it at its head.
-        if r["sensitivity"] == HIGH or r["value"] is not None
+        for r in served
     ]
+    # The review queue answers within its budget: a decision's trust read gets 40 ms.
+    await apply_page_trust(
+        input.org,
+        [(o, {**r, "namespace": input.namespace}) for o, r in zip(out_rows, served, strict=True)],
+        want=wanted_trust_fields(input.fields),
+        timeout_s=0.04,
+    )
     project_rows(
         out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
     )

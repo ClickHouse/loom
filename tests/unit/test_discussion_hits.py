@@ -512,3 +512,47 @@ def test_said_day_falls_back_to_the_item_time() -> None:
     assert discussion_hits.said_day(d) == WHEN.isoformat()
     bare = discussion_hits.hit_discussion(None, replace(_span(0, 10)), all_turns=False)
     assert discussion_hits.said_day(bare) == "" and discussion_hits.evidence_labels(bare) == ""
+
+
+# ------------------------------------------------------------------ low confidence
+
+
+_SAID = "Ben: we ship Rusk, eighteen <units>."
+
+
+def _unsure(low_confidence: tuple[tuple[int, int, float, int], ...], **over: Any) -> DiscussionHit:
+    turn = _turn(1, start=0, end=len(_SAID), offset_start_ms=754_000, **over.pop("turn", {}))
+    tm = _map([turn], low_confidence=low_confidence, confidence_available=True, **over)
+    return discussion_hits.hit_discussion(tm, _span(0, len(_SAID)), all_turns=False)
+
+
+def test_the_low_confidence_line_names_each_span_where_it_is_said() -> None:
+    d = _unsure(((13, 17, 0.42, 760_000), (19, 27, 0.31, -1)))
+    # No offset of its own: the start of the turn that holds it.
+    assert discussion_hits.low_confidence_line(d, _SAID) == (
+        "Low-confidence words, check the recording: Rusk at 12:40 into the recording,"
+        " eighteen at 12:34 into the recording"
+    )
+    assert [s["offset_ms"] for s in d.model_dump()["low_confidence_spans"]] == [760_000, -1]
+    assert d.turns[0].asr_confidence is None
+
+
+def test_the_low_confidence_line_reads_its_words_as_data() -> None:
+    d = _unsure(((28, 35, 0.2, 761_000),))
+    line = discussion_hits.low_confidence_line(d, _SAID)
+    assert line.endswith(": &lt;units&gt; at 12:41 into the recording")
+
+
+def test_a_span_in_a_later_recording_file_names_the_file_and_an_unknown_one_no_time() -> None:
+    d = _unsure(((13, 17, 0.42, 5_000),), recording_files=2, turn={"recording_file": 2})
+    assert discussion_hits.low_confidence_line(d, _SAID).endswith(
+        "Rusk at 0:05 into recording 2 of 2"
+    )
+    unplaced = d.model_copy(update={"turns": []})
+    assert discussion_hits.low_confidence_line(unplaced, _SAID).endswith(": Rusk")
+
+
+def test_no_span_no_line_and_a_turn_serves_its_confidence() -> None:
+    d = _unsure((), turn={"asr_confidence": 0.8})
+    assert discussion_hits.low_confidence_line(d, _SAID) == ""
+    assert d.turns[0].asr_confidence == 0.8

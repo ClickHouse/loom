@@ -422,6 +422,20 @@ def test_profile_flag_takes_that_session_and_its_server(
     assert args.server_url == "https://staging.example"
 
 
+# The `--server-url` a refused run was given, by case.
+_REFUSED_AT = {
+    "other_server": "https://user:secret@other.example",
+    "other_server_than_one_stored_with_a_credential": "https://other.example",
+    "not_signed_in_at_a_server": "https://staging.example",
+    "not_signed_in_at_a_server_with_a_credential": "https://user:secret@staging.example?k=secret",
+    "not_signed_in_at_no_address": "user:secret@staging.example",
+}
+_SIGN_IN_AT = (
+    "not signed in (profile 'staging'); "
+    "run `loom login --server https://staging.example --profile staging`"
+)
+
+
 @pytest.mark.parametrize(
     ("case", "line"),
     [
@@ -429,8 +443,22 @@ def test_profile_flag_takes_that_session_and_its_server(
         ("with_token", "pass --profile or --token, not both"),
         ("agent", f"ERROR: {_client.AGENT_NO_TOKEN}"),
         ("not_signed_in", "not signed in (profile 'staging'); run `loom login --profile staging`"),
+        # The sign-in it names is at the server the run was given, without a credential.
+        ("not_signed_in_at_a_server", _SIGN_IN_AT),
+        ("not_signed_in_at_a_server_with_a_credential", _SIGN_IN_AT),
+        (
+            "not_signed_in_at_no_address",
+            "not signed in (profile 'staging'); "
+            "run `loom login --server '<server-url>' --profile staging`",
+        ),
         (
             "other_server",
+            "profile 'staging' is a session for https://staging.example; "
+            "pass --profile or --server-url, not both",
+        ),
+        # The session's address is named as a line shows it, whatever the file holds.
+        (
+            "other_server_than_one_stored_with_a_credential",
             "profile 'staging' is a session for https://staging.example; "
             "pass --profile or --server-url, not both",
         ),
@@ -443,9 +471,11 @@ def test_profile_flag_refusals(
     case: str,
     line: str,
 ) -> None:
-    if case != "not_signed_in":
+    if case.endswith("stored_with_a_credential"):
+        sign_in(home, staging=("https://robot:s3cret@staging.example?k=s3cret", "S1"))
+    elif not case.startswith("not_signed_in"):
         sign_in(home, staging=("https://staging.example", "S1"))
-    args = _ns(profile="staging")
+    args = _ns(profile="staging", server_url=_REFUSED_AT.get(case))
     if case == "no_sdk":
         monkeypatch.setitem(sys.modules, "loom", None)
         monkeypatch.setitem(sys.modules, "loom.credentials", None)
@@ -454,14 +484,50 @@ def test_profile_flag_refusals(
     if case == "agent":
         monkeypatch.setenv("LOOM_CLIENT_ID", "ci")
         monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "proof")
-    if case == "other_server":
-        args.server_url = "https://user:secret@other.example"
     with pytest.raises(SystemExit) as refused:
         _client.connect(args)
     assert refused.value.code == 2
     out = capsys.readouterr()
-    assert out.err == line + "\n" and out.out == ""
+    assert out.err == line + "\n" and out.out == "" and "secret" not in out.err
+    assert "s3cret" not in out.err and "robot" not in out.err
     assert _client._session is None
+
+
+@pytest.mark.parametrize(
+    ("given", "left"),
+    [
+        (
+            {"server_url": "<server-url>"},
+            "--server-url is the placeholder <server-url>: write the server's address in its place",
+        ),
+        (
+            {"token": "<token>", "profile": "staging"},
+            "--token is the placeholder <token>: write your Loom token in its place",
+        ),
+    ],
+)
+def test_a_placeholder_is_refused_before_a_session_is_read(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    given: dict[str, str],
+    left: str,
+) -> None:
+    """Fails when `connect`, given the placeholder a printed command holds in place of
+    its address or its token, reads a stored session or resolves a server before it
+    refuses."""
+    sign_in(home, default=(SESSION, "T1"), staging=(SESSION, "S1"))
+
+    def no_session() -> Any:
+        raise AssertionError("a stored session was read")
+
+    monkeypatch.setattr(_client, "_sessions", no_session)
+    args = _ns(**given)
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(args)
+    assert refused.value.code == 2
+    assert capsys.readouterr().err == f"ERROR: {left}. Nothing was written.\n"
+    assert not hasattr(args, "server_url_given") and _client._session is None
 
 
 @pytest.mark.parametrize("error", ["AuthInvalid", "BackendUnavailable"])

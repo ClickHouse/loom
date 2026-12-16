@@ -13,14 +13,17 @@ import {
   updateLegalHold,
   type HeldDocument,
   type HoldTarget,
+  type HoldTargetInput,
   type LegalHold,
   type LegalHoldList,
+  type WaitingErasure,
   type WouldRun,
 } from "../../api/legalHolds";
+import { PageLink } from "../../components/PageLink";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast } from "../../components/Toast";
-import { Alert, ListTime, PageHeader, SectionHeading } from "../../components/ui";
+import { Alert, ListTime, PageHeader, SectionHeading, Summary } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
@@ -32,12 +35,15 @@ import { ApiError } from "../../lib/errors";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import {
   canPlace,
+  causeWords,
+  conflictsLine,
   holdLink,
   letGoSentence,
   nothingRuns,
   rememberPlacement,
   runSentences,
   usePlacement,
+  waitingDeletions,
 } from "../../lib/legalHolds";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { useIdentity, useStore } from "../../lib/state";
@@ -215,6 +221,8 @@ function HoldList({ all }: { all: boolean }) {
               { label: "Matter" },
               { label: "Coverage" },
               { label: "Placed" },
+              { label: "Waiting deletions" },
+              { label: "Waiting erasures" },
             ]}
             rows={(page?.holds ?? []).map((h) => ({
               id: `${h.namespace}/${h.hold_id}`,
@@ -244,6 +252,8 @@ function HoldList({ all }: { all: boolean }) {
                     "—"
                   ),
                 },
+                { label: <WaitingCount hold={h} /> },
+                { label: erasuresCell(h.waiting_erasures) },
               ],
             }))}
           />
@@ -275,7 +285,7 @@ type Release = { kind: "release" } | { kind: "remove"; target: HoldTarget };
 function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: string; all: boolean }) {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
-  const openDocument = useStore((s) => s.openDocument);
+  const openHeld = useOpenHeld(namespace);
   const [hold, setHold] = useState<LegalHold | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -360,6 +370,7 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
   }
   const active = hold.state === "active";
   const covered = new Map(hold.coverage.map((c) => [c.target, c.documents]));
+  const waiting = waitingDeletions(hold.deferred_deletions);
   return (
     <PageContainer>
       {header}
@@ -375,6 +386,11 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
         )}
         <span>· Covers {plural(hold.documents, "document")}</span>
       </div>
+      {active && conflictsLine(hold) && (
+        <div className="mb-3">
+          <Alert role="status" state="warning" text={conflictsLine(hold)} />
+        </div>
+      )}
       <SectionHeading label="Matter" />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <span>{hold.reason || "—"}</span>
@@ -432,18 +448,16 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
         <ul className="mb-4 space-y-1">
           {documents.map((d) => (
             <li key={d.source_uri} className="text-sm">
-              <Button
-                type="empty"
-                htmlType="button"
-                onClick={() =>
-                  hold.namespace === identity.namespace
-                    ? openDocument(d.source_uri)
-                    : navigate("knowledge", { query: { doc: d.source_uri }, namespace: hold.namespace })
-                }
-              >
+              <Button type="empty" htmlType="button" onClick={() => openHeld(d.source_uri)}>
                 {d.title || d.source_uri}
               </Button>{" "}
               {d.item_time && <ListTime time={d.item_time} quiet />}
+              {d.deferred_cause && (
+                <span className="text-xs text-text-muted"> · Waits to be deleted: {causeWords(d.deferred_cause)}</span>
+              )}
+              {d.waiting_erasure && (
+                <span className="text-xs text-text-muted"> · Waits to be erased: {d.waiting_erasure}</span>
+              )}
             </li>
           ))}
           {cursor && (
@@ -454,6 +468,35 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
             </li>
           )}
         </ul>
+      )}
+      {waiting.total > 0 && (
+        <>
+          <SectionHeading label="Waiting deletions" />
+          <p className="mb-2 text-sm">
+            {plural(waiting.total, "document")} {waiting.total === 1 ? "waits" : "wait"} to be deleted (
+            {waiting.byCause}).
+          </p>
+          <WaitingDocuments org={identity.org} hold={hold} also="Also under" />
+        </>
+      )}
+      {!!hold.waiting_erasures?.length && (
+        <>
+          <SectionHeading label="Waiting erasures" />
+          <p className="mb-2 text-sm">Each finishes for these documents when no hold keeps them.</p>
+          <ul className="mb-4 space-y-1">
+            {hold.waiting_erasures.map((e) => (
+              <li key={e.erasure_id} className="text-sm">
+                <PageLink view="admin:activity" query={{ tab: "erasures" }} namespace={identity.namespace}>
+                  {e.reference || e.erasure_id}
+                </PageLink>{" "}
+                <span className="text-text-muted">
+                  · {plural(e.documents, "document")}
+                  {e.turns ? ` · ${plural(e.turns, "turn")}` : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
       {active && (
         <Button type="danger" htmlType="button" onClick={() => setReleasing({ kind: "release" })}>
@@ -500,6 +543,113 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
   );
 }
 
+/** A list row's waiting erasures, "PRIV-4411 (1)" each; "—" when none or unread. */
+function erasuresCell(erasures: WaitingErasure[] | null | undefined): string {
+  if (!erasures?.length) return "—";
+  return erasures.map((e) => `${e.reference || e.erasure_id.slice(0, 8)} (${e.documents})`).join(", ");
+}
+
+/** A list row's waiting deletions: the total, by cause in its tooltip; "—" when none or
+ *  unread. */
+function WaitingCount({ hold }: { hold: LegalHold }) {
+  const { total, byCause } = waitingDeletions(hold.deferred_deletions);
+  return total ? <span title={byCause}>{total.toLocaleString()}</span> : <>—</>;
+}
+
+/** Open a held document in the Library of the hold's namespace. */
+function useOpenHeld(namespace: string): (uri: string) => void {
+  const identity = useIdentity();
+  const navigate = useStore((s) => s.navigate);
+  const openDocument = useStore((s) => s.openDocument);
+  return (uri) =>
+    namespace === identity.namespace ? openDocument(uri) : navigate("knowledge", { query: { doc: uri }, namespace });
+}
+
+/**
+ * The documents whose deletion waits on legal holds: those of the hold, or with
+ * `ifRemoved` those removing these targets lets go. Each row names its cause and, by
+ * `also`, the other holds that keep it. Its own loading and failure, so a dialog around it
+ * stays usable.
+ */
+function WaitingDocuments({
+  org,
+  hold,
+  ifRemoved,
+  also,
+}: {
+  org: string;
+  hold: LegalHold;
+  ifRemoved?: HoldTargetInput[];
+  also: "Also under" | "Stays under";
+}) {
+  const open = useOpenHeld(hold.namespace);
+  const [rows, setRows] = useState<HeldDocument[] | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [more, setMore] = useState(false);
+  const scope = { org, namespace: hold.namespace };
+  const body = {
+    hold_id: hold.hold_id,
+    documents: true,
+    waiting_only: true,
+    ...(ifRemoved?.length ? { if_removed: ifRemoved } : {}),
+    limit: DOCUMENTS_PAGE,
+  };
+  const removed = JSON.stringify(ifRemoved ?? []);
+  useAbortableEffect(
+    (signal, live) => {
+      setError(null);
+      getLegalHold(scope, body, { signal })
+        .then((r) => {
+          if (!live()) return;
+          setRows(r.documents);
+          setCursor(r.next_cursor);
+        })
+        .catch((e) => live() && setError(e));
+    },
+    [org, hold.namespace, hold.hold_id, removed],
+  );
+  const showMore = async () => {
+    if (!cursor) return;
+    setMore(true);
+    try {
+      const r = await getLegalHold(scope, { ...body, cursor });
+      setRows((d) => [...(d ?? []), ...r.documents]);
+      setCursor(r.next_cursor);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setMore(false);
+    }
+  };
+  if (error) return <Alert role="alert" state="danger" text={readFailure(error, false)} />;
+  if (rows === null) return <TableSkeleton label="Loading the waiting documents" />;
+  if (rows.length === 0) return <p className="mb-4 text-sm text-text-muted">No deletion waits right now.</p>;
+  return (
+    <ul className="mb-4 space-y-1">
+      {rows.map((d) => (
+        <li key={d.source_uri} className="text-sm">
+          <Button type="empty" htmlType="button" onClick={() => open(d.source_uri)}>
+            {d.title || d.source_uri}
+          </Button>{" "}
+          {d.item_time && <ListTime time={d.item_time} quiet />}
+          <span className="text-xs text-text-muted">
+            {d.deferred_cause && ` · ${causeWords(d.deferred_cause)}`}
+            {d.also_held_by?.length ? ` · ${also} ${d.also_held_by.join(", ")}` : ""}
+          </span>
+        </li>
+      ))}
+      {cursor && (
+        <li>
+          <BusyButton type="secondary" htmlType="button" busy={more} onClick={() => void showMore()}>
+            Show more
+          </BusyButton>
+        </li>
+      )}
+    </ul>
+  );
+}
+
 /** The change a dialog sends: a release, or an update removing one target. */
 function send(
   org: string,
@@ -542,6 +692,7 @@ export function ReleaseDialog({
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const [showing, setShowing] = useState(false);
   const inFlight = useRef(false);
   const mounted = useMounted();
   const id = useId();
@@ -603,6 +754,22 @@ export function ReleaseDialog({
           <div className="space-y-2 text-sm">
             <p>{letGoSentence(preview, hold.hold_id)}</p>
             <p>{runSentences(preview, removal).join(" ")}</p>
+            {needsConfirm && (
+              <details onToggle={(e) => setShowing(e.currentTarget.open)}>
+                <Summary>Show the documents</Summary>
+                {/* Read when opened: most releases are confirmed without the list. */}
+                {showing && (
+                  <div className="mt-2 max-h-60 overflow-y-auto">
+                    <WaitingDocuments
+                      org={org}
+                      hold={hold}
+                      ifRemoved={removal ? [{ kind: change.target.kind, value: change.target.value }] : undefined}
+                      also="Stays under"
+                    />
+                  </div>
+                )}
+              </details>
+            )}
           </div>
         )}
         {needsConfirm && (

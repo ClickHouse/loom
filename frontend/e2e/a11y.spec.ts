@@ -225,7 +225,10 @@ test.describe("open overlays", () => {
 
   test("the two header bells", async ({ page }) => {
     await open(page, "/memories");
-    for (const name of [/^Pending approvals/, /^Tasks waiting for a person/]) {
+    // The task bell is named for what waits: "1 task in triage", or "Tasks waiting for a person".
+    const taskBell =
+      /^(Tasks waiting for a person|\d+ (questions? for you|tasks? in triage|tasks? blocked on a person))/;
+    for (const name of [/^Pending approvals/, taskBell]) {
       await page.getByRole("button", { name }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
       expect(await violations(page)).toEqual([]);
@@ -492,7 +495,10 @@ test.describe("open overlays", () => {
   });
 
   // A Zoom recording (`turn`) and a Meet export (`marker`), whose muted precision line is
-  // audited for contrast with the rest.
+  // audited for contrast with the rest. The recording's first turn holds a word its vendor
+  // scored low: its mark and the muted line that lists it are audited too.
+  const unsure = { char_start: 16, char_end: 22, asr_confidence: 0.42, offset_ms: 1500 };
+  const unsureLine = "Low confidence: Friday (0.42) at 0:01. Check the recording.";
   const meetings = {
     turn: { link: "https://zoom.us/rec/share/abc", files: 1, file: 1, end: 4000, at: "12:34 into the recording" },
     marker: { link: null, files: 0, file: 0, end: null, at: "12:34 into the meeting" },
@@ -534,8 +540,8 @@ test.describe("open overlays", () => {
                 recording_link: m.link,
                 recording_files: m.files,
                 time_precision: precision,
-                confidence_available: false,
-                low_confidence_spans: [],
+                confidence_available: precision === "turn",
+                low_confidence_spans: precision === "turn" && body.include_turns ? [unsure] : [],
                 participants: [{ name: "Ana Ruiz", email: null }],
                 turns: body.include_turns ? [turn(1, "Ana", 0, 23, 1000), turn(2, "Ben", 25, 46, 754000)] : [],
                 next_turns_cursor: null,
@@ -547,14 +553,72 @@ test.describe("open overlays", () => {
         await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
         const dialog = page.getByRole("dialog");
         await expect(dialog.getByText(m.at)).toBeVisible();
-        if (precision === "turn") await expect(dialog.getByText("Opens at the start.")).toBeVisible();
-        else
+        if (precision === "turn") {
+          await expect(dialog.getByText("Opens at the start.")).toBeVisible();
+          await expect(dialog.getByText(unsureLine)).toBeVisible();
+          await expect(dialog.locator("mark")).toHaveCount(1);
+        } else
           await expect(
             dialog.getByText("Times are the transcript's time markers; turns have no end time."),
           ).toBeVisible();
         expect(await violations(page)).toEqual([]);
       });
     }
+
+    test(`a Library passage row of a transcript with a low-confidence word at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      const content = "Ana: we ship on Friday.";
+      const hit = {
+        source_uri: "uploads/weekly.vtt",
+        chunk_idx: 0,
+        content,
+        title: "Weekly",
+        section: "",
+        score: 0.8,
+        revision: 2,
+        discussion: {
+          kind: "meeting",
+          title: "Weekly",
+          topic: "",
+          item_time: "2026-09-18T14:00:00Z",
+          recording_link: null,
+          recording_files: 1,
+          time_precision: "turn",
+          confidence_available: true,
+          low_confidence_spans: [unsure],
+          offset_text: "0:01 into the recording",
+          turns: [
+            {
+              turn_id: 1,
+              speaker: "Ana",
+              offset_start_ms: 1000,
+              offset_end_ms: 5000,
+              recording_file: 1,
+              said_at: "2026-09-18T14:00:01Z",
+              permalink: "",
+              char_start: 0,
+              char_end: 23,
+              asr_confidence: 0.81,
+            },
+          ],
+          turn_count: 1,
+          speakers: ["Ana"],
+          turns_truncated: false,
+        },
+      };
+      await page.route("**/v1/knowledge.search", (route) => route.fulfill({ json: { results: [hit] } }));
+      await page.goto("/library");
+      await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
+      await page.getByRole("button", { name: "Find a passage" }).click();
+      const panel = page.getByRole("region", { name: "Find a passage" });
+      const field = panel.getByRole("textbox", { name: "Passage to find" });
+      await field.fill("ship date");
+      await field.press("Enter");
+      await expect(panel.getByText(unsureLine)).toBeVisible();
+      await expect(panel.locator("mark")).toHaveCount(1);
+      expect(await violations(page)).toEqual([]);
+    });
   }
 
   test("the Library's collections, a collection's menu, Share and the New collection dialog", async ({ page }) => {

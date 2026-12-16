@@ -199,6 +199,16 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.jobs", (("id", "uuid"),)),
     Batch("loom.job_users", (("user_id", "text"), ("job_id", "uuid"))),
     Batch("loom.job_memories", (("namespace", "text"), ("memory_id", "uuid"), ("job_id", "uuid"))),
+    Batch(
+        "loom.learning_supporters",
+        (
+            ("namespace", "text"),
+            ("candidate_id", "uuid"),
+            ("user_id", "text"),
+            ("session_id", "text"),
+        ),
+    ),
+    Batch("loom.learning_candidates", (("namespace", "text"), ("candidate_id", "uuid"))),
     # After every table a sealed row lives in.
     Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
     Batch("loom.org_admins", (("subject", "text"),)),
@@ -233,6 +243,17 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         ),
     ),
     Batch("loom.suite_sends", (("namespace", "text"), ("token", "uuid"))),
+    Batch("loom.cursors", (("consumer", "text"), ("namespace", "text"), ("scope", "text"))),
+    Batch(
+        "loom.cursor_entries",
+        (
+            ("consumer", "text"),
+            ("namespace", "text"),
+            ("scope", "text"),
+            ("map", "text"),
+            ("entry", "text"),
+        ),
+    ),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )

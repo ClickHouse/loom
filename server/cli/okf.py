@@ -47,15 +47,16 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
-    NOT_SIGNED_IN,
     add_client_options,
     connect,
     count_notes,
     error_line,
     jwt_claims,
+    not_signed_in,
     refused_for_agent,
     renewed,
     run_notes,
+    sdk_words,
 )
 from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
@@ -104,7 +105,7 @@ def _resolve_token(args: argparse.Namespace) -> str:
     if refused_for_agent(source):
         sys.exit(2)
     if not token:
-        print(f"{NOT_SIGNED_IN}, or pass --token or set LOOM_API_KEY", file=sys.stderr)
+        print(f"{not_signed_in(args)}, or pass --token or set LOOM_API_KEY", file=sys.stderr)
         sys.exit(2)
     return token
 
@@ -1312,7 +1313,8 @@ def _print_import_summary(
         if n["prune_failed"]:
             notes.append(f"{n['prune_failed']} failed")
         parts.append(f"{n['pruned']}{would} pruned" + (f" ({', '.join(notes)})" if notes else ""))
-    for line in waiting_lines(waiting, args.namespace):
+    # The words of the line are built, from the stored sessions, only when it is printed.
+    for line in waiting_lines(waiting, args.namespace, sdk_words(args)) if waiting else ():
         print(line)
     print(", ".join(parts))
 

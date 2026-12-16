@@ -20,13 +20,14 @@ import logging
 import math
 import random
 import time
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import ch_errors, org_registry, pg, pg_lease, unconfirmed, write_stamps
-from server.core.ch_writes import Partition
+from server.core.ch_writes import Partition, partition_blocks
 from server.core.error_summary import error_summary
 from server.memory.store import pg_memory, pg_publish, refusals, visibility
 from server.memory.store.pg_memory import Claimed
@@ -36,7 +37,7 @@ from server.memory.store.rows import (
     parse_memory_value,
     search_document_row,
 )
-from server.observability import pg_pipeline
+from server.observability import pg_pipeline, usage_meter
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -280,8 +281,8 @@ async def _send_documents(
     admitted: list[dict[str, Any]] = []
     if docs:
         with pg_lease.leased(deadline):
-            for block in pg_publish.blocks(docs, _partitions.get("memory_embeddings")):
-                admitted += await memory_repo.insert_embedding_rows(block, ch=ch)
+            for block in partition_blocks(docs, _partitions.get("memory_embeddings")):
+                admitted += await memory_repo.insert_embedding_rows(block, ch=ch, delivered=True)
         after_write.index_late_rows(admitted, ch=ch)
     received = {pg_publish.document_key(row) for row in admitted}
     sent: dict[tuple[str, str, int], str] = {}
@@ -950,6 +951,11 @@ async def _publish_marked(claims: list[Claimed], run: _Pass, *, stub: bool = Fal
         run.running -= keys
         raise
     run.running -= keys
+    if run.worker and landed:
+        # A lane's statements name no org: usage_cost_rollup splits their ClickHouse work
+        # in an hour by each org's revisions published in it.
+        for org, n in Counter(c.org for c in claims).items():
+            usage_meter.count_published(org, n)
     return landed
 
 

@@ -42,9 +42,8 @@ import {
   WAITING_LABEL,
   type Filters,
 } from "./tasks";
-import { attentionByInbox, bellCount } from "./taskBell";
 import { listTime } from "./format";
-import type { InboxCount, PosterPolicy, TaskEvent, TaskListRow, TaskStatus } from "../api/tasks";
+import type { PosterPolicy, TaskEvent, TaskListRow, TaskStatus } from "../api/tasks";
 import { must } from "../test/must";
 
 // The Tasks page's vocabulary — five groups by what happens next, four attention tiles,
@@ -644,27 +643,6 @@ describe("the timeline", () => {
     expect(actorKind("process:task_lease_sweep")).toBe("sweeper");
     expect(actorKind("process:reporter")).toBe("bot");
     expect(actorKind("", "reporter")).toBe("bot");
-  });
-});
-
-describe("the bell", () => {
-  const counts: InboxCount[] = [
-    { inbox: "a", status: "triage", blocked_on: "", n: 2, oldest: "2026-09-20T01:00:00" },
-    { inbox: "a", status: "todo", blocked_on: "", n: 9, oldest: "2026-09-20T02:00:00" },
-    { inbox: "b", status: "blocked", blocked_on: "human", n: 1, oldest: "2026-09-19T00:00:00" },
-    { inbox: "b", status: "blocked", blocked_on: "sender", n: 4, oldest: "2026-09-18T00:00:00" },
-    { inbox: "c", status: "done", blocked_on: "", n: 40, oldest: null },
-    { inbox: "d", status: "blocked", blocked_on: "external", n: 2, oldest: "2026-09-17T00:00:00" },
-  ];
-  it("counts triage and blocked-on-a-person, never the queue, the finished, or a block on the sender", () => {
-    expect(bellCount(counts)).toBe(3);
-    expect(bellCount([])).toBe(0);
-  });
-  it("lists the inboxes with something waiting on a person, splitting the blocks, oldest among those", () => {
-    expect(attentionByInbox(counts)).toEqual([
-      { inbox: "a", triage: 2, blockedHuman: 0, blockedOther: 0, oldest: "2026-09-20T01:00:00" },
-      { inbox: "b", triage: 0, blockedHuman: 1, blockedOther: 4, oldest: "2026-09-19T00:00:00" },
-    ]);
   });
 });
 

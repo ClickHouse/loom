@@ -224,7 +224,7 @@ test("a run shows the text it was served beside what the memory says now", async
       body: JSON.stringify(RELIANCE_AS_SERVED),
     });
   });
-  await page.goto("/runs");
+  await page.goto("/runs?runs_tab=history");
   await page.locator("main table tbody button").first().click();
   const dialog = page.getByRole("dialog");
   const table = dialog.getByRole("table", { name: "What this run read" });

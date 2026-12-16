@@ -12,7 +12,15 @@ from typing import Any
 import pytest
 from loom import cli_docs
 
-from tests.unit.docs_cli import ScriptedServer, Wire, checkout, docs, terminal, wiring
+from tests.unit.docs_cli import (
+    ScriptedServer,
+    Wire,
+    checkout,
+    docs,
+    holds_user_info,
+    terminal,
+    wiring,
+)
 
 ORIGIN = "git@github.com:acme/widgets.git"
 
@@ -93,6 +101,24 @@ def test_a_file_of_the_checkout_is_its_repositorys_document(
     server = wired(ScriptedServer(code_repos=[{"repos": [_trunk()]}], knowledge_get=[_found()]))
     assert _read_as(capsys, server, "auth.md") == ("widgets", "repo-doc:r1:docs/auth.md")
     assert server.sent("code.repos")[0]["repo"] == ORIGIN
+
+
+def test_a_file_of_the_checkout_asks_for_its_repository_without_the_origins_user_info(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every command that takes a file of the checkout as its document resolves it as
+    `cat` does. Fails when the `repo` sent to `code.repos` holds the user info of the
+    origin's URL, or when the file is no longer its repository's document."""
+    root = tmp_path / "widgets"
+    checkout(root, "https://ci:made-up@github.com/acme/widgets.git", {"docs/auth.md": "# Auth\n"})
+    monkeypatch.chdir(root / "docs")
+    server = wired(ScriptedServer(code_repos=[{"repos": [_trunk()]}], knowledge_get=[_found()]))
+    assert _read_as(capsys, server, "auth.md") == ("widgets", "repo-doc:r1:docs/auth.md")
+    assert [b["repo"] for b in server.sent("code.repos")] == ["https://github.com/acme/widgets.git"]
+    assert not holds_user_info(server)
 
 
 def test_namespace_or_an_unknown_origin_keeps_the_target_a_source_uri(
