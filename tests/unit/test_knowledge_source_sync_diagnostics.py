@@ -27,10 +27,10 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def lease(src: Any, worker: str = "") -> Any:
         yield None
 
-    async def start(src: Any, *, prompt: bool = False) -> tuple[Any, dict[str, str]]:
+    async def start(src: Any, *, prompt: bool = False, wait_s: float) -> tuple[Any, dict[str, str]]:
         return src, {}
 
-    async def state(src: Any, prior: Any, turn: Any) -> None:
+    async def state(src: Any, prior: Any, turn: Any, *, wait_s: float) -> None:
         seen["states"].append(turn)
 
     def failure(error: Exception, *args: Any) -> None:
@@ -96,7 +96,7 @@ def test_mirrored_failures_have_one_boundary_code(
                 raise exc
             return answer
 
-        async def state(*args: Any, exc: Exception = error) -> None:
+        async def state(*args: Any, wait_s: float, exc: Exception = error) -> None:
             raise exc
 
         monkeypatch.setattr(sync, "_turn_of", lambda src: run)
