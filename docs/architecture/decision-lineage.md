@@ -723,4 +723,4 @@ nor writes the table, and the worker backfills the rows N-1 mined
 ClickHouse under both authorities; the removal records, the document purge and the purge
 window are N's (rule 311). The cascade, the deleted list and the decisions a restore
 brings back are N's (rule 320). `supersedes` and the resting documents of an answer are N's
-(rule 367).
+(rule 368).
