@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -538,6 +539,12 @@ def _project_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     return {"type": "project", "id": value}
 
 
+def channel_ids(values: Iterable[str]) -> list[str]:
+    """Slack channel ids as a source's items hold them: stripped, upper-cased, each once,
+    in the order given."""
+    return list(dict.fromkeys(v.strip().upper() for v in values))
+
+
 def _channel_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     """A Slack channel by its id, upper-cased; a `read_from` sent back as list answers it
     is dropped."""
@@ -908,6 +915,12 @@ SYNC_FIELDS: dict[str, type] = {
     "extract_error": str,
     "checks_held": list,
     "checks_held_total": int,
+    # A Slack source's: when its next request may go out after Slack limited it, and
+    # up to when its follow-the-store legs reflect Slack's changes.
+    "next_due_at": str,
+    "slack_changes_reflected_at": str,
+    "slack_reply_edits_reflected_at": str,
+    "slack_old_reply_edits_reflected_at": str,
 }
 
 
@@ -1063,6 +1076,7 @@ __all__ = [
     "KnowledgeSource",
     "WorkerSourceHistory",
     "access_rule",
+    "channel_ids",
     "check_filters",
     "config_from_items",
     "fits_id_list",

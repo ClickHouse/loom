@@ -10136,38 +10136,41 @@ type KnowledgeSourceRotateOutput struct {
 
 // KnowledgeSourceSync is a model used by Loom operations.
 type KnowledgeSourceSync struct {
-	RequestedAt        *string               `json:"requested_at,omitempty"`
-	LastSyncedAt       *string               `json:"last_synced_at,omitempty"`
-	Status             *string               `json:"status,omitempty"`
-	Reason             *string               `json:"reason,omitempty"`
-	VerifiedAt         *string               `json:"verified_at,omitempty"`
-	CopiesExpiredAt    *string               `json:"copies_expired_at,omitempty"`
-	LastFullAt         *string               `json:"last_full_at,omitempty"`
-	AbsentHeld         *int64                `json:"absent_held,omitempty"`
-	Copies             *int64                `json:"copies,omitempty"`
-	Silent             *bool                 `json:"silent,omitempty"`
-	CopiesWithheldAt   *string               `json:"copies_withheld_at,omitempty"`
-	CopiesDeleteAt     *string               `json:"copies_delete_at,omitempty"`
-	CopiesWithheld     Optional[int64]       `json:"copies_withheld,omitempty"`
-	VerifiedGapSeconds *int64                `json:"verified_gap_seconds,omitempty"`
-	OutsideBound       *string               `json:"outside_bound,omitempty"`
-	NextDueAt          *string               `json:"next_due_at,omitempty"`
-	DocumentsSeen      *int64                `json:"documents_seen,omitempty"`
-	Changed            *int64                `json:"changed,omitempty"`
-	Removed            *int64                `json:"removed,omitempty"`
-	Unconverted        *int64                `json:"unconverted,omitempty"`
-	UnconvertedReasons *map[string]int64     `json:"unconverted_reasons,omitempty"`
-	Skipped            *int64                `json:"skipped,omitempty"`
-	Error              *string               `json:"error,omitempty"`
-	ChecksHeld         *[]DocumentChecksHeld `json:"checks_held,omitempty"`
-	ChecksHeldTotal    *int64                `json:"checks_held_total,omitempty"`
-	CutReason          *string               `json:"cut_reason,omitempty"`
-	PendingExtract     *int64                `json:"pending_extract,omitempty"`
-	LastExtractedAt    *string               `json:"last_extracted_at,omitempty"`
-	Extracted          *int64                `json:"extracted,omitempty"`
-	FlaggedPinned      *int64                `json:"flagged_pinned,omitempty"`
-	Unextracted        *int64                `json:"unextracted,omitempty"`
-	ExtractError       *string               `json:"extract_error,omitempty"`
+	RequestedAt                   *string               `json:"requested_at,omitempty"`
+	LastSyncedAt                  *string               `json:"last_synced_at,omitempty"`
+	Status                        *string               `json:"status,omitempty"`
+	Reason                        *string               `json:"reason,omitempty"`
+	VerifiedAt                    *string               `json:"verified_at,omitempty"`
+	CopiesExpiredAt               *string               `json:"copies_expired_at,omitempty"`
+	LastFullAt                    *string               `json:"last_full_at,omitempty"`
+	AbsentHeld                    *int64                `json:"absent_held,omitempty"`
+	Copies                        *int64                `json:"copies,omitempty"`
+	Silent                        *bool                 `json:"silent,omitempty"`
+	CopiesWithheldAt              *string               `json:"copies_withheld_at,omitempty"`
+	CopiesDeleteAt                *string               `json:"copies_delete_at,omitempty"`
+	CopiesWithheld                Optional[int64]       `json:"copies_withheld,omitempty"`
+	VerifiedGapSeconds            *int64                `json:"verified_gap_seconds,omitempty"`
+	OutsideBound                  *string               `json:"outside_bound,omitempty"`
+	NextDueAt                     *string               `json:"next_due_at,omitempty"`
+	SlackChangesReflectedAt       *string               `json:"slack_changes_reflected_at,omitempty"`
+	SlackReplyEditsReflectedAt    *string               `json:"slack_reply_edits_reflected_at,omitempty"`
+	SlackOldReplyEditsReflectedAt *string               `json:"slack_old_reply_edits_reflected_at,omitempty"`
+	DocumentsSeen                 *int64                `json:"documents_seen,omitempty"`
+	Changed                       *int64                `json:"changed,omitempty"`
+	Removed                       *int64                `json:"removed,omitempty"`
+	Unconverted                   *int64                `json:"unconverted,omitempty"`
+	UnconvertedReasons            *map[string]int64     `json:"unconverted_reasons,omitempty"`
+	Skipped                       *int64                `json:"skipped,omitempty"`
+	Error                         *string               `json:"error,omitempty"`
+	ChecksHeld                    *[]DocumentChecksHeld `json:"checks_held,omitempty"`
+	ChecksHeldTotal               *int64                `json:"checks_held_total,omitempty"`
+	CutReason                     *string               `json:"cut_reason,omitempty"`
+	PendingExtract                *int64                `json:"pending_extract,omitempty"`
+	LastExtractedAt               *string               `json:"last_extracted_at,omitempty"`
+	Extracted                     *int64                `json:"extracted,omitempty"`
+	FlaggedPinned                 *int64                `json:"flagged_pinned,omitempty"`
+	Unextracted                   *int64                `json:"unextracted,omitempty"`
+	ExtractError                  *string               `json:"extract_error,omitempty"`
 }
 
 // KnowledgeSourceSyncNowInput is the request to knowledge.source.sync_now.
@@ -10206,6 +10209,7 @@ type KnowledgeSourceUpdateInput struct {
 	Paused          Optional[bool]                        `json:"paused,omitempty"`
 	Repo            Optional[string]                      `json:"repo,omitempty"`
 	MembersNotified Optional[bool]                        `json:"members_notified,omitempty"`
+	ReadAgain       *[]string                             `json:"read_again,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.

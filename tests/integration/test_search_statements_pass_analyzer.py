@@ -1385,9 +1385,11 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
 def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
     """The storage gauge statements (system.parts over the closed table list;
     system.view_refreshes for the loom roll-ups; the SLI rollup's sentinel and
-    the ledger rows it missed) with the parameters the shared probe client binds."""
+    the ledger rows it missed; the active Slack sources' follow times) with the parameters
+    the shared probe client binds."""
     from server.observability.otel_probe_client import database_parameters
     from server.observability.otel_probes import (
+        _SLACK_FOLLOW_SQL,
         _SLI_LAG_SQL,
         _SLI_MISSED_SQL,
         _STORAGE_PARTS_SQL,
@@ -1400,6 +1402,7 @@ def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
         (_VIEW_REFRESH_SQL, database_parameters()),
         (_SLI_LAG_SQL, {}),
         (_SLI_MISSED_SQL, {}),
+        (_SLACK_FOLLOW_SQL, {}),
     ):
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)

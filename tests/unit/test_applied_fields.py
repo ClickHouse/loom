@@ -134,6 +134,8 @@ def test_a_slack_source_s_attestation_and_window_are_checked() -> None:
     assert {"members_notified", "backfill_days"} <= set(
         table.APPLIED_FIELDS["knowledge.source.add"]
     )
-    assert "members_notified" in table.APPLIED_FIELDS["knowledge.source.update"]
+    assert {"members_notified", "read_again"} <= set(
+        table.APPLIED_FIELDS["knowledge.source.update"]
+    )
     for op in ("knowledge.source.add", "knowledge.source.update"):
         assert SDK_APPLIED_FIELDS[op] == table.APPLIED_FIELDS[op]

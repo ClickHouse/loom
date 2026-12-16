@@ -250,9 +250,9 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
   }
 }
 
-/** A slack source's attested add or channels added, as its label and summary line; null
- *  for any other row. "confirmed … were told" words the statement as one: Loom records
- *  what the person said, not that the members were told. */
+/** A slack source's attested add, channels added or channels read again, as its label and
+ *  summary line; null for any other row. "confirmed … were told" words the statement as
+ *  one: Loom records what the person said, not that the members were told. */
 export function slackAudit(
   event_type: string,
   subject: Record<string, unknown>,
@@ -273,6 +273,13 @@ export function slackAudit(
     return {
       label: "Slack channels added",
       summary: `Added ${n === 1 ? "1 Slack channel" : `${n} Slack channels`} to ${name}; ${who} confirmed their members were told`,
+    };
+  }
+  if (event_type === "knowledge.source.update" && count("read_again") > 0) {
+    const n = count("read_again");
+    return {
+      label: "Channel read again",
+      summary: `Read ${n === 1 ? "1 Slack channel" : `${n} Slack channels`} again in ${name}; ${who} confirmed their members were told`,
     };
   }
   return null;
