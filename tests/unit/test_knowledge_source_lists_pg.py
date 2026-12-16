@@ -352,7 +352,7 @@ def test_the_retirement_copy_takes_the_pending_entries_that_parse(
     monkeypatch.setattr(pg_source_retirements, "copy", copy)
 
     assert _run(sources_boot.retirements_step(object(), Unfinished())) == [1]
-    assert copied == [pg_source_retirements.row(ENTRY)]
+    assert copied == [pg_source_retirements.values_of(ENTRY)]
     ((table, _, limit),) = read
     assert table.prefix == PREFIX and limit == 1000
     # Each entry left behind is named, with repr for the one holding a NUL.

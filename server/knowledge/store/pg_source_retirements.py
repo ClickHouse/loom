@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from server.knowledge.store.source_retirements import Retirement
 
 TABLE = "loom.knowledge_source_retirements"
-# Each column an entry fills, with its type, in the order of `row`'s values.
+# Each column an entry fills, with its type, in the order `values_of` gives them.
 _COLUMNS = {
     "org": "text",
     "namespace": "text",
@@ -47,9 +47,9 @@ _PUT = (
 )
 
 
-def row(item: Retirement) -> list[Any]:
-    """The values of `item`'s row, in `_COLUMNS`' order: 422 for text Postgres cannot
-    store, ValueError for a queue time that is no ISO time."""
+def values_of(item: Retirement) -> list[Any]:
+    """`item`'s column values, in `_COLUMNS`' order: 422 for text Postgres cannot store,
+    ValueError for a queue time that is no ISO time."""
     texts = {
         "org": item.org,
         "namespace": item.home,
@@ -68,7 +68,7 @@ def row(item: Retirement) -> list[Any]:
 async def put(item: Retirement, *, conn: Any = None) -> None:
     """Queue `item`, over a pending entry of its key: on `conn`, inside its transaction,
     when given."""
-    values = row(item)
+    values = values_of(item)
     if conn is None:
         await pg.execute(_PUT, *values)
     else:
@@ -133,17 +133,17 @@ async def page(prefix: str, after: tuple[str, str], limit: int) -> list[dict[str
     return [_ch_row(r) for r in rows]
 
 
-async def copy(conn: Any, rows: Sequence[list[Any]]) -> int:
-    """Entries Postgres does not hold yet, each as `row` gives it."""
-    if not rows:
+async def copy(conn: Any, values: Sequence[list[Any]]) -> int:
+    """Entries Postgres does not hold yet, each as the column values `values_of` gives."""
+    if not values:
         return 0
     unnest = ", ".join(f"${n}::{t}[]" for n, t in enumerate(_COLUMNS.values(), start=1))
     inserted = await conn.fetch(
         f"INSERT INTO {TABLE} ({', '.join(_COLUMNS)}) SELECT * FROM unnest({unnest}) "
         "ON CONFLICT (org, namespace, source_id) DO NOTHING RETURNING 1",
-        *(list(c) for c in zip(*rows, strict=True)),
+        *(list(c) for c in zip(*values, strict=True)),
     )
     return len(inserted)
 
 
-__all__ = ["TABLE", "copy", "finish", "page", "pending", "put", "row"]
+__all__ = ["TABLE", "copy", "finish", "page", "pending", "put", "values_of"]

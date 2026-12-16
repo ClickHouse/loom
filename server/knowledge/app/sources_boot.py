@@ -60,19 +60,21 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _step(
-    what: str,
     table: registry_copies.Table,
-    storable: Callable[[dict[str, Any]], bool],
-    copy: Callable[[Any, list[dict[str, Any]]], Awaitable[int]],
+    prepare: Callable[[list[dict[str, Any]]], list[Any]],
+    copy: Callable[[Any, list[Any]], Awaitable[int]],
     ch: Any,
 ) -> mode_steps.Step:
+    """Walks `table` a page at a time: `prepare` turns a page's rows into what `copy`
+    writes, and logs each row it leaves in ClickHouse."""
+
     async def page(after: Any) -> mode_steps.Page:
         org, namespace, key = json.loads(after) if after else ("", "", "")
         read = await registry_copies.page(table, (org, namespace, key), _PAGE, ch=ch)
-        kept = _kept(what, read.rows, storable, table.key)
+        found = prepare(read.rows)
 
         async def insert(conn: Any) -> int:
-            return await copy(conn, kept)
+            return await copy(conn, found)
 
         # JSON text inside the jsonb cursor, since jsonb refuses the escape of a NUL.
         last = None if read.last is None else json.dumps(list(read.last))
@@ -130,19 +132,23 @@ async def _copy_mirrors(conn: Any, rows: list[dict[str, Any]]) -> int:
 def sources_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     """`heads_copied:knowledge_sources`: each source name's newest registry row."""
     del unfinished  # copied too: see the module's docstring
+    table = registry_copies.SOURCES
     return _step(
-        "document sources", registry_copies.SOURCES, pg_sources.storable, pg_sources.copy, ch
+        table,
+        lambda rows: _kept("document sources", rows, pg_sources.storable, table.key),
+        pg_sources.copy,
+        ch,
     )
 
 
 def push_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     """`heads_copied:knowledge_source_push`: each source's newest push setup."""
     del unfinished  # copied too: see the module's docstring
+    table = registry_copies.PUSH
     columns = (*pg_source_push.COLUMNS, "source_class")
     return _step(
-        "source push setups",
-        registry_copies.PUSH,
-        lambda r: _texts(r, columns),
+        table,
+        lambda rows: _kept("source push setups", rows, lambda r: _texts(r, columns), table.key),
         _copy_push,
         ch,
     )
@@ -151,10 +157,11 @@ def push_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
 def mirrors_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     """`heads_copied:knowledge_mirrors`: each mirror's newest row, live or forgotten."""
     del unfinished  # copied too: see the module's docstring
+    table = registry_copies.MIRRORS
+    columns = ("org", "namespace", "mirror")
     return _step(
-        "mirrors",
-        registry_copies.MIRRORS,
-        lambda r: _texts(r, ("org", "namespace", "mirror")),
+        table,
+        lambda rows: _kept("mirrors", rows, lambda r: _texts(r, columns), table.key),
         _copy_mirrors,
         ch,
     )
@@ -175,34 +182,28 @@ async def _copy_exclusions(conn: Any, rows: list[dict[str, Any]]) -> int:
     return await pg_source_exclusions.copy(conn, found)
 
 
+def _pending_entries(rows: list[dict[str, Any]]) -> list[list[Any]]:
+    """The column values of each pending entry in `rows`; each one that does not parse or
+    Postgres cannot store is logged."""
+    found, left = [], []
+    # A finished entry is no row of the Postgres queue, so nothing of it is left behind.
+    for r in rows:
+        if r["state_value"] != "pending":
+            continue
+        try:
+            found.append(pg_source_retirements.values_of(source_retirements.from_row(r)))
+        except (ValidationError, ValueError, KeyError, TypeError):
+            left.append((r["org"], r["namespace"], r["state_key"]))
+    _log_left("source retirement entries", left, "that do not parse or Postgres cannot store")
+    return found
+
+
 def retirements_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     """`heads_copied:knowledge_source_retirements`: each pending entry of the retirement
     queue. An entry that does not parse, which the retirement worker could never act on,
     is left in ClickHouse and logged with the rows Postgres cannot store."""
     del unfinished  # copied too: see the module's docstring
-    table = registry_copies.RETIREMENTS
-
-    async def page(after: Any) -> mode_steps.Page:
-        org, namespace, key = json.loads(after) if after else ("", "", "")
-        read = await registry_copies.page(table, (org, namespace, key), _PAGE, ch=ch)
-        found, left = [], []
-        # A finished entry is no row of the Postgres queue, so nothing of it is left behind.
-        for r in read.rows:
-            if r["state_value"] != "pending":
-                continue
-            try:
-                found.append(pg_source_retirements.row(source_retirements.from_row(r)))
-            except (ValidationError, ValueError, KeyError, TypeError):
-                left.append((r["org"], r["namespace"], r["state_key"]))
-        _log_left("source retirement entries", left, "that do not parse or Postgres cannot store")
-
-        async def insert(conn: Any) -> int:
-            return await pg_source_retirements.copy(conn, found)
-
-        last = None if read.last is None else json.dumps(list(read.last))
-        return mode_steps.Page(insert, last)
-
-    return mode_steps.Step(page)
+    return _step(registry_copies.RETIREMENTS, _pending_entries, pg_source_retirements.copy, ch)
 
 
 def exclusions_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
