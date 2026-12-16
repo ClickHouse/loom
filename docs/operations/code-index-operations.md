@@ -953,7 +953,8 @@ build's rows. In this release the build is the harness's Maven build: a root
 the entry's `jvm` record, with kind `harness` unless its output names another cause (a
 full disk, a timeout), and every pass downloads the dependencies again into a Maven
 repository of its own. Gradle, sbt, Bazel, Mill and Ant
-builds are not built.
+builds are not built: an entry that names `jvm` for a tree with Java or Scala sources and
+no `pom.xml` fails the same way.
 
 | Setting                                     | Default        | What it does                                                                                                 |
 | ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |

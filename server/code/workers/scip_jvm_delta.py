@@ -54,6 +54,7 @@ from server.settings import settings
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from server.code.app.index.scip_delta import ScipApplyStats
     from server.code.domain.index.repos import RepoConfig
     from server.code.domain.index.state import IndexState
     from server.code.store.index import CodeRepo
@@ -73,7 +74,7 @@ _JAVA_VERSION_TIMEOUT_S = 30
 # `version "1.8.0_402"`, whose second number is the major of Java 8 and older.
 _JAVA_VERSION = re.compile(r'(?:JAVA_VERSION=|version )"(\d+)(?:\.(\d+))?')
 
-# not a setting: the lines jvm_roots.py roots prints, and the note each gives
+# not a setting: the note lines read in run_jvm_delta.sh's output, and the note each gives
 NOTHING_BUILT = ">> jvm: no build root builds this tree: "
 LEFT_OUT = ">> jvm: sources left out of the build: "
 NOTES: tuple[tuple[str, str], ...] = ((NOTHING_BUILT, "jvm_not_built"),)
@@ -105,9 +106,8 @@ class JvmDirs(NamedTuple):
 
 
 async def run_pass() -> CodeScipJvmDeltaResult:
-    # No gc_checkout: a pass the tier finds current, or skips, can hold a tree it did not
-    # create. _run_repo repacks the checkout after every build own_checkout accepted the
-    # tree for, last, the note written and a failed build included (_gc_after).
+    # No gc_checkout: a current or skipped pass never asked own_checkout about the tree;
+    # _run_repo repacks only a tree it took (_gc_after).
     return await run_tier(
         "code_scip_jvm_delta",
         PRODUCER,
@@ -271,34 +271,11 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
         )
         await tier_checkout.move_checkout(checkout, target, timeout_s=fetch_s)
         dirs = await asyncio.to_thread(prepare_jvm_dirs, cfg, full=not scip_commit)
-        stats = None
         try:
             out = await _run_harness(
                 checkout, scip_commit or "--full", target, dirs, tools, cfg=cfg
             )
-            try:
-                delta = await open_tier_delta(
-                    repo,
-                    cfg,
-                    WATERMARK,
-                    scip_commit,
-                    target,
-                    dirs.work / "delta.json",
-                    {},
-                    versions=JVM_DELTA_VERSIONS,
-                )
-            except FileNotFoundError:
-                # the harness writes no delta when the window holds no JVM change
-                logger.info("code_scip_jvm_delta: %s no JVM changes in window", cfg.namespace)
-            else:
-                from server.code.app.index.scip_delta import apply_delta
-
-                if not scip_commit:
-                    # a full run sees the whole tree: a JVM document it does not emit is gone
-                    delta.deleted_files = gone_documents(
-                        await repo.live_scip_paths(cfg.org, cfg.namespace), delta, PRODUCER
-                    )
-                stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
+            stats = await _apply(repo, cfg, scip_commit, target, dirs.work / "delta.json")
         finally:
             await asyncio.to_thread(_after_pass, dirs, checkout, cfg)
         await _move_watermark(repo, cfg, target, reached_at)
@@ -319,6 +296,28 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
             return False  # the note stands for this pass: no ok record clears it
         _log_left_out(cfg, out)
     return None
+
+
+async def _apply(
+    repo: CodeRepo, cfg: RepoConfig, scip_commit: str, target: str, path: Path
+) -> ScipApplyStats | None:
+    """The delta at `path` applied as the tier's; None when the harness wrote none."""
+    try:
+        delta = await open_tier_delta(
+            repo, cfg, WATERMARK, scip_commit, target, path, {}, versions=JVM_DELTA_VERSIONS
+        )
+    except FileNotFoundError:
+        # the harness writes no delta when the window holds no JVM change
+        logger.info("code_scip_jvm_delta: %s no JVM changes in window", cfg.namespace)
+        return None
+    from server.code.app.index.scip_delta import apply_delta
+
+    if not scip_commit:
+        # a full run sees the whole tree: a JVM document it does not emit is gone
+        delta.deleted_files = gone_documents(
+            await repo.live_scip_paths(cfg.org, cfg.namespace), delta, PRODUCER
+        )
+    return await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
 
 
 @contextlib.asynccontextmanager

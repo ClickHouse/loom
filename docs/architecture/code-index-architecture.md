@@ -665,7 +665,8 @@ row as its pass begins. A Java or Scala file row is current for the tier when th
 tier wrote it before that second or at that commit, so a file it rewrote while the build
 ran is stale for compiler reads. A JVM batch without `indexed_at` therefore fails before
 the apply, with no row written and no watermark moved, and the converter refuses to
-upload one. A tree in which no build root builds gets a note on the entry's `jvm` record
+upload one. When the harness reports that no build root builds the tree (its
+`>> jvm: no build root builds this tree:` line), the entry's `jvm` record gets a note
 (kind `jvm_not_built`), not a failure, and the watermark moves.
 
 An external producer such as a CI job can upload a delta in parts with

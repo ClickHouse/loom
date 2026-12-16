@@ -569,8 +569,8 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
     With `applies_uploads` (code_scip_apply runs), the text is for a tier with no watermark:
     it names code.scip_ingest and code.scip_status beside the switch. A tier whose worker is
-    off on purpose says so (`TierSpec.off_note`) instead of asking for the switch, and adds
-    that an upload still applies only where one does."""
+    off on purpose says so (`TierSpec.off_note`) instead of asking for the switch, and,
+    where code_scip_apply runs, adds that an uploaded index still applies."""
     from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
     from server.code.domain.index.compiler_tiers import TIERS
 
@@ -581,8 +581,6 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     for spec in TIERS:
         tiers = [tier for tier, worker in RECORDED_BY.items() if worker in spec.workers]
         if off.issuperset(tiers):
-            names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
-            them = "them" if len(tiers) > 1 else "it"
             if spec.off_note:
                 notes[spec.producer] = spec.off_note + (
                     " An index uploaded through code.scip_ingest still applies "
@@ -590,7 +588,9 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
                     if applies_uploads
                     else ""
                 )
-            elif applies_uploads:
+                continue
+            names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
+            if applies_uploads:
                 switch = "the switches" if len(tiers) > 1 else "the switch"
                 notes[spec.producer] = (
                     f"{spec.tool} is switched off here ({names}) and no {spec.tool} index "
@@ -599,6 +599,7 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
                     f"or set {switch} to true where {spec.tool} is installed."
                 )
             else:
+                them = "them" if len(tiers) > 1 else "it"
                 notes[spec.producer] = (
                     f"{spec.tool} is switched off here ({names}); "
                     f"set {them} to true where {spec.tool} is installed."

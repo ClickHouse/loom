@@ -140,9 +140,9 @@ def unavailable(
     `prev`'s starts a new `failing_since`."""
     text = redact(error)
     at = _iso(now)
-    ongoing = prev if prev is not None and prev.state == "unavailable" else None
-    if ongoing is not None and ongoing.kind != kind:
-        ongoing = None
+    ongoing = (
+        prev if prev is not None and prev.state == "unavailable" and prev.kind == kind else None
+    )
     return TierHealth(
         tier=tier,
         state="unavailable",
