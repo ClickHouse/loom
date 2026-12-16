@@ -1,7 +1,7 @@
 // The cursor lease: one hand-off per session cursor holds it, only its holder
 // removes it, and a holder that died is taken over.
 import "./temp-home.mjs";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,7 +17,10 @@ import {
 } from "../lib/cursor-lease.mjs";
 import { assertMode } from "./host-env.mjs";
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "loom-lease-"));
+// One directory per test, all under one that this process removes on exit.
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "loom-lease-"));
+process.on("exit", () => fs.rmSync(ROOT, { recursive: true, force: true }));
+const tmp = () => fs.mkdtempSync(path.join(ROOT, "t-"));
 const posix = process.platform !== "win32";
 
 test("a free lease is taken and a live one is refused with the holder", () => {
@@ -63,6 +66,21 @@ test("an unreadable lease is taken over 10 s after its mtime and not before", ()
   const late = takeLease("memory", "s", { untilMs: mtime + 60_000, now: mtime + UNREADABLE_LEASE_MS + 1, tmp: dir });
   assert.equal(late.ok, true);
   assert.deepEqual(readLease(file), late.lease);
+});
+
+test("a lease whose write fails is removed, so the next hand-off takes it", () => {
+  const dir = tmp();
+  const now = Date.now();
+  const full = mock.method(fs, "writeSync", () => {
+    throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+  });
+  try {
+    assert.deepEqual(takeLease("memory", "s", { untilMs: now + 25_000, now, tmp: dir }), { ok: false, held: null });
+  } finally {
+    full.mock.restore();
+  }
+  assert.equal(fs.existsSync(leasePath("memory", "s", { tmp: dir })), false);
+  assert.equal(takeLease("memory", "s", { untilMs: now + 25_000, now, tmp: dir }).ok, true);
 });
 
 test("release removes only the lease whose id matches", () => {

@@ -3243,7 +3243,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   whose flusher died is taken over 10 seconds past its request bound. The
   flusher restores the cursor when the server refused the post (a 4xx, or a
   5xx with a Loom error code) or was never reached (a refused connection, a
-  failed name lookup or TLS handshake, no token). A post whose outcome is
+  failed name lookup or TLS handshake, no token, a server URL or header that
+  Node refused before connecting). A post whose outcome is
   unknown (no answer in time, a reset, a 5xx without a Loom error body,
   `EXTRACTION_QUEUE_UNAVAILABLE` or `outcome_unknown`) keeps the moved cursor
   and is not sent again, since a resend could extract the window twice. The

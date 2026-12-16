@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { leasePath, takeLease } from "../lib/cursor-lease.mjs";
+import { leasePath, releaseLease, takeLease } from "../lib/cursor-lease.mjs";
 import { runFlushJob } from "../lib/flush-job.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
@@ -137,6 +137,48 @@ test("two hand-offs racing one window send each turn once", async () => {
     f.jobs[1].posts[0].body.last_messages.map((m) => m.content),
     first,
   );
+});
+
+test("a save sends a window the Stop rules hold, with the caller's tags, defer, headers and id", async () => {
+  const s = session();
+  const window = say(s, 3);
+  // A hand-off just now and three turns: neither Stop rule is due.
+  writeCursor(memoryCursorPath(s.sid), 0);
+  const view = offView(s.payload);
+  const f = flusher();
+  assert.equal((await memoryHandOff("Stop", s.payload, { view, dispatch: f.dispatch })).status, "nothing");
+  const headers = { "x-loom-hook-name": "loom-save" };
+  const r = await memoryHandOff("save", s.payload, {
+    view,
+    dispatch: f.dispatch,
+    extraTags: ["save:abc"],
+    defer: false,
+    headers,
+    id: "abcabcabcabc",
+  });
+  assert.deepEqual([r.status, r.turns, r.id], ["sent", 3, "abcabcabcabc"]);
+  const [post] = f.jobs[0].posts;
+  assert.deepEqual(texts(f.jobs[0]), window);
+  assert.ok(post.body.extra_tags.includes("save:abc"));
+  assert.equal(post.body.defer, false);
+  assert.deepEqual(post.headers, headers);
+});
+
+test("a hand-off waits leaseWaitMs for a held lease and answers busy past it", async () => {
+  const s = session();
+  say(s, 2);
+  const view = offView(s.payload);
+  const holder = takeLease("memory", s.sid, { trigger: "Stop", untilMs: Date.now() + 25_000 });
+  const f = flusher();
+  const t0 = Date.now();
+  const busy = await memoryHandOff("save", s.payload, { view, dispatch: f.dispatch, leaseWaitMs: 250 });
+  assert.deepEqual([busy.status, busy.busySince], ["busy", holder.lease.at]);
+  assert.ok(Date.now() - t0 >= 200, "it waited");
+  assert.deepEqual(f.jobs, []);
+  setTimeout(() => releaseLease(holder.path, holder.lease.id), 150);
+  const r = await memoryHandOff("save", s.payload, { view, dispatch: f.dispatch, leaseWaitMs: 2000 });
+  assert.equal(r.status, "sent");
+  assert.equal(f.jobs[0].lease.id, JSON.parse(fs.readFileSync(memoryLease(s.sid), "utf8")).id);
 });
 
 test("the lease records the window it covers and lasts the request bound plus slack", async () => {
@@ -281,11 +323,13 @@ test("briefHandOff maps save to stop and uses the later-save bar", async () => {
   // One ask and no edit is under a first save's bar.
   assert.equal((await briefHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch })).status, "nothing");
   assert.equal(fs.existsSync(leasePath("brief", s.sid)), false);
-  const r = await briefHandOff("save", s.payload, { view, dispatch: f.dispatch });
-  assert.equal(r.status, "sent");
+  const headers = { "x-loom-hook-name": "loom-save" };
+  const r = await briefHandOff("save", s.payload, { view, dispatch: f.dispatch, headers });
+  assert.deepEqual([r.status, r.turns, r.id], ["sent", 0, ""]);
   const [job] = f.jobs;
   assert.equal(job.posts[0].op, "session.brief_save");
   assert.equal(job.posts[0].body.trigger, "stop");
+  assert.deepEqual(job.posts[0].headers, headers);
   assert.equal(job.timeoutMs, 90_000);
   const size = fs.statSync(s.transcript).size;
   assert.deepEqual(

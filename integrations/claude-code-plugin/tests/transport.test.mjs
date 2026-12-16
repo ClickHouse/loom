@@ -211,6 +211,21 @@ test("requestJson names TIMEOUT for an aborted request", async () => {
   }
 });
 
+test("requestJson names the code of a server URL or header Node refuses, and sends nothing", async () => {
+  // A base URL with no scheme: its host reads as the scheme.
+  assert.equal((await requestJson("localhost:9/v1/x", { timeoutMs: 1000 })).code, "ERR_INVALID_PROTOCOL");
+  assert.equal((await requestJson("/v1/x", { timeoutMs: 1000 })).code, "ERR_INVALID_URL");
+  const s = await server(json(200, {}));
+  try {
+    const send = (headers) => requestJson(`${s.url}/v1/x`, { body: {}, headers, timeoutMs: 1000 });
+    assert.equal((await send({ "x-loom-hook-name": "a\nb" })).code, "ERR_INVALID_CHAR");
+    assert.equal((await send({ "x loom": "a" })).code, "ERR_INVALID_HTTP_TOKEN");
+    assert.equal(s.seen.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
 test("postBoundedResult without a token answers NO_TOKEN and sends nothing", async () => {
   const s = await server(json(200, {}));
   try {

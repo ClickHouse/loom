@@ -55,9 +55,9 @@ export function leaseStale(lease, mtimeMs, now = Date.now()) {
 
 /**
  * Take this session's `kind` lease, held until `untilMs`. A live lease
- * answers `{ok: false, held}`; so does a tmp dir that refuses the file, or
- * anything but a regular file at the path, with `held` null. A stale lease is
- * removed and the take tried once more.
+ * answers `{ok: false, held}`; so does a tmp dir that refuses the file or its
+ * write (the file is removed), or anything but a regular file at the path,
+ * with `held` null. A stale lease is removed and the take tried once more.
  * @returns {LeaseTake}
  */
 export function takeLease(kind, sid, { trigger = "", untilMs, now = Date.now(), tmp, pid = process.pid } = {}) {
@@ -74,16 +74,26 @@ export function takeLease(kind, sid, { trigger = "", untilMs, now = Date.now(), 
   };
   const c = fs.constants;
   for (let attempt = 0; attempt < 2; attempt++) {
+    let fd;
     try {
-      const fd = fs.openSync(path, c.O_WRONLY | c.O_CREAT | c.O_EXCL | (c.O_NOFOLLOW ?? 0), 0o600);
-      try {
-        fs.writeSync(fd, JSON.stringify(lease));
-      } finally {
-        fs.closeSync(fd);
-      }
-      return { ok: true, path, lease };
+      fd = fs.openSync(path, c.O_WRONLY | c.O_CREAT | c.O_EXCL | (c.O_NOFOLLOW ?? 0), 0o600);
     } catch (e) {
       if (e?.code !== "EEXIST") return { ok: false, held: null };
+    }
+    if (fd !== undefined) {
+      try {
+        try {
+          fs.writeSync(fd, JSON.stringify(lease));
+        } finally {
+          fs.closeSync(fd);
+        }
+        return { ok: true, path, lease };
+      } catch {
+        // Ours, but cut short: left behind, it would refuse every hand-off
+        // until it is UNREADABLE_LEASE_MS old.
+        removeFile(path);
+        return { ok: false, held: null };
+      }
     }
     let st;
     try {

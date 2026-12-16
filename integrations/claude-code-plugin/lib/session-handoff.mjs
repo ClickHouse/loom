@@ -67,8 +67,9 @@ const BRIEF_TRIGGERS = { PreCompact: "precompact", SessionEnd: "session_end", St
 /** @typedef {"Stop"|"PreCompact"|"SessionEnd"|"save"} HandOffTrigger
  *  @typedef {{status: "sent"|"nothing"|"busy"|"failed", turns: number, offLeftOut: boolean,
  *             lastAt: number|null, busySince: number|null, id: string}} HandOffResult
- *  `turns` counts the memory window's messages (a brief hand-off answers 0); `lastAt` is
- *  the cursor's last write before this hand-off; `busySince` the holding hand-off's start. */
+ *  `turns` counts the memory window's messages and `id` names the memory window sent (a
+ *  brief hand-off answers 0 and ""); `lastAt` is the cursor's last write before this
+ *  hand-off; `busySince` the holding hand-off's start. */
 
 /** This session's memory cursor file. */
 export function memoryCursorPath(sid, { tmp } = {}) {
@@ -247,6 +248,17 @@ function dispatchWindow(post, { cursorFile, from, next, held, dispatch, timeoutM
 
 const newId = () => crypto.randomBytes(6).toString("hex");
 
+/** A HandOffResult of `status`: no turns, holder or id unless `extra` names them. */
+const handOffResult = (status, lastAt, extra) => ({
+  status,
+  turns: 0,
+  offLeftOut: false,
+  lastAt,
+  busySince: null,
+  id: "",
+  ...extra,
+});
+
 /** The memory.set_from_messages body for `window`, or null, so the cursor
  *  stays and the turns join the next window: no turn follows the cursor, a
  *  Stop's window is not due, or the window has too little to extract. */
@@ -291,23 +303,13 @@ export async function memoryHandOff(trigger, payload, opts) {
   const ends = trigger === "SessionEnd";
   const timeoutMs = opts.timeoutMs ?? MEMORY_TIMEOUT_MS;
   const dispatch = opts.dispatch ?? dispatchFlush;
-  let lastAt = null;
-  const result = (status, extra) => ({
-    status,
-    turns: 0,
-    offLeftOut: false,
-    lastAt,
-    busySince: null,
-    id: "",
-    ...extra,
-  });
   // With both rules off no Stop hands off: the transcript is not read for it.
-  if (trigger === "Stop" && !EVERY_TURNS && !IDLE_MINUTES) return result("nothing");
+  if (trigger === "Stop" && !EVERY_TURNS && !IDLE_MINUTES) return handOffResult("nothing", null);
   const lease = await handOffLease("memory", sid, trigger, opts, timeoutMs);
-  if (!lease.ok) return result("busy", { busySince: lease.busySince });
+  if (!lease.ok) return handOffResult("busy", null, { busySince: lease.busySince });
   const cursorFile = memoryCursorPath(sid);
   const from = readCursor(cursorFile);
-  lastAt = handedOffAt(sid);
+  const lastAt = handedOffAt(sid);
   if (ends) removeFile(cursorFile);
   const window = memoryWindowSince(payload.transcript_path || "", sid, from, opts.view);
   // A switch line the prompt hook did not see holds for later windows too.
@@ -317,7 +319,7 @@ export async function memoryHandOff(trigger, payload, opts) {
     if (lease.held) releaseLease(lease.held.path, lease.held.id);
     // A spawn failure loses nothing the next session cannot say again.
     if (ends && opts.extraPosts?.length) dispatch({ posts: opts.extraPosts });
-    return result("nothing");
+    return handOffResult("nothing", lastAt);
   }
   body.extra_tags.push(...(opts.extraTags ?? []));
   if (opts.defer === false) body.defer = false;
@@ -326,7 +328,7 @@ export async function memoryHandOff(trigger, payload, opts) {
   const ok = ends
     ? dispatch({ posts: [post, ...(opts.extraPosts ?? [])] }, { timeoutMs })
     : dispatchWindow(post, { cursorFile, from, next: window.next, held: lease.held, dispatch, timeoutMs });
-  return result(ok ? "sent" : "failed", sent);
+  return handOffResult(ok ? "sent" : "failed", lastAt, sent);
 }
 
 /** The session.brief_save body for `window`, or null when none goes. Below
@@ -388,30 +390,20 @@ function briefWindowBody(trigger, payload, sid, window, from, cursorFile, view) 
 export async function briefHandOff(trigger, payload, opts) {
   const sid = String(payload.session_id || "");
   const timeoutMs = opts.timeoutMs ?? BRIEF_TIMEOUT_MS;
-  let lastAt = null;
-  const result = (status, extra) => ({
-    status,
-    turns: 0,
-    offLeftOut: false,
-    lastAt,
-    busySince: null,
-    id: "",
-    ...extra,
-  });
-  if (!sid || opts.view.off) return result("nothing");
+  if (!sid || opts.view.off) return handOffResult("nothing", null);
   const lease = await handOffLease("brief", sid, trigger, opts, timeoutMs);
-  if (!lease.ok) return result("busy", { busySince: lease.busySince });
+  if (!lease.ok) return handOffResult("busy", null, { busySince: lease.busySince });
   const cursorFile = briefCursorPath(sid);
   const from = readCursor(cursorFile);
-  lastAt = writtenAt(cursorFile);
+  const lastAt = writtenAt(cursorFile);
   const window = briefWindowSince(String(payload.transcript_path || ""), sid, from);
   const body = briefWindowBody(trigger, payload, sid, window, from, cursorFile, opts.view);
   if (!body) {
     if (lease.held) releaseLease(lease.held.path, lease.held.id);
-    return result("nothing");
+    return handOffResult("nothing", lastAt);
   }
   const post = { op: "session.brief_save", body, ...(opts.headers && { headers: opts.headers }) };
   const dispatch = opts.dispatch ?? dispatchFlush;
   const ok = dispatchWindow(post, { cursorFile, from, next: window.next, held: lease.held, dispatch, timeoutMs });
-  return result(ok ? "sent" : "failed", { id: newId() });
+  return handOffResult(ok ? "sent" : "failed", lastAt);
 }
