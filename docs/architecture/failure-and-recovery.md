@@ -732,7 +732,7 @@ of its tenant slot, and `-` outside a request.
 | Path                              | Bound                                                                                                                         |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it, or above the body pool once parsed ([process admission](#process-admission)) |
-| Validation of one request body    | At most 20,000 errors built, 20 listed ([the envelope](../reference/errors.md#the-error-envelope-over-http))                  |
+| Validation of one op input        | At most 20,000 errors built, 20 listed ([the envelope](../reference/errors.md#the-error-envelope-over-http))                  |
 | `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                    |
 | `memory.bulk_get`                 | Up to 1000 keys                                                                                                               |
 | `memory.set_from_messages`        | Up to 400 messages                                                                                                            |
