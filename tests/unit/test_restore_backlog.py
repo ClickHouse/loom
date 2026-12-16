@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg, write_stamps
+from server.core import pg
 from server.memory.app import restore_reconcile
 from server.memory.domain.content_keys import seal_row
 from server.memory.store import pg_journal, pg_memory, restore_backlog
@@ -283,7 +283,7 @@ def test_an_unpartitioned_table_takes_one_insert_with_the_stamps_joined() -> Non
     assert params == {} and external is stamps
 
 
-def test_a_publish_sends_rows_documents_audit_rows_and_retirements_then_raises_the_stamps(
+def test_a_publish_sends_rows_then_documents_then_audit_rows_then_retirements(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The memory rows in one insert, then a batch's documents at a time: the copies of
@@ -316,21 +316,12 @@ def test_a_publish_sends_rows_documents_audit_rows_and_retirements_then_raises_t
         calls.append("retire")
         return 3
 
-    @contextlib.asynccontextmanager
-    async def transaction() -> AsyncIterator[str]:
-        yield "conn"
-
-    async def raise_stamps(conn: Any, got: Any) -> None:
-        calls.append(("stamps raised", conn, got))
-
     monkeypatch.setattr(restore_backlog, "_batches", batched)
     monkeypatch.setattr(restore_backlog, "_stamps", stamped)
     monkeypatch.setattr(restore_backlog, "_insert", insert)
     monkeypatch.setattr(restore_backlog, "placeholder_width", lambda table, column: 4)
     monkeypatch.setattr(restore_backlog, "_audit_rows", audit)
     monkeypatch.setattr(restore_backlog, "_retire", retire)
-    monkeypatch.setattr(pg, "transaction", transaction)
-    monkeypatch.setattr(write_stamps, "raise_stamps", raise_stamps)
     scratch = restore_backlog.Scratch([], [])
     published = restore_backlog.publish(object(), scratch, model="m", owed=False)  # type: ignore[arg-type]
     assert asyncio.run(published) == 3
@@ -343,7 +334,6 @@ def test_a_publish_sends_rows_documents_audit_rows_and_retirements_then_raises_t
         ("memory_embeddings", stubs, batches[1], "stamps"),
         "audit",
         "retire",
-        ("stamps raised", "conn", [("o", "a"), ("o", "b"), ("o", "c")]),
     ]
 
 

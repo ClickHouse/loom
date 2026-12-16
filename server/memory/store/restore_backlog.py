@@ -32,7 +32,7 @@ from typing import Any, NamedTuple
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import pg, write_stamps
+from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import FIELD_BYTES, chunks, rendered_width
 from server.core.ch_writes import committed_insert_settings, mirrored_insert_settings
@@ -675,13 +675,11 @@ async def publish(ch: _CHClient, scratch: Scratch, *, model: str, owed: bool) ->
     """Publish what the table holds: the memory rows, the search documents ClickHouse
     lacks (`_documents`, each stub under embedding model `model`, owing the conflict
     resolver a judgement with `owed`), the audit rows ClickHouse lacks, then the
-    retirements; and raise each namespace's write stamp. Returns how many heads serve no
-    search document."""
+    retirements. Returns how many heads serve no search document."""
     batches = await _batches(ch)
     if not batches:
         return 0
-    pairs = [pair for batch in batches for pair in batch]
-    stamps = await _stamps(ch, pairs)
+    stamps = await _stamps(ch, [pair for batch in batches for pair in batch])
     await _insert(
         ch, "memory", MEMORY_PERSISTED_COLS, _memory_select(), {}, stamps=stamps, mirrored=True
     )
@@ -689,10 +687,7 @@ async def publish(ch: _CHClient, scratch: Scratch, *, model: str, owed: bool) ->
     for batch in batches:
         await _documents(ch, {**params, "batch": batch}, stamps)
     await _audit_rows(ch, scratch.audit)
-    retired = await _retire(ch, batches, params, stamps)
-    async with pg.transaction() as conn:
-        await write_stamps.raise_stamps(conn, pairs)
-    return retired
+    return await _retire(ch, batches, params, stamps)
 
 
 async def republish(ch: _CHClient, after: datetime, *, every_head: bool, model: str) -> Republished:
