@@ -1871,13 +1871,13 @@ def test_a_proposal_names_no_contradiction_and_counts_no_graded_run_outside_the_
     assert listed(_mint(seed.org, ns, read_scope="own_user", read_user_id=U)) == ([u_fact], 1, 0)
 
 
-def test_a_pinned_token_is_told_nothing_of_the_mentors_profile_of_an_agent(
+def test_a_pinned_tokens_pack_holds_nothing_of_the_mentors_profile_of_an_agent(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
 ) -> None:
     """The mentor's profile of an agent counts the calls every user made under it, and a
     hint of it quotes the key one session set most. `context.pack` under a token pinned
-    to U has no `mentor` section and U's call carries no hint of the profile; the same
-    pack under a namespace-wide token has the section."""
+    to U has no `mentor` section; the same pack under a namespace-wide token has the
+    section."""
     from datetime import UTC, timedelta
 
     agent = f"mentored-{uuid.uuid4().hex[:8]}"
@@ -1908,8 +1908,4 @@ def test_a_pinned_token_is_told_nothing_of_the_mentors_profile_of_an_agent(
     assert r.status_code == 200, r.text
     out = r.json()
     assert "mentor" not in out["sections"] and "mentor" not in out["section_meta"], out
-    assert seed.nonce_v not in r.text and seed.nonce_v not in str(r.headers)
-    r = _post(control_plane_url, tokens["pinned_u"], "memory.list", where)
-    assert r.status_code == 200, r.text
-    assert seed.nonce_v not in r.headers.get("X-Loom-Hint", ""), dict(r.headers)
     assert seed.nonce_v not in r.text

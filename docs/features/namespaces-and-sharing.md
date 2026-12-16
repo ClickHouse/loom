@@ -1931,10 +1931,11 @@ its handler admitted the caller on: an op that skips the gate's namespace check,
 A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
 one, can be told a code once in each and the cap applies in each.
 A hint from the agent's profile can quote a memory key, a key prefix, a repository name and counts from the calls every
-user made under the agent, so it reaches only a call that reads the whole namespace: a call narrowed to one user or
+user made under the agent, so it reaches only a call that reads the whole namespace. A call narrowed to one user or
 session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
-its own arguments and result fire, and gets no `mentor` section in `context.pack` and no mentor line at the MCP
-handshake.
+fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
+in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP handshake and is refused
+`mentor.brief`.
 `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
 

@@ -26,9 +26,10 @@ followed is a query.
 
 A profile counts the calls every user made under the agent, and its hints quote
 a memory key, a key prefix, a repository name and counts from them. So it reaches
-only a call that reads the whole namespace: a call narrowed to one user or session
-gets no `mentor` section, no mentor line at the MCP handshake and only the hints
-its own arguments and result fire, and `mentor.brief` is refused to it.
+only a call that reads the whole namespace. A call narrowed to one user or session
+gets no `mentor` section and only the hints fired by its own arguments and result,
+and its session's earlier calls for the same user. A token narrowed to one user or
+session gets no mentor line at the MCP handshake and is refused `mentor.brief`.
 
 Nothing here writes, refuses or rewrites a call. The rules are the checks a
 reviewer would run; when a rule is wrong it is edited, not re-prompted.

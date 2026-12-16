@@ -5,8 +5,9 @@ profile reaches only a call that reads the whole namespace: as a response's hint
 `mentor` section of `context.pack` and as the mentor line of the MCP handshake.
 
 Narrowed is the request's read scope: a token pinned with `read_user_id`, a token whose
-`read_scope` claim is `own_user`, a request that narrows itself with `read_scope`, and a
-scope that does not resolve.
+`read_scope` claim is `own_user` or `own_session`, a request that narrows itself with
+`read_scope`, and a scope that does not resolve. The handshake serves no request, so
+there the token alone decides.
 
 The first cases run the real router, MCP dispatch and role gate up to stub handlers
 (`tests.unit.test_op_transport_contract`); the others call the transports' mentor
@@ -18,7 +19,7 @@ import asyncio
 import dataclasses
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 import pytest
@@ -26,7 +27,7 @@ from fastapi import Response
 
 import tests.unit.test_op_transport_contract as contract
 from server.auth.jwt import AuthInfo
-from server.identity.domain.read_scope import ReadFilters, read_filters_bound
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.insights.app import mentor as m
 from server.insights.app import mentor_rules
 from server.memory.api.models_context import ContextPackInput
@@ -41,6 +42,7 @@ from tests.unit.principals import acting_as, principal
 _HERE = {"org": "o", "namespace": "ns", "agent": "a"}
 _AGENT = ("o", "ns", "a")
 _OWN_USER = ReadFilters(scope="own_user", user_id="user-a", session_id=None)
+_OWN_SESSION = ReadFilters(scope="own_session", user_id="user-a", session_id="s1")
 
 
 @pytest.fixture(autouse=True)
@@ -140,6 +142,8 @@ _NARROWED = (
     "own_user_token_with_its_scope_bound",
     "own_user_scope_bound_with_no_token",
     "own_user_token_naming_no_user",
+    "own_session_token_with_its_scope_bound",
+    "own_session_token_naming_no_session",
 )
 _WHOLE_NAMESPACE = ("namespace_wide_token", "no_auth")
 
@@ -165,6 +169,14 @@ def _caller(kind: str) -> Iterator[None]:
     elif kind == "own_user_token_naming_no_user":
         # The scope does not resolve: such a token reads nothing until a user is named.
         with acting_as(_token(read_scope="own_user")):
+            yield
+    elif kind == "own_session_token_with_its_scope_bound":
+        auth = _token(read_scope="own_session")
+        with acting_as(auth), read_filters_bound(auth, _OWN_SESSION):
+            yield
+    elif kind == "own_session_token_naming_no_session":
+        # The scope does not resolve: such a token reads nothing until a session is named.
+        with acting_as(_token(read_scope="own_session")):
             yield
     elif kind == "namespace_wide_token":
         with acting_as(_token()):
@@ -220,6 +232,11 @@ _NARROWED_AT_THE_GATE = {
         "context.pack",
         {"read_scope": "own_user", "user_id": "user-a"},
     ),
+    "request_that_narrows_itself_to_one_session": (
+        "tok-whole-namespace",
+        "context.pack",
+        {"read_scope": "own_session", "user_id": "user-a", "session_id": "s1"},
+    ),
 }
 _WHOLE_AT_THE_GATE = {
     "naming_no_user": ("tok-whole-namespace", "memory.list", {}),
@@ -262,7 +279,7 @@ def _cache_the_served_agents_profile() -> tuple[str, str, str]:
 
 @_transports
 @pytest.mark.parametrize("case", sorted(_NARROWED_AT_THE_GATE))
-def test_a_served_call_narrowed_to_one_user_is_sent_no_hint_of_the_agents_profile(
+def test_a_served_call_narrowed_to_one_user_or_session_is_sent_no_hint_of_the_agents_profile(
     _served: contract._Env, transport: str, case: str
 ) -> None:
     served = _cache_the_served_agents_profile()
@@ -507,37 +524,52 @@ def test_a_pack_that_reads_the_whole_namespace_has_the_mentor_section(
 
 # --- the MCP handshake ----------------------------------------------------------------
 
-# The handshake knows the token alone: no request has bound a scope yet.
+# The handshake knows the token alone, whatever scope the context holds for it.
 _NARROWED_TOKENS = {
     "pinned_token": _token(read_user_id="user-a"),
     "own_user_token": _token(read_scope="own_user"),
+    "own_session_token": _token(read_scope="own_session"),
 }
 _WHOLE_NAMESPACE_TOKENS = {"namespace_wide_token": _token(), "no_auth": None}
+_SCOPE_BOUND = {
+    "no_scope_bound": None,
+    "own_user_scope_bound": _OWN_USER,
+    "own_session_scope_bound": _OWN_SESSION,
+    "whole_namespace_scope_bound": WHOLE_NAMESPACE,
+}
+_scope_bound = pytest.mark.parametrize("bound", sorted(_SCOPE_BOUND))
 
 
-def _mentor_line(auth: AuthInfo | None) -> str:
-    return asyncio.run(mcp_primer._mentor_line(auth, dict(_HERE), None))
+def _mentor_line(auth: AuthInfo | None, bound: str) -> str:
+    """The handshake's mentor line for `auth`, served while the context holds the read
+    scope `bound` names for that token."""
+    scope = _SCOPE_BOUND[bound]
+    with read_filters_bound(auth, scope) if scope is not None else nullcontext():
+        return asyncio.run(mcp_primer._mentor_line(auth, dict(_HERE), None))
 
 
+@_scope_bound
 @pytest.mark.parametrize("token", sorted(_NARROWED_TOKENS))
 @pytest.mark.parametrize("cached", [True, False], ids=["profile_cached", "nothing_cached"])
 def test_the_handshake_of_a_narrowed_token_has_no_mentor_line_and_starts_no_profile_read(
-    token: str, cached: bool, warmed: list[tuple[str, ...]]
+    token: str, cached: bool, bound: str, warmed: list[tuple[str, ...]]
 ) -> None:
     if cached:
         _cache(_profile(_KEY))
-    assert _mentor_line(_NARROWED_TOKENS[token]) == ""
+    assert _mentor_line(_NARROWED_TOKENS[token], bound) == ""
     assert warmed == []
 
 
+@_scope_bound
 @pytest.mark.parametrize("token", sorted(_WHOLE_NAMESPACE_TOKENS))
 def test_the_handshake_of_a_token_that_reads_the_whole_namespace_has_the_mentor_line(
-    token: str, warmed: list[tuple[str, ...]]
+    token: str, bound: str, warmed: list[tuple[str, ...]]
 ) -> None:
+    """The token decides, not a scope one of its calls named."""
     auth = _WHOLE_NAMESPACE_TOKENS[token]
-    assert _mentor_line(auth) == ""
+    assert _mentor_line(auth, bound) == ""
     assert warmed == [_AGENT]
     _cache(_profile(_KEY))
-    line = _mentor_line(auth)
+    line = _mentor_line(auth, bound)
     assert _KEY.code in line and _KEY.quoted in line, line
     assert warmed == [_AGENT]

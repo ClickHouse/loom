@@ -878,11 +878,13 @@ async def _mentor_line(
     narrowed to one user or session, which starts no profile read either: the
     profile counts every user's calls under the agent."""
     try:
-        from server.identity.domain.read_scope import request_read_narrowed
+        from server.identity.domain.read_scope import resolve_read_filters
         from server.insights.app import mentor as _mentor
 
-        # The handshake binds no request, so the token alone answers.
-        if request_read_narrowed(auth):
+        # The handshake binds no request, so the token alone answers. A token whose
+        # scope does not resolve raises here and gets no line.
+        token_scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
+        if token_scope.narrowed:
             return ""
         defaults = defaults or await _caller_defaults(auth, None)
         if not defaults:
