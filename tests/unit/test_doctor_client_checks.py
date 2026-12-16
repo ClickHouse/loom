@@ -1387,9 +1387,9 @@ def _doctor_with_a_refused_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Any, str, str]:
     """The `doctor` module set to run its client checks as the command does, with the
-    command's own `post_op` so that the HTTP library's header rule runs, in a home with
-    a Codex entry and a `LOOM_API_KEY` a header cannot carry: the server answers health
-    and every connection is refused. Answers the module and the token's first two parts."""
+    command's own `post_op` building any request, in a home with a Codex entry and a
+    `LOOM_API_KEY` a header cannot carry: the server answers health and every
+    connection is refused. Answers the module and the token's first two parts."""
     from server.cli import doctor
 
     home = empty_home(monkeypatch, tmp_path)
