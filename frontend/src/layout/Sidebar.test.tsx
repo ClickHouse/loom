@@ -414,6 +414,30 @@ describe("Sidebar admin drawer", () => {
     // Five draws of the sidebar, each with its badge reads.
   }, 15_000);
 
+  it.each(["writer", "viewer"] as const)(
+    "drops the decided draft count before polling another namespace as a %s",
+    async (role) => {
+      sessionStorage.clear();
+      vi.mocked(countReviewDrafts).mockResolvedValueOnce({ skillDrafts: null, documentDrafts: 1 });
+      seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "writer"), row("team-b", role)]);
+      render(<Sidebar />);
+      await painted();
+      expect(useStore.getState().adminBadges?.documentDrafts).toBe(1);
+      // Navigation wins the race with the refresh scheduled after a decision in team-a.
+      act(() =>
+        useStore.setState((s) => ({
+          reviewDecisions: s.reviewDecisions + 1,
+          identity: { org: "dev", namespace: "team-b", agent: "loom-ui" },
+        })),
+      );
+      await painted();
+      act(() => useStore.setState({ identity: { org: "dev", namespace: "team-a", agent: "loom-ui" } }));
+      await painted();
+      expect(useStore.getState().adminBadges?.documentDrafts).toBe(0);
+      expect(readSession("badges:dev/team-a", 60_000)).toMatchObject({ documentDrafts: 0 });
+    },
+  );
+
   it("keeps the newer badge when a slow draft count finishes after the next poll", async () => {
     sessionStorage.clear();
     const intervals = vi.spyOn(globalThis, "setInterval");

@@ -282,11 +282,11 @@ export function DraftReview({
     setRefusal(null);
     try {
       const r = await decideDraft(scope, draft, decision, note.trim());
+      // A decision still changes the badge if navigation closed the review.
+      useStore.setState((st) => ({ reviewDecisions: st.reviewDecisions + 1 }));
       if (!mounted.current) return;
       toast(decidedToast(r), "ok");
       setNote("");
-      // The sidebar's Review queue badge counts again.
-      useStore.setState((st) => ({ reviewDecisions: st.reviewDecisions + 1 }));
       onDecided?.(r.outcome);
       setReloads((n) => n + 1);
     } catch (e) {

@@ -107,15 +107,12 @@ export function sharedBudgetStatus(id: Pick<Identity, "org" | "namespace">): Pro
   );
 }
 
-/** Share the badge's draft counts with the Review queue's first tab. The next read
- *  after a decision discards the cached count. */
+/** Share the badge's draft counts with the Review queue's first tab. */
 export function sharedReviewDraftCounts(
   id: Pick<Identity, "org" | "namespace">,
   kinds: ReviewDraftKinds,
-  fresh = false,
 ): Promise<ReviewDraftCounts> {
   const key = `review_drafts:${id.org}/${id.namespace}:${kinds.skills}:${kinds.documents}`;
-  if (fresh) cache.delete(key);
   return shared(key, 25_000, () => countReviewDrafts(id, kinds));
 }
 

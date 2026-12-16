@@ -9,6 +9,7 @@ import { memoryReadLimits } from "../lib/readScope";
 import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import {
+  invalidateShared,
   sharedBudgetStatus,
   sharedReviewCount,
   sharedReviewDraftCounts,
@@ -358,6 +359,8 @@ export function Sidebar() {
       const next: AdminBadges = { conflicts: null, overCap: false, newAgents: 0 };
       // The first read after a decision counts again, where a minute's poll takes what is held.
       const fresh = decisionsCounted.current !== decisions;
+      // The decision may belong to another namespace if navigation beat this refresh.
+      if (fresh) invalidateShared("review_drafts:");
       if (canCountRows && canCall("conflicts.list", roleHere, whoami)) {
         tasks.push(
           // The badge asks for the numbers, not 100 rows with their values (33 MB per tick
@@ -378,7 +381,7 @@ export function Sidebar() {
       const documents = canCall("knowledge.draft_decide", roleHere, whoami);
       if (wholeNamespace && (skills || documents)) {
         tasks.push(
-          sharedReviewDraftCounts({ org: identity.org, namespace: identity.namespace }, { skills, documents }, fresh)
+          sharedReviewDraftCounts({ org: identity.org, namespace: identity.namespace }, { skills, documents })
             .then(({ skillDrafts, documentDrafts }) => {
               next.skillDrafts = skillDrafts;
               next.documentDrafts = documentDrafts;
