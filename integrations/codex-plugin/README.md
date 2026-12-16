@@ -182,14 +182,17 @@ name (`$loom-memory`) or let the description trigger it.
 A `loom:` switch typed as a prompt's first line steers one session:
 `loom: off-record` keeps the rest of it out of Loom until `loom: on-record`
 (only the run's mark is sent), `loom: no-recall` answers one prompt without
-recall, and `loom: help` says where the session stands. Codex cannot block a
+recall, `loom: save` hands this session's recent turns to Loom now (the next
+prompt says what was kept), and `loom: help` says where the session stands.
+Codex cannot block a
 prompt, so `loom-session-switch` tells the agent to reply with the answer,
 and `loom-tool-hold` denies the agent's Loom tool calls while the session is
 off; each prompt of an off session also tells the agent not to call them.
 Trust the plugin's hooks in `/hooks`. Until the prompt hook runs, no switch
 gets an answer: `loom: off-record` takes effect only when the capture at the
-end of the reply finds the line, and `loom: on-record` does nothing, so the
-session stays off until the hook is trusted and the switch typed again. Until
+end of the reply finds the line, `loom: on-record` does nothing, so the
+session stays off until the hook is trusted and the switch typed again, and
+`loom: save` saves nothing. Until
 the tool hold runs, the agent is only told. Until the start hook runs, a fork
 or a `/clear` of an off session starts on the record. The `hooks` row of
 `loom-status` names a hook Codex has not run

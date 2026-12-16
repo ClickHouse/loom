@@ -396,6 +396,10 @@
               "body",
               "options"
             ],
+            "draft_doc": [
+              "body",
+              "options"
+            ],
             "edit_context": [
               "body",
               "options"

@@ -384,10 +384,11 @@ class DocumentLockedError(LoomServerError):
 
 
 class DraftLimitError(LoomServerError):
-    """409 — an agent's text write under Agent drafts that would hold one draft too many:
-    20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in
-    the namespace (`reason: namespace_drafts_max`). Nothing was stored: ask the user to
-    review the waiting drafts before writing more."""
+    """409 — an agent's text write under Agent drafts, or a one-path `code.draft_doc` call
+    by anyone under any review policy (a tree's answers `stopped`), that would hold one
+    draft too many: 20 waiting drafts per author in a namespace (`reason:
+    author_drafts_max`) or 100 in the namespace (`reason: namespace_drafts_max`). Nothing
+    was stored: ask the user to review the waiting drafts before writing more."""
 
     code = "DRAFT_LIMIT"
     status_code = 409
@@ -491,6 +492,8 @@ class PreconditionFailedError(LoomServerError):
     `would_delete`, no hash), `change_pending` (with `pending_change`), `change_applied`
     or `change_unreadable` (with `change_ids`: cancel each with `cancel_pending`): show
     the new counts to the person and preview again.
+    `code.draft_doc` answers it with `reason: "index_not_ready"` for a repository with no
+    indexed head yet: draft once its first index finishes (`code.index_status`).
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

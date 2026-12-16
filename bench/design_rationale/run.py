@@ -182,7 +182,7 @@ def extraction_estimate(doc: Document, window_chars: int) -> tuple[int, int, int
     stored decisions' statements. A re-run adds one more check per window for stored
     decisions found no longer stated. Each call writes up to its cap."""
     from server.knowledge.app.writes import chunk_text
-    from server.memory.app.decision_extract import _windows
+    from server.memory.app.decision_extract import source_windows
     from server.memory.domain import decision_extract as dx
     from server.memory.domain.corpus_synthesis import CorpusChunk
     from server.settings import settings
@@ -193,7 +193,7 @@ def extraction_estimate(doc: Document, window_chars: int) -> tuple[int, int, int
     chunks = [
         CorpusChunk(doc.source_uri, c.idx, c.text, c.section_path) for c in chunk_text(doc.content)
     ]
-    windows = _windows(chunks, set(), window_chars)
+    windows = source_windows(chunks, set(), window_chars)
     known = settings.memory_decision_extract_known_max if doc.revision_of else 0
     system = len(dx.system_prompt(EXTRACT_MAX_PER_SECTION, [longest_known_decision()] * known))
     check_system = len(dx.support_system(bool(known)))

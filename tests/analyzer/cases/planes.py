@@ -1698,6 +1698,16 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The decisions a document drafted from code lists and counts for its scope, each on
+    its own statement (`scope_decided`, `scope_undecided_count`)."""
+    from server.memory.store import code_plane_reads
+
+    where = {"path": "svc", "exact": "", "prefix": "svc/"}
+    await code_plane_reads.scope_decided(ORG, NS, **where, limit=200, ch=ch)
+    await code_plane_reads.scope_undecided_count(ORG, NS, **where, ch=ch)
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -2296,6 +2306,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.extractor_namespaces(refused=["x"], ch=ch)
     await store.unbacked_keys(ORG, NS, 500, after="k0", ch=ch)
     await store.unbacked_keys(ORG, NS, 500, doc=(NS, "a.md"), ch=ch)
+    await store.unbacked_keys(ORG, NS, 100, doc=(NS, "pr:github.com/a/b#7"), exact=True, ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)
@@ -2303,6 +2314,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.cascade_counts(ORG, NS, source_name="drive", ch=ch)
     await store.source_decisions(ORG, NS, "drive", ch=ch)
     await store.orphans(ORG, ch=ch)
+    await store.last_versions(ORG, NS, ["k1"], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
 
@@ -3233,6 +3245,14 @@ def cases() -> list[Case]:
             "server.memory.store.records",
             _decision_target_reads,
             {"narrowed": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "scope_decisions.reads",
+            "server.memory.store.code_plane_reads",
+            _scope_decision_reads,
+            {},
         )
     )
     out.append(

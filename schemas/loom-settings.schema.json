@@ -23,13 +23,13 @@
           "default": 10.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing) cached grants are not served and every request reads its own."
+          "description": "Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing; under Postgres, nothing heard on the listen session or read by its poll) cached grants are not served and every request reads its own. Also the longest pause before a lost listen session is opened again."
         },
         "acl_watermark_poll_seconds": {
           "default": 1.0,
           "minimum": 0.1,
           "type": "number",
-          "description": "Seconds between each process's reads of the per-org grant watermark (loom.acl_versions): a revoke on one replica is enforced on every other within about this long."
+          "description": "Seconds between each process's reads of the per-org grant watermark (loom.acl_versions): a revoke on one replica is enforced on every other within about this long. Under Postgres a change is heard at once on each web process's listen session, which sends a ping after this long without a notice, and a process with no verified session reads loom.cache_generations this often instead."
         },
         "adaptive_thresholds": {
           "default": true,
@@ -1210,6 +1210,11 @@
           "type": "integer",
           "description": "Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a crash-repair probe still runs every 10 minutes while it rests."
         },
+        "code_draft_doc_model": {
+          "default": "",
+          "type": "string",
+          "description": "code.draft_doc's Purpose paragraph, when no docstring or README states it. \"\" = the deployment's llm_model; with the fake provider or a provider without its key, no model writes a purpose and the document says it is not stated in the code."
+        },
         "code_edit_context_diff_reads": {
           "default": 64,
           "maximum": 64,
@@ -1796,6 +1801,12 @@
           "default": 0.2,
           "type": "number",
           "description": "Score at or above which a candidate is `related`."
+        },
+        "code_pr_decisions_min_chars": {
+          "default": 280,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Characters of a merged PR's title and description, stripped of the Loom block, HTML comments, checkbox lines and CI blocks, below which read-back calls no model."
         },
         "code_pr_history_enabled": {
           "default": false,
@@ -5378,7 +5389,7 @@
           "default": 30,
           "minimum": 0,
           "type": "integer",
-          "description": "Decisions already recorded from a document that a re-run lists and judges against the text; one past this many is never flagged or retired. 0 = none."
+          "description": "Decisions already recorded from a document that a re-run lists and judges against the text (one past this many is never flagged or retired), and the decisions a person deleted that it lists. 0 = none."
         },
         "memory_decision_extract_restatement_top_k": {
           "default": 20,

@@ -394,6 +394,27 @@ check. The source's details list its channels with the time each is read from, t
 earlier threads it reads, and its notice. See
 [read Slack channels into a namespace](../guides/slack-channels.md).
 
+A namespace admin's row menu lists **Privacy and retention…** before **Retire** on every
+source; on one whose copies live elsewhere (a connected, mirrored or worker source) it is
+unavailable and says why. The dialog reads the source as it opens. **Delete
+automatically**, the days inside the kind's sentence ("Delete meeting transcripts 30 days
+after the meeting") and, on a Drive source, **Applies to** set its retention. **Save**
+previews the change: one that deletes stored documents lists what it deletes and keeps,
+with no clock time, and **Delete and save** stays off until the source's name is typed;
+the deletion waits one hour, which the row's **Cancel** stops. A change that deletes
+nothing is saved without the name, and turning retention off says what keeps the
+documents then. While a deletion is pending, a save offers **Stop the deletion** and
+**Keep it**. Settings Loom could not read show **On** and **Off** with neither picked, and
+nothing is saved until the admin picks one; a blocked row's **Save the retention settings
+again** opens the dialog there. A Zoom source's dialog also turns **Recording links** on,
+once the source's name is typed under the number of transcripts that gain a link, or off.
+A shared source with no retention says on its row what keeps its documents ("No
+retention: kept while Drive has them"), and Source details list its retention, its
+pending deletions and what removals did to the decisions mined from it, with **Privacy
+and retention…** for an admin. The add form's **Delete automatically** sets the retention
+a shared source starts with, and retiring a source without its documents says that its
+retention ends. See [retention of a source](knowledge.md#retention-of-a-source).
+
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's
 row says how many copies, since when nobody verified its connection, and when they are

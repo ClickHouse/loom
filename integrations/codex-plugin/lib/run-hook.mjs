@@ -153,27 +153,31 @@ export function switchContext(payload, client = hookClient()) {
   };
 }
 
-// What the agent is told to do with the person's line (promptSwitchAnswer).
+// What the agent is told to do with the person's line (relayContext).
 const LEAD_ONLY = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
 const LEAD_HELD = "Do not carry out the user's prompt. Reply with this line, word for word, and nothing else: ";
 const LEAD_FIRST = "Start your reply with this line, word for word, then answer the rest of the prompt: ";
 // Cline's agent reads the answer at its next tool call, part way into its reply.
 const LEAD_LATE = "Tell the user this line, word for word: ";
 
-/** Apply a prompt's `loom:` switch (applyPromptSwitch) where the client's
- *  prompt hook cannot block the prompt, so the answer goes to the agent.
- *  `context`: the agent's line, then the person's line with an instruction to
- *  reply with it word for word, and nothing else when the prompt was only the
- *  switch or must not run; "" for nothing. `block` and `person`, as
- *  applyPromptSwitch gives them, for a client that can stop the prompt later. */
-export function promptSwitchAnswer(payload, client = hookClient()) {
-  const { sw, person, agent, block } = applyPromptSwitch(payload, {
-    client,
-    context: () => switchContext(payload, client),
-  });
-  const instruction = !sw.rest ? LEAD_ONLY : block ? LEAD_HELD : client === "cline" ? LEAD_LATE : LEAD_FIRST;
+/** The context for the agent where the client's prompt hook cannot block the
+ *  prompt, so the person's line goes through the agent: the agent's line,
+ *  then the person's line with an instruction to reply with it word for word,
+ *  and nothing else when the prompt was only the switch (`sw`) or must not
+ *  run (`block`); "" for neither line. */
+export function relayContext({ sw, block, person, agent }, client) {
+  const instruction = sw.kind && !sw.rest ? LEAD_ONLY : block ? LEAD_HELD : client === "cline" ? LEAD_LATE : LEAD_FIRST;
   const lines = person ? [agent, instruction + person] : [agent];
-  return { context: lines.filter(Boolean).join("\n"), block, person };
+  return lines.filter(Boolean).join("\n");
+}
+
+/** Apply a prompt's `loom:` switch (applyPromptSwitch) for a client whose
+ *  prompt hook runs no switch action and cannot block the prompt: `context`,
+ *  relayContext's; `block` and `person`, as applyPromptSwitch gives them, for
+ *  a client that can stop the prompt later. */
+export function promptSwitchAnswer(payload, client = hookClient()) {
+  const switched = applyPromptSwitch(payload, { client, context: () => switchContext(payload, client) });
+  return { context: relayContext(switched, client), block: switched.block, person: switched.person };
 }
 
 /** LOOM_RUN_LEDGER=off: no run is opened, kept, reported on or closed. */
