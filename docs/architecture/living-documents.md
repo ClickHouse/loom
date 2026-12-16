@@ -2265,17 +2265,18 @@ parse names no decision after a record that named them (`anchoring.previous_deci
 ends them and closes the decision parts `decision_dropped` (`LinkItem.plans_decisions`,
 `LinkWave.close_decisions`). A revision whose frontmatter cannot be read removes
 nothing: the edges and the mark stay, its record carries the previous record's
-`decisions` pairs and warnings (`anchoring.record_of`) and counts as naming decisions,
-so the next revision that is read and names none ends them. A delete ends them, a new document written over a deleted one ends
-any the delete left live when its effects did not land, and closes their parts the same
-way (`link_effects._decision_closes`), and a restore that revives the parse record
-revives the edges the delete ended (`anchoring.revive`), since every build reads that
-record as current and none links them again. An identity
-move carries them to the new identity (`_item_diff`), and a `knowledge.move` copies them
-to the destination with its derived_from edges (`link_effects.carry_on_move`). The links
-leg observes no `rests_on` edge against a document head: it only writes one again whose
-reverse row is missing (`link_pass._page_effects`). The tombstone purge and the erasure
-bind the three-value enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
+`decisions` pairs and warnings whatever the gate reads (`anchoring.record_of`) and counts
+as naming decisions, so the next revision that is read and names none ends them. A
+delete ends them, a new document written over a deleted one ends any the delete left
+live when its effects did not land, and closes their parts the same way
+(`link_effects._decision_closes`), and a restore that revives the parse record revives
+the edges the delete ended (`anchoring.revive`), since every build reads that record as
+current and none links them again. An identity move carries them to the new identity
+(`_item_diff`), and a `knowledge.move` copies them to the destination with its
+derived_from edges (`link_effects.carry_on_move`). The links leg observes no `rests_on`
+edge against a document head: it only writes one again whose reverse row is missing
+(`link_pass._page_effects`). The tombstone purge and the erasure bind the three-value
+enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
 
 **Writing links.** Parse version 7 reads the `decisions:` list
 (`frontmatter.Frontmatter.decisions`: a list, or one key as a single value), and the
@@ -2303,13 +2304,15 @@ before the review verdict (`writes._with_decisions`, `frontmatter.merge_decision
 a draft carries the keys; a merge whose result does not read back with every key stores
 the text unchanged and answers `not_merged`.
 
-**The gate.** No `decisions` pair or new `rests_on` edge is written before every replica
+**The gate.** No new `decisions` pair or `rests_on` edge is written before every replica
 reads the kind and the cause: `decision_gate.links_open` reads
 `fleet_at(ch, DECISION_LINKS_MIGRATION)` at most every 30 seconds per process and reads
 closed on any error. Closed, a parse writes version 6 (`anchor_grammar.parse_version_for`)
-with no pair, each entry `not_linked_yet`, and adds no edge; an undeclared edge still
+with no new pair, each entry `not_linked_yet`, and adds no edge; an undeclared edge still
 ends and a dropped part still closes, so a version-6 record never sits beside an edge its
-text no longer names. Open, a version-6 record whose frontmatter names decisions
+text no longer names. A version-6 record whose frontmatter cannot be read keeps the pairs
+of the record before it, so they still name its live edges when the gate opens and the
+record reads current. Open, a version-6 record whose frontmatter names decisions
 (`anchor_grammar.names_decisions`: a `decisions` property, a skipped one or a
 `decisions` link warning) is behind its text (`anchor_grammar.parse_current`), and every
 other version-6 record stays current. The reconcile queues one `decisions_behind` focus

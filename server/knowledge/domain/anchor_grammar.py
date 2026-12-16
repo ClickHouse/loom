@@ -49,13 +49,13 @@ from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLo
 from server.memory.domain import pr_block
 from server.memory.domain.instruction_lines import LEARNED, MARKER_RE, SETUP_END, SETUP_START
 
-# Raised by one each time what a parse yields changes, so stored records re-parse. 7: the
-# record's fm_links hold the decisions pairs; a build writes 7 only once every replica
+# Raised by one each time what a parse yields changes, so stored records re-parse. 7: a
+# parse writes the decisions pairs in fm_links; a build writes 7 only once every replica
 # reads them (`parse_version_for`).
 PARSE_VERSION = 7
 # The first version whose records found automatic anchors and say whether they were on.
 AUTO_SINCE_PARSE_VERSION = 2
-# The first version whose records hold the decisions pairs: the version before it yields
+# The first version whose parses write the decisions pairs: the version before it yields
 # the same for a frontmatter that names no decision.
 DECISIONS_SINCE_PARSE_VERSION = 7
 EXPLICIT_ANCHORS_MAX = 500  # not a setting: bounds one document's declarations and its write
@@ -306,16 +306,17 @@ def capped_scope(scope: RepoScope) -> RepoScope:
 
 def parse_version_for(links_open: bool) -> int:
     """The version a parse writes: PARSE_VERSION once the decision links gate is open,
-    the one before the decisions pairs while it is closed (its record holds none)."""
+    the one before the decisions pairs while it is closed (its parse writes none)."""
     return PARSE_VERSION if links_open else DECISIONS_SINCE_PARSE_VERSION - 1
 
 
 def parse_current(parse_version: int, *, names_decisions: bool, links_open: bool) -> bool:
     """Whether a stored record's parse yields what a parse now would. A record of the
     version before the decisions pairs whose frontmatter names no decision yields what
-    the next version yields (no pairs, no edges), so it stays current while that is the
-    newest: only the records naming decisions re-parse when the gate opens, not every
-    document of the deployment."""
+    the next version yields (no pairs and no edges, or, for a frontmatter not read, the
+    pairs of the record before it), so it stays current while that is the newest: only
+    the records naming decisions re-parse when the gate opens, not every document of the
+    deployment."""
     if parse_version >= parse_version_for(links_open):
         return True
     return (

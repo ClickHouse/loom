@@ -438,12 +438,18 @@ def verified(rec: ParseRow | None) -> frozenset[str]:
     )
 
 
-def _decision_addresses(fm: Frontmatter, rec: ParseRow | None, namespace: str) -> list[str]:
-    """The `decisions` pairs a record holds while the gate is open: the addresses the
-    text names, or, when its frontmatter was not read, the previous record's (its edges
-    stay as they are, as do its warnings)."""
+def _decision_addresses(
+    fm: Frontmatter, rec: ParseRow | None, namespace: str, *, links_open: bool
+) -> list[str]:
+    """The `decisions` pairs a record holds: the addresses the text names while the gate
+    is open, none while it is closed. A frontmatter not read keeps the previous record's
+    whatever the gate reads, as it keeps its edges and warnings: a record written while
+    the gate was open held them, and a record that dropped them could read current once
+    the gate opens, with no parse to restore them."""
     if fm.fault:
         return _decision_pairs(rec)
+    if not links_open:
+        return []
     return [ref.address for _, ref in declared_refs(fm.decisions, namespace).refs]
 
 
@@ -1795,15 +1801,15 @@ def record_of(
     links_open: bool = False,
 ) -> ParseRow:
     """The parse record of `row`, with its links and sizes from `text`; `auto_anchors`:
-    whether its automatic anchors are found (`_auto_found`). Its `decisions` pairs
-    (`_decision_addresses`) are written only with the decision links gate open
+    whether its automatic anchors are found (`_auto_found`). A parse adds `decisions`
+    pairs (`_decision_addresses`) only with the decision links gate open
     (`links_open`), whose state sets the parse version (`parse_version_for`); a
-    frontmatter not read keeps the previous record's `decisions` warnings too, which no
-    parse resolved again. A re-parse of the live record's title and text (its
+    frontmatter not read keeps the previous record's pairs and `decisions` warnings,
+    which no parse resolved again. A re-parse of the live record's title and text (its
     `content_sha256`) keeps the revision it was first parsed at; after a delete the text
     is parsed anew."""
     fm = parsed.frontmatter
-    pairs = _decision_addresses(fm, rec, row.namespace) if links_open else []
+    pairs = _decision_addresses(fm, rec, row.namespace, links_open=links_open)
     same_text = document_parses.is_current(
         rec, content_sha256=row.content_sha256, version=row.version
     )

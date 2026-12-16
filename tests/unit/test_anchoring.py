@@ -1852,6 +1852,28 @@ async def test_an_unread_frontmatter_plans_no_decisions(
     assert plan.fm_decisions == () and plan.previous_decisions
 
 
+async def test_an_unread_frontmatter_keeps_its_pairs_while_the_gate_reads_closed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revision whose frontmatter is not read while the gate reads closed
+    drops the pairs of the record before it: with no `decisions` warning to name them,
+    the record reads current once the gate opens, so no parse restores them and the
+    Rests on list leaves out the decisions its live edges link."""
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
+    first = _doc(f"---\n{_DECISIONS_YAML}---\n# Guide\n", namespace="docs")
+    linked = (await _plan(first)).parse
+    assert linked is not None and linked["link_warnings"] == "[]"
+    world.records[first.source_uri] = linked
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(False))
+    faulty = _doc("---\ndecisions: [\n---\n# Guide\n", namespace="docs", version=2)
+    kept = await _plan(faulty, prior=first, at=T0 + timedelta(minutes=1))
+    assert kept.fm_decisions is None and kept.parse is not None
+    assert kept.parse["parse_version"] == PARSE_VERSION - 1
+    assert kept.parse["fm_links"] == [("decisions", "docs/decision:" + "a" * 16)]
+    assert kept.parse["link_warnings"] == "[]"
+    assert anchoring.record_current(kept.parse, links_open=True)
+
+
 def _gate(state: bool) -> Callable[[], Any]:
     async def links_open() -> bool:
         return state

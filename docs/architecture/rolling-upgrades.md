@@ -6983,11 +6983,12 @@ full stop covers it.
 
 361. **Documents link the decisions they name once the whole fleet reads the links**
      (parse version 7; no migration): N reads the `decisions:` frontmatter list and the
-     `decisions` argument of `knowledge.add` and `knowledge.upsert`, and writes
+     `decisions` argument of `knowledge.add` and `knowledge.upsert`, and writes new
      `decisions` pairs on parse records and new `rests_on` edges only while
      `decision_gate.links_open` reads `fleet_at(ch, DECISION_LINKS_MIGRATION)` true.
      Before, it writes parse version 6 with each entry stored `not_linked_yet` and no
-     pair or new edge. The gate opens once every replica holds migration 255, so the
+     new pair or edge; a record whose frontmatter cannot be read keeps the pairs of the
+     record before it. The gate opens once every replica holds migration 255, so the
      build beside N may be any build at or above rule 336, which carries the reader-side
      tolerances N relies on: it skips `decisions` pairs, keeps `rests_on` edges on a
      revision that keeps the `decisions` key (writing a version-6 record that names
