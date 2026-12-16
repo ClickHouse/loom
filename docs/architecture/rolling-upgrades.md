@@ -6849,20 +6849,20 @@ full stop covers it.
      `tests/unit/test_mcp_request_bounds.py` checks N's answers. The mixed-version gate
      does not check this rule.
 
-352. **The example of a refused MCP call shows `…` for a credential argument on N only**
-     (no migration, no stored form): in the `example` of a `VALIDATION_FAILED` tool
-     result, in the text and in `structuredContent.example`, N shows `…` in place of a
-     non-empty string, array or object under an argument whose name marks a credential,
-     as the caller wrote the name and as the example corrects it, unless the op declares
-     the argument with a fixed set of values; N-1 does not. N applies the length and
-     UTF-8 rules to the example as shown, so a call whose credential alone is longer than
-     an example or not valid UTF-8 gets one; N-1 gives it none. After an example that
-     hides a value the caller sent, N adds one line of text that says so, and N-1 has no
-     such line. A client reads the example the same way on both: it puts its own value
-     back where an example reads `…`, as it fills the `…` of a missing required
-     argument. No fleet gate, and a rollback leaves nothing behind.
-     `tests/unit/test_arg_feedback.py` checks N's answers. The mixed-version gate does
-     not check this rule.
+352. **A collection of an op input stops at its first invalid item on N only** (no
+     migration, no stored form): N stops a list or object of an op input at the first
+     item it refuses where the collection states no maximum length, where it is an
+     object whose values are checked, and where it is the widest of several lists whose
+     stated maxima multiply past 20,000. A 422 `VALIDATION_FAILED`, and the MCP tool
+     error of the same call, then lists that item's errors. N answers one error of type
+     `too_many_keys` for a nested object that takes no unknown key and holds more than
+     20 keys over its fields. N-1 validates every item and names every unknown key,
+     lists the first 20 errors and counts the rest in `errors_more`. A call one build
+     accepts the other accepts, and a call one refuses the other refuses. A client reads
+     `type`, `loc` and `msg` of the errors listed, which both builds serve, and treats
+     an unknown `type` as it treats any other. No fleet gate, and a rollback leaves
+     nothing behind. `tests/unit/test_op_input_error_bound.py` checks N's answers. The
+     mixed-version gate does not check this rule.
 
 353. **Edges record when they were first declared** (`operator_edges.declared_at`, rule
      346's column; no migration): N writes the column on every edge write of
@@ -6880,6 +6880,33 @@ full stop covers it.
      `tests/unit/test_upstream_notes.py`, `tests/unit/test_memory_move.py`,
      `tests/unit/test_kind_edges.py` and `tests/integration/test_edge_declared_at.py`
      check the writes; the mixed-version gate does not check this rule.
+
+354. **`session.brief_list` filters and names branches** (no migration): N takes
+     `key_prefixes`, `state`, `repo`, `branch` and `saved_within_days`, and serves `repo`,
+     `branches_count`, `branches`, `repos`, `closed_at`, `closed_by`, `branch_saved_at` and
+     `mine` on each brief. N-1 does not know the filters: it lists the namespace's briefs
+     unfiltered, closed workstreams among them, names the filters in `ignored_args`, and
+     serves none of the new fields. `session.brief_list` is in `APPLIED_FIELDS`, so the
+     Python and TypeScript SDKs raise `NotAppliedError` on such an answer; any other
+     client checks `ignored_args` before it reads the list as filtered. N stores nothing,
+     so a rollback leaves nothing behind. `tests/unit/test_session_brief.py` and
+     `tests/integration/test_session_brief_list_reads.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+355. **The example of a refused MCP call shows `…` for a credential argument on N only**
+     (no migration, no stored form): in the `example` of a `VALIDATION_FAILED` tool
+     result, in the text and in `structuredContent.example`, N shows `…` in place of a
+     non-empty string, array or object under an argument whose name marks a credential,
+     as the caller wrote the name and as the example corrects it, unless the op declares
+     the argument with a fixed set of values; N-1 does not. N applies the length and
+     UTF-8 rules to the example as shown, so a call whose credential alone is longer than
+     an example or not valid UTF-8 gets one; N-1 gives it none. After an example that
+     hides a value the caller sent, N adds one line of text that says so, and N-1 has no
+     such line. A client reads the example the same way on both: it puts its own value
+     back where an example reads `…`, as it fills the `…` of a missing required
+     argument. No fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_arg_feedback.py` checks N's answers. The mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

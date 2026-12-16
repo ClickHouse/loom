@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import AsyncIterator
@@ -405,6 +406,14 @@ def test_builder_carries_every_column_forward_and_refuses_unknown_ones() -> None
 # -- handlers over an in-memory ClickHouse ------------------------------------
 
 
+def _as_read(row: dict[str, Any]) -> dict[str, Any]:
+    """`row` as ClickHouse serves it: its DateTime64(3) columns keep whole milliseconds."""
+    return {
+        k: v.replace(microsecond=v.microsecond // 1000 * 1000) if isinstance(v, datetime) else v
+        for k, v in row.items()
+    }
+
+
 class _MemCH:
     """Just enough of loom.session_briefs + its revisions mirror and its marks: the MV is
     emulated on insert, FINAL is the max version per key."""
@@ -496,25 +505,68 @@ class _MemCH:
                 )
                 g["first_at"] = min(g["first_at"], at)
             return sorted(groups.values(), key=lambda g: (g["brief_key"], g["first_at"]))
-        assert "LIMIT 1 BY brief_key" in sql
-        rows = [r for r in self._newest().values() if r["tombstoned_at"] is None]
-        if "project" in p:
-            rows = [r for r in rows if r["project"] == p["project"]]
-        if "agent" in p:
-            rows = [r for r in rows if r["agent"] == p["agent"]]
-        if "sid" in p:
-            rows = [r for r in rows if p["sid"] in r["source_sessions"]]
-        if "scope_uid" in p:
-            rows = [r for r in rows if r["user_id"] == p["scope_uid"]]
-        if "key_prefix" in p:
-            px = p["key_prefix"]
-            rows = [
-                r
-                for r in rows
-                if r["brief_key"].startswith(px) and "~" not in r["brief_key"][len(px) :]
-            ]
-        rows.sort(key=lambda r: r["updated_at"], reverse=True)
-        return rows[: p.get("lim", 1)]
+        if "/* session_brief_list:2 */" in sql:
+            newest = self._newest()
+            return [{"brief_key": k, "sections": newest[k]["sections"]} for k in p["keys"]]
+        assert "/* session_brief_list:1 */" in sql and "LIMIT 1 BY brief_key" in sql
+        return self._listing(sql, p)
+
+    def _closed(self, head: dict[str, Any]) -> bool:
+        marks = [m for m in self.marks if m["brief_key"] == head["brief_key"]]
+        last = max(marks, key=lambda m: m["version"], default=None)
+        return sb.closed_mark(last, head)[0] is not None
+
+    def _branch_at(self, head: dict[str, Any], p: dict[str, Any]) -> datetime | None:
+        """The newest live revision of `head`'s key from the requested branch (and repo)."""
+        return max(
+            (
+                _as_read(r)["updated_at"]
+                for r in self.revisions
+                if r["brief_key"] == head["brief_key"]
+                and r["branch"] == p["branch"]
+                and r["repo"] == p.get("repo", r["repo"])
+                and r["tombstoned_at"] is None
+            ),
+            default=None,
+        )
+
+    def _listing(self, sql: str, p: dict[str, Any]) -> list[dict[str, Any]]:
+        """Phase 1: each brief's newest version, filtered, narrow columns only."""
+        since = repo.now() - timedelta(days=p.get("days", 0))
+        prefixes = [v for k, v in p.items() if k[0] == "p" and k[1:].isdigit()]
+        rows = []
+        # Newest first, before the times are cut to milliseconds: the fake keeps save order.
+        for r in sorted(self._newest().values(), key=lambda r: r["updated_at"], reverse=True):
+            r, key = _as_read(r), r["brief_key"]
+            if (
+                r["tombstoned_at"] is not None
+                or (prefixes and not any(key.startswith(x) for x in prefixes))
+                or ("own_len" in p and "~" in key[p["own_len"] :])
+                or any(r[c] != p[n] for c, n in self._EQUALS if n in p)
+                or ("sid" in p and p["sid"] not in r["source_sessions"])
+                or ("closed" in p and self._closed(r) != bool(p["closed"]))
+            ):
+                continue
+            if "branch" in p:
+                at = self._branch_at(r, p)
+                if at is None or at < r["created_at"] or ("days" in p and at < since):
+                    continue
+                r = {**r, "branch_saved_at": at}
+            elif ("repo" in p and r["repo"] != p["repo"]) or (
+                "days" in p and r["updated_at"] < since
+            ):
+                continue
+            rows.append(r)
+        served = re.findall(r"\bAS (\w+)", sql.split("FROM (", 1)[0])
+        return [{c: r[c] for c in served} for r in rows[: p["lim"]]]
+
+    # Phase 1's equality filters: (column, parameter).
+    _EQUALS = (
+        ("project", "project"),
+        ("agent", "agent"),
+        ("user_id", "scope_uid"),
+        ("session_id", "scope_sid"),
+    )
 
 
 class _LLM:
@@ -1222,6 +1274,176 @@ def test_a_recreated_workstream_orders_its_branches_by_its_new_life(mem, monkeyp
     _save(brief_key="work/x", branch="b", sections={"goal": "second"})
     _save(brief_key="work/x", branch="a", sections={"status": "back on a"})
     assert _get("work/x").branches == ["b", "a"]
+
+
+# -- the list: filters, phases and summary fields -------------------------------
+
+
+def _list(**kw: Any) -> list[Any]:
+    body = {**IDENT, **kw}
+    return asyncio.run(h.handle_session_brief_list(SessionBriefListInput(**body))).briefs
+
+
+def _keys(**kw: Any) -> set[str]:
+    return {b.brief_key for b in _list(**kw)}
+
+
+def _age_last_save(mem: _MemCH, days: int) -> None:
+    """Move the newest save, and the creation of its brief with it, `days` back."""
+    then = repo.now() - timedelta(days=days)
+    mem.rows[-1]["updated_at"] = mem.rows[-1]["created_at"] = then
+    mem.revisions[-1]["updated_at"] = then
+
+
+def test_prefixes_state_repo_branch_and_age_each_filter_the_list(mem, fleet) -> None:
+    _save(brief_key="work/a", repo="org/app", branch="feat/x", sections={"goal": "a"})
+    _age_last_save(mem, 40)
+    _save(brief_key="work/a", repo="org/app", branch="main", sections={"status": "on main"})
+    _save(brief_key="work/b", repo="org/docs", branch="feat/x", sections={"goal": "b"})
+    _close("work/b")
+    _save(brief_key="auto/app/main", repo="org/app", branch="main", sections={"goal": "auto"})
+    _save(brief_key="work/old", repo="org/app", branch="main", sections={"goal": "old"})
+    _age_last_save(mem, 40)
+
+    every = {"work/a", "work/b", "auto/app/main", "work/old"}
+    assert _keys() == every
+    assert _keys(key_prefixes=["work/"]) == every - {"auto/app/main"}
+    assert _keys(key_prefixes=["auto/", "work/o"]) == {"auto/app/main", "work/old"}
+    assert _keys(state="open") == every - {"work/b"}
+    assert _keys(state="closed") == {"work/b"}
+    # Alone, `repo` and the age read the newest save.
+    assert _keys(repo="org/app") == every - {"work/b"}
+    assert _keys(saved_within_days=30) == every - {"work/old"}
+    # With `branch`, a revision from that branch (and repository) since the brief was made.
+    assert _keys(branch="feat/x") == {"work/a", "work/b"}
+    assert _keys(branch="feat/x", repo="org/docs") == {"work/b"}
+    assert _keys(branch="feat/x", saved_within_days=30) == {"work/b"}
+    assert _keys(branch="main", repo="org/docs") == set()
+    picked = _keys(
+        key_prefixes=["work/"], state="open", repo="org/app", branch="main", saved_within_days=30
+    )
+    assert picked == {"work/a"}
+    [a] = _list(key_prefixes=["work/a"])
+    assert (a.goal, a.status, a.repo, a.branch) == ("a", "on main", "org/app", "main")
+    assert (a.branches, a.branches_count, a.repos) == (["feat/x", "main"], 2, ["org/app"])
+
+
+@pytest.mark.parametrize("prefixes", [["work/", "auto/", "a", "b", "c"], ["~u~work/"], [""]])
+def test_a_bad_prefix_or_more_than_four_is_refused(prefixes: list[str]) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        SessionBriefListInput(**IDENT, key_prefixes=prefixes)
+
+
+def test_a_closed_workstream_leaves_the_open_list_and_an_older_mark_does_not(mem, fleet) -> None:
+    _save(brief_key="work/x", branch="main", sections={"goal": "first"})
+    closed = _close("work/x")
+    _save(brief_key="work/x", branch="main", sections={"status": "a later save"})
+    assert (_keys(state="open"), _keys(state="closed")) == (set(), {"work/x"})
+    [item] = _list()
+    assert (item.closed_at, item.closed_by) == (closed.at, closed.by)
+
+    asyncio.run(h.handle_session_brief_delete(SessionBriefDeleteInput(**IDENT, brief_key="work/x")))
+    _save(brief_key="work/x", branch="main", sections={"goal": "second"})
+    assert (_keys(state="open"), _keys(state="closed")) == ({"work/x"}, set())
+    [item] = _list()
+    assert (item.closed_at, item.closed_by, item.goal) == (None, "", "second")
+
+
+def test_branch_saved_at_is_the_newest_revision_from_the_requested_branch(mem, monkeypatch) -> None:
+    start = h.naive_utc_now()
+    ticks = (start + timedelta(seconds=n) for n in range(1, 1000))
+    monkeypatch.setattr(h, "naive_utc_now", lambda: next(ticks))
+    for repo_, branch in (
+        ("org/app", "feat/a"),
+        ("org/app", "feat/a"),
+        ("org/docs", "feat/a"),
+        ("org/app", "main"),
+    ):
+        _save(brief_key="work/x", repo=repo_, branch=branch, sections={"status": branch})
+    saved = [_as_read(r)["updated_at"] for r in mem.rows]
+    [item] = _list(branch="feat/a")
+    assert (item.branch_saved_at, item.updated_at) == (saved[2], saved[3])
+    assert _list(branch="feat/a", repo="org/app")[0].branch_saved_at == saved[1]
+    assert _list()[0].branch_saved_at is None
+
+
+def test_a_summary_names_ten_branches_and_five_repositories_and_counts_every_branch(mem) -> None:
+    for n in range(12):
+        _save(brief_key="work/x", repo=f"org/r{n % 6}", branch=f"b{n}", sections={"status": "s"})
+    [item] = _list()
+    assert item.branches == [f"b{n}" for n in range(10)] and item.branches_count == 12
+    assert item.repos == [f"org/r{n}" for n in range(5)]
+
+
+def test_mine_is_true_only_for_the_callers_saves(mem, monkeypatch) -> None:
+    from server.settings import settings
+    from tests.unit.principals import acting_as, principal
+
+    def person(name: str) -> Any:
+        return principal("writer", org="o", namespaces=("ns",), subject=f"{name}@example.com")
+
+    def auth(on: bool) -> None:
+        monkeypatch.setattr(type(settings), "auth_actually_required", lambda _s: on)
+
+    alice, bob = person("alice"), person("bob")
+    with acting_as(alice):
+        _save(brief_key="work/a", sections={"goal": "a"})
+    with acting_as(bob):
+        _save(brief_key="work/b", sections={"goal": "b"})
+    # What a save on a server without sign-in records: the process actor.
+    _save(brief_key="work/c", sections={"goal": "c"})
+    auth(True)
+    with acting_as(alice):
+        mine = {b.brief_key: b.mine for b in _list()}
+        assert mine == {"work/a": True, "work/b": False, "work/c": False}
+    # Without sign-in every brief is the one user's, as `others_writer` reads it.
+    auth(False)
+    assert {b.brief_key: b.mine for b in _list()} == dict.fromkeys(mine, True)
+
+
+def test_an_owner_prefix_is_applied_to_every_key_prefix(mem) -> None:
+    from tests.unit.principals import acting_as, principal
+
+    def bound(uid: str) -> Any:
+        return acting_as(principal("writer", org="o", namespaces=("ns",), read_user_id=uid))
+
+    for uid in ("alice", "bob"):
+        with bound(uid):
+            _save(brief_key="work/x", user_id=uid, sections={"goal": uid})
+            _save(brief_key="auto/app/main", user_id=uid, sections={"goal": uid})
+    _save(brief_key="work/team", sections={"goal": "team"})
+    with bound("alice"):
+        listed = _list(key_prefixes=["work/"], user_id="alice")
+        assert [(b.brief_key, b.goal) for b in listed] == [("work/x", "alice")]
+        assert _keys(key_prefixes=["work/", "auto/"], user_id="alice") == {
+            "work/x",
+            "auto/app/main",
+        }
+    # A namespace-wide token's prefix is the key as stored.
+    assert _keys(key_prefixes=["work/"]) == {"work/team"}
+
+
+def test_get_by_project_still_serves_the_full_row(mem) -> None:
+    _save(
+        project="loom",
+        branch="main",
+        repo="org/loom",
+        head_sha="abc123",
+        session_id="s9",
+        sections={"goal": "ship it", "status": "tests green"},
+    )
+    for selector in ({"project": "loom"}, {"from_session": "s9"}):
+        got = asyncio.run(
+            h.handle_session_brief_get(
+                SessionBriefGetInput(**IDENT, **selector, include_sections=True)
+            )
+        )
+        assert got.found and got.brief_key == "auto/loom/main" and got.head_sha == "abc123"
+        assert got.sections is not None and got.sections.status == "tests green"
+        assert got.source_sessions == ["s9"] and got.branches == ["main"]
+        assert got.rendered.startswith('# Session brief "auto/loom/main"')
 
 
 def test_a_revision_cut_off_by_the_output_cap_keeps_its_finished_keys() -> None:
