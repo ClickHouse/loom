@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
@@ -26,6 +25,7 @@ from server.erasure.domain.retention_restamp import Entry, Statement
 from server.erasure.store.retention_restamp import lightweight_update, restamp_sql
 from server.storage import retention_state
 from tests.integration._documented_sql import statements
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 pytestmark = [
@@ -36,8 +36,8 @@ pytestmark = [
     pytest.mark.oldest_clickhouse,
 ]
 
-# The page's steps 2, 3, 4 and 6.
-_LIST, _FOLD, _CHECK, _WRITTEN = statements(
+# The page's steps 2, 3, 4 and 6, and step 6 on replicated tables.
+_LIST, _FOLD, _CHECK, _WRITTEN, _WRITTEN_ON_CLUSTER = statements(
     "operations/backup-and-recovery.md", "Patch parts and a native backup", level=3
 )
 
@@ -91,8 +91,8 @@ async def _stamps_per_part(ch: Any, table: str, apply: int) -> dict[str, int]:
     sql = _CHECK.replace("loom.<table>", table).replace(
         "apply_patch_parts = 0", f"apply_patch_parts = {apply}"
     )
-    rows = await ch.query_all(sql)
-    return {part: int(stamps) for part, stamps in (r.values() for r in rows)}
+    _, _, rows = await ch.query_columns(sql)
+    return {part: int(stamps) for part, stamps in rows}
 
 
 async def _days(ch: Any, table: str) -> list[int]:
@@ -118,10 +118,11 @@ async def _merge_patches_away(ch: Any, scratch: str) -> None:
     """A merge applies the patches; the server removes them about half a minute later,
     and step 2's query lists them no more."""
     await ch.execute(f"OPTIMIZE TABLE loom.{scratch} FINAL")
-    deadline = time.monotonic() + 120
-    while scratch in await _patched_tables(ch):
-        assert time.monotonic() < deadline, "a merged patch part stayed active"
-        await asyncio.sleep(2)
+
+    async def gone() -> bool:
+        return scratch not in await _patched_tables(ch)
+
+    await eventually(gone, max_wait=120, interval=2, description="the merged patch parts to go")
 
 
 @pytest.mark.asyncio
@@ -159,3 +160,14 @@ async def test_a_backup_after_the_fold_restores_the_restamped_stamps(ch: Any, sc
     await _restamp(ch, table, org, 120)
     await _merge_patches_away(ch, scratch)
     assert scratch in await _patched_since(ch, since)
+
+
+def test_step_six_on_replicated_tables_reads_every_replica_past_the_clock_margin() -> None:
+    """The page's step 6 for replicated tables is step 6 read from every replica, from step
+    1's time less the clock difference between replicas the retention workers allow for."""
+    assert _WRITTEN_ON_CLUSTER == _WRITTEN.replace(
+        "system.part_log", "clusterAllReplicas('loom', system.part_log)"
+    ).replace(
+        "'<the time from step 1>'",
+        f"toDateTime('<the time from step 1>') - INTERVAL {retention_state.CLOCK_MARGIN_S} SECOND",
+    )

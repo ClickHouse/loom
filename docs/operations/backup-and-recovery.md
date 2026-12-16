@@ -387,7 +387,10 @@ the next restamp would take them past half of `max_uncompressed_bytes_in_patches
 they are `LOOM_RETENTION_PATCH_FOLD_AGE_S` old, so a stamp can live in a patch part alone
 for that long. A ClickHouse-only deployment runs no restamp and writes no patch part.
 
-Before a native backup:
+Before a native backup, run the steps below. In each statement, `loom` is your
+`LOOM_CH_DATABASE`: the `loom.` prefix, the `'loom'` string and the cluster name. Where
+the database has another name, steps 2 and 6 left with `'loom'` list nothing and raise no
+error.
 
 1. Note the ClickHouse server's time: `SELECT now()`.
 2. List the tables that hold a patch part:
@@ -408,9 +411,10 @@ Before a native backup:
 
 4. Check each table: run this once with `apply_patch_parts = 0`, which reads the parts
    without their patches, and once with `apply_patch_parts = 1`. A part in both lists has
-   the same sum in both; one whose sums differ still has an unfolded patch. A part written
-   or merged between the two reads is in one list only. A patch part stays active for a
-   while after its fold, so the count of patch parts is no check.
+   the same sum in both; one whose sums differ still has an unfolded patch, so fold that
+   table again (step 3) and check it again. A part written or merged between the two reads
+   is in one list only. A patch part stays active for a while after its fold, so the count
+   of patch parts is no check.
 
    ```sql
    SELECT _part, sum(cityHash64(retention_days, org_retention_days, warm_days))
@@ -432,19 +436,27 @@ Before a native backup:
      AND event_time >= '<the time from step 1>'
    ```
 
-With `LOOM_CH_REPLICATED_MERGETREE=true`, step 2 reads
-`clusterAllReplicas('loom', system.parts)` in place of `system.parts`, since a server
-lists only the parts it holds and a patch part reaches the other replicas only when they
-fetch it. Step 6 runs `SYSTEM FLUSH LOGS ON CLUSTER 'loom'` and reads
-`clusterAllReplicas('loom', system.part_log)`, since only the replica that wrote a patch
-part logs its `NewPart` row and `BACKUP … ON CLUSTER` can copy a table's parts from any
-replica. That replica stamps `event_time` by its own clock, which can run behind the
-server step 1 read, so step 6 compares it with
-`toDateTime('<the time from step 1>') - INTERVAL 5 SECOND`, the clock difference between
-replicas that Loom's retention workers allow for. The cluster and the grants on
-`system.parts` are the ones [replicated MergeTree
-tables](deployment.md#replicated-mergetree-tables) set up; step 6 also needs `SELECT` on
-`system.part_log` and the `SYSTEM FLUSH LOGS` privilege on every replica.
+With `LOOM_CH_REPLICATED_MERGETREE=true`, two steps read every replica. The cluster and
+the grants on `system.parts` are the ones [replicated MergeTree
+tables](deployment.md#replicated-mergetree-tables) set up.
+
+A server lists only the parts it holds, and a patch part reaches the other replicas only
+when they fetch it, so step 2 reads `clusterAllReplicas('loom', system.parts)` in place of
+`system.parts`.
+
+Only the replica that wrote a patch part logs its `NewPart` row, and `BACKUP … ON CLUSTER`
+can copy a table's parts from any replica, so step 6 runs `SYSTEM FLUSH LOGS ON CLUSTER
+'loom'` and reads every replica's `system.part_log`. That replica stamps `event_time` by
+its own clock, which can run behind the server step 1 read, so step 6 compares it with
+step 1's time less 5 seconds, the clock difference between replicas that Loom's retention
+workers allow for. This needs `SELECT` on `system.part_log` and the `SYSTEM FLUSH LOGS`
+privilege on every replica:
+
+```sql
+SELECT table, part_name FROM clusterAllReplicas('loom', system.part_log)
+WHERE database = 'loom' AND event_type = 'NewPart' AND startsWith(part_name, 'patch-')
+  AND event_time >= toDateTime('<the time from step 1>') - INTERVAL 5 SECOND
+```
 
 The [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies
 the patch parts, and needs no fold.
