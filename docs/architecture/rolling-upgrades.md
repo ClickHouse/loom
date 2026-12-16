@@ -6617,6 +6617,39 @@ full stop covers it.
      refusal step runs and the next send's cleanup of a failed send's row; the mixed-version
      gate does not check this rule.
 
+341. **`audit.list` checks one document** (no migration): `document`, or
+     `document_source` with `document_day`, keeps only the rows about one document, or
+     about a recording source's transcripts of one meeting day, for a namespace admin who
+     names the namespace, and N answers `document_sha256s`, the hashes it matched the
+     rows on. N-1 does not know the fields: it serves the namespace's page unfiltered and
+     names them in `ignored_args`. No client presents that page as a check: `audit.list`
+     is in `APPLIED_FIELDS`, so the Python and TypeScript SDKs raise `NotAppliedError` on
+     it, `loom audit document` then prints "This server can't check documents yet." and
+     exits 2, and the dashboard's **Check a document** says the same and draws no
+     verdict. A check finds the exclusion and source retirement rows N writes, which carry
+     the hash lists; the same rows N-1 writes hold counts only, and the Events tab labels
+     an exclusion by its counts, which every build writes.
+     `tests/unit/test_sdk_not_applied.py`
+     (`test_a_document_check_an_older_server_answered_unfiltered_raises`),
+     `tests/unit/test_sdk_audit_command.py`
+     (`test_a_server_that_ignores_the_document_exits_2`) and
+     `frontend/src/views/admin/CheckDocument.test.tsx` (its `ignored_args` case) check
+     this rule; the mixed-version gate does not.
+
+342. **A legal hold's document target may be a link** (no migration): N resolves a Slack
+     or Drive link given in `targets`, `add_targets`, `remove_targets` or `if_removed` to
+     the stored address it names, and a hold keeps that address, which N-1 reads as
+     before. N-1 resolves nothing: a link in `targets` or `add_targets` names no stored
+     document and is refused with `unknown_document`, and one in `remove_targets` or
+     `if_removed` names no target and is refused with `unknown_target`. Nothing is held,
+     released or previewed by mistake; the person retries with the address, or after the
+     upgrade. `tests/unit/test_legal_hold_ops.py`
+     (`test_a_linked_document_is_stored_and_answered_by_its_address`,
+     `test_a_link_that_names_no_document_is_refused_with_the_link`,
+     `test_update_adds_and_removes_a_document_by_its_link`,
+     `test_get_if_removed_takes_a_link_to_a_target`) checks N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

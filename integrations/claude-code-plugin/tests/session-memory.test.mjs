@@ -18,6 +18,7 @@ import {
   transcriptTurns,
 } from "../lib/session-memory.mjs";
 import { appendRecalledStash, readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
+import { noticesPath, readNotices } from "../lib/save-report.mjs";
 import { durablePath, readDurable } from "../lib/durable-state.mjs";
 import { readCursor, sessionStatePath } from "../lib/tmp-state.mjs";
 import { appendTurn, journalTurns, parseJournal } from "../lib/turn-journal.mjs";
@@ -1196,6 +1197,23 @@ test("the recalled stash survives a window and is removed at the end", async () 
     w.say("stash", 2);
     await w.fire("SessionEnd", "stash");
     assert.equal(fs.existsSync(recalledStashPath("stash", w.tmp)), false);
+  } finally {
+    await w.close();
+  }
+});
+
+test("SessionEnd removes the notices file", async () => {
+  const w = await windows();
+  try {
+    w.say("notices", 2);
+    await w.fire("PreCompact", "notices");
+    await w.sent("notices");
+    assert.deepEqual(
+      readNotices("notices", { tmp: w.tmp }).map((e) => [e.e, e.trigger, e.n]),
+      [["sent", "PreCompact", 2]],
+    );
+    await w.fire("SessionEnd", "notices");
+    assert.equal(fs.existsSync(noticesPath("notices", { tmp: w.tmp })), false);
   } finally {
     await w.close();
   }

@@ -781,9 +781,42 @@ def _targets(raw: Sequence[HoldTargetInput]) -> tuple[Target, ...]:
     return normalized_targets([(t.kind, t.value) for t in raw])
 
 
+async def _addresses(org: str, namespace: str, values: Sequence[str]) -> dict[str, str | None]:
+    """The address of the stored document each of `values` names (a Slack or Drive link,
+    another form of its address), or None (`sources.document_addresses_in`)."""
+    # in-body: sources imports this module
+    from server.knowledge.app import sources
+
+    return await sources.document_addresses_in(org, namespace, values) if values else {}
+
+
+def _readdressed(targets: Sequence[Target], found: Mapping[str, str | None]) -> tuple[Target, ...]:
+    """`targets` with each document value `found` resolves taken as that address, each
+    target once: a link and its address make one target, stored and answered as the
+    address."""
+    out: dict[str, Target] = {}
+    for t in targets:
+        if t.kind == "document" and (address := found.get(t.value)):
+            t = replace(t, value=address)
+        out.setdefault(t.key(), t)
+    return tuple(out.values())
+
+
+async def _of_hold(
+    org: str, namespace: str, hold: Hold, targets: Sequence[Target]
+) -> tuple[Target, ...]:
+    """Targets to remove from `hold` (or asked what removing them lets go) with each
+    document value the hold does not name taken as the address of the stored document it
+    names; one that names none stays as given, and is refused as no target of the hold."""
+    named = {t.value for t in hold.targets if t.kind == "document"}
+    asked = [t.value for t in targets if t.kind == "document" and t.value not in named]
+    return _readdressed(targets, await _addresses(org, namespace, asked))
+
+
 async def _validated(org: str, namespace: str, targets: Sequence[Target]) -> tuple[Target, ...]:
     """`targets` with each source's id, once every source is one this build serves and
-    every document has a row of the namespace."""
+    every document names a stored one of the namespace: an address with a row, or a link
+    or another form of a stored document's address, taken as that address."""
     sources = {s.name: s for s in await sources_store.list_sources(org, namespace)}
     out: list[Target] = []
     for t in targets:
@@ -801,15 +834,17 @@ async def _validated(org: str, namespace: str, targets: Sequence[Target]) -> tup
             )
         out.append(replace(t, source_id=src.source_id))
     docs = [t.value for t in out if t.kind == "document"]
-    if docs:
-        present = await store.source_tags_of(org, namespace, docs)
-        if missing := [u for u in docs if u not in present]:
-            raise BadConfigError(
-                f"no document {shown(missing[0])} in {namespace!r}",
-                reason="unknown_document",
-                missing=missing[:20],
-            )
-    return tuple(out)
+    if not docs:
+        return tuple(out)
+    present = await store.source_tags_of(org, namespace, docs)
+    found = await _addresses(org, namespace, [u for u in docs if u not in present])
+    if missing := [u for u in docs if u not in present and found.get(u) is None]:
+        raise BadConfigError(
+            f"no document {shown(missing[0])} in {namespace!r}",
+            reason="unknown_document",
+            missing=missing[:20],
+        )
+    return _readdressed(out, found)
 
 
 def _unreadable(e: Exception) -> HoldsUnreadableError:
@@ -951,11 +986,13 @@ def _conflict_key(hold: Hold) -> tuple[str, str]:
 
 @dataclass(frozen=True, slots=True)
 class _Change:
-    """A hold as an update leaves it, and the targets it lets go."""
+    """A hold as an update leaves it, the targets it lets go, and those it adds as
+    validated (a document link taken as its address)."""
 
     targets: tuple[Target, ...]
     reason: str
     removed: tuple[Target, ...]
+    added: tuple[Target, ...]
 
 
 async def _change(
@@ -974,7 +1011,8 @@ async def _change(
         )
     gone = {t.key() for t in remove}
     kept = [t for t in hold.targets if t.key() not in gone]
-    fresh = [t for t in add if t.key() not in {k.key() for k in kept}]
+    named = {k.key() for k in kept}
+    fresh = [t for t in add if t.key() not in named]
     if not kept and not fresh:
         raise BadConfigError(
             f"removing every target leaves {hold.label} empty. Release the hold instead",
@@ -982,9 +1020,14 @@ async def _change(
         )
     if len(kept) + len(fresh) > MAX_TARGETS:
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
-    fresh = list(await _validated(org, hold.namespace, fresh)) if fresh else []
+    added = [t for t in add if t.key() in named]
+    if fresh:
+        added += await _validated(org, hold.namespace, fresh)
+        # A link to a document the hold already names is that target again.
+        fresh = [t for t in added if t.key() not in named]
     removed = tuple(t for t in hold.targets if t.key() in gone)
-    return _Change(tuple(kept + fresh), hold.reason if reason is None else reason.strip(), removed)
+    reason = hold.reason if reason is None else reason.strip()
+    return _Change(tuple(kept + fresh), reason, removed, tuple(added))
 
 
 async def would_run(
@@ -1144,7 +1187,10 @@ async def handle_knowledge_legal_hold_update(
         _refuse_placement(await placement())
     add, remove = _targets(input.add_targets), _targets(input.remove_targets)
     hold = await _stored_hold(org, ns, no)
+    remove = await _of_hold(org, ns, hold, remove)
     change = await _change(org, hold, add, remove, input.reason)
+    # Links are resolved once, before the lease: under it the addresses are sent.
+    add = change.added
     _reason_changed.set(change.reason != hold.reason)
     wr, digest = await would_run(org, ns, hold, change.removed)
     if input.dry_run:
@@ -1407,15 +1453,15 @@ def _target_of(hold: Hold, tags: Sequence[str], uri: str) -> str:
     return f"document:{uri}"
 
 
-def _if_removed(hold: Hold, raw: Sequence[HoldTargetInput]) -> list[str] | None:
-    """The `target_key`s of get's `if_removed`, validated as update's `remove_targets`;
-    None when none is sent."""
+async def _if_removed(hold: Hold, raw: Sequence[HoldTargetInput]) -> list[str] | None:
+    """The `target_key`s of get's `if_removed`, validated and resolved as update's
+    `remove_targets`; None when none is sent."""
     if not raw:
         return None
     if hold.state != "active":
         raise BadConfigError(f"{hold.label} was released; place a new hold", reason="hold_released")
     keys = {t.key() for t in hold.targets}
-    asked = _targets(raw)
+    asked = await _of_hold(hold.org, hold.namespace, hold, _targets(raw))
     if unknown := [t for t in asked if t.key() not in keys]:
         raise BadConfigError(
             f"{unknown[0].key()} is not a target of {hold.label}", reason="unknown_target"
@@ -1443,7 +1489,7 @@ async def handle_knowledge_legal_hold_get(
     with the other active holds that keep it."""
     org, ns, no = input.org, input.namespace, parse_hold_label(input.hold_id)
     hold = await _stored_hold(org, ns, no)
-    gone = _if_removed(hold, input.if_removed)
+    gone = await _if_removed(hold, input.if_removed)
     out = KnowledgeLegalHoldGetOutput(hold=await _answered_stored(hold))
     if not (input.documents or input.waiting_only or gone is not None):
         return out

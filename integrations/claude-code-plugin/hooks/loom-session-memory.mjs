@@ -42,6 +42,9 @@
 // nothing off, and one that ever went off sends no repository rows and no
 // change record, which read the whole session.
 //
+// Each window handed off before the session ends is recorded in the session's
+// notices file (lib/save-report.mjs), which SessionEnd removes.
+//
 // With capture review on (lib/capture-review.mjs) a window carries `proposed`,
 // so in a namespace that is the token's own its memories wait for the
 // developer's OK, and `expire_offered_before` once some were offered to them.
@@ -64,6 +67,7 @@ import {
 import { commandsPost, endCommands } from "../lib/command-cost.mjs";
 import { endFlags, flagsPost } from "../lib/command-flags.mjs";
 import { recalledStashPath } from "../lib/run-hook.mjs";
+import { noticesPath } from "../lib/save-report.mjs";
 import { memoryCursorPath, memoryHandOff } from "../lib/session-handoff.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { costPost, endCost } from "../lib/test-cost.mjs";
@@ -91,9 +95,13 @@ async function main() {
   if (stores) await memoryHandOff(event, payload, { view, extraPosts });
   else if (ends) removeFile(memoryCursorPath(sid));
   // The capture hook's recalled stash goes once the last window read the keys
-  // the session was served. The turn journal stays: the other SessionEnd hooks
-  // run alongside this one and read it too; SessionStart sweeps stale journals.
-  if (ends) removeFile(recalledStashPath(sid));
+  // the session was served, and the notices file with the session. The turn
+  // journal stays: the other SessionEnd hooks run alongside this one and read
+  // it too; SessionStart sweeps stale journals.
+  if (ends) {
+    removeFile(recalledStashPath(sid));
+    removeFile(noticesPath(sid));
+  }
   scheduleExit(0);
 }
 

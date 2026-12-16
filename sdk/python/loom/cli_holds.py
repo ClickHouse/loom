@@ -1,9 +1,9 @@
 """`loom holds`: a namespace's legal holds.
 
-  loom holds place --namespace eng --reason "Matter 2026-14" --source weekly-planning [--document ADDRESS]... [--dry-run]
-  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-document ADDRESS]... [--remove-document ADDRESS]... [--reason "..."] [--dry-run] [--confirm H-7 --preview-sha256 H]
+  loom holds place --namespace eng --reason "Matter 2026-14" --source weekly-planning [--document ADDRESS_OR_LINK]... [--dry-run]
+  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason "..."] [--dry-run] [--confirm H-7 --preview-sha256 H]
   loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]
-  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-document ADDRESS]... [--limit N] [--cursor C]
+  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]
   loom holds list --namespace eng [--all-namespaces] [--include-released] [--limit N] [--cursor C]
 
 A legal hold keeps a source's documents, or named documents, from being deleted or moved
@@ -85,6 +85,7 @@ CAUSE_BY: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 
+_BY_LINK = "by its address or a Slack or Drive link to it"
 _PAIRED = "--confirm and --preview-sha256 go together; take both from --dry-run"
 _OFF_TERMINAL = "Nothing was changed. Preview with --dry-run, then run the command it prints."
 _STALE = (
@@ -178,9 +179,9 @@ def add_parser(sub: Any) -> None:
     _flag(
         place,
         "--document",
-        metavar="ADDRESS",
+        metavar="ADDRESS_OR_LINK",
         default=[],
-        help="hold this document, by its address (repeatable)",
+        help=f"hold this document, {_BY_LINK} (repeatable)",
     )
     _flag(place, "--dry-run", switch=True, help="print what it would cover; change nothing")
 
@@ -190,10 +191,10 @@ def add_parser(sub: Any) -> None:
     for flag, what in (
         ("--add-source", "add this source (repeatable)"),
         ("--remove-source", "remove this source (repeatable)"),
-        ("--add-document", "add this document, by its address (repeatable)"),
-        ("--remove-document", "remove this document, by its address (repeatable)"),
+        ("--add-document", f"add this document, {_BY_LINK} (repeatable)"),
+        ("--remove-document", f"remove this document, {_BY_LINK} (repeatable)"),
     ):
-        metavar = "ADDRESS" if flag.endswith("document") else "NAME"
+        metavar = "ADDRESS_OR_LINK" if flag.endswith("document") else "NAME"
         _flag(update, flag, metavar=metavar, default=[], help=what)
     _flag(update, "--reason", help="the new matter, 1-500 characters")
     _flag(update, "--dry-run", switch=True, help="print what the change lets run; change nothing")
@@ -225,9 +226,9 @@ def add_parser(sub: Any) -> None:
     _flag(
         show,
         "--if-removed-document",
-        metavar="ADDRESS",
+        metavar="ADDRESS_OR_LINK",
         default=[],
-        help="list what removing this document from the hold lets go (repeatable)",
+        help=f"list what removing this document, {_BY_LINK}, from the hold lets go (repeatable)",
     )
     _flag(show, "--limit", type=int, metavar="N", default=100, help="documents per page (1-500)")
     _flag(show, "--cursor", metavar="C", help="the next page, as the last one printed it")

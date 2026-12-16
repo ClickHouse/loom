@@ -761,12 +761,18 @@ request's `(org, namespace, agent)`:
   counted in `loom.memory_drops` (stage `learnings.file`, reason `no_assistant_turn`).
   A rule that reads as high is never filed either, and the drop is counted
   under reason `sensitive`; nor is one that matches a blacklist pattern. A quote that
-  does either is stored blank. The supporter row is written first, then the candidate
-  row again, at version 1, with every new supporter. So an erasure that deletes a
-  pending candidate mid-filing never leaves that supporter without it. A review always
-  writes a newer version, so the rewrite never undoes a decision, and a decided
-  candidate takes no new supporters: its restatement is counted in `loom.memory_drops`
-  under reason `decided`, so a rejected rule that keeps coming back shows there.
+  does either is stored blank. Under the Postgres authority a quote Postgres cannot
+  store (a NUL character, a lone surrogate) is stored blank too, and a rule whose key,
+  agent, user, session or writer it cannot store is not filed: the drop is counted under
+  reason `unstorable`. There the candidate, then the supporter row and the candidate's
+  support counts are written in one transaction, tried again while an erasure's batch
+  holds the queue. Under ClickHouse-only the supporter row is written first, then the
+  candidate row again, at version 1, with every new supporter, so an erasure that
+  deletes a pending candidate mid-filing never leaves that supporter without it. A
+  review always writes a newer version, so the rewrite never undoes a decision, and a
+  decided candidate takes no new supporters: its restatement is counted in
+  `loom.memory_drops` under reason `decided`, so a rejected rule that keeps coming back
+  shows there.
   A restatement after the first filing never changes the candidate's text; two
   sessions that first file the same rule at once, differing only in case or a
   trailing period, leave either wording.
