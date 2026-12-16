@@ -1412,6 +1412,31 @@ async def test_the_files_a_removed_module_hands_to_the_module_above_it_run_with_
     assert state["scip_commit_go"] == c
 
 
+@pytest.mark.parametrize("dirs", [["", "svc", "svc/internal/tool", "lib"], ["svc", "svc/sub"]])
+def test_files_by_module_follow_the_module_index_rule(dirs: list[str]) -> None:
+    """`_by_module` walks each file's directories up against the module dirs: it places a
+    Go file in the module `module_files` names, and one under no module under None."""
+    paths = [
+        "main.go",
+        "svc/main.go",
+        "svc/internal/tool/x.go",
+        "svc/internal/y.Go",
+        "svc/sub/z.go",
+        "svc/subx/w.go",
+        "lib/a.go",
+        "libx/b.go",
+        "svc/README.md",
+        "docs/go.mod",
+    ]
+    grouped = w._by_module(paths, dirs)
+    for module in {d or "." for d in dirs}:
+        assert sorted(grouped.get(module, ())) == w.module_files(paths, dirs, {module})
+    owned = {p for d in dirs for p in w.module_files(paths, dirs, {d or "."})}
+    go = {p for p in paths if p.lower().endswith(".go")}
+    assert grouped.get(None, set()) == go - owned
+    assert set().union(*grouped.values()) == go
+
+
 def test_removed_modules_are_the_go_mod_dirs_the_target_lacks() -> None:
     changed = ["svc/go.mod", "lib/go.mod", "go.mod", "svc/go.sum", "x/go.mod.bak", "a/b/go.mod"]
     assert w.removed_modules(changed, ["lib", "a"]) == {"svc", ".", "a/b"}

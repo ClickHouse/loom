@@ -218,13 +218,22 @@ def removed_modules(changed: Iterable[str], module_dirs: list[str]) -> set[str]:
 
 
 def _by_module(paths: Iterable[str], module_dirs: list[str]) -> dict[str | None, set[str]]:
-    """The Go files among `paths` by their module (`modules_for_window`'s rule), under None
-    those no module holds."""
-    dirs = _longest_first(module_dirs)
+    """The Go files among `paths` by their module (`modules_for_window`'s rule: the nearest
+    of `module_dirs` above the file, '.' for the root), under None those no module holds.
+    Each file's directories are walked up against the set of module dirs, so a full run's
+    every path costs its depth, not the number of modules."""
+    dirs = {d.strip("/") for d in module_dirs}
     out: dict[str | None, set[str]] = {}
     for p in paths:
-        if owns_path("go", p):
-            out.setdefault(_module_of(p, dirs), set()).add(p)
+        if not owns_path("go", p):
+            continue
+        d, module = p, None
+        while d:
+            d = posixpath.dirname(d)
+            if d in dirs:
+                module = d or "."
+                break
+        out.setdefault(module, set()).add(p)
     return out
 
 
@@ -929,7 +938,9 @@ async def _apply_run(
     if base and not deltas:
         return set()
     dirs = await _module_dirs(checkout)
-    answered = _by_module(await _answered(repo, cfg, checkout, base, target, dirs), dirs)
+    reached = await _answered(repo, cfg, checkout, base, target, dirs)
+    answered = await asyncio.to_thread(_by_module, reached, dirs)  # a full run's every path
+    del reached
     # only a module this run selected answers for its files, whatever the output names
     asked = {m: answered.get(m, set()) for m in selected}
     built: set[str] = set()
