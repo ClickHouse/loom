@@ -1930,6 +1930,10 @@ A call carries a hint only for a namespace the role gate checked or the namespac
 on: an op that skips the gate's namespace check carries one only once its handler has admitted the caller on a
 namespace (`memory.verify`, `decision.review`, `audit.list`, `code.why`, `code.catch_up`, `code.draft_targets`, and
 `memory.copy_to` and `memory.cross_promote` for the namespace they write to), and `code.repos` carries none.
+A hint from the agent's profile that reached the agent in at least 5 sessions of the window, with no later call of any of its ops
+in those sessions, is muted: `context.pack`, the response hint and the MCP handshake line skip it, and `mentor.brief`
+still lists it with its adoption counts. The window is the memory, so a muted hint returns once the agent has been
+told it in fewer than 5 sessions of the window. Hints fired by one call's own arguments and result are not muted.
 A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
 one, can be told a code once in each and the cap applies in each.
 A hint from the agent's profile can quote a repository name and counts from the calls every user made under the agent,

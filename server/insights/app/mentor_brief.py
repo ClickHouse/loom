@@ -30,9 +30,6 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# Adoption reads are bounded: this many hint-carrying rows, newest first.
-ADOPTION_ROW_CAP = 5000
-
 CALL_HINT_OPS = mentor_rules.CALL_HINT_OPS
 
 
@@ -142,7 +139,7 @@ async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]
     ch = get_client()
     who = (profile.org, profile.namespace, profile.agent, int(profile.window_seconds))
     try:
-        shown = await mentor_store.hints_shown(*who, cap=ADOPTION_ROW_CAP, ch=ch)
+        shown = await mentor_store.hints_shown(*who, cap=svc.ADOPTION_ROW_CAP, ch=ch)
     except Exception as exc:  # noqa: BLE001 — the brief omits adoption
         log.warning("mentor adoption read failed: %s", exc)
         degradations.partial("mentor.brief", "adoption_unread", exc)
@@ -156,24 +153,10 @@ async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]
         log.warning("mentor adoption follow-up read failed: %s", exc)
         degradations.partial("mentor.brief", "adoption_unread", exc)
         return []
-    last_call: dict[tuple[str, str], Any] = {
-        (str(r["session_id"]), str(r["operation"])): r["last_ts"] for r in later
-    }
     ops_for: dict[str, tuple[str, ...]] = dict(CALL_HINT_OPS)
     for h in profile.hints:
         ops_for.setdefault(h.code, h.ops)
-    per_code: dict[str, list[int]] = {}
-    for r in shown:
-        code = str(r["code"])
-        sid = str(r["session_id"])
-        hinted_at = r["first_ts"]
-        followed = any(
-            (sid, op) in last_call and last_call[(sid, op)] > hinted_at
-            for op in ops_for.get(code, ())
-        )
-        cell = per_code.setdefault(code, [0, 0])
-        cell[0] += 1
-        cell[1] += 1 if followed else 0
+    per_code = svc.adoption_counts(shown, later, ops_for)
     return [
         MentorAdoption(code=code, shown_sessions=v[0], followed_sessions=v[1])
         for code, v in sorted(per_code.items(), key=lambda kv: (-kv[1][0], kv[0]))
