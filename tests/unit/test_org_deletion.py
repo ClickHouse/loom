@@ -1168,5 +1168,7 @@ async def test_the_count_sees_a_seed_document_left_for_the_org(
     await seed_state.offer("acme", "code-a", ["code-main"])
     record = Deletion(org="acme", stop_from=NOW, d_s=0.0, step="count")
     await org_delete._count(org_delete._Pass([record], 60, NOW))
-    assert record.step != "count", "a seed document left counts as residue"
+    assert (record.step, record.rounds) == ("erase", 1), (
+        "a seed document left starts another erase round"
+    )
     await seed_state.forget_org("acme")
