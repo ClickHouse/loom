@@ -501,11 +501,11 @@ class MemorySetInput(_Identity):
     value: dict[str, Any] | list[Any] | str | int | float | bool
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Explicit entities for a point write. Stored (lowercased) on the embedding
     # row so memory.timeline / entity_filter can find it without waiting on LLM
     # extraction — which never tags a point write under a fake/keyless provider.
-    entities: list[str] = Field(default_factory=list)
+    entities: list[str] = Field(default_factory=list, fail_fast=True)
     # The (subject, relation, object) facts the value states, written to the fact
     # graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued
     # fact closes the older one it replaces and, under `newest_wins`, retires the rows
@@ -1026,7 +1026,7 @@ class MemoryListInput(_Identity):
     sort_by: Literal["recency", "score"] = "recency"
     # With `sort_by: score`, the most entries per memory type (`{"principle": 5}`);
     # a type not named, or at 0, is uncapped. Ignored for `recency`.
-    quotas: dict[str, int] | None = None
+    quotas: dict[str, int] | None = Field(default=None, fail_fast=True)
     # Also return tombstoned rows (within the 14d grace window) for recovery views.
     include_tombstoned: bool = False
     # `status='duplicate'` rows are skipped (their canonical is
@@ -1446,10 +1446,10 @@ class MemoryUpdateByIdInput(BaseModel):
     # Replace the row's tags / concept keys (None = keep). The whole row is
     # re-emitted either way (ReplacingMergeTree) and its embedding is
     # recomputed.
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, fail_fast=True)
     # Replace the row's code concepts (symbol, library and error names); None keeps
     # them.
-    concepts: list[str] | None = None
+    concepts: list[str] | None = Field(default=None, fail_fast=True)
     # No-clobber precondition; same shape as MemorySetInput.if_match_sha256.
     if_match_sha256: str = ""
     # Char cap, same as MemorySetInput. Write-through: pass back the row's current
@@ -1460,7 +1460,7 @@ class MemoryUpdateByIdInput(BaseModel):
     revive: bool = False
     # Entities the new value names: [] names none, and unset keeps the row's entities the
     # new value still names.
-    entities: list[str] | None = None
+    entities: list[str] | None = Field(default=None, fail_fast=True)
     # The facts the new value states, as MemorySetInput.relations; [] states none.
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
@@ -1598,10 +1598,10 @@ class MemoryUpdateInput(BaseModel):
     # the row's own run_id.
     run_id: str = Field(default="", max_length=128)
     # Replace the row's tags (lowercased); None keeps them, [] clears them.
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, fail_fast=True)
     # Replace the row's code concepts (symbol, library and error names); None keeps
     # them.
-    concepts: list[str] | None = None
+    concepts: list[str] | None = Field(default=None, fail_fast=True)
     # New confidence for the written version (None = keep the row's).
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     # Why the fact changed — lands in the audit row (audit=True), not on the memory.
@@ -1616,7 +1616,7 @@ class MemoryUpdateInput(BaseModel):
     revive: bool = False
     # Entities the new value names: [] names none, and unset keeps the row's entities the
     # new value still names.
-    entities: list[str] | None = None
+    entities: list[str] | None = Field(default=None, fail_fast=True)
     # The facts the new value states, as MemorySetInput.relations; [] states none.
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN

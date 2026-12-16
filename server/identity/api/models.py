@@ -7,8 +7,9 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 
+from server.core.input_bounds import ClosedModel
 from server.core.past_time import Coverage
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.api.models_common import ChecksHeld
@@ -63,7 +64,7 @@ _SearchModeStr = Literal[
 _BodiesStr = Literal["full", "excerpt", "none", "unit", "source"]
 
 
-class NamespaceRetrievalDefaults(BaseModel):
+class NamespaceRetrievalDefaults(ClosedModel):
     """What an unpinned memory search on this namespace runs.
 
     Every knob is optional; a set one is applied to a search whose caller did
@@ -74,8 +75,6 @@ class NamespaceRetrievalDefaults(BaseModel):
     re-register keeps them. Unknown keys are rejected so a misspelt knob is
     an error, not a silent no-op.
     """
-
-    model_config = ConfigDict(extra="forbid")
 
     search_mode: _SearchModeStr | None = None
     top_k: int | None = Field(default=None, ge=1, le=500)
@@ -123,7 +122,7 @@ class NamespaceRegisterInput(BaseModel):
     kind: NamespaceKindStr | None = None
     # Labels on the namespace; the list is replaced whole, so a register that omits it
     # clears the stored tags.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
     # `traffic_class:<value>` (the onboarding kit's spelling); a bench class
@@ -209,7 +208,7 @@ class NamespaceRegisterInput(BaseModel):
     classify_prompt_template: str | None = None
     # Per-tag TTL + dedup_threshold registry, matched on tags at memory.set time.
     # Empty ⇒ namespace-level defaults apply uniformly.
-    tag_registry: list[NamespaceTypeConfig] = Field(default_factory=list)
+    tag_registry: list[NamespaceTypeConfig] = Field(default_factory=list, fail_fast=True)
     default_conflict_policy: ConflictPolicyStr | None = None  # fresh: auto_reinforce
     # What settles a conflict between two captured rows beyond `default_conflict_policy`:
     # `manual_review` adds nothing; `resolver_update` lets the resolver retire the older
@@ -315,7 +314,7 @@ class NamespaceListInput(BaseModel):
     org: str
     # True lists active namespaces only; false includes soft-deleted ones.
     active_only: bool = True
-    tags: list[str] = Field(default_factory=list)  # ANY-match filter
+    tags: list[str] = Field(default_factory=list, fail_fast=True)  # ANY-match filter
     # Rows per page, in namespace-name order; 1 to 2,000.
     limit: int = Field(default=200, ge=1, le=2000)
     # Resume after the previous page with the same filters; unset for the first page.
@@ -518,7 +517,7 @@ class NamespaceBrowseInput(BaseModel):
     include_closed: bool = False
     # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
     # lists every kind.
-    kinds: list[str] = Field(default_factory=list)
+    kinds: list[str] = Field(default_factory=list, fail_fast=True)
 
 
 class _BrowseEntry(BaseModel):
@@ -716,7 +715,7 @@ class _SnapshotMemoryRow(BaseModel):
     source_trace: str
     pinned: bool
     expires_at: datetime | None = None
-    entities: list[str] = Field(default_factory=list)
+    entities: list[str] = Field(default_factory=list, fail_fast=True)
     # Kept so a restore is faithful. `version` and
     # `content_sha256` also make the payload a manifest of the namespace.
     version: int = 0
@@ -729,7 +728,7 @@ class _SnapshotMemoryRow(BaseModel):
     verified_sha256: str = ""
     grounding: str = ""
     evidence: str = ""
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     valid_at: datetime | None = None
     # Stated validity end; a restore never strips it.
     valid_to: datetime | None = None
@@ -744,7 +743,7 @@ class _SnapshotMemoryRow(BaseModel):
         "active", "conflicted", "tombstoned", "duplicate", "superseded", "rejected", "proposed"
     ] = "active"
     requires_review: bool | None = None
-    conflict_with: list[str] = Field(default_factory=list)
+    conflict_with: list[str] = Field(default_factory=list, fail_fast=True)
     duplicate_of: str = ""
     evidence_count: UInt32 = 1
     recall_count: UInt32 = 0
@@ -774,8 +773,8 @@ class _SnapshotMemoryRow(BaseModel):
     recheck_at: datetime | None = None
     # The seconds a confirmation moves `recheck_at` forward by, at most ten years; 0 = none.
     recheck_after_seconds: Annotated[int, Field(ge=0, le=MAX_RECHECK_SECONDS)] = 0
-    files: list[str] = Field(default_factory=list)
-    concepts: list[str] = Field(default_factory=list)
+    files: list[str] = Field(default_factory=list, fail_fast=True)
+    concepts: list[str] = Field(default_factory=list, fail_fast=True)
 
     @field_validator("memory_id")
     @classmethod
@@ -857,13 +856,13 @@ class NamespaceSnapshotOutput(BaseModel):
     # Echoes the request; the payload carries no vectors either way.
     include_embeddings: bool
     # Every non-tombstoned memory row, oldest first, whatever its status.
-    memories: list[_SnapshotMemoryRow]
+    memories: list[_SnapshotMemoryRow] = Field(fail_fast=True)
     # The namespace's per-tag configuration rows.
-    types: list[_SnapshotTypeRow]
+    types: list[_SnapshotTypeRow] = Field(fail_fast=True)
     # Active grants only; pending requests and revoked grants are left out.
-    grants: list[_SnapshotGrantRow]
+    grants: list[_SnapshotGrantRow] = Field(fail_fast=True)
     # The newest audit rows of the namespace, newest first, at most `include_audit_tail_n`.
-    audit_tail: list[_SnapshotAuditRow]
+    audit_tail: list[_SnapshotAuditRow] = Field(fail_fast=True)
 
     @field_validator("snapshot_id")
     @classmethod

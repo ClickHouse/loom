@@ -91,7 +91,13 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   `msg` and each text of `ctx` are at most 500 characters. `loc` is at most 16 segments,
   and a segment that is a key at most 64 characters. A longer text is cut and ends in
   `…`, and a longer `loc` is its first 15 segments and `"…"`. `detail.errors_more` is
-  the number of errors left out, present only when there are some. Over MCP the tool
+  the number of errors left out, present only when there are some. A list or object of
+  an op's input that states no maximum length, and an object whose values are checked,
+  stops at its first invalid item, so the errors listed for it are that item's; so does
+  the widest list of an input whose stated maxima multiply past 20,000 errors, such as
+  `entries` of `memory.bulk_set`. A nested object that takes no unknown key and holds
+  more than 20 keys over its fields is one error of type `too_many_keys`, with `max_keys`
+  and `keys` in `ctx`. Over MCP the tool
   result's `structuredContent` carries the same `errors` and `errors_more`, and the
   [MCP reference](./mcp.md#errors) describes the example call the tool error shows. A
   422 from a route that is not an op has the list itself as `detail`, under the same

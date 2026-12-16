@@ -136,6 +136,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
         {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
     ),
     "knowledge_document_purge": frozenset({"purged", "deferred", "left", "records_cleared"}),
+    "discussion_turn_backfill": frozenset({"turn", "marker", "section", "pending"}),
     "knowledge_source_governance": frozenset(
         {
             "released",

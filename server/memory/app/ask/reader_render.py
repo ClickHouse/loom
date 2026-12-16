@@ -80,14 +80,14 @@ def render_reader_block(
     before its excerpt which state its code is in, the commit its link was anchored
     at and the day it was written, and one whose code is now at another name or path
     says where (`code_change.hit_note`); one past its writer's recheck time says
-    `(recheck due)` there too. An undecided, out-of-date or upstream-changed hit carries
-    its label (`served_label.line_label`) before its served text (`served_label.text`),
-    and no `[use: …]`: a step beside the label would be a second instruction on one line.
-    An out-of-date or upstream-changed hit prints no code or recheck note, and an
-    out-of-date one names the writer of a row the caller did not write after its type
-    (`by=`, from its event's `writer`, set only on a server with sign-in). The block then
-    opens with what was compared (`code_change.compared`) and the legend of the labels
-    printed (`served_label.legend`).
+    `(recheck due)` there too. A labelled hit (`served_label.line_label`: out of date,
+    contradicted, refuted, set aside, upstream changed, undecided or scoped) carries its
+    label before its served text (`served_label.text`), and no `[use: …]`: a step beside
+    the label would be a second instruction on one line. An out-of-date or upstream-changed
+    hit prints no code or recheck note, and an out-of-date one names the writer of a row the
+    caller did not write after its type (`by=`, from its event's `writer`, set only on a
+    server with sign-in). The block then opens with what was compared
+    (`code_change.compared`) and the legend of the labels printed (`served_label.legend`).
 
     A definition whose guidance carries a dispute object is followed, inside its
     paragraph, by one indented item per other claim (`dispute_items`): data with its own
@@ -133,6 +133,7 @@ def render_reader_block(
             stage,
             str(_get(h, "said_by") or ""),
             event,
+            not_current=served_label.not_current_of(h),
             contradicted_on=str(_get(h, "contradicted_by_user") or ""),
             upstream=_get(h, "upstream_change"),
             scope=str(_get(h, "fact_scope_label") or ""),

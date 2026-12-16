@@ -14,6 +14,7 @@ from server.memory.domain.decision_schema import DECISION_TAG, SCHEMA_NAME
 from server.memory.domain.fact_scope import SCOPED_SQL
 from server.memory.domain.memory_stage import UNDECIDED_SQL
 from server.memory.domain.pr_block_select import SHOWABLE_SQL
+from server.memory.domain.record_kinds import NOT_CURRENT_SQL
 from server.memory.store.code_links import LinkedMemory
 from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
 
@@ -28,9 +29,9 @@ async def served_excerpts(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The best `limit` served rows of `namespaces` among `memories` (live, unexpired,
-    not `high`, not undecided and not kept for one session, branch or person: a lesson
-    shown on a symbol is standing guidance, the same for every session), each read
-    by its identity, the table's sort key, and kept only while
+    not `high`, not undecided, refuted or set aside, and not kept for one session, branch
+    or person: a lesson shown on a symbol is standing guidance, the same for every
+    session), each read by its identity, the table's sort key, and kept only while
     that identity still holds its memory_id; with the complete value as text (a JSON
     string value decoded) and when it was first written, for a code read's lessons. Best
     is a memory not in `changed` (its code still matches), then pinned, then the most
@@ -56,6 +57,7 @@ async def served_excerpts(
               IN {{memories:Array(Tuple(String, String, String, String, String, UUID))}}
           AND ({FILE_LISTING_VISIBLE}) AND status IN ('active', 'conflicted')
           AND NOT {UNDECIDED_SQL}
+          AND NOT {NOT_CURRENT_SQL}
           AND NOT {SCOPED_SQL}
         ORDER BY memory_id IN {{changed:Array(UUID)}}, pinned DESC, confidence DESC
         LIMIT {{limit:UInt32}}

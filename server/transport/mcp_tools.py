@@ -969,6 +969,7 @@ _WHY_SKIP = {
     "rank_score_pre_rerank",
     "code_changed_places",
     "upstream_changed_places",
+    "not_current_places",
 }
 
 
@@ -987,10 +988,12 @@ def why_note(hit: dict[str, Any]) -> str:
         moved = comps.get("rerank_delta")
         if isinstance(moved, int | float) and moved:
             parts.append(f"reranked{int(moved):+d}")
-        # places a memory whose code or upstream changed was moved down
+        # places a memory whose code or upstream changed, or a refuted or set-aside one,
+        # was moved down
         for term, label in (
             ("code_changed_places", "code_changed"),
             ("upstream_changed_places", "upstream_changed"),
+            ("not_current_places", "not_current"),
         ):
             stale = comps.get(term)
             if isinstance(stale, int | float) and stale:
@@ -1060,12 +1063,12 @@ def _memory_section_lines(
     reading rule rides once, ahead of the block. Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
-    sentence on what was compared. An undecided, out-of-date or upstream-changed hit's
-    line carries its label (`served_label.line_label`) before its served text and no
-    `[use: …]`, under the legend of the labels printed (`served_label.legend`). An
-    out-of-date or upstream-changed line prints no code note, and an out-of-date one
-    names the writer of a row the caller did not write (`by=`, from its event's
-    `writer`, set only on a server with sign-in).
+    sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
+    of date, contradicted, refuted, set aside, upstream changed, undecided or scoped)
+    carries its label before its served text and no `[use: …]`, under the legend of the
+    labels printed (`served_label.legend`). An out-of-date or upstream-changed line prints
+    no code note, and an out-of-date one names the writer of a row the caller did not
+    write (`by=`, from its event's `writer`, set only on a server with sign-in).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
@@ -1113,6 +1116,7 @@ def _memory_section_lines(
             h.get("stage") or "",
             h.get("said_by") or "",
             event,
+            not_current=served_label.not_current_of(h),
             contradicted_on=h.get("contradicted_by_user") or "",
             upstream=h.get("upstream_change"),
             scope=h.get("fact_scope_label") or "",

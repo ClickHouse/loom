@@ -5833,15 +5833,19 @@ full stop covers it.
      document it publishes (a Zoom transcript, a recognized Meet export), under the
      source's claim, after the document's row; N-1 writes none and reads none. A document
      N-1 wrote has no map for its revision: N's reads answer `time_precision: "section"`
-     and no turns. It stays so until its item changes in the store and a sync writes it
-     again, which may be never: a sync writes nothing for an unchanged item (a stored
-     Zoom transcript is not fetched again, and a Drive export is written again only when
-     its `modifiedTime` changes). N's `knowledge.get` takes `include_turns` and
+     and no turns, and `knowledge.source.inspect` counts it `pending`. N's
+     `discussion_turn_backfill` worker, which runs only on an N leader, maps it: a Zoom
+     transcript by one read of the store, when the render equals the stored text (else
+     `section`, as for one the store no longer has), a Meet export from its stored text.
+     It writes only `loom.discussion_turns`, which N-1 does not read, and its
+     `discussion_turn_backfill:` rows in `loom.code_index_state`, which the code index's
+     namespace-wide reads pass over as they do the sync's `knowledge_source:` rows; never
+     the document, its chunks or its title. N's `knowledge.get` takes `include_turns` and
      `turns_cursor`, which N-1 ignores and names in `ignored_args` (`APPLIED_FIELDS`
      names both, so the SDKs raise `NotAppliedError`); its answer's `discussion` is
      absent from N-1's. A same-text rewrite N-1 runs (a reindex, `loom rechunk`) writes
      a new revision without the map, and N's later same-text rewrites of it carry none,
-     so it too reads `section` until its item changes and is written again. N-1's
+     so it too reads `section` until the backfill maps its new revision. N-1's
      erasure has no step for the table:
      `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the rows
      in its scope written before the census. N-1's retired-version purge leaves the maps
@@ -6509,10 +6513,11 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names two steps:
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names three steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
-     into Postgres jobs (rule 323), and `run_claims_copied`, which copies the run id
-     claims (rule 343). A step may be added only by a release whose upgrade is a full
+     into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
+     (rule 343), and `queue_carried:knowledge_uploads`, which copies the knowledge
+     uploads (rule 356). A step may be added only by a release whose upgrade is a full
      stop: a process of the build before it would run sagas while the step copies. N is
      the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
      beside N's first boot.
@@ -6849,7 +6854,89 @@ full stop covers it.
      `tests/unit/test_mcp_request_bounds.py` checks N's answers. The mixed-version gate
      does not check this rule.
 
-352. **A recheck time on a memory** (migration `260_memory_recheck.sql`: `recheck_at` and
+352. **A collection of an op input stops at its first invalid item on N only** (no
+     migration, no stored form): N stops a list or object of an op input at the first
+     item it refuses where the collection states no maximum length, where it is an
+     object whose values are checked, and where it is the widest of several lists whose
+     stated maxima multiply past 20,000. A 422 `VALIDATION_FAILED`, and the MCP tool
+     error of the same call, then lists that item's errors. N answers one error of type
+     `too_many_keys` for a nested object that takes no unknown key and holds more than
+     20 keys over its fields. N-1 validates every item and names every unknown key,
+     lists the first 20 errors and counts the rest in `errors_more`. A call one build
+     accepts the other accepts, and a call one refuses the other refuses. A client reads
+     `type`, `loc` and `msg` of the errors listed, which both builds serve, and treats
+     an unknown `type` as it treats any other. No fleet gate, and a rollback leaves
+     nothing behind. `tests/unit/test_op_input_error_bound.py` checks N's answers. The
+     mixed-version gate does not check this rule.
+
+353. **Edges record when they were first declared** (`operator_edges.declared_at`, rule
+     346's column; no migration): N writes the column on every edge write of
+     `memory.link`, `decision.record` and `memory.move`: the write time for an edge with
+     no live stored row and for an edge no note watches (a relation other than
+     `depends_on` and `derived_from`, or a run reflection's edge), and the stored value
+     for a re-affirm, a re-point, a re-link or a removal of a live watched edge, a
+     `decision.record` that writes its `depends_on` edge again and a move's copies and
+     removals, so an edge stored without one keeps none. N reads the column with every
+     watched edge, and no note reads it, so both builds raise and settle the same notes.
+     N-1 writes no value, so an edge an N-1 replica writes, re-affirms or moves holds NULL
+     until an N write declares it: the next write of an edge no note watches, or a re-link
+     after a removal. The session `precedes` edges hold NULL on both builds.
+     **Rollback**: the column stays and is ignored, and the values N wrote stay.
+     `tests/unit/test_upstream_notes.py`, `tests/unit/test_memory_move.py`,
+     `tests/unit/test_kind_edges.py` and `tests/integration/test_edge_declared_at.py`
+     check the writes; the mixed-version gate does not check this rule.
+
+354. **`session.brief_list` filters and names branches** (no migration): N takes
+     `key_prefixes`, `state`, `repo`, `branch` and `saved_within_days`, and serves `repo`,
+     `branches_count`, `branches`, `repos`, `closed_at`, `closed_by`, `branch_saved_at` and
+     `mine` on each brief. N-1 does not know the filters: it lists the namespace's briefs
+     unfiltered, closed workstreams among them, names the filters in `ignored_args`, and
+     serves none of the new fields. `session.brief_list` is in `APPLIED_FIELDS`, so the
+     Python and TypeScript SDKs raise `NotAppliedError` on such an answer; any other
+     client checks `ignored_args` before it reads the list as filtered. N stores nothing,
+     so a rollback leaves nothing behind. `tests/unit/test_session_brief.py` and
+     `tests/integration/test_session_brief_list_reads.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+355. **Refuted and set-aside rows are labelled, guided and ranked down** (no migration):
+     N prints the `(refuted by …)` and `(set aside: …)` labels and their legend parts on
+     every line that serves such a row, answers its `use_guidance` with `inspect_only`
+     and reason `evidence_refuted` or `not_pursued`, serves it below current search rows
+     of equal relevance (`score_components.not_current_places`), and leaves it out of
+     session start (with a query or without), both sections of `memory.stack`, profiles,
+     code-read lessons and review brief listings; `memory.for_file` prints such a decision
+     or constraint on one capped line and never marks it `binding`. N-1 does none of this,
+     so an N-1 replica serves such a row as a current one until every replica is N.
+     Neither build filters the decisions a drafted document lists (`code.draft_doc`): it
+     lists a set-aside decided decision as one that governs its files and counts a
+     set-aside proposed one as undecided. A structured profile whose user holds set-aside
+     decision rows counts other sources on N than on N-1, so it may be rebuilt once more,
+     one model call, each time the profile worker's lease moves between N-1 and N; this
+     ends when every replica is N. The refuted legend part points at `memory.chain`,
+     which a later release adds: until then both builds answer it as an unknown
+     operation, and `memory.get` on the row's key and on the experiment its label names
+     is the read. Clients read the two reasons through the open `UseGuidanceReasonsItem`
+     enum. Rollback: nothing stored. The mixed-version gate does not check this rule.
+
+356. **Knowledge uploads live in Postgres under the Postgres authority**
+     (`loom.knowledge_uploads`, Postgres migration `061_knowledge_uploads.sql`): N's
+     `knowledge.upload` writes the upload row to Postgres and `knowledge.ingest` reads
+     it there, so a replica reads the upload another replica just wrote. Blob garbage
+     collection keeps a blob an unexpired Postgres upload names, user erasure deletes
+     the user's Postgres uploads and keeps an original another user's upload holds, and
+     the retention sweep deletes an upload 7 days past its expiry. N's first boot runs
+     the step `queue_carried:knowledge_uploads`, which copies the unexpired ClickHouse
+     uploads into Postgres and then deletes every row of the ClickHouse table. N-1
+     writes uploads to ClickHouse alone, where N neither reads nor collects them: N is
+     the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N. Under the ClickHouse authority N writes and reads `loom.knowledge_uploads`
+     in ClickHouse with the statements N-1 runs. A rollback is the full stop's restore;
+     N-1 ignores the Postgres table, and an upload made on N is not found by N-1's
+     ingest. `tests/unit/test_knowledge_uploads_pg.py` and
+     `tests/integration/test_knowledge_uploads_pg.py` check the paths; the
+     mixed-version gate does not check this rule.
+
+357. **A recheck time on a memory** (migration `260_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -6911,23 +6998,6 @@ full stop covers it.
      the ClickHouse authority; and the mixed-version gate checks that a time N set survives
      N-1's version write on ClickHouse (`recheck_time_survives`).
 
-353. **Edges record when they were first declared** (`operator_edges.declared_at`, rule
-     346's column; no migration): N writes the column on every edge write of
-     `memory.link`, `decision.record` and `memory.move`: the write time for an edge with
-     no live stored row and for an edge no note watches (a relation other than
-     `depends_on` and `derived_from`, or a run reflection's edge), and the stored value
-     for a re-affirm, a re-point, a re-link or a removal of a live watched edge, a
-     `decision.record` that writes its `depends_on` edge again and a move's copies and
-     removals, so an edge stored without one keeps none. N reads the column with every
-     watched edge, and no note reads it, so both builds raise and settle the same notes.
-     N-1 writes no value, so an edge an N-1 replica writes, re-affirms or moves holds NULL
-     until an N write declares it: the next write of an edge no note watches, or a re-link
-     after a removal. The session `precedes` edges hold NULL on both builds.
-     **Rollback**: the column stays and is ignored, and the values N wrote stay.
-     `tests/unit/test_upstream_notes.py`, `tests/unit/test_memory_move.py`,
-     `tests/unit/test_kind_edges.py` and `tests/integration/test_edge_declared_at.py`
-     check the writes; the mixed-version gate does not check this rule.
-
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -6942,7 +7012,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 352);
+  recheck columns (rule 357);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

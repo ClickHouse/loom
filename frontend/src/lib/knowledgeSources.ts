@@ -324,6 +324,14 @@ export interface KnowledgeSourceDocument {
   /** The upstream's id of the document, as an exclusion of it keeps it; "" for a mirrored
    *  source's document. Absent from an older server. */
   document_id?: string;
+  /** The document's source date (a meeting's start, a file's last change); "" when
+   *  unknown or, for a mirrored source, before its turn map exists. Absent from an older
+   *  server. */
+  item_time?: string;
+  /** How precisely its turn map places its turns: "turn", "marker", "section", or "" for
+   *  none yet (or a document that is no meeting or chat) and for a reader not shown the
+   *  source's details. Absent from an older server. */
+  time_precision?: string;
 }
 
 /** knowledge.source.inspect: the source and the documents it wrote. */
@@ -357,6 +365,12 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  person stands behind (approximate: an edit by a person is not read). Absent from an
    *  older server. */
   decisions?: { unfrozen: number; frozen: number };
+  /** Its meeting and chat documents by the time precision of their turn maps: `turn`,
+   *  `marker`, `section`, and `pending` for those with no map (an older build's transcript
+   *  the backfill has not reached, or a document whose map write failed). {} for a source
+   *  with none, for a mirrored source and for a reader not shown its details; absent from an
+   *  older server. */
+  time_precision_counts?: Record<string, number>;
 }
 
 export interface KnowledgeSourceList {
@@ -2151,6 +2165,35 @@ export const ZOOM_PASSCODE_LINE = "People outside the host's Zoom account may be
  *  the scope to add. */
 export function participantsUnavailableLine(scope: string): string {
   return `Participants: unavailable. Add the scope ${scope || "meeting:read:list_past_participants:admin"} to the Zoom app and rotate the credential.`;
+}
+
+/** The "Turn times" line of a source's details: how many of its transcripts (or chats)
+ *  place each turn in time, from `time_precision_counts`. "" when the source has none. */
+export function turnTimesLine(kind: string, counts: Record<string, number> | undefined): string {
+  const n = (key: string) => Math.max(0, Math.trunc(Number(counts?.[key]) || 0));
+  const [turn, marker, section, pending] = [n("turn"), n("marker"), n("section"), n("pending")];
+  const total = turn + marker + section + pending;
+  if (!total) return "";
+  const count = (value: number) => value.toLocaleString("en-US");
+  if (kind === "gdrive") {
+    const line = [
+      `${count(marker)} Meet ${marker === 1 ? "transcript has its" : "transcripts have their"} time markers.`,
+    ];
+    if (pending) line.push(`${count(pending)} ${pending === 1 ? "is" : "are"} still being read.`);
+    if (section) line.push(`${count(section)} ${section === 1 ? "has" : "have"} none Loom can read.`);
+    return line.join(" ");
+  }
+  if (kind === "slack") {
+    return `${count(turn)} of ${count(total)} ${total === 1 ? "conversation has" : "conversations have"} per-message times.`;
+  }
+  const line = `${count(turn)} of ${count(total)} ${total === 1 ? "transcript has" : "transcripts have"} per-turn times.`;
+  const rest = [
+    pending ? `${count(pending)} ${pending === 1 ? "is" : "are"} being read again` : "",
+    section
+      ? `${count(section)} ${section === 1 ? "has only its" : "have only their"} 5-minute section: Zoom no longer has ${section === 1 ? "it or it" : "them or they"} could not be read`
+      : "",
+  ].filter(Boolean);
+  return rest.length ? `${line} ${rest.join("; ")}.` : line;
 }
 
 /** Under the members' checkbox, until it is ticked. */

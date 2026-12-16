@@ -115,7 +115,7 @@ class KnowledgeAddInput(BaseModel):
     # doc-level context.
     description: str = ""
     # Labels stored on the document and on every chunk; search and list filter on them.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # An https link to where the document came from, with a host and no user name, at
@@ -512,7 +512,7 @@ class KnowledgeSearchInput(BaseModel):
     query: str
     # Keep only chunks carrying at least one of these tags, exact case; empty = no tag
     # filter.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Require every one of `tags` on the chunk's document instead of any one; default off.
     tags_every: bool = False
     # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
@@ -808,7 +808,7 @@ class _KnowledgeBulkEntry(BaseModel):
     source_uri: str
     title: str = ""
     description: str = ""
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # As `knowledge.add`'s: an https link to where the document came from.
     source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
@@ -842,7 +842,7 @@ class KnowledgeBulkAddInput(BaseModel):
     namespace: str
     # The documents to add (1-500), each chunked and embedded like a `knowledge.add`;
     # each `source_uri` at most once, or the call is refused (422) with nothing written.
-    entries: list[_KnowledgeBulkEntry] = Field(..., min_length=1, max_length=500)
+    entries: list[_KnowledgeBulkEntry] = Field(..., min_length=1, max_length=500, fail_fast=True)
     # The agent writing the documents, stored on each and on every chunk for
     # provenance; an end-user token's signed `agent` takes its place. Empty = '-'.
     agent: str = Field(default="", max_length=128)
@@ -1074,7 +1074,7 @@ class KnowledgeOutlineInput(BaseModel):
     source_uri: str
     # Heading breadcrumb of the section to return as `section_content`;
     # empty returns the outline only.
-    section_path: list[str] = Field(default_factory=list)
+    section_path: list[str] = Field(default_factory=list, fail_fast=True)
     # When True, `section_content` also includes the section's subsections.
     include_children: bool = True
     # Hidden text
@@ -1437,7 +1437,7 @@ class KnowledgeListInput(BaseModel):
     # `namespace` alone.
     namespaces: NamedNamespaces = Field(default_factory=list)
     # Documents carrying any one of these tags, in any case.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -1464,7 +1464,7 @@ class KnowledgeListInput(BaseModel):
     property_equals: dict[
         Annotated[str, Field(min_length=1, max_length=PROPERTY_KEY_CHARS_MAX)],
         Annotated[str, Field(min_length=1, max_length=PROPERTY_VALUE_CHARS_MAX)],
-    ] = Field(default_factory=dict, max_length=PROPERTY_FILTERS_MAX)
+    ] = Field(default_factory=dict, max_length=PROPERTY_FILTERS_MAX, fail_fast=True)
     # Leave out the documents a live document replaces (they are live and listed
     # otherwise, only demoted in search); `include_superseded` is the other way round: it
     # brings back deleted documents.
@@ -1494,7 +1494,7 @@ class KnowledgeListInput(BaseModel):
     # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
     # `steward`, `responsible`) unless null or an empty list. The Library page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
-    fields: list[str] | None = None
+    fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
     # lists every author's drafts of the last 30 days.
     has_open_draft: bool = False
@@ -1850,7 +1850,7 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     # New description; None leaves it unchanged, empty string clears it.
     description: str | None = None
     # New tag list, replacing the old one; None leaves it unchanged, `[]` clears it.
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, fail_fast=True)
     # Whether names this document writes as code become anchors where its repository and
     # namespace allow them; false turns them off for this document until set true again,
     # through every later write and sync. None leaves it unchanged.
@@ -1890,8 +1890,8 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     # knowledge.get include_hidden's hidden_passages, or "all_current" for every passage
     # the document holds now; [] serves none again. A person only, never over MCP. None
     # leaves it.
-    hidden_visible: list[str] | Literal["all_current"] | None = Field(
-        default=None, json_schema_extra=MCP_HIDDEN
+    hidden_visible: Annotated[list[str], Field(fail_fast=True)] | Literal["all_current"] | None = (
+        Field(default=None, json_schema_extra=MCP_HIDDEN)
     )
 
     # --- living documents: protection ---
@@ -2088,7 +2088,7 @@ class KnowledgeIngestInput(BaseModel):
     # Prepended with the title to each chunk before embedding.
     description: str = ""
     # Labels stored on the document and every chunk.
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Free-form JSON stored with the document and every chunk.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # As `knowledge.add`'s: an https link to where the document came from, stored in
@@ -2347,7 +2347,7 @@ class KnowledgeDatasetApproveInput(BaseModel):
     # The snapshot the caller reviewed (knowledge.dataset_get); refused once another serves.
     snapshot_id: str
     # Column name to the type it is held as; the columns not named keep theirs.
-    columns: dict[str, DatasetType] = Field(default_factory=dict, max_length=1024)
+    columns: dict[str, DatasetType] = Field(default_factory=dict, max_length=1024, fail_fast=True)
 
 
 class KnowledgeDatasetApproveOutput(BaseModel):

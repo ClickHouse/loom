@@ -1856,7 +1856,7 @@ async def list_by_namespace(
     include_lapsed: bool = True,
     exclude_transcripts: bool = False,
     exclude_memory_types: Sequence[str] = (),
-    exclude_undecided: bool = False,
+    standing_only: bool = False,
     line: ServeLine | None = None,
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
@@ -1879,7 +1879,8 @@ async def list_by_namespace(
                      which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
-      - exclude_undecided: no row that reads undecided, as session start lists
+      - standing_only: no undecided, refuted or set-aside row (`memory_stage.UNDECIDED_SQL`,
+                     `record_kinds.NOT_CURRENT_SQL`), as session start lists
       - line: only rows an automatic surface serves on that line of work
                      (`fact_scope.in_line_sql`); None = every row
 
@@ -1926,8 +1927,9 @@ async def list_by_namespace(
         where.append("(valid_to IS NULL OR valid_to > now())")
         where.append("NOT startsWith(redaction_reason, {anonymized:String})")
         params["anonymized"] = ANONYMIZED_REASON
-    if exclude_undecided:
+    if standing_only:
         where.append("NOT " + memory_stage.UNDECIDED_SQL)
+        where.append("NOT " + record_kinds.NOT_CURRENT_SQL)
     if line is not None:
         where.append(fact_scope.in_line_sql())
         params.update(fact_scope.in_line_params(line))

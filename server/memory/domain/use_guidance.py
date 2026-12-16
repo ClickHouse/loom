@@ -10,7 +10,7 @@ from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
-from server.memory.domain import proposal_review, trust
+from server.memory.domain import proposal_review, record_kinds, trust
 from server.memory.domain.definition_disputes import State
 from server.memory.domain.event_refs import EventFreshness
 from server.memory.domain.provenance import SOURCE_CLASSES
@@ -29,6 +29,10 @@ NextStep = Literal[
 ]
 Reason = Literal[
     "diagnostic_only",
+    # An experiment's evidence or its writer showed this hypothesis wrong.
+    "evidence_refuted",
+    # The team set this aside; it was not shown wrong.
+    "not_pursued",
     "dispute_unresolved",
     "source_recheck_needed",
     "code_recheck_needed",
@@ -194,6 +198,7 @@ def guidance_for_row(
     stage: str = "",
     event_state: str = "not_applicable",
     upstream_state: str = "not_applicable",
+    pursuit: record_kinds.Pursuit = "",
 ) -> UseGuidance:
     """Project facts selected for the served revision. A missing column has unknown coverage,
     except `recheck_at`: a row without it, or that is no longer current, has no recheck
@@ -201,7 +206,8 @@ def guidance_for_row(
     `event_state` is `closed` when an event makes the revision out of date; an event that
     could not be read is `not_applicable`, so it never makes the guidance uncertain.
     `upstream_state` is the row's upstream state (`upstream.notes_for_rows`): `changed`
-    asks for a recheck, `unknown` changes neither the step nor the reasons."""
+    asks for a recheck, `unknown` changes neither the step nor the reasons. `pursuit` is
+    the row's `record_kinds.state_value`: a refuted or set-aside row is inspect-only."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
     source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
@@ -246,7 +252,13 @@ def guidance_for_row(
     if status == "conflicted":
         dispute_state = "unresolved"
     return _decided(
-        source, lifecycle, _review(row), freshness, dispute_state, undecided=stage == "undecided"
+        source,
+        lifecycle,
+        _review(row),
+        freshness,
+        dispute_state,
+        undecided=stage == "undecided",
+        pursuit=pursuit,
     )
 
 
@@ -324,6 +336,7 @@ def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
         guidance.dispute,
         undecided="stage_undecided" in guidance.reasons,
         replaced="document_replaced" in guidance.reasons,
+        pursuit=_pursuit_of(guidance.reasons),
     )
 
 
@@ -341,9 +354,17 @@ def with_dispute(
         state,
         undecided="stage_undecided" in guidance.reasons,
         replaced="document_replaced" in guidance.reasons,
+        pursuit=_pursuit_of(guidance.reasons),
     )
     decided.definition_dispute = detail
     return decided
+
+
+def _pursuit_of(reasons: list[Reason]) -> record_kinds.Pursuit:
+    """The `pursuit` a guidance was decided with, read back from its reasons."""
+    if "evidence_refuted" in reasons:
+        return "refuted"
+    return "set_aside" if "not_pursued" in reasons else ""
 
 
 def _decided(
@@ -355,10 +376,12 @@ def _decided(
     *,
     undecided: bool = False,
     replaced: bool = False,
+    pursuit: record_kinds.Pursuit = "",
 ) -> UseGuidance:
     """The step and its reasons for the projected facts: the first rule that applies decides.
     An `undecided` row adds its reason and leaves the step as the rules decide it; a
-    `replaced` document is to be read again at its replacement."""
+    `replaced` document is to be read again at its replacement; a refuted or set-aside row
+    (`pursuit`) is read, never followed."""
     status, proc = lifecycle.status, lifecycle.procedure_status
     rules: list[tuple[bool, NextStep, Reason]] = [
         (
@@ -367,6 +390,8 @@ def _decided(
             "inspect_only",
             "diagnostic_only",
         ),
+        (pursuit == "refuted", "inspect_only", "evidence_refuted"),
+        (pursuit == "set_aside", "inspect_only", "not_pursued"),
         (dispute_state == "unresolved", "clarify_dispute", "dispute_unresolved"),
         (replaced, "recheck_source", "document_replaced"),
         (
