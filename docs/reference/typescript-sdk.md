@@ -464,9 +464,11 @@ the server sent):
   `headers` that is left out, `undefined` or `null` is no headers, and an object is
   read by its own properties;
 - a request one of whose other headers the runtime's `Headers` refuses is not sent and
-  raises an `input` `LoomError`, not retryable, that names the option to fix
-  (`onBehalfOf`, `idempotencyKey`, `namespace`, else the `headers` option) and holds no
-  header name a caller wrote and no header value;
+  raises an `input` `LoomError`, not retryable, that names the option the value was
+  passed in (a call's `idempotencyKey`, the assistant's `namespace`, else the `headers`
+  option, also for a header written there under a name the SDK builds from another
+  option) and holds no header name a caller wrote and no header value. An `onBehalfOf`
+  the runtime's `Headers` refuses is refused the same way when the transport is built;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store), `auth` when the caller is
   not signed in, else `input`. A sign-in the server or identity provider could not

@@ -21,7 +21,7 @@ import {
   TimeoutError,
 } from "./errors.js";
 import { type SessionCapture, SessionProtectionUnavailable } from "./session-protection.js";
-import type { Transport } from "./transport.js";
+import { checkOptionHeader, type Transport } from "./transport.js";
 
 export const ASSISTANT_ROUTE = "/v1/assistant/chat/completions";
 /** How long one read of an answer waits by default: the answer is silent while one tool
@@ -101,7 +101,11 @@ export interface AssistantChat {
 export function assistantChat(transport: Transport): AssistantChat {
   async function* stream(input: AskInput): AsyncGenerator<AssistantEvent, void, undefined> {
     const body = { stream: true, messages: [...(input.history ?? []), { role: "user", content: input.question }] };
-    const headers: Record<string, string> = input.namespace ? { "X-Loom-Namespace": input.namespace } : {};
+    const headers: Record<string, string> = {};
+    if (input.namespace) {
+      checkOptionHeader("X-Loom-Namespace", input.namespace, "namespace", ASSISTANT_ROUTE);
+      headers["X-Loom-Namespace"] = input.namespace;
+    }
     // One signal for the request: the caller's abort, or no data for `ms`.
     const ms = input.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
     const cut = new AbortController();

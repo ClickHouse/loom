@@ -806,6 +806,17 @@ async def test_a_header_name_a_request_cannot_carry_raises_one_error_and_nothing
     assert said == f"{entry[1]}: not sent: a header name of {entry[2]} is not an HTTP token"
 
 
+@pytest.mark.parametrize("entry", _ENTRIES.values(), ids=_ENTRIES.keys())
+@pytest.mark.parametrize("name", ["Idempotency-Key", "X-Loom-Namespace"])
+async def test_a_header_written_under_a_name_the_sdk_builds_is_refused_naming_where_it_was_passed(
+    entry: tuple[Any, str, str], name: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the refusal of a header a caller or a hook wrote by name names an
+    argument that was not passed, in place of where the header was passed."""
+    said = await _refusal(entry, {name: "made-up-team "}, caplog)
+    assert said == f"{entry[1]}: not sent: a header value of {entry[2]} {_VALUE_RULE}"
+
+
 @pytest.mark.parametrize("key", _REFUSED_KEYS.values(), ids=_REFUSED_KEYS.keys())
 async def test_an_idempotency_key_a_header_cannot_carry_is_refused_naming_the_argument(
     key: Any, caplog: pytest.LogCaptureFixture

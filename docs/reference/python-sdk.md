@@ -616,7 +616,9 @@ whose body has neither, or one the SDK raised itself:
   whose value is not printable ASCII text with no space at either end, is refused before
   anything is sent; a tab is refused anywhere in a value. The refusal is a `LoomError`,
   not retryable, whose `.category` is `input`: that is the field to read, and its
-  `.code` is the base class's. It names the argument to fix, or the `before_post` hook,
+  `.code` is the base class's. It names the argument the header was passed in, or the
+  `before_post` hook, also for a header written there under a name the SDK builds from
+  another argument (`Idempotency-Key`, `X-Loom-Namespace`),
   and holds no header name a caller wrote and no header value. A name or a value given
   as `bytes` is read by the same rule. A `thread_id` or a `msg_id` that a header cannot
   carry goes through `bot.call("conversation.create", ...)` or
