@@ -329,7 +329,7 @@ def _claims(monkeypatch: pytest.MonkeyPatch) -> dict:
     return seen
 
 
-def test_the_flat_roles_are_ranked_once_a_request_whatever_the_namespaces(
+def test_the_role_work_of_a_mint_does_not_grow_with_its_namespaces(
     client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client.grants[(ORG, "team-b", "ops@x")] = Role.ADMIN
@@ -342,8 +342,9 @@ def test_the_flat_roles_are_ranked_once_a_request_whatever_the_namespaces(
     named = [*["clickgap-public", "team-b"] * 20, "clickgap-public"]
     r = _mint(client, _bearer(["org_admin"]), named, roles=roles)
     assert r.status_code == 200, r.text
-    # Above zero: the stand-in is the function the request ranks its roles with.
-    assert one_namespace > 0
+    # At most two rankings a role. Above zero: the stand-in is the function the request
+    # ranks its roles with.
+    assert 0 < one_namespace <= 2 * len(roles)
     assert len(ranked) == one_namespace
 
 
@@ -351,23 +352,28 @@ def test_a_scoped_mint_reads_each_namespaces_own_role_and_ranks_no_flat_role(
     client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client.grants[(ORG, "team-b", "ops@x")] = Role.ADMIN
+    client.grants[(ORG, "team-c", "ops@x")] = Role.ADMIN
     ranked = _rank_reads(monkeypatch)
+    claims = _claims(monkeypatch)
     r = client.post(
         "/v1/admin/token.mint",
         headers=_bearer(["org_admin"]),
         json={
             "name": "scoped",
             "org": ORG,
-            "namespaces": ["clickgap-public", "team-b", "clickgap-public"],
-            "ns_roles": {"team-b": "admin"},
+            "namespaces": ["team-b", "clickgap-public", "team-b", "team-c"],
+            "ns_roles": {"team-c": "admin"},
             "roles": ["viewer", "writer", "admin"] * 10,
         },
     )
     assert r.status_code == 200, r.text
     assert ranked == []
-    # A namespace the map leaves out is asked for as viewer.
-    assert r.json()["ns_roles"] == {"clickgap-public": "viewer", "team-b": "admin"}
-    assert r.json()["namespaces"] == ["clickgap-public", "team-b"]
+    # A namespace the map leaves out is asked for as viewer. One that `namespaces`
+    # repeats, or that the map names too, is listed once, at its first mention.
+    minted = {"team-b": "viewer", "clickgap-public": "viewer", "team-c": "admin"}
+    for held in (claims, r.json()):
+        assert held["ns_roles"] == minted
+        assert list(held["ns_roles"]) == held["namespaces"] == list(minted)
 
 
 def test_a_namespace_named_more_than_once_is_minted_once(
@@ -375,13 +381,13 @@ def test_a_namespace_named_more_than_once_is_minted_once(
 ) -> None:
     client.grants[(ORG, "team-b", "ops@x")] = Role.ADMIN
     claims = _claims(monkeypatch)
-    named = ["clickgap-public", "team-b", "clickgap-public", "team-b"]
+    named = ["team-b", "clickgap-public", "team-b"]
     r = _mint(client, _bearer(["org_admin"]), named, roles=["viewer", "writer", "viewer"])
     assert r.status_code == 200, r.text
     ((_evt, kw),) = client.audit_rows
     # Listed once, at its first mention, and a flat token carries one role.
     for held in (claims, r.json(), client.saved[-1], kw["subject"]):
-        assert held["namespaces"] == ["clickgap-public", "team-b"]
+        assert held["namespaces"] == ["team-b", "clickgap-public"]
         assert held["roles"] == ["writer"]
     assert claims["ns_roles"] is None
 
