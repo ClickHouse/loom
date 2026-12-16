@@ -721,7 +721,8 @@ def _restrict_gears() -> None:
 
 async def _host_round(monkeypatch: pytest.MonkeyPatch) -> None:
     """One round of a host's mirror loop; the first mirror's fetch is where the registry
-    gains the maintainer's restriction."""
+    gains the maintainer's restriction. The two sweeps are left out: each derives the
+    entries itself, to read the errors of that derivation."""
 
     async def fetch_round(git_dir: str, cfgs: list[Any]) -> None:
         _restrict_gears()
@@ -729,6 +730,7 @@ async def _host_round(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mirrors, "_fetch_round", fetch_round)
     monkeypatch.setattr(mirrors, "gc_if_due", _nothing)
     monkeypatch.setattr(mirrors, "sweep", _nothing)
+    monkeypatch.setattr(mirrors, "sweep_caches", _nothing)
     await mirrors.host_round()
 
 
