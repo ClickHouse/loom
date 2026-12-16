@@ -426,18 +426,18 @@ async def mutate[T](
     once. A body equal to the current body is a no-op too: nothing is written and the answer
     carries the revision read. `decide` runs between the read and the write and may wait on
     anything: what it saw is only used if the key is still at the `rev` and `gen` it was read
-    at when the write lands. `before_write` is called before each write is sent, for a caller
+    at when the write lands. The body read is snapshotted before `decide`, so a decision may
+    edit the object it was handed in place: the comparison is against the body as read.
+    `before_write` is called before each write is sent, for a caller
     that must know the write may land from there on whatever the answer."""
     for attempt in range(ATTEMPTS):
         cur = await state.read(key)
+        original = None if cur is None else json.dumps(cur.body, sort_keys=True)
         change = await decide(cur)
         body = change.body
         if body is not None:
             _reject_tombstone_body(body)
-        if body is None or (
-            cur is not None
-            and json.dumps(body, sort_keys=True) == json.dumps(cur.body, sort_keys=True)
-        ):
+        if body is None or (cur is not None and json.dumps(body, sort_keys=True) == original):
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
             before_write()

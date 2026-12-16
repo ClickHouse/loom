@@ -531,6 +531,41 @@ async def test_mutate_treats_an_equal_body_as_a_no_op(
     assert keys.sends == 0
 
 
+async def test_mutate_stores_a_nested_edit_and_its_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision that shallow-copies the body and edits a nested object writes a new body
+    at the next revision; the baseline it is compared against is the body as read."""
+
+    class _Fresh:
+        def __init__(self) -> None:
+            self.rev, self.gen, self.body = 1, "g0", {"nested": {"ready": False}}
+
+        async def read(self, key: str) -> cs.Versioned | None:
+            return cs.Versioned(key, self.rev, self.gen, "w", json.loads(json.dumps(self.body)))
+
+        async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
+            raise AssertionError("the key exists")
+
+        async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
+            assert (rev, gen) == (self.rev, self.gen)
+            self.rev += 1
+            self.body = json.loads(json.dumps(body))
+            return True
+
+    keys = _Fresh()
+
+    async def mark_ready(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is not None
+        body = dict(cur.body)
+        body["nested"]["ready"] = True
+        return cs.write(body, "ok")
+
+    done = await cs.mutate(keys, "f:k", mark_ready)
+    assert done == cs.Done("ok", 2)
+    assert (keys.rev, keys.body) == (2, {"nested": {"ready": True}})
+
+
 async def test_the_sweep_cursor_continues_past_a_live_page_and_across_prefixes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

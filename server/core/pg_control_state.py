@@ -15,6 +15,7 @@ ClickHouse call waits inside one.
 
 from __future__ import annotations
 
+import json
 import secrets
 from typing import Any, Literal
 
@@ -41,7 +42,8 @@ TOMBSTONE_UPDATE = (
 
 
 def _versioned(r: Any) -> Versioned:
-    return Versioned(str(r["key"]), int(r["rev"]), str(r["gen"]), str(r["by"]), dict(r["body"]))
+    body = json.loads(json.dumps(r["body"]))
+    return Versioned(str(r["key"]), int(r["rev"]), str(r["gen"]), str(r["by"]), body)
 
 
 def _reject_tombstone_body(body: dict[str, Any]) -> None:
