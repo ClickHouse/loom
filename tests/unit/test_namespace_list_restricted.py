@@ -4,28 +4,33 @@ The listing leaves out every restricted namespace the restricted gate refuses it
 at viewer, a soft-deleted one and a repository whose rule resolves to approval included.
 The statement leaves them out, so a page holds `limit` rows while more follow and a tag
 only such a namespace carries is answered as a tag no namespace carries. A caller the
-gate admits lists the row with every field. With the restricted set unread the answer
-lists no namespace and `degraded` says so."""
+gate admits lists the row with every field. A call repeated with one idempotency key
+runs the handler again. With the restricted set unread the answer lists no namespace and
+`degraded` says so."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+import server.auth.bearer as bearer_mod
 from server.auth import authz, context, fail_closed, sharing
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.identity.api.models import NamespaceListInput, NamespaceListOutput
+from server.identity.api.ops_namespace import namespace_list as namespace_list_op
 from server.identity.app import namespace
 from server.identity.app import namespace_classification as nc
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.nesting_transports import wire
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -217,6 +222,31 @@ async def test_a_caller_the_gate_admits_lists_it_whole(handler_client: _Recordin
         ["lister", "mem", "vault"],
         ["vic"],
     ]
+
+
+@needs_clickhouse
+def test_a_call_repeated_with_one_idempotency_key_runs_the_handler_again(
+    handler_client: _Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Behind the real router, two tokens of ann send one body under one key. The token
+    that names `vault` lists it; the `*` token, which the restricted gate refuses there,
+    is answered by a run of its own, without `vault`. Each call sends the handler's
+    statement, and no answer is kept for a later call."""
+    served = wire(monkeypatch, [namespace_list_op])
+    monkeypatch.setattr(
+        bearer_mod, "authenticate_token", AsyncMock(side_effect=lambda _token: served.auth)
+    )
+    names_vault, star = _caller("ann", "ann", "vault"), _caller("ann", "*")
+    with_vault = ["ann", "boss", "gil", "lister", "mem", "vault", "vic"]
+
+    for caller, names in ((names_vault, with_vault), (star, _STANDARD)):
+        served.auth = caller
+        handler_client.sent.clear()
+        answer = served.post(namespace_list_op, {"org": "o"}, "one-key")
+        assert answer.status_code == 200, answer.text
+        assert [row["namespace"] for row in answer.json()["rows"]] == names
+        assert len(handler_client.sent) == 1  # the handler's statement, sent for this call
+    assert served.stored == {}
 
 
 @needs_clickhouse

@@ -149,6 +149,8 @@ namespace_list = Operation(
     output_model=NamespaceListOutput,
     handler=handle_namespace_list,
     idempotent=True,
+    # No replay: the answer depends on what the calling token may read.
+    replays=False,
     # The org's namespaces, private ones included, for an org admin; the handler leaves
     # out the collections and the restricted namespaces the caller cannot read. A
     # member uses namespace.list_mine.
