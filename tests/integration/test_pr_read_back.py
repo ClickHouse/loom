@@ -213,7 +213,7 @@ async def _person_deletes(w: World, key: str) -> None:
 
 async def test_enabled_repository_yields_one_undecided_trunk_decision(world: World) -> None:
     """Fails when a PR merged after read-back was turned on is not read into one undecided
-    trunk decision citing it, or the queue keeps its text once read (AC 14)."""
+    trunk decision citing it, or the queue keeps its text once read."""
     from server.memory.domain.decision_schema import PR_SOURCE_TAG, PROPOSED_TAG
 
     result = await _queue_and_read(world, _pr())
@@ -233,8 +233,7 @@ async def test_for_file_labels_it_undecided_and_the_brief_leaves_it_out_until_pi
 ) -> None:
     """Fails when `memory.for_file` serves the row without its undecided label, the review
     brief's rationale read (`decisions_for_paths`) lists it before a person decides it or
-    leaves it out after, or an unverified author's row reads like a member's (N1.18, HLD
-    1.18)."""
+    leaves it out after, or an unverified author's row reads like a member's."""
     from server.memory.app.code_plane_reads import decisions_for_paths
     from server.memory.domain.served_label import UNVERIFIED_PR_PART
 
@@ -288,7 +287,7 @@ async def test_an_edge_write_failing_once_is_repaired_on_the_retry(
 ) -> None:
     """Fails when a read that left its lineage edge unwritten is marked read, is retried
     before its backoff, is not repaired by the retry, or the edited description that stops
-    stating the decision leaves the row (HLD 1.18)."""
+    stating the decision leaves the row."""
     from server.code.store.index import pr_decision_reads
     from server.memory.app import decision_lineage
     from server.memory.store import decision_sources
@@ -340,7 +339,7 @@ async def test_an_edge_write_failing_once_is_repaired_on_the_retry(
 
 async def test_review_count_matches(world: World) -> None:
     """Fails when the listing's count for the maintainer differs from the undecided
-    decisions read back (AC 14, AC 17)."""
+    decisions read back."""
     from server.code.api.models_repos import CodeReposInput
     from server.code.app import index_status
     from server.code.app.repos import handle_code_repos
@@ -355,7 +354,7 @@ async def test_review_count_matches(world: World) -> None:
 
 async def test_reindex_adds_nothing_and_calls_no_model(world: World) -> None:
     """Fails when the same description seen again by the next history pass is queued or
-    read again (AC 15)."""
+    read again."""
     from server.code.app import pr_decision_queue
     from server.code.workers import pr_decisions as worker
 
@@ -369,7 +368,7 @@ async def test_reindex_adds_nothing_and_calls_no_model(world: World) -> None:
 
 async def test_edit_drops_or_flags(world: World) -> None:
     """Fails when an edit that stops stating a decision leaves its undecided row, or drops
-    one a person pinned in place of flagging it (AC 15)."""
+    one a person pinned in place of flagging it."""
     from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
 
     key = _key(_candidate())
@@ -390,7 +389,7 @@ async def test_edit_drops_or_flags(world: World) -> None:
 
 
 async def test_person_delete_holds(world: World) -> None:
-    """Fails when a decision a person deleted is written again after a title edit (AC 15)."""
+    """Fails when a decision a person deleted is written again after a title edit."""
     key = _key(_candidate())
     await _queue_and_read(world, _pr())
     await _person_deletes(world, key)
@@ -400,8 +399,7 @@ async def test_person_delete_holds(world: World) -> None:
 
 
 async def test_only_a_block_writes_nothing(world: World) -> None:
-    """Fails when a description that is only the Loom decisions block reaches the model
-    (AC 16)."""
+    """Fails when a description that is only the Loom decisions block reaches the model."""
     from server.memory.domain import pr_block
 
     block = pr_block.render(
@@ -429,7 +427,7 @@ async def test_only_a_block_writes_nothing(world: World) -> None:
 
 
 async def test_read_back_off_writes_nothing(world: World) -> None:
-    """Fails when a trunk whose read-back is off queues or reads a merged PR (AC 17)."""
+    """Fails when a trunk whose read-back is off queues or reads a merged PR."""
     from server.code.app import pr_decisions_state
     from server.code.domain.pr_decisions import PrDecisionsState
 
@@ -442,7 +440,7 @@ async def test_read_back_off_writes_nothing(world: World) -> None:
 
 async def test_a_deleted_row_read_otherwise_is_not_rewritten(world: World) -> None:
     """Fails when a decision a person deleted comes back under a new key because the next
-    read worded its scenario otherwise and quoted another span of the paragraph (AC 15)."""
+    read worded its scenario otherwise and quoted another span of the paragraph."""
     key = _key(_candidate())
     await _queue_and_read(world, _pr())
     await _person_deletes(world, key)
@@ -463,7 +461,7 @@ async def test_a_deleted_row_read_otherwise_is_not_rewritten(world: World) -> No
 
 async def test_contributor_is_external(world: World) -> None:
     """Fails when a decision read from a PR whose author the forge shows as an outside
-    contributor is served as the team's own (AC 18)."""
+    contributor is served as the team's own."""
     await _queue_and_read(world, _pr(author_association="CONTRIBUTOR"))
     row = await _row(world, _key(_candidate()))
     assert row is not None and row.source_class == "external"

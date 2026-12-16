@@ -206,7 +206,7 @@ def _blank(c: dict[str, Any]) -> bool:
 
 async def test_switch_off_counts_then_ages_out(world: World) -> None:
     """Fails when a PR queued while read-back was on is read after it was turned off, a
-    row is skipped before 7 days, or an aged-out row keeps the PR's text (AC 17)."""
+    row is skipped before 7 days, or an aged-out row keeps the PR's text."""
     world.switch = PrDecisionsState(read_back=False)
     world.queue.add(1, days_ago=1)
     world.queue.add(2, days_ago=8)
@@ -223,7 +223,7 @@ async def test_switch_off_counts_then_ages_out(world: World) -> None:
 
 async def test_too_short_calls_no_model(world: World) -> None:
     """Fails when a description that held only a Loom block or nothing past its title is
-    read by the model (AC 16)."""
+    read by the model."""
     world.queue.add(1, body="Retry with backoff")
     result = await worker.run_pass()
     assert world.read == [] and result.prs_skipped_too_short == 1
