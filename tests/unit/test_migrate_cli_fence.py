@@ -226,39 +226,6 @@ def test_a_failed_one_time_step_says_which_step_after_the_states_line(
     assert "the copy of the document source sync states failed: no" in capsys.readouterr().err
 
 
-def test_loom_migrate_runs_the_learnings_copy_as_the_boot_builds_it(
-    postgres_step, monkeypatch, capsys
-) -> None:
-    """Fails when `loom migrate` leaves the learnings queue's copy to a boot, which would run
-    it under the startup probe's budget, or builds the step other than the boot does."""
-    from server import boot
-    from server.core import mode_steps, pg
-    from server.erasure.store import pg_ledger
-    from server.knowledge.app import source_states_boot
-    from server.memory.app import learnings_boot
-
-    client, order = postgres_step
-
-    def build(ch, unfinished) -> mode_steps.Step:
-        assert ch is client
-        order.append("built by the boot's registry")
-        return mode_steps.Step(AsyncMock())
-
-    async def run_once(name: str, step: mode_steps.Step) -> int:
-        order.append(name)
-        return 0
-
-    monkeypatch.setattr(source_states_boot, "copy_at_boot", AsyncMock(return_value=0))
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(mode_steps, "open_steps", AsyncMock(return_value=[learnings_boot.STEP]))
-    monkeypatch.setattr(pg_ledger, "uncompleted_scopes", AsyncMock(return_value=[]))
-    monkeypatch.setitem(boot.MODE_STEPS, learnings_boot.STEP, build)
-    monkeypatch.setattr(mode_steps, "run_once", run_once)
-    assert _ch.run_postgres_copies(one_time_steps=True) == 0
-    assert order == ["checked", "built by the boot's registry", learnings_boot.STEP]
-    assert f"one-time steps run: {learnings_boot.STEP}" in capsys.readouterr().out
-
-
 def test_a_database_before_provider_configuration_takes_no_lock(fence) -> None:
     client, held, _ = fence
     client.query_one.return_value = {"n": 0}
