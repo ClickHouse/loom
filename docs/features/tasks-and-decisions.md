@@ -565,11 +565,11 @@ Every read serves the decision's `confirmation`
 reason in `review_refusals` and its sentence in `review_refusal_text`. In the memory drawer the decision shows
 **Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** on a meeting or Slack decision,
 **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed action shows
-its sentence, and a participant who may not edit gets **Copy link to this decision**. **Confirm** takes the place of
-**Verify** on every decision that offers review actions, recorded ones included. A meeting or Slack decision with review
-actions is edited only through **Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay
-off it. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these in its drawer. From the command
-line:
+its sentence, and a participant who may not edit gets **Copy link to this decision**, its address for someone who can:
+in the Review queue while it waits there, else in the memory drawer. **Confirm** takes the place of **Verify** on every
+decision that offers review actions, recorded ones included. A meeting or Slack decision with review actions is edited
+only through **Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay off it. A
+[repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these in its drawer. From the command line:
 
 ```bash
 loom review show <memory_id> --namespace eng --save d.json
@@ -584,6 +584,59 @@ A correction changes the decision's text, so the reject after it names the `cont
 
 The [op's page](./memory/history-and-provenance.md#reviewing-a-decision-decisionreview) has the rules and every
 surface.
+
+### Decisions that wait for review
+
+`decision.review_queue` lists the meeting and Slack decisions of a namespace that no person
+has confirmed, newest meeting or conversation first. Each row holds the quote the decision
+was mined from, the turns before and after it, its check flags, its confirmation and the
+review actions the caller may take. A viewer reads it. `total` counts every page and
+`participant_items` the decisions from conversations the caller took part in, matched by
+their verified emails as for a confirm. `participant_mine`, `origin` (`meeting` or `chat`),
+`source`, `has_check_flags` and `needs_evidence` narrow the list, and `include_quotes` adds
+up to five other quotes of each decision.
+
+- **The window.** The list holds the last 30 days by the meeting's or conversation's time
+  (`window_days`). When the first page is empty, `older_total` counts the older decisions
+  that wait, and `window_days: 0` lists every date.
+- **One decision or one meeting.** `memory_key` reads one decision, and `source_uri` the
+  decisions of one meeting or Slack conversation. Send `window_days: 0` with either to
+  find it at any date.
+- **Marked wrong.** `marked_wrong: true` lists the decisions whose mark stands, newest mark
+  first, from every origin: meetings, Slack, documents and recorded decisions. The person
+  who marked one, or a namespace admin, is offered `withdraw`, which reopens it. Only
+  `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply there, and another
+  filter answers 422 `reason=filters`.
+
+A decision leaves the list once a person confirms it or marks it wrong, and once an erasure
+or a removal of its meeting reaches it. A row from a meeting in a namespace the caller
+cannot read keeps the quote's text, speaker and time, and leaves out the meeting's title,
+its link and the turns around the quote. A sensitive decision (`sensitivity` `high`) is
+listed without its outcome, scenario, `content_sha256` and check flags, and without the
+words of its quotes, which usually hold the same words: its quote keeps the speaker, the
+time and the link. Its row refuses each review that names the hash, with reason
+`sensitive`; the decision's read by id, which is audited, serves its text, its hash and
+those reviews. A read that could not decide the actions offers none and names
+`decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+
+In the dashboard the Review queue's **Meetings and chat** tab holds the list, with its
+count ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked
+wrong** switch the view, **All**, **Meetings** and **Slack** the origin, and the chips the
+filters; **Include older than 30 days** lifts the window. While a decision waits, the
+memory drawer's **Unconfirmed** label and **Copy link to this decision** open the tab on
+that decision (`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), whose row offers
+**Show all from** its meeting, the decisions of that meeting at every date (`source_uri` in
+the address). A decision the list leaves out, confirmed or with its meeting gone, keeps a
+plain label, and its Copy link opens it in the memory drawer. A sensitive decision's row
+shows **Sensitive: open it to read**, which opens it in the memory drawer. From the command
+line ([without the
+dashboard](../guides/without-the-dashboard.md#list-the-decisions-that-wait-for-review)):
+
+```bash
+loom review list --namespace eng --mine
+loom review list --namespace eng --key decision:redis --all-dates
+loom review list --namespace eng --marked-wrong
+```
 
 ### Decisions that rest on assumptions
 
@@ -955,6 +1008,16 @@ run is the one approval, an update that empties the block included. An answer th
 block or a description with no room is refused in the dry run as with `--apply`. A block edited by hand is replaced
 only with `--overwrite`. With no open PR for the branch, or on Forgejo or another host, the command prints the block to
 paste into the description.
+
+In a coding session the Claude Code and Codex plugins offer the block after a `gh pr create` or `gh pr edit` of a pull
+request in the session's repository on github.com, once per change of its decisions: the hook calls `decision.pr_block`
+with the PR's changed paths and, when the session's run holds the PR, the run, with no description or branch, and offers
+the block when its `offer_hash` differs from the one stored for the PR in `~/.loom/pr-decisions.json`, the file
+`loom pr decisions --apply` also writes. With no hash stored, an answer with nothing to show is not offered; over a
+stored one, it is offered as the update that empties the block. The offer names the plugin's helper, which applies the
+block as `loom pr decisions` does: with `--apply` on a private repository, and on a public repository, or one whose
+visibility gh does not report, as the dry run whose preview the user approves before the agent runs the apply command
+it prints ([the offer](integrations/claude-code.md#decisions-blocks-in-pull-requests)).
 
 ## Questions
 

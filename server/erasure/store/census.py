@@ -454,6 +454,12 @@ _CENSUS: tuple[Substrate, ...] = (
         "session_briefs.delete",
     ),
     Substrate(
+        "loom.session_brief_marks",
+        UID,
+        "session_briefs.delete",
+        "session_briefs.delete",
+    ),
+    Substrate(
         "loom.memory_exposures",
         UID,
         "memory_exposures.delete",
@@ -884,8 +890,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # The spelling counts are a census row; the other aggregates are not.
     "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
     "code_index.purge": ("loom.code_term_df",),
-    # Who began each still-open run (KeeperMap: ids and user ids, no run text);
-    # dropped beside the runs, not counted.
+    # Who began each still-open run (KeeperMap: ids and user ids, no run text); dropped
+    # beside the runs, not counted. Under the Postgres authority the first boot empties it,
+    # and the claims are deleted by `pg_run_claims.delete`, the step right after this one.
     "agent_runs.delete": ("loom.agent_run_claims",),
     # What a grant, an invitation, a group and the collection tree say about a user
     # as a principal: identifiers, no memory content; rewritten, not counted.

@@ -9,7 +9,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { Table } from "@clickhouse/click-ui/Table";
-import { parseAuditSubject, type AuditEntry } from "../api/audit";
+import { parseAuditSubject, type AuditEntry } from "../api/auditLog";
 import { deleteCopyRule, listCopyRuleRuns, listCopyRules, setCopyRule, type CopyRule } from "../api/copyRules";
 import { NameBadge } from "../components/AgentBadge";
 import { confirmAction } from "../components/ConfirmDialog";

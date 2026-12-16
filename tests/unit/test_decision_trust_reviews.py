@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
 from server.memory.api.models_trust import ReviewEntry
 from server.memory.app import decision_trust
 from server.memory.app.decision_trust import review_versions, trust_fields
@@ -376,6 +377,12 @@ async def test_caller_review_is_the_callers_own_standing_confirmation_edit_or_ma
     reads.records[mid] = [_record(mid, "reject", actor="human:ana")]
     t = await _one(rejected, with_actions=True)
     assert (t.caller_review, t.review_actions) == ("reject", ["withdraw"])
+    # The reads by key and by id declare the mark, so a client typed from their schema
+    # parses the answer that serves it.
+    for model in (MemoryGetOutput, MemoryGetByIdOutput):
+        out = model(found=True)
+        decision_trust.apply_trust(out, t)
+        assert model.model_validate(out.model_dump(mode="json")).caller_review == "reject"
     reads.records[mid] = [_record(mid, "reject", actor="human:ben")]
     assert (await _one(rejected, with_actions=True)).caller_review == ""
 

@@ -260,6 +260,12 @@ External harnesses with loom plugged in live in their own folders:
   session ran: tasks, arms, server settings, measures and decision rule. Committed byte for
   byte; its last line is the SHA-256 of the full text published with the results. The sentences
   of it that its last check found wrong are corrected in `issue_fix_long/preregistration-errata.txt`.
+  `issue_fix_long/preregistration-full.txt` is the full text with the prediction made before the
+  run, `issue_fix_long/tasks.json` the task list, and `issue_fix_long/read.py` prints every
+  figure and verdict from `results/issue_fix_long_sessions.tsv`.
+  `results/issue_fix_long_hook_text.tsv` counts what the plugin's hooks put into each session.
+  `results/issue_fix_long.txt` is the result as the run's own reader printed it.
+  [Protocol](../docs/benchmarks/issue-fix-long.md).
 
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the

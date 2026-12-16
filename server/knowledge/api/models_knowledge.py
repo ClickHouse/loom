@@ -42,6 +42,7 @@ from server.knowledge.api.models_anchors import (
     PartOut,
     ReplacedByOut,
     ReplacesOut,
+    RestsOnOut,
 )
 from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit
 from server.knowledge.api.models_legal_holds import omit_none
@@ -54,6 +55,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
+from server.knowledge.domain.decision_links import ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
 from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
 from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
@@ -328,6 +330,21 @@ _PAST_TIME_GET_FIELDS = (
 )
 
 
+class DecisionChangeOut(BaseModel):
+    """A changed decision the hit's document rests on, as you may know of it.
+
+    It changed after the document was written or last confirmed; key, kind and successor
+    are empty when you cannot read it."""
+
+    # The decision, as <namespace>/decision:<hex>.
+    key: str = ""
+    kind: ChangeKind | Literal[""] = ""
+    # The decision that superseded it, as <namespace>/decision:<hex>; '' when none or
+    # unreadable.
+    successor: str = ""
+    readable: bool
+
+
 class _SearchHit(BaseModel):
     @model_serializer(mode="wrap")
     def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -438,6 +455,9 @@ class _SearchHit(BaseModel):
     # The live document that replaces this one, as you may know of it; read that one
     # instead. Null when none does.
     replaced_by: ReplacedByOut | None = None
+    # The decisions this document rests on that changed since it was written or
+    # confirmed, as you may know of them.
+    decision_changes: list[DecisionChangeOut] = Field(default_factory=list)
     # Where the document's text is changed.
     text_owner: TextOwner | None = None
     # What changed, where to fix the text and what to check, for this hit; '' when
@@ -468,6 +488,9 @@ class _SearchHit(BaseModel):
     # neither, None before its row is read). Not served: they place `discussion`.
     _char_start: int = PrivateAttr(default=-1)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
+    # The recording source whose switch gates the hit's recording link
+    # (`discussion.link_source_of`); None for any other document. Not served.
+    _link_source: tuple[str, str] | None = PrivateAttr(default=None)
     # The document's date a search ordered by date sorted this hit by; not served.
     _dated_at: datetime | None = PrivateAttr(default=None)
     # The document version of the chunk the hit serves: with the date and the address,
@@ -1324,6 +1347,10 @@ class KnowledgeGetOutput(BaseModel):
     # The documents this one replaces, each with who declared it and whether it is still
     # live, as you may know of them; [] when it replaces none, null when not read.
     replaces: list[ReplacesOut] | None = None
+    # The decisions this document rests on, in frontmatter order, as you may know of
+    # them; [] when it names none, null when its marks or its links were not read
+    # (degraded names marks_unread or links_unread) or no parse record holds its text yet.
+    rests_on: list[RestsOnOut] | None = None
     # Whether an agent's change of the document is refused: a person protected it, or a
     # protected prefix of its namespace covers it.
     protected: bool | None = None
@@ -1520,6 +1547,8 @@ class _KnowledgeListEntry(ProjectedRow):
     namespace: str
     source_uri: str
     title: str
+    # The meeting's topic for a transcript whose store names one; '' otherwise.
+    topic: str = ""
     description: str = ""
     tags: list[str]
     ingested_at: datetime

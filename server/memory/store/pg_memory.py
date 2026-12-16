@@ -69,7 +69,7 @@ from server.memory.domain.content_keys import (
     open_row,
 )
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
-from server.memory.domain.memory_types import is_embedded, is_namespace_definition
+from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
     DELETE_CONTENT_KEYS_SQL,
     UNMARKED_CTE,
@@ -114,7 +114,7 @@ log = logging.getLogger(__name__)
 MEMORY_ROW = 1
 SEARCH_DOC = 2
 AUDIT_ROW = 4
-DECISION_RECORD = 8  # a deleted decision's record to retire, once its delete is visible
+DECISION_RECORD = 8  # a deleted kind row's record to retire, once its delete is visible
 OLD_VECTORS = 16  # the vectors of the version a revision that is not embedded replaced
 SEARCHED = MEMORY_ROW | SEARCH_DOC  # the targets a search reads
 
@@ -160,12 +160,9 @@ _FLOAT32_COLS = frozenset({"confidence", "temporal_confidence"})
 def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """A loom.memory row as JSON, at ClickHouse's precision. Postgres text and jsonb
     hold no NUL character, so a row carrying one is refused here, before the commit."""
+    pg.refuse_unstorable(row)
     out: dict[str, Any] = {}
     for col, val in row.items():
-        if pg.unstorable(val):
-            raise ValidationError(
-                f"{col} holds a NUL character or a lone surrogate, which Postgres cannot store"
-            )
         if isinstance(val, datetime):
             val = to_naive_utc_second(val).isoformat()
         elif isinstance(val, UUID):
@@ -1147,9 +1144,10 @@ async def check_policy(conn: Any, generations: Mapping[tuple[str, str], int]) ->
             raise AdmissionMoved(moved)
 
 
-def deleted_decision(row: Mapping[str, Any]) -> bool:
-    """A decision row's tombstone, whose record goes once it is visible."""
-    return row.get("memory_type") == "decision" and row.get("tombstoned_at") is not None
+def deleted_kind_record(row: Mapping[str, Any]) -> bool:
+    """The tombstone of a requirement, hypothesis, experiment or decision row, whose record
+    goes once it is visible."""
+    return row.get("memory_type") in KIND_TYPES and row.get("tombstoned_at") is not None
 
 
 def _batch_indexes(
@@ -1178,7 +1176,7 @@ def _version_delivery_targets(
 ) -> list[int]:
     per_row = [targets] * len(rows) if isinstance(targets, int) else list(targets)
     return [
-        target | (DECISION_RECORD if deleted_decision(row) else 0)
+        target | (DECISION_RECORD if deleted_kind_record(row) else 0)
         for target, row in zip(per_row, rows, strict=True)
     ]
 
@@ -1353,7 +1351,7 @@ async def commit_versions(
 ) -> Committed:
     """Commit `rows` (full loom.memory version rows): heads, revisions with
     `audits[i]` (row i's hash-only loom.audit_log row), deliveries (`targets`: one
-    for every row, or row i's; a deleted decision's also owes DECISION_RECORD), the
+    for every row, or row i's; a deleted kind row's also owes DECISION_RECORD), the
     idempotency key's committed state and the jobs the rows cause (`caused`, enqueued
     after the heads, the lock order), in one transaction.
 
@@ -3231,21 +3229,23 @@ async def erased_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> set
     return {str(r["memory_id"]) for r in rows}
 
 
-async def live_decision_writers(
-    org: str, namespace: str, keys: Sequence[str], *, durable: bool = False
+async def live_kind_writers(
+    org: str, namespace: str, keys: Sequence[str], *, memory_type: str, durable: bool = False
 ) -> list[tuple[str, str, str, str]]:
-    """(memory_key, agent, user_id, session_id) of each live decision head of these keys.
-    `durable` for a record retirement, which acts on a writer's absence (`_read`)."""
+    """(memory_key, agent, user_id, session_id) of each live head of these keys typed
+    `memory_type`, a kind. `durable` for a record retirement, which acts on a writer's
+    absence (`_read`)."""
     keys = [k for k in keys if not pg.unstorable(k)]  # Postgres holds no such key
     if not keys or pg.unstorable(org) or pg.unstorable(namespace):
         return []
     rows = await _read(
         "SELECT memory_key, agent, user_id, session_id FROM loom.memory_current "
         "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[]) "
-        "AND row->>'memory_type' = 'decision' AND row->>'tombstoned_at' IS NULL",
+        "AND row->>'memory_type' = $4 AND row->>'tombstoned_at' IS NULL",
         org,
         namespace,
         keys,
+        memory_type,
         durable=durable,
     )
     return [(r["memory_key"], r["agent"], r["user_id"], r["session_id"]) for r in rows]
@@ -4328,12 +4328,12 @@ def republish_targets(row: Mapping[str, Any], *, is_head: bool) -> int:
     """What a revision ClickHouse may have lost owes again (`loom reconcile`): its memory
     row and audit row; and for the key's head, its search document when it is embedded,
     else the retirement of whatever vectors ClickHouse holds below it (a delete, a
-    redaction, a sensitivity change), and a deleted decision's record."""
+    redaction, a sensitivity change), and a deleted kind row's record."""
     targets = MEMORY_ROW | AUDIT_ROW
     if is_head:
         live = row.get("tombstoned_at") is None and embedded(row)
         targets |= SEARCH_DOC if live else OLD_VECTORS
-        if deleted_decision(row):
+        if deleted_kind_record(row):
             targets |= DECISION_RECORD
     return targets
 

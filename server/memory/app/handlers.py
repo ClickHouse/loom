@@ -74,6 +74,7 @@ from server.memory.domain.delete_marks import delete_version_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.past_time import Verdict
+from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
@@ -99,7 +100,11 @@ log = logging.getLogger(__name__)
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
-from server.memory.domain.memory_types import is_embedded, is_searchable_type  # noqa: E402
+from server.memory.domain.memory_types import (  # noqa: E402
+    KIND_TYPES,
+    is_embedded,
+    is_searchable_type,
+)
 from server.memory.domain.sensitivity import reads_high, value_reads_high  # noqa: E402
 
 
@@ -1598,18 +1603,24 @@ async def _retire_derived(
                 existing.memory_key,
                 error_summary(e),
             )
-    # A decision's record is retired once its writer's row is gone, or decision.chain and
+    # A kind's record is retired once its writer's row is gone, or decision.chain and
     # decision.precedents keep serving the text the writer deleted; under Postgres the
-    # tombstone's publication retires it (`pg_publish.retire_decision_records`).
-    if existing.memory_type == "decision" and not pg.enabled():
+    # tombstone's publication retires it (`pg_publish.retire_kind_records`).
+    if existing.memory_type in KIND_TYPES and not pg.enabled():
         try:
-            await memory_repo.tombstone_decision_records(
-                existing.org, existing.namespace, [existing.memory_key], version=version, ch=ch
+            await memory_repo.tombstone_kind_records(
+                existing.org,
+                existing.namespace,
+                [existing.memory_key],
+                schema=KINDS[existing.memory_type].schema,
+                version=version,
+                ch=ch,
             )
         except Exception as e:  # noqa: BLE001 — the tombstone stands
             log.warning(
-                "%s: decision record not retired for %s: %s",
+                "%s: %s record not retired for %s: %s",
                 op,
+                existing.memory_type,
                 existing.memory_key,
                 error_summary(e),
             )

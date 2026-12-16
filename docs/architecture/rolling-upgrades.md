@@ -2112,7 +2112,7 @@ full stop covers it.
      too; it does not run every recorded redaction again. N-1 needs nothing for a
      record N deleted: its record reads no longer find it. After a rollback N-1
      leaves the records of the redactions it serves.
-     `tests/unit/test_redact_decision_records.py` checks the purge and the replay
+     `tests/unit/test_redact_kind_records.py` checks the purge and the replay
      of a recorded redaction; the mixed-version gate does not check this rule.
 
 113. **The copies a turn names** (`document_ids` on `knowledge.source.worker.stored`):
@@ -6481,16 +6481,32 @@ full stop covers it.
      the release leg's `("*", "retention")` evaluator is N's, and an N-1 leader leaves a
      deferral of that cause waiting. A rollback leaves the tables, which N-1 never reads:
      documents past a retention set by N stay until N runs again
-     ([source governance](source-governance.md)). The mixed-version gate does not check this
-     rule.
+     ([source governance](source-governance.md)). A recording source's `recording_links`
+     is a column of the same controls row: an add with `recording_links` and an update of
+     it wait on the same gate, and N-1 names `recording_links` of an add in
+     `ignored_args` and refuses a links-only update of a recording source with 422
+     `BAD_KIND` (its item plan), which the SDK CLI reports as not changed. The gate
+     opens once every replica runs migration 254, and a build that runs
+     the migration but predates the switch passes it: such a replica serves a stored
+     recording link without reading the switch, and a sync turn it runs neither blanks
+     the links of a source turned off nor adds any, so a link turned off stays readable
+     from it until it is upgraded and the next pass of N blanks the stored links. A
+     reindex or `loom rechunk` such a replica runs over a transcript titled by its topic
+     judges its sections' noise by that title, which can read as dated meeting notes,
+     since it does not judge a recording source's transcript by its sections alone; the
+     next re-chunk by N corrects them.
+     Before a rollback to such a build, turn every source's recording links off and let
+     one sync pass of N run, so no stored link is left for a build that does not check
+     the switch. The mixed-version gate does not check this rule.
 
 335. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names one step,
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names two steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
-     into Postgres jobs. A step may be added only by a release whose upgrade is a full
+     into Postgres jobs (rule 323), and `run_claims_copied`, which copies the run id
+     claims (rule 343). A step may be added only by a release whose upgrade is a full
      stop: a process of the build before it would run sagas while the step copies. N is
      the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
      beside N's first boot.
@@ -6649,6 +6665,93 @@ full stop covers it.
      `test_update_adds_and_removes_a_document_by_its_link`,
      `test_get_if_removed_takes_a_link_to_a_target`) checks N's side; the mixed-version
      gate does not check this rule.
+
+343. **Run id claims in Postgres** (`loom.run_claims`, Postgres migration
+     `058_run_claims.sql`; the one-time step `run_claims_copied`): under the Postgres
+     authority, a `run.begin` that supplies its run id claims it with one
+     `INSERT … ON CONFLICT` into `loom.run_claims`, which returns the holder, and deletes
+     the row once its run row is written; no begin sends a KeeperMap statement, and a
+     Postgres failure answers 503 `POSTGRES_UNAVAILABLE`. Before a process of N serves under
+     the Postgres authority, its boot copies the claims the KeeperMap
+     `loom.agent_run_claims` holds into `loom.run_claims` once, then empties the KeeperMap
+     with `TRUNCATE TABLE IF EXISTS` before it records the step
+     (`server/tasks/app/run_claims_boot.py`); a ClickHouse with no such table copies
+     nothing. N-1 claims in the KeeperMap alone, so the two builds could each give one id to
+     a different user: N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process serves beside it. N's erasure deletes the claims of a user or a namespace
+     with the step `pg_run_claims.delete`. Under the ClickHouse authority N claims in the
+     KeeperMap, as N-1 does, and runs no step. A rollback is the full stop's restore; N-1
+     ignores the table. `tests/unit/test_run_claims_pg.py`,
+     `tests/unit/test_run_claims_boot.py` and `tests/unit/test_run_claims_model.py` check
+     the claims, the copy and its order, and `tests/integration/test_run_claims_pg.py` and
+     `tests/integration/test_run_begin_claims.py` check them on a live Postgres; the
+     mixed-version gate does not check this rule.
+
+344. **Workstream marks and branch history** (`loom.session_brief_marks`, migration
+     `256_session_brief_workstreams.sql`): the migration adds `repo` and `branch` to
+     `loom.session_brief_revisions`, which `session_brief_revisions_mv` fills from the head
+     row every build writes, so N-1's saves fill them too; a revision written before it
+     reads `''`, and N's `session.brief_get` adds the head's own branch and repository. N
+     serves `branches`, `repos`, `closed_at` and `closed_by` on `session.brief_get`, and a
+     first line on a workstream brief; N-1 serves none of them. N writes a mark with
+     `session.brief_close` only once every server is at `BRIEF_MARKS_MIGRATION`
+     (`machines.fleet_at`), since N-1's erasure has no step for the table and would leave a
+     mark behind: before, the op answers 503 `OVERLOADED` `retry_after_s` 30, and N-1
+     answers it 404. N-1 neither reads nor writes marks, so a workstream closed through N
+     reads as open on an N-1 replica. A rollback to N-1 after marks exist leaves them in
+     place, and an erasure N-1 runs then leaves a user's or namespace's marks too, since N-1
+     has no step or census row for the table: run that erasure again once N serves. The
+     revision columns stay unread. The file follows rule 295's numbers rule.
+     `tests/unit/test_brief_marks_migration_constant.py` ties the gate to the file, and the
+     mixed-version gate checks that a save by either build records its branch and that N
+     refuses a close while N-1 serves.
+
+345. **The review queue is served by N only** (`decision.review_queue`; no migration): N
+     serves the op; N-1 answers it as unknown, and `loom review list` against N-1 exits 2
+     naming the op the server does not serve. Until every replica runs migration 251
+     (rule 318's gate), N answers 503 `OVERLOADED` with `retry_after_s` 30, so no list
+     folds review records a replica could not. The Review queue page shows the Meetings
+     and chat tab as unavailable, with no count, while its probe answers 503; a probe an
+     N-1 replica answers shows the tab with no count, and the tab's list shows its error
+     state with Retry. The op reads existing tables and writes nothing: a rollback leaves
+     nothing behind, and no erasure is affected. The mixed-version gate does not check
+     this rule.
+
+346. **Kind state carries through every write** (migration
+     `257_operator_edges_declared_at.sql`, `KINDS_MIGRATION` in
+     `server/memory/domain/record_kinds.py`): the migration adds the nullable
+     `operator_edges.declared_at` column, which N neither writes nor reads and N-1
+     ignores. N keeps a head's tags under `kind-status:`, `kind-status-by:`,
+     `kind-status-on:`, `set-aside:`, `set-aside-on:` and `set-aside-note:` in exact case
+     through `memory.set`, `memory.update`, `memory.update_by_id`, `memory.bulk_set` and
+     `memory.import`, and drops a caller's tag under one of them in any case: a lowercase
+     tag a client stored there on an older build stays on its row, and a mixed-case one is
+     dropped at the row's next write that sets its tags. A `memory.move` writes the
+     destination with the source's tags under those prefixes when the source is a
+     requirement, hypothesis, experiment or decision row, and with none otherwise, so a
+     row its writer already held at the new key keeps none of its own. A move whose
+     source holds such a tag waits for `fleet_at(ch, KINDS_MIGRATION)`: while a live
+     replica predates the migration it answers 503 `OVERLOADED` with `retry_after_s` 30
+     and `retryable` true, and writes nothing. Every later writer of those tags waits for
+     the same gate, since an N-1 write that names tags replaces the row's whole list. N
+     deletes a kind row's record under the row's own schema, on a delete, a tombstone by
+     id and a Postgres delivery (the `DECISION_RECORD` target covers every kind), and
+     `memory.redact` deletes the record of any kind's redacted version; N-1 does both for
+     decisions only. A record under a schema named `requirement`, `hypothesis`,
+     `experiment` or `decision` is that kind's record, whether Loom or a caller
+     registered the schema (`memory.schema.register`): N retires it once a row of that
+     kind at its key is deleted and its own writer has no live row of that kind left
+     there, whoever deleted the row. Loom writes no record of the other three kinds until
+     the gate opens, so N-1 leaves active only the records of a schema a caller
+     registered under one of those names, as before. `memory.consolidate` on N leaves a
+     decision with an active record or such a tag, which an N-1 replica's pass can still
+     merge. **Rollback**: the column stays and is ignored; reserved tags stay and an older
+     build serves them as plain tags, and its `memory.set`, bulk set or update with tags
+     replaces the whole list, so the set-aside tags and note on each kind row it rewrites
+     are lost for good, and a status returns only at the next recompute after the roll
+     forward. `tests/unit/test_kind_state_carry.py` checks each writer and the move, and
+     `tests/unit/test_kinds_migration_constant.py` the gate's migration; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

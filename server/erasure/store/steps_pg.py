@@ -1245,6 +1245,38 @@ async def _held_reports(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str
     return {(str(r["namespace"]), str(r["report_id"])) for r in rows}
 
 
+async def _erase_run_claims(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
+    """The scope's run-id claims out of `loom.run_claims` (`server/tasks/store/pg_run_claims.py`),
+    in one transaction that marks the step. A claim lives only while its begin writes the
+    run row, so a scope holds few."""
+    async with pg.transaction() as conn:
+        if user_id is None:
+            status = await conn.execute(
+                "DELETE FROM loom.run_claims WHERE org = $1 AND namespace = ANY($2::text[])",
+                org,
+                namespaces,
+            )
+        else:
+            status = await conn.execute(
+                "DELETE FROM loom.run_claims WHERE org = $1 AND user_id = $2", org, user_id
+            )
+        await _mark_step(conn, org)
+    return int(str(status).split()[-1])
+
+
+async def delete_pg_run_claims_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    return await _erase_run_claims(org, names, None)
+
+
+async def delete_pg_run_claims_by_user(org: str, user_id: str) -> int:
+    if pg.unstorable((org, user_id)):
+        return 0
+    return await _erase_run_claims(org, None, user_id)
+
+
 async def delete_pg_idempotency(org: str) -> int:
     """The org's replay answers: as loom.idempotency's step, the scope is the org (no
     column names the namespace or the end user). A claim a request in flight holds is
@@ -1397,6 +1429,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
+    "loom.cell_heartbeats": (
+        "each running process's cell, tenancy mode and configuration fingerprint, by instance "
+        "id; no tenant data, and the leader deletes a row an hour past its last beat."
+    ),
     "loom.budget_warning_claims": (
         "the event id and UTC day of each budget warning sent; no content; a claim deletes "
         "its org's rows from before the previous day, and the org's go with it."
@@ -1471,6 +1507,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the users whose content a job's payload carries, by id; no content; deleted with "
         "its job (ON DELETE CASCADE) or by the erasure that scrubs the user's part "
         "(`pg_cell_jobs.delete`)."
+    ),
+    "loom.run_claims": (
+        "the run ids a `run.begin` claimed and the user and session of each, until its run "
+        "row is written; no run text. Deleted by the namespace's or the user's erasure "
+        "(`pg_run_claims.delete`) and with the org."
     ),
     "loom.job_memories": (
         "the memories whose content a job's payload carries, by namespace, id and user; no "
