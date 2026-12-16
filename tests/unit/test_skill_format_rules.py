@@ -151,9 +151,8 @@ _TAG_FLAGS = [
 
 def test_an_emoji_flag_tag_sequence_is_reported_and_any_other_tag_is_refused() -> None:
     for flag in _TAG_FLAGS:
-        files = _body(f"flag {flag} text")
-        assert _codes(files) == set() and _findings(files) == {"format_character"}, ascii(flag)
-        assert _codes(_front(f'license: "MIT {flag}"\n')) == set(), ascii(flag)
+        for files in (_body(f"flag {flag} text"), _front(f'license: "MIT {flag}"\n')):
+            assert _codes(files) == set() and _findings(files) == {"format_character"}, ascii(flag)
         assert sf.label_fault(flag) == "", ascii(flag)
     scotland = _TAG_FLAGS[1]
     for hidden in (

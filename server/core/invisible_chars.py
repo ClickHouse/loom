@@ -136,8 +136,8 @@ def json_literal(
 def export_ranges() -> list[tuple[int, int, str]]:
     """(first, last, class) of every range the rule takes, by first code point. A
     supplementary variation selector is class `vs_after_no_ideograph`: hidden unless an
-    ideograph comes before it. The tag block is class `hidden`, the tags of the flag
-    sequences among it: the ports escape every class alike."""
+    ideograph comes before it. The tag block, flag-sequence tags included, is class
+    `hidden`: the ports escape every class alike."""
     classes: Sequence[tuple[str, Ranges]] = (
         ("hidden", _HIDING),
         ("format", _FORMATTING),
