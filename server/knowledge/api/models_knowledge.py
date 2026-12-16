@@ -21,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
 from server.knowledge.api.models_anchors import (
@@ -1531,7 +1532,7 @@ class KnowledgeListInput(BaseModel):
     # namespace), in its trunk code namespace and every namespace you can read, in place of
     # `namespace` and `namespaces`; an unknown repository lists nothing. '' for no
     # repository filter.
-    repo: str = Field(default="", max_length=256)
+    repo: RepoReference = Field(default="", max_length=256)
     # With stale: only documents whose open mark has this cause: code (their code changed),
     # source (a document they are built from changed) or decision (a decision they rest on
     # changed). 422 cause_needs_stale without stale. Not with `delimiter` or `deleted_only`.

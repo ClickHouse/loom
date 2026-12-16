@@ -575,6 +575,27 @@ On a server without the group operations the section says that this server does 
 serve repository groups yet. The fields, limits and refusals, and `loom repo-group` for
 the same edits from a terminal, are in [repository groups](repository-groups.md).
 
+## How Loom reads a repository reference
+
+Every operation that takes a repository (`repo`, `repos`, `repo_name`, `document_repo`,
+a skill's `source.repo`), `loom decisions extract --repo` and the `--repo` and
+`--source-repo` options of the `loom` commands read the value by one rule. Characters
+that render as nothing are removed wherever they stand and the white space around the
+value is stripped. Then the user info of a URL with a scheme is cut, after any
+remote-helper prefix: the authority up to its last `@` and, where a `:` in the authority
+is followed by anything but a port, the text through the next `@`, so a user info that
+holds a `/`, `?` or `#` is cut whole. Nothing else changes: an `owner/name`, a
+`host/owner/name`, a `repo:<id>`, a code namespace and a local path are read as written,
+and `user@host:path` keeps its login, which names an SSH account. A URL whose port is
+not a number is not the address of a repository and names none once read.
+
+What Loom stores, matches, answers and quotes in a refusal is the value read, and the
+repository id it derives from a remote is the id of that remote without its user info.
+A reference of more than 1,024 characters is refused. Registering a remote is stricter:
+`code.repo.add` and `code.repo.remote_branches` refuse an HTTPS URL with a user name,
+and any URL with a password, a query or a fragment, and take the access token in its
+own field.
+
 ## Failure modes
 
 | Symptom                                                  | Cause and fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |

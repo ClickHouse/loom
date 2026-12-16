@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import dry_run_orgs, run_connected
+from server.code.domain.index.remote import without_user_info
 
 if TYPE_CHECKING:
     from server.code.app.prose_candidates import CodeDiscovery
@@ -95,6 +96,7 @@ def register_decisions_cli(sub: Any) -> None:
     p_ext.add_argument(
         "--repo",
         default="",
+        type=without_user_info,
         help="The repository (owner/name or a remote URL) whose trunk code index resolves "
         "the document's code names; --into says where the rows go",
     )

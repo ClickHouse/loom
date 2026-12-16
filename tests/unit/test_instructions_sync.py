@@ -18,7 +18,7 @@ from server.memory.api.models_instructions import InstructionMarker, Instruction
 from server.memory.api.ops_instructions import _sync_audit_subject, memory_instructions_sync
 from server.memory.app import instruction_hide, instructions
 from server.memory.domain.instruction_lines import NIL_ID, id12, marker_for
-from server.memory.store.instructions import Located, LocateTooBroad, RefRow
+from server.memory.store.instructions import Located, LocateTooBroad, MemoryRef, RefRow
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.clock_fake import ManualClock
@@ -538,6 +538,37 @@ async def test_carried_columns_on_every_write(world: World) -> None:
     await sync(commit=C1, committed_at=T1, markers=[])
     row = world.row(1)
     assert (row.state, row.loaded_by, row.declined_sha8) == ("declined", ("claude-code",), H2)
+
+
+WITH_USER_INFO = "https://ci:made-up@git.example/acme/api.git"
+NAMED = "https://git.example/acme/api.git"
+
+
+async def test_a_repo_name_is_stored_carried_and_answered_without_the_user_info_of_a_url(
+    world: World,
+) -> None:
+    """Fails when a sync stores the user info of the URL sent as `repo_name`, when a sync
+    that sends none carries a stored one forward with its user info, or when a memory
+    read answers a stored ref's `repo_name` with it."""
+    world.memory(1)
+    await sync(commit=C1, committed_at=T1, repo_name=WITH_USER_INFO, markers=[marker(1)])
+    assert world.row(1).repo_name == world.latest()[("P", NIL_ID)].repo_name == NAMED
+
+    world.ref(2, state="present", repo_name=WITH_USER_INFO)
+    await sync(kept=[marker(2, path="")])
+    assert (world.row(2).state, world.row(2).repo_name) == ("kept", NAMED)
+
+    stored = MemoryRef(
+        repo_id="0123456789",
+        repo_name=WITH_USER_INFO,
+        path="AGENTS.md",
+        commit=C1,
+        state="present",
+        content_sha8=H1,
+        declined_sha8="",
+    )
+    answered = instructions._instruction_ref(stored, H1)
+    assert answered.repo_name == NAMED and "made-up" not in answered.model_dump_json()
 
 
 async def test_one_row_per_key_per_insert(world: World) -> None:

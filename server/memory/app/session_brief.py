@@ -27,6 +27,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.auth import machines
+from server.code.domain.index.remote import without_user_info
 from server.core import leases
 from server.core.ch import get_client
 from server.core.datetimes import ago, naive_utc_now, naive_utc_now_ms
@@ -477,7 +478,8 @@ def _next_row(
         session_id=session_id,
         source_sessions=sessions,
         project=meta.project,
-        repo=inp.repo or (live or {}).get("repo", ""),
+        # A stored value is carried forward as the rule reads it, as a sent one is.
+        repo=inp.repo or without_user_info(str((live or {}).get("repo", ""))),
         branch=meta.branch,
         head_sha=meta.head_sha,
         revision=revision,
@@ -762,7 +764,7 @@ async def _listed(
                 updated_at=h["updated_at"],
                 age_seconds=_age(h["updated_at"]),
                 brief_chars=int(h["brief_chars"]),
-                repo=str(h["repo"]),
+                repo=without_user_info(str(h["repo"])),
                 branches_count=len(branches),
                 branches=branches[:_LIST_BRANCHES],
                 repos=repos[:_LIST_REPOS],

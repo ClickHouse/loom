@@ -284,7 +284,7 @@ The sections that describe one file or one symbol of a repository.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `repo` | `str` | The repository's id (10 hex); the request's `repo` as sent when it is unknown. |
+| `repo` | `str` | The repository's id (10 hex); the request's `repo` as read when it is unknown. |
 | `code_namespace` | `str` | Its trunk code namespace; '' when unknown or unreadable. |
 | `rows` | `list[CoveringRow]` | Nearest first: symbol anchors, file anchors, then globs (longest literal prefix first); inside each, marked sections first. |
 | `total` | `int` | Readable covering sections before `limit`. |

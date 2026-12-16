@@ -26,7 +26,7 @@ from dataclasses import replace
 
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import repo_tag, without_user_info
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.memory.api.models_instructions import (
@@ -330,7 +330,8 @@ def _row(
         user_id=hit.user_id,
         session_id=hit.session_id,
         memory_key=hit.memory_key,
-        repo_name=input.repo_name or (carry.repo_name if carry else ""),
+        # A stored name is carried forward as the rule reads it, as a sent one is.
+        repo_name=input.repo_name or (without_user_info(carry.repo_name) if carry else ""),
         path=path or (carry.path if carry else ""),
         content_sha8=sha8,
         state=state,
@@ -615,7 +616,7 @@ def _instruction_ref(r: MemoryRef, sha8: str) -> InstructionRef:
     """One ref as a read shows it; `sha8` is the memory's current hash prefix ('' unknown)."""
     return InstructionRef(
         repo=f"repo:{r.repo_id}",
-        repo_name=r.repo_name,
+        repo_name=without_user_info(r.repo_name),
         path=r.path,
         commit=r.commit,
         state=r.state,  # type: ignore[arg-type]  # present | kept | declined

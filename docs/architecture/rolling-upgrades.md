@@ -7021,6 +7021,40 @@ full stop covers it.
      nothing behind but stops serving those decisions under `reviewed_only`, and no
      erasure is affected. The mixed-version gate does not check this rule.
 
+363. **A repository reference is read without the user info of its URL** (no migration):
+     N reads the `repo`, `repos`, `repo_name`, `document_repo` and `source.repo` an op
+     takes, and `--repo` of `loom decisions extract`, without the user info of a URL
+     with a scheme and without characters that render as nothing (`without_user_info`),
+     and stores, matches, answers and quotes the value read. A replica of N-1 keeps the
+     value as sent, so until every replica runs N a caller that needs the rule sends a
+     reference without user info, as the `loom` commands do. N answers a skill's
+     `origin.source.repo`, a session brief's `repo` and `repos` and an instruction ref's
+     `repo_name` by the rule whichever build stored the row. The stored row keeps what
+     was sent until a brief's next save or a ref's next sync writes the value read, and
+     `session.brief_list`'s `repo` filter matches what the row stores, so a brief whose
+     revision N-1 stored with user info is listed without the filter until a save stores
+     the value read. The id N derives from a remote is the id of the remote read by the
+     rule (`remote_parts`). A configured entry whose stored remote holds a login with an
+     `@` in it (or, in `LOOM_CODE_GIT_REMOTE`, an empty user info, or user info after a
+     remote-helper prefix or a scheme with a digit, `.` or `-`) has that id on N, the id
+     a checkout of that remote sends, and N-1 derives another id for it. With the `@` of
+     the login written `%40` both builds derive one id, so an operator who writes it so
+     before the upgrade sees no change. For any other such entry, the documents the
+     documents leg wrote under the earlier id are retired by its next pass on N, which
+     writes the selected files under the new id; while N-1 and N serve side by side, a
+     pass of N-1 may write them under the earlier id and a pass of N retire them, until
+     every replica runs N. The other rows keyed by the earlier id stay as stored: a
+     `Loom-Run:` trailer marker is written under the new id when the PR history worker
+     ingests the pull request again, a pending run link is not resolved, a run keeps the
+     `repo_id` its begin stored and is found by that id, a namespace's `document_repo`
+     names the repository again once an administrator sets it, a source on the entry's
+     trunk brings its documents to the new `repo:<id>` tag over its next turns, and a
+     document `code.draft_doc` wrote outside the trunk keeps its address while a draft
+     on N is written at the address the remote read by the rule gives. A rollback
+     changes no stored row, and N-1 derives the earlier id for such an entry again.
+     `tests/unit/test_checkout.py` and `tests/unit/test_repo_reference_fields.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

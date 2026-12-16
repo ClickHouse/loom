@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from server.code.domain.index.remote import OptionalRepoReference
 from server.core.input_bounds import ClosedModel
 from server.core.past_time import Coverage
 from server.knowledge.api.models_anchors import DocumentRulesOut
@@ -218,7 +219,7 @@ class NamespaceRegisterInput(BaseModel):
     # The repository this namespace's documents describe when they name none themselves
     # (no `repo:` tag, no `loom-repo:` frontmatter): a repository id, `owner/name` or a
     # remote URL the caller reads. '' clears it; None keeps the stored value.
-    document_repo: str | None = Field(default=None, max_length=256)
+    document_repo: OptionalRepoReference = Field(default=None, max_length=256)
     # Whether names written as code in this namespace's documents become anchors
     # (automatic anchors). None keeps the stored value; a fresh namespace has them on.
     document_auto_anchors: bool | None = None

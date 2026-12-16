@@ -1,5 +1,6 @@
 """`loom decisions extract-pr` (server/cli/decisions.py): what it checks before it calls the
-extractor over one merged PR's description."""
+extractor over one merged PR's description; and the repository `loom decisions extract
+--repo` names, read without the user info of a URL."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from server.code.app import repo_scope
 from server.code.app.index import repo_registry
 from server.code.domain.index import repos
 from server.code.workers import pr_history
-from server.memory.app import pr_decision_extract
+from server.memory.app import decision_extract, pr_decision_extract
 from server.memory.domain import pr_block
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -147,6 +148,40 @@ def test_extract_pr_off_github_and_forgejo_exits_1(
     assert cli._cmd_extract_pr(_args("--apply")) == 1
     assert "acme/shop's PRs are on neither GitHub nor a Forgejo host" in capsys.readouterr().err
     assert stub.forge_reads == 0 and stub.extracted == []
+
+
+def test_extract_reads_a_repo_url_without_its_user_info_and_quotes_it_so(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom decisions extract --repo` hands the extractor the user info of a
+    URL, or quotes it in the refusal for a repository that is not configured."""
+    parser = argparse.ArgumentParser()
+    cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))
+    typed = "https://ci:made-up@git.example/acme/api.git"
+    scope = ["--org", "made-up-org", "--namespace", "docs", "--source-uri", "handbook/a.md"]
+    args = parser.parse_args(["decisions", "extract", *scope, "--repo", typed])
+    assert args.repo == "https://git.example/acme/api.git"
+
+    async def may(org: str, namespace: str, role: Any) -> bool:
+        return True
+
+    asked: list[str] = []
+
+    def no_trunk(org: str, repo: str) -> tuple[str, str]:
+        asked.append(repo)
+        return "", ""
+
+    monkeypatch.setattr(decision_extract, "no_model_error", lambda: "")
+    monkeypatch.setattr(decision_extract, "_may", may)
+    monkeypatch.setattr(repo_scope, "repo_trunk", no_trunk)
+    monkeypatch.setattr(cli, "run_connected", lambda run, **_: asyncio.run(run(None)))
+    assert cli._cmd_extract(args) == 1
+    printed = capsys.readouterr()
+    assert printed.err == (
+        "error: no repository 'https://git.example/acme/api.git' you may read is configured "
+        "in made-up-org\n"
+    )
+    assert asked == ["https://git.example/acme/api.git"] and "made-up@" not in printed.out
 
 
 def test_extract_pr_parses_dry_run_by_default() -> None:

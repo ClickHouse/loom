@@ -15,6 +15,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
@@ -916,7 +917,7 @@ class KnowledgeSourceAddInput(BaseModel):
         "documents for decisions; false writes the documents and mines none. Default true. "
         "A connected or crawl source is mirrored and never mined.",
     )
-    repo: str = Field(
+    repo: RepoReference = Field(
         "",
         max_length=256,
         description="Shared credential only: the repository the source's documents describe "
@@ -1067,7 +1068,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
         description="Worker source only: true pauses it and false resumes it; default "
         "unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source.",
     )
-    repo: str | None = Field(
+    repo: OptionalRepoReference = Field(
         None,
         max_length=256,
         description="Shared source only: the repository its documents describe, as add takes "
