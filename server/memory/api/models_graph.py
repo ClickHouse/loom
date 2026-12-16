@@ -297,8 +297,9 @@ class MemoryLinkInput(BaseModel):
     # The edge's object endpoint (a memory key or an entity string).
     to_key: str
     # Relation verb, canonicalized on write (memory/domain/edge_relations.py):
-    # supports, refutes, tests, depends_on, caused, contradicts, refines,
-    # implements, validates, supersedes, blocks, fixes, derived_from, related_to.
+    # supports, refutes, tests, depends_on, caused, influenced, contradicts,
+    # refines, implements, validates, supersedes, blocks, fixes, derived_from,
+    # precedes, related_to.
     # `refutes` is evidence against to_key and opens no conflict; `contradicts`
     # opens one. Other verbs pass through normalized (`from` is its own verb,
     # not derived_from); an EMPTY relation is stored as related_to and flagged

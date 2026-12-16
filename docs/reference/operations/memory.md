@@ -1630,7 +1630,7 @@ Author an explicit edge between two memories (or two entities).
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `from_key` | `str` | required | Typically memory_keys, but bare entity strings work too; graph_mode SQL treats both endpoints uniformly. |
 | `to_key` | `str` | required | The edge's object endpoint (a memory key or an entity string). |
-| `relation` | `str` | `''` | Relation verb, canonicalized on write (memory/domain/edge_relations.py): supports, refutes, tests, depends_on, caused, contradicts, refines, implements, validates, supersedes, blocks, fixes, derived_from, related_to. |
+| `relation` | `str` | `''` | Relation verb, canonicalized on write (memory/domain/edge_relations.py): supports, refutes, tests, depends_on, caused, influenced, contradicts, refines, implements, validates, supersedes, blocks, fixes, derived_from, precedes, related_to. |
 | `label` | `str` | `''` | Free-text label stored on the edge and returned by memory.provenance. |
 | `explanation` | `str` | `''` | Why this edge exists, in one human-readable sentence, and the concrete observations that support it. |
 | `evidence` | `list[str]` | *(computed)* | Up to 10 supporting observations; each is trimmed to 500 chars, blanks dropped. |

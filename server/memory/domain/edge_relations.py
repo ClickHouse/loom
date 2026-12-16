@@ -12,7 +12,9 @@ not a gate; `related_to` is the honest fallback when nothing sharper fits.
 memories (memory/app/conflicts.mark_peers_conflicted), so an agent-noticed
 contradiction reaches conflicts.list next to the ones loom detects itself.
 `refutes` is evidence against the memory at `to_key` and, unlike `contradicts`,
-opens no conflict: one claim attacks the other, and both stay live.
+opens no conflict: one claim attacks the other, and both stay live. `tests` says
+the memory at `from_key` puts the one at `to_key` to a test, planned or run, and
+states no outcome.
 
 `depends_on` and `derived_from` are watched (`server.memory.domain.upstream`): a
 change of the memory at `to_key` flags the one at `from_key`. So only verbs that
@@ -53,8 +55,10 @@ _SYNONYMS: dict[str, str] = {
     "backs": "supports",
     # refutes
     "refute": "refutes",
+    "refuted_by": "refutes",
     # tests
     "test": "tests",
+    "tested_by": "tests",
     # depends_on
     "depend_on": "depends_on",
     "requires": "depends_on",
@@ -149,6 +153,8 @@ _REVERSED: frozenset[str] = frozenset(
     {
         "blocked_by",
         "contradicted_by",
+        "refuted_by",
+        "tested_by",
         "verified_by",
         "influenced_by",
         "preceded_by",

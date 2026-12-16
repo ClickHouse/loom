@@ -6448,13 +6448,18 @@ full stop covers it.
 
 333. **`refutes` and `tests` are canonical relations, and `refutes` opens no conflict**
      (no migration): N stores a `memory.link` with `refutes` or `refute` as `refutes` and
-     with `tests` or `test` as `tests`, from `from_key` to `to_key`, and opens a conflict
-     only for `contradicts`. A `refutes` link an N-1 replica serves is stored as
-     `contradicts` and opens a conflict between two live memories, which waits for a
-     person as any other does. N-1 reads a `refutes` edge N wrote as a verb it does not
-     map, as it reads any other. Edges written as `refutes` before N stay `contradicts`.
-     A rollback leaves the `refutes` edges, which N-1 reads the same way. The
-     mixed-version gate does not check this rule.
+     with `tests` or `test` as `tests`, from `from_key` to `to_key`, and `refuted_by` and
+     `tested_by` as the same relations from `to_key` to `from_key`. It opens a conflict
+     only for `contradicts`. An N-1 replica stores `refutes` as `contradicts`, which
+     opens a conflict between two live memories that waits for a person as any other
+     does, and stores `refute`, `test`, `refuted_by` and `tested_by` each as itself. N-1
+     reads an edge N wrote as it reads any other relation. A tombstone reaches only the
+     relation the build serving it stores: one an N-1 replica serves for `refutes` leaves
+     N's `refutes` edge live. An edge stored as `contradicts` for `refutes`, before N or
+     by an N-1 replica, stays `contradicts` and is rescinded with a `contradicts`
+     tombstone; one N-1 stored under its other four verbs cannot be rescinded through N,
+     which folds each onto `refutes` or `tests`. A rollback leaves the `refutes` and
+     `tests` edges. The mixed-version gate does not check this rule.
 
 ## What checks them
 
