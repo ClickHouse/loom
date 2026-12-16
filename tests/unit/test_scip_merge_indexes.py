@@ -855,3 +855,38 @@ def test_merge_dedupes_external_symbols_on_the_raw_payload(tmp_path: Path) -> No
         "scip-typescript npm lodash 1.0.0 `index.d.ts`/",
         "scip-typescript npm react 1.0.0 `index.d.ts`/",
     ]
+
+
+def test_merge_keys_external_symbols_on_the_payload_bytes(tmp_path: Path, monkeypatch) -> None:
+    """A part's payload is a memoryview slice of the mmap, and only a read-only
+    byte view is hashable: the same slice of a *writable* mapping raises in
+    `setdefault` before the merge can write the index. The key is the payload
+    bytes, so a part read through a writable mapping merges the way one read
+    read-only does — the dedupe cannot ride on a property of the buffer."""
+    import mmap as _mmap
+    import os as _os
+
+    scip_pb2 = _scip_pb2()
+    idx = scip_pb2.Index()
+    idx.metadata.project_root = "file:///repo"
+    for name in ("lodash", "react"):
+        idx.external_symbols.add().symbol = f"scip-typescript npm {name} 1.0.0 `index.d.ts`/"
+    part = tmp_path / "part.scip"
+    part.write_bytes(idx.SerializeToString())
+    out = tmp_path / "merged.scip"
+
+    def _writable_mapping(index_path: str):
+        """The part as a memoryview over a read-write mmap of the same file."""
+        with open(index_path, "r+b") as fh:
+            if _os.fstat(fh.fileno()).st_size == 0:
+                return b""
+            return memoryview(_mmap.mmap(fh.fileno(), 0))
+
+    monkeypatch.setattr(_MOD, "_read_index", _writable_mapping)
+    _MOD.merge_indexes([part, part], out)
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    assert [s.symbol for s in merged.external_symbols] == [
+        "scip-typescript npm lodash 1.0.0 `index.d.ts`/",
+        "scip-typescript npm react 1.0.0 `index.d.ts`/",
+    ]

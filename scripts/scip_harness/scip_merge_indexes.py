@@ -190,10 +190,15 @@ def merge_indexes(
                     if project is None or _keeps(project, rel, owners):
                         documents[raw] = payload
                 elif field == _EXTERNAL_SYMBOL:
-                    # Key on the raw payload, the way documents key on the raw
+                    # Key on the payload bytes, the way documents key on the raw
                     # path: every member's part names the same external symbol
-                    # byte for byte, and the merge keeps the first copy.
-                    external_symbols.setdefault(payload, payload)
+                    # byte for byte, and the merge keeps the first copy. The
+                    # payload is a memoryview slice of the mmap, and a memoryview
+                    # is hashable only while it stays a read-only byte view — a
+                    # property of the buffer, not of the record. The key copies
+                    # the bytes (one copy per distinct symbol); the kept value
+                    # stays the view, written out byte for byte.
+                    external_symbols.setdefault(bytes(payload), payload)
         except ValueError as e:
             raise SystemExit(f"{path}: corrupt part: {e}") from e
         has_payload = True
