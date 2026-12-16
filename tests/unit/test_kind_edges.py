@@ -22,7 +22,7 @@ async def test_an_edge_written_again_keeps_its_declaration(monkeypatch: pytest.M
         written.extend(rows)
 
     monkeypatch.setattr(ops, "link_edge", link_edge)
-    stored = {
+    live = {
         ("up/a", "depends_on"): {"declared_at": DECLARED},
         ("up/b", "depends_on"): {"declared_at": None},
         ("up/c", "derived_from"): {"declared_at": DECLARED},
@@ -38,7 +38,7 @@ async def test_an_edge_written_again_keeps_its_declaration(monkeypatch: pytest.M
         evidence=["decision.record"],
         confidence=1.0,
         run_id="-",
-        stored=stored,
+        live=live,
     )
     assert failed == {}
     declared = {r["to_key"]: r["declared_at"] for r in written}

@@ -58,12 +58,15 @@ async def _link(namespace: str, **fields: Any) -> Any:
 
 
 async def _edge(namespace: str, from_key: str = DECISION) -> dict[str, Any]:
-    """The stored `depends_on` edge from `from_key` to the assumption, as FINAL reads it."""
+    """The stored `depends_on` edge from `from_key` to the assumption, as FINAL reads it,
+    with every column `ops.edge_row` writes but the edge's key."""
     from server.core.ch import get_client
 
     rows = await get_client().query_all(
         """
-        SELECT created_at, declared_at, tombstoned_at FROM loom.operator_edges FINAL
+        SELECT label, explanation, evidence, confidence, weight, author, run_id, created_at,
+               tombstoned_at, declared_at
+        FROM loom.operator_edges FINAL
         WHERE org = {org:String} AND namespace = {ns:String} AND from_key = {key:String}
           AND to_key = {to:String} AND relation = 'depends_on'
         """,
@@ -86,26 +89,50 @@ async def test_a_reaffirm_a_relink_and_a_move_keep_the_first_declaration(ns: str
     from server.memory.api.models_move import MemoryMoveInput
     from server.memory.app.move import handle_memory_move
 
-    await _link(ns)
+    await _link(ns, explanation="the balance update takes row locks", evidence=["pr:41"])
     first = await _edge(ns)
     declared = first["declared_at"]
     # Declared to the microsecond at the write, whose time is stored to the second.
     assert declared is not None and declared.replace(microsecond=0) == first["created_at"]
+    assert first == {
+        "label": "",
+        "explanation": "the balance update takes row locks",
+        "evidence": ["pr:41"],
+        "confidence": 1.0,
+        "weight": 1.0,
+        "author": "",
+        "run_id": "-",
+        "created_at": first["created_at"],
+        "tombstoned_at": None,
+        "declared_at": declared,
+    }
     await asyncio.sleep(1.1)
     assert (await _link(ns, reaffirm=True)).watches_upstream
     reaffirmed = await _rewritten(ns, first)
-    assert reaffirmed["declared_at"] == declared
+    assert reaffirmed == {**first, "created_at": reaffirmed["created_at"]}
     await asyncio.sleep(1.1)
-    await _link(ns, explanation="the lock order still rests on it")
-    assert (await _rewritten(ns, reaffirmed))["declared_at"] == declared
+    # A plain re-link writes the caller's fields beside the stored declaration.
+    await _link(ns, explanation="the lock order still rests on it", confidence=0.75, run_id="r2")
+    relinked = await _rewritten(ns, reaffirmed)
+    assert relinked == {
+        **first,
+        "explanation": "the lock order still rests on it",
+        "evidence": [],
+        "confidence": 0.75,
+        "run_id": "r2",
+        "created_at": relinked["created_at"],
+    }
 
     out = await handle_memory_move(
         MemoryMoveInput(org=ORG, namespace=ns, agent=AGENT, from_key=DECISION, to_key=RENAMED)
     )
     assert [e.to_key for e in out.edges_carried] == [ASSUMPTION]
-    assert (await _edge(ns, RENAMED))["declared_at"] == declared
+    # The copy keeps the edge's write time; the removal at the old key is written now.
+    assert await _edge(ns, RENAMED) == relinked
     removed = await _edge(ns)
-    assert removed["tombstoned_at"] is not None and removed["declared_at"] == declared
+    at = removed["created_at"]
+    assert at >= relinked["created_at"]
+    assert removed == {**relinked, "created_at": at, "tombstoned_at": at}
 
 
 async def test_a_relink_of_a_removed_edge_declares_it_again(ns: str) -> None:

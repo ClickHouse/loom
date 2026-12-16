@@ -58,7 +58,7 @@ _TICK: Final = timedelta(microseconds=1)
 class Edge:
     """One `loom.operator_edges` row. `written_at` is its `created_at`, in whole seconds;
     `declared` is when the edge was first declared, to the microsecond, and None for an
-    edge written without one (by an older build, or as a session's `precedes` order)."""
+    edge written without one (by an older build)."""
 
     from_key: str
     to_key: str

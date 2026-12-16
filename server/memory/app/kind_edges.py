@@ -71,12 +71,12 @@ async def link_structural(
     evidence: list[str],
     confidence: float,
     run_id: str,
-    stored: Mapping[tuple[str, str], Mapping[str, Any]],
+    live: Mapping[tuple[str, str], Mapping[str, Any]],
 ) -> dict[str, BaseException]:
     """Write a `relation` edge from `key` to each of `keys`, explained by
     `explanation(<to key>)`; the failed ones, each with its error, logged under `op`. An
-    edge live in `stored` (the live stored edges out of `key` by `(to_key, relation)`)
-    keeps when it was declared, as a re-link of it through `memory.link` does."""
+    edge in `live` (the live stored edges out of `key` by `(to_key, relation)`, never a
+    removed one) keeps when it was declared, as a re-link of it through `memory.link` does."""
     from server.memory.app.ops import edge_author, edge_row, link_edge
 
     author = edge_author()
@@ -94,8 +94,8 @@ async def link_structural(
             run_id=run_id,
         )
         row = edge_row(link, key, to_key, relation, author)
-        if (live := stored.get((to_key, relation))) is not None:
-            row["declared_at"] = live["declared_at"]
+        if (edge := live.get((to_key, relation))) is not None:
+            row["declared_at"] = edge["declared_at"]
         try:
             await link_edge(row)
         except Exception as e:  # noqa: BLE001 — every key is tried; the call fails after

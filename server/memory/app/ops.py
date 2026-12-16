@@ -693,8 +693,8 @@ def edge_row(
         "run_id": (input.run_id or "-").strip() or "-",
         "created_at": now,
         "tombstoned_at": now if input.tombstone else None,
-        # Last, as `operator_edges.watched_edge_rows` reads it: a copy of a stored edge
-        # spreads that row, and an insert takes its columns from its first row.
+        # `operator_edges.watched_edge_rows` selects every column written here: a copy of a
+        # stored edge spreads its row, and a column left out would be written as its default.
         "declared_at": now,
     }
 

@@ -234,7 +234,7 @@ def _copied(
     """The stored edge written again to `to_key` with a new write time, as a tombstone when
     `tombstone`, its other fields, its declaring author and its declaration time kept."""
     now = naive_utc_now()
-    # In the column order `ops.edge_row` writes: the stored columns are read in it.
+    # `stored` holds every column `ops.edge_row` writes (`watched_edge_rows`).
     return {
         "org": row["org"],
         "namespace": row["namespace"],
@@ -247,8 +247,9 @@ def _copied(
 
 async def plan_link(row: dict[str, Any], *, reaffirm: bool, successor_key: str | None) -> LinkPlan:
     """What a `memory.link` of a watched relation, or a re-affirm, writes and answers: the
-    caller's edge `row` as it stands, or under `reaffirm` the stored edge copied. Raises
-    the refusals that need the stored edges."""
+    caller's edge `row`, which keeps a live stored edge's `declared_at` (set in place), or
+    under `reaffirm` the stored edge copied. Raises the refusals that need the stored
+    edges."""
     org, namespace = row["org"], row["namespace"]
     from_key, to_key, relation = row["from_key"], row["to_key"], row["relation"]
     if reaffirm and relation not in WATCHED:
@@ -431,7 +432,7 @@ class DependsOnCheck:
     restated: bool = True
     unknown: tuple[str, ...] = ()
     not_live: tuple[NotLive, ...] = ()
-    stored: Mapping[EdgeKey, dict[str, Any]] = field(default_factory=dict)
+    live: Mapping[EdgeKey, dict[str, Any]] = field(default_factory=dict)
 
     def settled(self) -> list[SettledNote]:
         """What the record cleared once written: the row's notes only when its text is
@@ -476,7 +477,7 @@ async def check_depends_on(
         restated=not mine or not mine.notes or await _restates(org, namespace, mine, statement),
         unknown=tuple(k for k, r in rows.items() if not r.written),
         not_live=tuple(g for g in gone if g is not None),
-        stored=_by_edge(live),
+        live=_by_edge(live),
     )
 
 

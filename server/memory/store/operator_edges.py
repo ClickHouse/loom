@@ -113,7 +113,7 @@ async def counted_edges(
 
 
 # Every stored column of the watched edges out of one key, for an edge write that copies a
-# stored edge (a re-affirm, a re-point, a move), in the order `ops.edge_row` writes them.
+# stored edge (a re-affirm, a re-point, a move), with every column `ops.edge_row` writes.
 _WATCHED_EDGE_ROWS_SQL = """
         SELECT from_key, to_key, relation, label, explanation, evidence, confidence, weight,
                author, run_id, created_at, tombstoned_at, declared_at

@@ -6848,16 +6848,17 @@ full stop covers it.
      `memory.link`, `decision.record` and `memory.move`: the write time for an edge with
      no live stored row and for an edge no note watches (a relation other than
      `depends_on` and `derived_from`, or a run reflection's edge), and the stored value
-     for a re-affirm, a re-point, a re-link of a live watched edge, a `decision.record`
-     that writes its `depends_on` edge again and a move's copies, so an edge stored
-     without one keeps none. N reads the column with every watched edge, and no note
-     reads it, so both builds raise and settle the same notes. N-1 writes no value: an
-     edge an N-1 replica writes, re-affirms or moves holds NULL from then on. The session
-     `precedes` edges hold NULL on both builds. **Rollback**: the column stays and is
-     ignored, and the values N wrote stay. `tests/unit/test_upstream_notes.py`,
-     `tests/unit/test_memory_move.py`, `tests/unit/test_kind_edges.py` and
-     `tests/integration/test_edge_declared_at.py` check the writes; the mixed-version gate
-     does not check this rule.
+     for a re-affirm, a re-point, a re-link or a removal of a live watched edge, a
+     `decision.record` that writes its `depends_on` edge again and a move's copies and
+     removals, so an edge stored without one keeps none. N reads the column with every
+     watched edge, and no note reads it, so both builds raise and settle the same notes.
+     N-1 writes no value, so an edge an N-1 replica writes, re-affirms or moves holds NULL
+     until an N write declares it: the next write of an edge no note watches, or a re-link
+     after a removal. The session `precedes` edges hold NULL on both builds.
+     **Rollback**: the column stays and is ignored, and the values N wrote stay.
+     `tests/unit/test_upstream_notes.py`, `tests/unit/test_memory_move.py`,
+     `tests/unit/test_kind_edges.py` and `tests/integration/test_edge_declared_at.py`
+     check the writes; the mixed-version gate does not check this rule.
 
 ## What checks them
 
