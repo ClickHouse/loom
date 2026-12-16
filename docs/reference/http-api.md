@@ -302,14 +302,17 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   included.
 - An idempotent replay is looked up only after authorization and policy admit
   the call, so a stored answer never reaches another principal.
-- The history policy of a call addressed by a row's id, and of a copy into a
+- The history policy step of this sequence judges a call by the rules of the
+  namespace the role gate checked the caller's role on, and of no other. The
+  history policy of a call addressed by a row's id, and of a copy into a
   namespace, runs in its handler for the namespace that holds the row (the one the
   copy writes to), after the handler's own check of the caller on it. So does that
   of `code.why`, `code.catch_up` and `code.draft_targets`, for the code namespace
   the handler reads: the trunk of the repository the call names, or for `code.why`
   and `code.catch_up` the branch namespace of that repository the call names.
-  `audit.list` of a namespace is judged once, for the namespace it names. The
-  refusal is the same `403 POLICY_FORBIDDEN`.
+  `audit.list` of a namespace and `memory.verify` by key are judged in their
+  handler, for the namespace they name, and `code.draft_doc` for the namespace it
+  writes to. The refusal is the same `403 POLICY_FORBIDDEN`.
 - A rate limiter or traffic classifier that fails lets the request through and
   logs the failure: an outage of that machinery degrades fairness, not
   availability.

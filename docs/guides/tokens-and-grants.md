@@ -667,8 +667,9 @@ classification cannot be read, access is denied.
   handler has admitted the caller there and before the answer: `memory.get_by_id`,
   `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id,
   `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, and
-  `erasure.status` of the erasure of a namespace or of a session. `memory.copy_to` and
-  `memory.cross_promote` write one for the namespace they write to. Of the ops whose
+  `erasure.status` of the erasure of a namespace or of a session. `memory.copy_to`,
+  `memory.cross_promote` and `code.draft_doc` write one for the namespace they write
+  to. Of the ops whose
   namespace only their handler checks, `memory.verify` by key and `audit.list` write one
   for the namespace they name, and `code.why`, `code.catch_up` and `code.draft_targets`
   for the code namespace they read. Such a call writes one row for each of these
@@ -676,11 +677,12 @@ classification cannot be read, access is denied.
   namespace holds writes none. A call its handler admitted there writes the row whether
   it is then served, fails, or is refused by a [history policy](#add-history-policy)
   rule of that namespace, as a call does that names a namespace the role gate checks.
-  `memory.verify`, `decision.review`, `audit.list`, `code.why`, `code.catch_up` and
-  `code.draft_targets` are judged first, before their handler's check, by the rules of
-  the namespace the call names, or of its default when it names none, and one a rule
-  refuses there writes none. A call answered from a stored idempotent result runs no
-  handler and writes none from a handler's check.
+  The rules of a namespace the role gate does not check judge a call only once its
+  handler's check has admitted the caller there: `memory.verify` by key, `audit.list`,
+  `code.why`, `code.catch_up`, `code.draft_targets` and `code.draft_doc` that such a
+  rule refuses write the row, as a call by a row's id does, and one its handler does
+  not admit is judged by no rule and writes none. A call answered from a stored
+  idempotent result runs no handler and writes none from a handler's check.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller
   who passes the four checks at `admin`.
@@ -740,10 +742,11 @@ Enforcement is off unless `LOOM_POLICY_MODE` turns it on. `policy.set`, `policy.
 A policy rule restricts what a caller may do based on its own recent history in
 `loom.agent_events`, evaluated at call time after the role check. Rules are per
 `(org, namespace)` and can only take permission away. They judge a call addressed by a
-row's id, a copy into the namespace, and `code.why`, `code.catch_up` and
-`code.draft_targets` of a repository whose trunk the namespace is, as they judge a call
-that names the namespace: once the handler has found the row and admitted the caller on
-its namespace ([history policies](../features/tasks-and-decisions.md#history-policies)).
+row's id, a copy into the namespace, `code.draft_doc` into the namespace, and `code.why`,
+`code.catch_up` and `code.draft_targets` of a repository whose trunk the namespace is, as
+they judge a call that names the namespace: once the handler has found the row and
+admitted the caller on its namespace
+([history policies](../features/tasks-and-decisions.md#history-policies)).
 
 - `effect: "forbid"` denies when the condition holds (`count_within 1h memory.set gte 200`
   is a durable, cross-replica per-agent rate limit).

@@ -7374,6 +7374,22 @@ full stop covers it.
      its `code.repos` and `code.index_status` serve it. A rollback keeps the value, which
      N-1 reads as above. The mixed-version gate does not check this rule.
 
+383. **History rules and the ledger row of an op whose namespace only its handler
+     checks** (no migration, no stored form, no statement): N asks the history rules of
+     a namespace the role gate does not check in the op's handler, once the handler has
+     admitted the caller on it, and not at the transports' gate: for `memory.verify` by
+     key and `audit.list` the namespace the call names, for `code.why`, `code.catch_up`
+     and `code.draft_targets` the code namespace the call reads, and for
+     `code.draft_doc` the namespace it writes to. N files the ledger row of a call to
+     such an op under no namespace until then, a call refused before the gate admitted
+     it included, and files the row of `code.draft_doc` in the namespace it writes to
+     once its handler has admitted the caller as a writer there. N's row that no check
+     placed in a namespace keeps none of its answer's names. A call is judged and filed
+     by the build of the replica it reaches, so this holds for every call once every
+     replica runs N. The ledger rows and decision rows are ordinary ones: a rollback
+     needs no step. `tests/unit/test_unchecked_namespace_admission.py` checks N's side,
+     and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

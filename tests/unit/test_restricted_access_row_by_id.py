@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -34,7 +35,7 @@ import server.identity.app.namespace_classification as nc
 import server.memory.store as memory_repo
 from server.auth import authz
 from server.auth.jwt import AuthInfo
-from server.code.app import repo_scope
+from server.code.app import draft_doc, repo_scope
 from server.core import request_work
 from server.core.errors import register_exception_handler
 from server.identity.app import policy_gate
@@ -78,6 +79,7 @@ _GET_BY_ID = OPERATIONS_BY_NAME["memory.get_by_id"]
 _VERIFY = dataclasses.replace(OPERATIONS_BY_NAME["memory.verify"], audit=False)
 _APPLY = OPERATIONS_BY_NAME["memory.apply_everywhere"]
 _AUDIT_LIST = OPERATIONS_BY_NAME["audit.list"]
+_DRAFT_DOC = dataclasses.replace(OPERATIONS_BY_NAME["code.draft_doc"], audit=False)
 
 # `_MID` is held by `n`, which is restricted; no namespace holds `_UNHELD`.
 _PLAIN = "44444444-4444-4444-4444-444444444444"  # held by `home`, which is not restricted
@@ -279,7 +281,15 @@ def _serve(monkeypatch: pytest.MonkeyPatch, *, own_code_reads: bool = False) -> 
         for name in _CODE_READS
     }
     _stores(monkeypatch, _head)
-    served_ops = [*ops.values(), *code.values(), _GET_BY_ID, _VERIFY, _APPLY, _AUDIT_LIST]
+    served_ops = [
+        *ops.values(),
+        *code.values(),
+        _GET_BY_ID,
+        _VERIFY,
+        _APPLY,
+        _AUDIT_LIST,
+        _DRAFT_DOC,
+    ]
     wired = wire(monkeypatch, served_ops)
     _access_checks(monkeypatch, audit)
     register_exception_handler(wired.app)
@@ -614,6 +624,69 @@ def test_an_op_whose_handler_admits_the_caller_on_the_namespace_it_names_leaves_
     _sign_in(env, monkeypatch, _token(role=Role.WRITER))
     rows = _left(env, op, body, transport)
     _is_the_row_of(env, rows, op, transport)
+
+
+_REFUSED_IN_THE_HANDLER = [case for case in _NAMING if case[0] is not _APPLY]
+
+
+@pytest.mark.parametrize(
+    ("op", "body", "transport"),
+    _REFUSED_IN_THE_HANDLER,
+    ids=[f"{op.name}-{t}" for op, _, t in _REFUSED_IN_THE_HANDLER],
+)
+def test_an_op_whose_handler_admits_the_caller_leaves_the_row_when_a_history_rule_refuses_it(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, op: Operation, body: dict[str, Any], transport: str
+) -> None:
+    """Fails when `audit.list` or `memory.verify` by key naming the restricted namespace,
+    refused by a history rule of that namespace, leaves another number of rows for it than
+    one, or another row than a call by key leaves under the op's own name; or when the
+    rules of the namespace are asked before the handler's check has admitted the caller
+    there: the role gate checks the namespace of neither op."""
+    _sign_in(env, monkeypatch, _token(role=Role.WRITER))
+    expected = {**_by_key_row(env, transport), "op": op.name}
+    asked = _a_rule_that_denies_in(monkeypatch, "o", "n")
+    assert _left_refused(env, op, body, transport) == [expected]
+    assert asked == [(op.name, "-"), (op.name, "n")]
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize("named", ["sealed", ""])
+def test_a_draft_leaves_the_row_of_the_restricted_namespace_it_writes_to(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, named: str, transport: str
+) -> None:
+    """Fails when `code.draft_doc`, run by its own handler, leaves another number of rows
+    than one for the restricted namespace it writes to (the one it names, else the
+    repository's trunk) once its writer check has admitted the caller there, another row
+    than a call by key naming that namespace leaves under the op's own name, or a row for
+    the trunk it only reads. The index holds no head here, so the call ends 409 after the
+    check, and a call that fails after its check leaves the row."""
+
+    async def _ready(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def _nothing(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    cfg = SimpleNamespace(git_remote="", repo="acme/app")
+    monkeypatch.setattr(repo_scope, "repo_for_namespace", lambda _org, _namespace: cfg)
+    monkeypatch.setattr(draft_doc.machines, "fleet_at", _ready)
+    monkeypatch.setattr(repo_scope, "anchor_targets", _nothing)
+    monkeypatch.setattr(draft_doc, "index_as_of", _nothing)
+    monkeypatch.setattr(draft_doc.document_rules, "review_actor", lambda: "human:alice")
+    monkeypatch.setattr(draft_doc, "_model", lambda: None)
+    _sign_in(env, monkeypatch, _token(role=Role.WRITER))
+    expected = {**_by_key_row(env, transport), "op": _DRAFT_DOC.name, "namespace": named or "n"}
+    body = {**_REPOSITORY, **({"namespace": named} if named else {})}
+    nc._cache.clear()
+    before = len(env.audit)
+    if transport == "http":
+        answer = env.wired.post(_DRAFT_DOC, body)
+        ended = (answer.status_code, answer.json()["detail"]["reason"])
+    else:
+        answer = env.wired.call(_DRAFT_DOC, body)
+        ended = (409 if answer["isError"] else 200, answer["structuredContent"]["reason"])
+    assert ended == (409, "index_not_ready")
+    assert env.audit[before:] == [expected]
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])

@@ -1078,17 +1078,23 @@ tokens.
 `LOOM_POLICY_MODE` (`off` by default, `shadow`, `enforce`) turns on rules written with
 `policy.set` over the event ledger (`server/identity/app/history_policy.py`, `policy_gate.py`). A
 rule can `forbid` or `require` an op given what the same agent, session or user did
-before. The gate runs after authorization and before the handler. For a call addressed
+before. The gate runs after authorization and before the handler, for the namespace the
+role gate checked the caller's role on, and for no other. For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
 asks for no namespace it does not admit the caller on: a call by id is then answered as
-for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. The handlers of
-`code.why`, `code.catch_up` and `code.draft_targets` ask the same way for the code
+for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. An op whose namespace
+only its handler checks is judged the same way, once the handler has admitted the caller.
+The handlers of `code.why`, `code.catch_up` and `code.draft_targets` ask for the code
 namespace they read, which for a call that names a repository and no branch namespace of
-it is its trunk, and an unreadable repository is answered as an unknown one. The handler
-of `audit.list` asks for the namespace the call names, which the gate asked before it, so
-that call is judged once. In `enforce`:
+it is its trunk, and an unreadable repository is answered as an unknown one. The handlers
+of `audit.list` and of `memory.verify` by key ask for the namespace the call names, and
+the handler of `code.draft_doc` for the namespace it writes to: the one the call names,
+else the repository's trunk. A call to such an op whose handler admits the caller on no
+single namespace is judged by no namespace's rules
+([history policies](../features/tasks-and-decisions.md#history-policies) lists them). In
+`enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.

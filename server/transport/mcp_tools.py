@@ -920,6 +920,7 @@ def _emit_mcp_event(
         ledger_arguments,
         ledger_identity,
         ledger_keeps_error_message,
+        ledger_keeps_result_names,
         sli_columns,
     )
 
@@ -937,6 +938,7 @@ def _emit_mcp_event(
         result=result,
         error=error,
         keep_error_message=ledger_keeps_error_message(op_name),
+        keep_result_names=ledger_keeps_result_names(op_name),
         server_fault=answered_unverified(),
         **sli_columns(op_name, "mcp"),
     )
