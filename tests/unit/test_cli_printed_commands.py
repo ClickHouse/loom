@@ -38,7 +38,7 @@ from server.cli import (
 from tests.unit import test_sdk_cli_declaration as sdk_pin
 from tests.unit import test_sdk_hardening as address_pin
 from tests.unit.cli_commands import session_of
-from tests.unit.login_session import empty_home, jwt, sign_in
+from tests.unit.login_session import TOKEN_SOURCES, empty_home, jwt, sign_in, token_at
 from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 GIVEN = ["--server-url", "https://staging.example", "--profile", "work", "--org", "acme"]
@@ -962,8 +962,6 @@ def test_both_command_families_refuse_one_stored_token_with_one_reason(
 
 # ---- a token that is no session, which a header cannot carry --------------------------
 
-# Where a command finds a token that is no session, in the order it reads them.
-_SOURCES = ("--token", "LOOM_API_KEY", "LOOM_API_KEY_FILE", "config file", "token file")
 _KEY = "LOOM_API_KEY"
 # Commands that resolve a token before they print, as the words that reach it first:
 # through `connect`, and `demo` and `install` through `resolve_token`.
@@ -979,32 +977,13 @@ _KEYED = {
 }
 # One sender of each HTTP client from every source, the other commands from one.
 _KEYED_CASES = [
-    *((command, source) for command in ("workers status", "memory-search") for source in _SOURCES),
+    *(
+        (command, source)
+        for command in ("workers status", "memory-search")
+        for source in TOKEN_SOURCES
+    ),
     *((command, _KEY) for command in _KEYED if command not in ("workers status", "memory-search")),
 ]
-
-
-def _token_from(
-    source: str, token: str, home: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[list[str], str]:
-    """Put `token` where `source` is read: the words the command line gains, and the
-    source as a line names it."""
-    if source == "--token":
-        return ["--token", token], "--token"
-    if source == _KEY:
-        monkeypatch.setenv(_KEY, token)
-        return [], _KEY
-    if source == "LOOM_API_KEY_FILE":
-        named = home / "named.tok"
-        named.write_text(token, encoding="utf-8")
-        monkeypatch.setenv("LOOM_API_KEY_FILE", str(named))
-        return [], str(named)
-    if source == "config file":
-        (home / ".loom" / "config.json").write_text(json.dumps({"token": token}))
-        return [], "~/.loom/config.json"
-    saved = home / ".loom" / "token"
-    saved.write_text(token, encoding="utf-8")
-    return [], str(saved)
 
 
 def _files(home: Path) -> list[str]:
@@ -1029,9 +1008,11 @@ def test_a_token_that_is_not_printable_ascii_ends_the_command_before_a_request(
     error, or prints a part of the token."""
     (home / "chat.md").write_text("# user\nhello\n")
     token = f"sk-made{inside}up-key"
-    words, named = _token_from(source, token, home, monkeypatch)
+    flag, env, named = token_at(source, token, home)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
     before = _files(home)
-    assert _exit_code([*_KEYED[command], *words]) == 1
+    assert _exit_code([*_KEYED[command], *(["--token", flag] if flag else [])]) == 1
     out = capsys.readouterr()
     assert out.err == f"the token from {named} {NOT_HEADER_TEXT}\n" and out.out == ""
     assert no_part(out.err)

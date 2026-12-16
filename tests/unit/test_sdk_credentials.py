@@ -1760,32 +1760,37 @@ def test_header_token_refuses_a_token_that_is_not_printable_ascii(caplog, inside
     assert_refusal(refused.value, "the token from login:work", caplog)
 
 
-def _spells_the_header_test(tree: ast.Module) -> bool:
-    """Whether `tree` holds an `and` whose operands call both `isascii` and `isprintable`."""
-    for node in ast.walk(tree):
-        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
-            called = {
-                call.func.attr
-                for call in ast.walk(node)
-                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-            }
-            if {"isascii", "isprintable"} <= called:
-                return True
-    return False
+def _header_test_spellings(tree: ast.Module) -> int:
+    """How many `and`s of `tree` have operands that call both `isascii` and `isprintable`."""
+    return sum(
+        {"isascii", "isprintable"}
+        <= {
+            call.func.attr
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        }
+        for node in ast.walk(tree)
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And)
+    )
 
 
 def test_each_package_spells_the_printable_ascii_test_once() -> None:
-    """Fails when a module of the SDK or of the server package's commands, other than
-    the one module of each package that holds the rule, spells the test `_header_text`
-    makes: copies can come to disagree on what a header carries. The server package
-    installs without the SDK, so `server/cli/_client.py` holds the rule for a token that
-    is no session, and `test_the_rule_and_the_words_of_the_refusal_are_the_sdks` of
-    `test_cli_client_resolution.py` holds the two equal."""
+    """Fails when the SDK or the server package's commands spell the test `_header_text`
+    makes anywhere but once, in the one module of each package that holds the rule:
+    copies can come to disagree on what a header carries. The server package installs
+    without the SDK, so `server/cli/_client.py` holds the rule for a token that is no
+    session, and `test_the_rule_and_the_words_of_the_refusal_are_the_sdks` of
+    `test_cli_client_resolution.py` holds the two equal. The guard holds this spelling,
+    an `and` of the two string methods; the test written another way is not counted."""
     root = Path(__file__).resolve().parents[2]
-    spelled = {
-        path.relative_to(root).as_posix()
+    counted = {
+        path.relative_to(root).as_posix(): _header_test_spellings(
+            ast.parse(path.read_text(encoding="utf-8"))
+        )
         for folder in ("sdk/python/loom", "server/cli")
         for path in sorted((root / folder).rglob("*.py"))
-        if _spells_the_header_test(ast.parse(path.read_text(encoding="utf-8")))
     }
-    assert spelled == {"sdk/python/loom/credentials.py", "server/cli/_client.py"}
+    assert {path: count for path, count in counted.items() if count} == {
+        "sdk/python/loom/credentials.py": 1,
+        "server/cli/_client.py": 1,
+    }

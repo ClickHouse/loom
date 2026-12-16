@@ -31,7 +31,14 @@ import pytest
 
 from server.cli import _client
 from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, in_calls
-from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
+from tests.unit.login_session import (
+    TOKEN_SOURCES,
+    bearer_server,
+    empty_home,
+    refreshes,
+    sign_in,
+    token_at,
+)
 from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 
@@ -872,27 +879,7 @@ def test_an_sdk_without_the_header_rule_ends_the_command_before_a_token_is_read(
 
 # ---- a token that is no session, as a header carries it -------------------------------
 
-_KEY_SOURCES = ("--token", "LOOM_API_KEY", "LOOM_API_KEY_FILE", "config file", "token file")
-_BY_SOURCE = pytest.mark.parametrize("source", _KEY_SOURCES)
-
-
-def _keyed(source: str, token: str, home: Path) -> tuple[str | None, dict[str, str], str]:
-    """Put `token` where `source` is read under `home`: the flag's value, the
-    environment, and the source as it is named."""
-    if source == "--token":
-        return token, {}, "--token"
-    if source == "LOOM_API_KEY":
-        return None, {"LOOM_API_KEY": token}, "LOOM_API_KEY"
-    if source == "LOOM_API_KEY_FILE":
-        named = home / "named.tok"
-        named.write_text(token, encoding="utf-8")
-        return None, {"LOOM_API_KEY_FILE": str(named)}, str(named)
-    if source == "config file":
-        (home / ".loom" / "config.json").write_text(json.dumps({"token": token}))
-        return None, {}, _client.CONFIG_SOURCE
-    saved = home / ".loom" / "token"
-    saved.write_text(token, encoding="utf-8")
-    return None, {}, str(saved)
+_BY_SOURCE = pytest.mark.parametrize("source", TOKEN_SOURCES)
 
 
 @_BY_SOURCE
@@ -904,7 +891,7 @@ def test_a_token_a_header_cannot_carry_is_refused_where_it_is_resolved(
     that names the source; or when `found_token`, whose callers compare the token or
     judge it themselves, refuses it or prints."""
     token = "sk-made\nup-key"
-    explicit, env, named = _keyed(source, token, home)
+    explicit, env, named = token_at(source, token, home)
     assert _client.found_token(explicit, home, env) == (token, named)
     quiet = capsys.readouterr()
     assert quiet.out == quiet.err == ""
@@ -1020,7 +1007,7 @@ def test_a_padded_token_is_sent_without_the_white_space_at_its_ends(
 ) -> None:
     """Fails when `connect` refuses, from any of its sources, a token that is printable
     ASCII once its ends are stripped, or a request carries the white space."""
-    flag, env, named = _keyed(source, "  sk-madeup-key\n", home)
+    flag, env, named = token_at(source, "  sk-madeup-key\n", home)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     args = _ns(server_url=SESSION, token=flag)
