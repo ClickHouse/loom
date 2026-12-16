@@ -739,6 +739,17 @@ class LoomClientTest {
   }
 
   @Test
+  void anOpNameOfManyPartsIsRefusedAsAnyOther() {
+    String op = "a" + ".a".repeat(100_000) + "-";
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> onAddress(urlWithUser()).build().call(op, Map.of()));
+    assertRefusedWith("the op name given" + OP_REFUSED, e, "many parts");
+    assertEquals(List.of(), seen);
+  }
+
+  @Test
   void aClientOnAnAddressWithUserInformationSendsItsCalls() {
     answer(200, "{\"found\":false}");
     assertFalse(onAddress(urlWithUser()).build().get("k").found());

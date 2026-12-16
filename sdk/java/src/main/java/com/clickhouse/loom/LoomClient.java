@@ -87,10 +87,10 @@ public final class LoomClient {
 
   /**
    * An op name: two or more parts joined by a dot, each an ASCII letter followed by ASCII
-   * letters, digits and underscores.
+   * letters, digits and underscores. Possessive: a greedy group recurses once for each part.
    */
   private static final Pattern OP_NAME =
-      Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+");
+      Pattern.compile("[A-Za-z][A-Za-z0-9_]*+(?:\\.[A-Za-z][A-Za-z0-9_]*+)++");
 
   private final URI baseUrl;
   private final String token;
