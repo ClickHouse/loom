@@ -35,7 +35,14 @@ flowchart LR
 | Conversations | `conversation.search` over every author, words and meaning fused; with `phrase` the turns holding it, newest first; words alone with `recipe` `verbatim`.                                                                                                                                                                            | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).        |
 | Tracker       | `tracker.similar` over readable tracker namespaces. A defect-shaped query under `X-Loom-Code-Scope` uses the duplicate check. One shared 3 s budget includes namespace discovery.                                                                                                                                                    | General matches cite their issue or PR and tracker namespace; a duplicate verdict leads. |
 
-A leg that fails returns `{"error": ...}` under its own key; the other sections still answer.
+A memory, knowledge, profile or conversations leg that fails returns `{"error": ..., "results": []}` under its own
+key and is named in `degraded` as `loom_search: <leg>_leg_dropped` with the reason; the other sections still
+answer. A tracker leg that fails, times out or finds its tracker unavailable leaves `tracker` out and is named only
+in `degraded`, as `loom_search: tracker_dropped` with the reason, such as `(TimeoutError)` or
+`(tracker_unavailable)` ([degraded answers](../reference/http-api.md#degraded-answers)). The text summary adds a
+`Degraded:` line that lists these notes. In a general search over several tracker namespaces, one that fails or is
+unavailable adds the same `tracker_dropped` entry, which names no namespace; the `tracker` section's `namespaces`
+lists the ones that answered, and their matches stay.
 
 | Argument        | Meaning                                                                                                                                                                     |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -93,8 +100,9 @@ and its result names `namespace` in `ignored_args`, beside any other argument th
 - **Capture consent:** tracker targets are resolved before any parallel leg starts. Prompt capture uses the most
   restrictive policy across memory, scoped repository and planned tracker namespaces. Execution cannot add targets.
 - **Tracker budget:** general search uses lexical, field, frame and mention matching without embeddings or model
-  calls. No match, failure or timeout leaves the other sections as they were. The result has `mode="search"` and
-  `results` with `namespace`, `kind`, `number`, `title`, `state`, `url` and `score`; it carries no duplicate verdict.
+  calls. No match, failure or timeout leaves the other sections as they were; a failure, timeout or unavailable
+  tracker is also named in `degraded`. The result has `mode="search"` and `results` with `namespace`, `kind`,
+  `number`, `title`, `state`, `url` and `score`; it carries no duplicate verdict.
 
 ### What it withholds
 

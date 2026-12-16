@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -11,6 +12,8 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app.loom_search import tracker_leg as leg
 from server.memory.app.loom_search.answer_first import answer_first
 from server.tracker.api.models import TrackerSimilarOutput
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 async def _run(
@@ -98,6 +101,16 @@ async def test_a_tracker_whose_search_raised_is_dropped_and_named(trackers: Asyn
         assert degradations.current() == ["loom_search: tracker_dropped (TimeoutError)"]
     assert result is not None and result["namespaces"] == ["tracker-two"]
     assert [r["namespace"] for r in result["results"]] == ["tracker-two"]
+
+
+def test_the_unified_search_page_says_how_a_failed_leg_answers() -> None:
+    # Fails when the page says every failed leg answers `{"error": ...}`, or names only the
+    # tracker leg in `degraded`: every failed leg is noted there, and a failed tracker leg
+    # is left out (the fan-out case in test_loom_search_issue_once.py).
+    text = " ".join((ROOT / "docs/features/unified-search.md").read_text().split())
+    assert "`loom_search: <leg>_leg_dropped`" in text
+    assert "`loom_search: tracker_dropped`" in text
+    assert "`Degraded:`" in text
 
 
 async def test_timeout_covers_namespace_discovery(
