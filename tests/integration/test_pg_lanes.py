@@ -543,15 +543,20 @@ async def test_the_sweep_deletes_a_marker_every_replica_agrees_on_past_the_inser
 async def test_an_erasure_deletes_its_markers(
     replicas: unconfirmed.Listing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A namespace's erasure deletes every marker of the namespace, a direct write's too;
-    a user's leaves a direct write's, which other users' rows of its insert share."""
+    """A namespace's erasure deletes every marker of the namespace, a direct write's too,
+    one committed during its wait included; a user's leaves a direct write's, which other
+    users' rows of its insert share."""
+    landing: list[unconfirmed.Marker] = []
 
-    async def no_wait(leases_left_s: list[float]) -> None:
-        return None
+    async def wait_out(leases_left_s: list[float]) -> None:
+        # No publisher of these is left, but a digest send the last page found commits its
+        # marker once its insert lands, after that page.
+        async with pg.transaction() as conn:
+            await unconfirmed.insert(conn, landing)
 
     monkeypatch.setattr(settings, "pg_publish_confirm_budget_ms", 0)
     monkeypatch.setattr(pg_delivery, "_sweep", _no_sweep)
-    monkeypatch.setattr(pg, "wait_out", no_wait)  # no publisher of these is left
+    monkeypatch.setattr(pg, "wait_out", wait_out)
     committed = await _stage(2)
     org = committed[0]["org"]
     assert (await pg_delivery.lane_pass()).published == 2
@@ -563,6 +568,7 @@ async def test_an_erasure_deletes_its_markers(
     await steps_pg.delete_pg_memory_by_user(org, user)
     assert await _markers(org) == [("memory_chunks", ["s", "1", "h"], 0, False)]
     assert (await steps_pg.pg_residue(org, "user_id", user))["pg:loom.memory_unconfirmed"] == 0
+    landing.append(unconfirmed.Marker(org, "ns0", "session_summaries", ("a", "u", "s"), 1, "u"))
     await steps_pg.delete_pg_memory_by_namespace(org, "ns0")
     assert await _markers(org) == []
     residue = await steps_pg.pg_residue(org, "namespace", "ns0")

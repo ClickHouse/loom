@@ -52,6 +52,8 @@ _CI_BLOCK_RE = re.compile(
     r"<!-- CI automatic block start.*?(?:<!-- CI automatic block end[^>]*-->|$)", re.S
 )
 _URL_RE = re.compile(r"https?://\S+")
+_COMMENT_EMPTY = re.compile(r"<!---?>")
+_COMMENT_END = re.compile(r"--!?>")
 _HEADING_RE = re.compile(r"^\s*#{1,6}\s")
 _CHECKBOX_RE = re.compile(r"^\s*[-*]\s*\[[ xX]\]")
 _CI_LINK_LINE_RE = re.compile(r"^\s*(Workflow|Sync PR|Job|Report)\s*\[\[", re.I)
@@ -102,13 +104,20 @@ def linked_issues(body: str) -> list[int]:
 
 
 def _drop_html_comments(text: str) -> str:
-    """Each `<!-- … -->` replaced by a space. A `<!--` with no `-->` after it ends the
-    search, since none after it has one either: a pattern scans to the end from each."""
+    """Each HTML comment replaced by a space, ended where HTML ends it, so text GitHub shows
+    stays: `<!-->` and `<!--->` end at once, any other at the first `-->` or `--!>` after its
+    `<!--`. A `<!--` with no end after it ends the search, since none after it has one either."""
     out: list[str] = []
     i = 0
-    while (start := text.find("<!--", i)) >= 0 and (end := text.find("-->", start + 4)) >= 0:
+    while (start := text.find("<!--", i)) >= 0:
+        if empty := _COMMENT_EMPTY.match(text, start):
+            end = empty.end()
+        elif close := _COMMENT_END.search(text, start + 4):
+            end = close.end()
+        else:
+            break
         out += [text[i:start], " "]
-        i = end + 3
+        i = end
     return "".join(out) + text[i:]
 
 
