@@ -273,6 +273,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.erasure.workers.recovery",
         "erasure_recovery_enabled",
         "erasure_recovery_interval_seconds",
+        max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Erases the orgs org.delete moved to `deleting`.
     _Worker(

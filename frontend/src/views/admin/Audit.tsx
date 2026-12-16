@@ -258,7 +258,15 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
       return `Received ${part}exact cross-file calls${ns ? ` for ${ns}` : ""}`;
     }
     case "erasure.request":
+      // A speaker erasure's subject holds the person's hashes, never an identifier.
+      if (s("scope_type") === "speaker") return "Speaker erasure";
       return `Erasure request for ${s("subject_id") || s("user_id")}`;
+    case "speaker.suppressed": {
+      const n = Number(s("turns"));
+      return `Kept ${n} turn${n === 1 ? "" : "s"} of an erased person out of a document`;
+    }
+    case "knowledge.document.rewritten":
+      return "Document rewritten by a speaker erasure";
     case "erasure.speaker_preview": {
       // The subject holds the namespaces and counts, never an identifier.
       const n = Number(s("documents"));

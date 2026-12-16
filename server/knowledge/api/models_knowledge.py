@@ -1773,15 +1773,18 @@ class KnowledgeMoveInput(BaseModel):
 
 
 # Why a document did not move; "" once it moved.
-MoveReason = Literal["", "not_found", "exists", "synced", "busy", "erased"]
+MoveReason = Literal["", "not_found", "exists", "synced", "busy", "erased", "suppressed"]
 
 
 class _KnowledgeMoveResult(BaseModel):
     source_uri: str
     moved: bool = False
-    # Why it did not move: not_found, exists, synced, busy (call again shortly) or erased;
-    # each is described in docs/features/knowledge.md#moving-documents.
+    # Why it did not move: not_found, exists, synced, busy (call again shortly), erased or
+    # suppressed; each is described in docs/features/knowledge.md#moving-documents.
     reason: MoveReason = ""
+    # The id of the speaker suppression entry that kept this document out of the target
+    # namespace; '' otherwise.
+    suppression_entry: str = ""
 
 
 class KnowledgeMoveOutput(BaseModel):

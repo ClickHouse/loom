@@ -29,6 +29,7 @@ const STAYED: Record<MoveRefusal, string> = {
   synced: "kept here by a document source",
   busy: "busy, or cut off partway; try moving it again shortly",
   erased: "an erasure is under way",
+  suppressed: "the target namespace keeps out a person's words this document holds",
 };
 
 function documents(n: number): string {
