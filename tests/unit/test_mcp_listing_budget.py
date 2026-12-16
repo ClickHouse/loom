@@ -287,11 +287,11 @@ def test_an_unlisted_op_loom_op_routes_is_marked_via_loom_op(
 
 
 def test_loom_search_names_the_document_search_and_the_line_grep():
-    """`loom_search` passes a document search no date, folder, format, block type or
-    every-tag filter, so its text names the op that takes them and the op that matches
-    lines, each as the listing reaches it. A compact text is the first paragraph. Fails
-    when the text drops either op or a filter, or names an op as its listing cannot
-    call it."""
+    """`loom_search` passes a document search no folder, format, block type or every-tag
+    filter, and a `coding` listing does not show its date window, so its text names the op
+    that takes them and the op that matches lines, each as the listing reaches it. A
+    compact text is the first paragraph. Fails when the text drops either op or a filter,
+    or names an op as its listing cannot call it."""
 
     def text(toolset: str, profile: str | None = None) -> str:
         tools = _listing(toolset, False, profile)

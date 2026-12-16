@@ -478,11 +478,11 @@ listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
 `loom_search` passes a document search its query, `top_k`, `tags`, `namespace_scope`,
-`since` and `until` ([a date window](../features/unified-search.md#a-date-window)); a
-toolset with a `coding` part does not list `since` and `until`, and a call that sends
-them is served. Passages filtered by a document's folder, format, block type or every
-one of several tags come from `knowledge.search`, called by name through `loom_op` on a
-curated listing.
+`include_turns`, `since` and `until` ([a date window](../features/unified-search.md#a-date-window)).
+No listing names `namespace_scope` or `include_turns`, and a toolset with a `coding` part
+does not list `since` and `until`; a call that sends any of them is served. Passages
+filtered by a document's folder, format, block type or every one of several tags come
+from `knowledge.search`, called by name through `loom_op` on a curated listing.
 
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and

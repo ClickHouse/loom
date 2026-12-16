@@ -1,5 +1,7 @@
 """Unified search names an issue once: a general tracker row whose link a served
-knowledge hit carries is dropped and counted, and the knowledge hit stays."""
+knowledge hit carries is dropped and counted, and the knowledge hit stays. A tracker leg
+that times out leaves every knowledge hit; one that fails is left out and named in
+`degraded`."""
 
 from __future__ import annotations
 
@@ -278,7 +280,8 @@ async def test_a_failed_tracker_leg_is_left_out_and_named_in_degraded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Fails when a tracker search that raised adds a `tracker` section or an `error` under
-    # any section, or is not named in `degraded`: a caller could not tell it from no match.
+    # any section, or is not named in `degraded`: a caller could not tell it from no match
+    # (the page that says so: test_loom_search_leg_error.py).
     _install(monkeypatch, [])
 
     async def down(_input: Any) -> TrackerSimilarOutput:
