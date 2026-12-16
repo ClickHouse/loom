@@ -418,7 +418,7 @@ if [[ "$BASE" != "--full" ]]; then
     # anyone.
     if [[ ${#PROJECTS[@]} -gt 0 ]] \
       && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}" \
-        -- "${PROJECTS[@]}"; then
+        --checkout "$CHECKOUT" -- "${PROJECTS[@]}"; then
       CONFIG_ONLY_REBUILD=1
     fi
   fi

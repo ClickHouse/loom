@@ -16,6 +16,7 @@ _SPEC = importlib.util.spec_from_file_location("scip_ts_projects", _SCRIPT)
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
 discover_umbrella_projects = _MOD.discover_umbrella_projects
+expanded_config_paths = _MOD.expanded_config_paths
 is_umbrella_tsconfig = _MOD.is_umbrella_tsconfig
 load_tsconfig = _MOD.load_tsconfig
 plan_project_runs = _MOD.plan_project_runs
@@ -738,6 +739,67 @@ def test_has_config_recognises_an_explicit_member_config(tmp_path: Path) -> None
     changed.write_bytes(b"libs/core/tsconfig.json\0")
     deleted.write_bytes(b"")
     assert run("libs/core") == 0
+
+
+def test_an_expanded_hub_config_change_selects_every_member(tmp_path: Path) -> None:
+    """The root references `app`, `app/hub/build.json` and `other`; the hub
+    config is an umbrella (`files: []`, references `../../a`). Discovery
+    names `[app, a, other]`, then `[app, b, other]` — the hub itself is
+    absent from the member list and its name is no tsconfig, so neither the
+    leaf stop-config rule nor the name guard sees its change. With the
+    expanded set from discovery, the change keeps the full set: `b` runs and
+    `a` retires."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps(
+            {
+                "files": [],
+                "references": [
+                    {"path": "app"},
+                    {"path": "app/hub/build.json"},
+                    {"path": "other"},
+                ],
+            }
+        ),
+    )
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    for member in ("a", "b"):
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    hub = {"files": [], "references": [{"path": "../../b"}]}
+    _write(tmp_path, "app/hub/build.json", json.dumps(hub))
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["app", "b", "other"]
+    expanded = expanded_config_paths(tmp_path)
+    assert expanded == {"app/hub/build.json"}
+    change = ["app/hub/build.json"]
+    # without the expanded set the change selects nothing and gates nothing
+    assert select_projects_for_delta(projects, change) == []
+    assert select_projects_for_delta(projects, change, None, expanded) == projects
+    # and has-config sees it: the config-only window must convert what it
+    # reindexed, with the checkout to discover the expanded config from
+    changed = tmp_path / "changed.txt"
+    changed.write_bytes(os.fsencode(change[0]) + b"\0")
+    deleted = tmp_path / "deleted.txt"
+    deleted.write_bytes(b"")
+    for extra in ([], ["--checkout", str(tmp_path)]):
+        rc = subprocess.run(
+            [
+                sys.executable,
+                str(_SCRIPT),
+                "has-config",
+                "--changed-file-list",
+                str(changed),
+                "--deleted-file-list",
+                str(deleted),
+                *extra,
+                "--",
+                *projects,
+            ],
+            capture_output=True,
+        ).returncode
+        assert rc == (1 if not extra else 0)
 
 
 def test_a_deleted_explicit_member_reads_its_base_config_too() -> None:
