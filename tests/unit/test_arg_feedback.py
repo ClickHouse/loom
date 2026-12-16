@@ -11,9 +11,12 @@ rather than answering `{}`.
 from __future__ import annotations
 
 import asyncio
+import copy
 import dataclasses
 import json
+import types
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Literal, get_args
 
 import pytest
@@ -24,9 +27,11 @@ from server.memory.api.models_apply import ApplyTarget
 from server.observability.audit import is_credential, is_vocabulary
 from server.operations.arguments import IDENTITY_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
-from server.transport import arg_check, mcp_op
+from server.transport import arg_check, arg_feedback, mcp_op
 from server.transport._common import validation_errors
 from server.transport.arg_feedback import (
+    HIDDEN_VALUE_LINE,
+    TooLongToShow,
     example,
     feedback,
     guesses,
@@ -266,7 +271,7 @@ def test_the_example_is_shown_only_when_utf8_can_encode_it(
 # ------------------------------------------ a credential argument in the example
 
 # A made-up value: no example below shows it.
-_SECRET = "pw-placeholder"
+_SECRET = "pw-made-up"
 
 
 class _Login(BaseModel):
@@ -280,7 +285,18 @@ class _RotateInput(BaseModel):
     password: str = Field(min_length=8)
     login: _Login | None = None
     logins: list[_Login] = []
+    credentials: _Login | None = None
     config: dict[str, Any] = {}
+
+
+class _PinInput(BaseModel):
+    user: str
+    password: str = Field(max_length=4)
+
+
+class _SealInput(BaseModel):
+    name: str = ""
+    secrets: list[int]
 
 
 class _RotateOutput(BaseModel):
@@ -289,6 +305,20 @@ class _RotateOutput(BaseModel):
 
 async def _never_run(_inp: Any) -> Any:
     raise AssertionError("a refused call runs no handler")
+
+
+def _refused(model: type[BaseModel], arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The feedback of a probe op with the input `model` for `arguments`, which it refuses."""
+    op = probe("probe.rotate", model, _RotateOutput, _never_run)
+    with pytest.raises(ValidationError) as refused:
+        model.model_validate(arguments)
+    return feedback(op, arguments, validation_errors(refused.value))
+
+
+def _from_example(message: str) -> list[str]:
+    """The example line of `message` and each line after it."""
+    lines = message.splitlines()
+    return lines[next(n for n, line in enumerate(lines) if line.startswith("example: ")) :]
 
 
 def _models_in(annotation: Any) -> Iterator[type[BaseModel]]:
@@ -329,21 +359,24 @@ def test_the_example_shows_a_placeholder_for_a_credential(
     op_name: str, arguments: dict[str, Any]
 ) -> None:
     """Fails when the example of a call that left out a required argument shows the value
-    of an argument whose name marks a credential, in the text or in the typed parts."""
+    of an argument whose name marks a credential, in the text or in the typed parts, or
+    when the line after the example does not say that a value the caller sent is hidden."""
     message, data = _fail(op_name, arguments)
     assert data["example"]["name"] == arguments["name"]
     assert data["example"]["password"] == "…" and data["example"]["user"] == "…"
     shown = json.dumps(data["example"], ensure_ascii=False)
-    assert message.splitlines()[-1] == f"example: {shown}"
+    assert _from_example(message) == [f"example: {shown}", HIDDEN_VALUE_LINE]
     assert _SECRET not in message
     assert _SECRET not in json.dumps(data)
 
 
+@pytest.mark.parametrize("loom_op", [False, True], ids=["listed-tool", "wrapper-tool"])
 def test_the_example_over_the_endpoint_shows_a_placeholder_for_a_credential(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, loom_op: bool
 ) -> None:
-    """Fails when `POST /mcp` answers a refused call with an example that shows the value
-    of a credential argument, in the text or in `structuredContent`."""
+    """Fails when `POST /mcp` answers a refused call, sent by the op's listed tool or
+    through `loom_op`, with an example that shows the value of a credential argument, in
+    the text or in `structuredContent`, or without the line that says a value is hidden."""
     op = dataclasses.replace(OPERATIONS_BY_NAME["tracker.source.rotate"], handler=_never_run)
     transports = wire(monkeypatch, [op])
 
@@ -351,14 +384,19 @@ def test_the_example_over_the_endpoint_shows_a_placeholder_for_a_credential(
         return dict(IDENT)
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
-    response = transports.frames(op, {"name": "ci", "password": _SECRET}, batch=False)
+    arguments = {"name": "ci", "password": _SECRET}
+    response = transports.frames(op, arguments, batch=False, loom_op=loom_op)
     assert response.status_code == 200
     result = response.json()["result"]
     assert result["isError"] is True
     shown = {"name": "ci", "password": "…", "user": "…"}
     assert result["structuredContent"]["example"] == shown
-    lines = result["content"][0]["text"].splitlines()
-    assert 'example: {"name": "ci", "password": "…", "user": "…"}' in lines
+    text = result["content"][0]["text"]
+    assert _from_example(text)[:2] == [
+        'example: {"name": "ci", "password": "…", "user": "…"}',
+        HIDDEN_VALUE_LINE,
+    ]
+    assert text.count(HIDDEN_VALUE_LINE) == 1
     assert _SECRET not in json.dumps(response.json())
 
 
@@ -392,6 +430,7 @@ def test_the_example_shows_a_placeholder_at_every_depth() -> None:
             "headers": {"Authorization": _SECRET, "X-Api-Key": _SECRET, "clientSecret": _SECRET},
         },
     }
+    as_sent = copy.deepcopy(call)
     assert masked(_RotateInput, call) == {
         "user": "svc",
         "login": {"user": "svc", "password": "…", "credential_mode": "connected"},
@@ -402,8 +441,7 @@ def test_the_example_shows_a_placeholder_at_every_depth() -> None:
             "headers": {"Authorization": "…", "X-Api-Key": "…", "clientSecret": "…"},
         },
     }
-    assert call["login"] == {"user": "svc", "password": _SECRET, "credential_mode": "connected"}
-    assert call["config"]["proxy"] == {"authorization": [_SECRET]}
+    assert call == as_sent
 
 
 @pytest.mark.parametrize(
@@ -417,32 +455,222 @@ def test_the_example_shows_a_placeholder_at_every_depth() -> None:
         ("Proxy Authorization", True),
         ("DBPassword", True),
         ("OAuth2Token", True),
+        ("APIkey", True),
+        ("DBpassword", True),
+        ("APItoken", True),
+        ("PASSword", True),
+        ("passWord", True),
         ("tokenBudget", False),
+        ("TOKENbudget", False),
         ("maxTokens", False),
+        ("MAXtokens", False),
         ("passwordRef", False),
+        ("webhookSecretRef", False),
         ("Key", False),
+        ("KEYprefix", False),
+        ("memoryKey", False),
+        ("cursor", False),
     ],
 )
 def test_the_name_rule_reads_a_key_in_the_spelling_the_caller_chose(key: str, hidden: bool) -> None:
     """Fails when an object with no model keeps the value under a credential's name
-    written in another case or with another separator, or hides one under a name the
-    rule leaves out in lower snake case."""
+    written in another case, with another separator, as a run of capitals before a
+    lower-case word or with a capital inside a word, or hides one under a name the rule
+    leaves out in lower snake case."""
     shown = masked(None, {"config": {key: _SECRET}})
     assert shown == {"config": {key: "…" if hidden else _SECRET}}
+
+
+def _field_names(model: type[BaseModel], seen: frozenset[type[BaseModel]]) -> Iterator[str]:
+    for name, info in model.model_fields.items():
+        yield name
+        for sub in _models_in(info.annotation):
+            if sub not in seen:
+                yield from _field_names(sub, seen | {sub})
+
+
+def test_the_readings_hide_no_registered_field_the_name_rule_leaves_out() -> None:
+    """Fails when the example would hide a registered op's field, at any depth of its
+    input model, that the name rule leaves out: the readings of a name add nothing to a
+    name in lower snake case."""
+    names = {
+        name
+        for op in OPERATIONS_BY_NAME.values()
+        for name in _field_names(op.input_model, frozenset({op.input_model}))
+    }
+    ordinary = {"key", "keys", "memory_key", "key_prefix", "block_key", "cursor"}
+    ordinary |= {"token_budget", "max_tokens", "tokens", "secret_ref", "webhook_secret_ref"}
+    assert ordinary <= names
+    for name in sorted(names):
+        hidden = masked(None, {name: _SECRET}) == {name: "…"}
+        assert hidden is is_credential(name), name
+        assert not (hidden and (name in ordinary or name.endswith("_ref"))), name
 
 
 def test_a_correction_is_validated_with_the_values_as_sent() -> None:
     """Fails when the placeholder is validated in place of the value: a corrected call
     whose credential is valid as sent would then get no example."""
-    op = probe("probe.rotate", _RotateInput, _RotateOutput, _never_run)
-    arguments = {**IDENT, "usr": "svc", "password": _SECRET}
-    with pytest.raises(ValidationError) as refused:
-        _RotateInput.model_validate(arguments)
-    message, data = feedback(op, arguments, validation_errors(refused.value))
+    message, data = _refused(_RotateInput, {**IDENT, "usr": "svc", "password": _SECRET})
     assert data["unknown"] == {"usr": "user"}
     assert data["example"] == {"user": "svc", "password": "…"}
-    assert message.splitlines()[-1] == 'example: {"user": "svc", "password": "…"}'
+    assert _from_example(message) == [
+        'example: {"user": "svc", "password": "…"}',
+        HIDDEN_VALUE_LINE,
+    ]
     assert _SECRET not in message
+
+
+def test_a_correction_whose_credential_is_not_valid_as_sent_gets_no_example() -> None:
+    """Fails when the placeholder is validated in place of the value: a corrected call
+    whose credential is too long as sent would then get an example."""
+    message, data = _refused(_PinInput, {**IDENT, "usr": "svc", "password": _SECRET})
+    assert data["unknown"] == {"usr": "user"}
+    assert "example" not in data and "example:" not in message
+    _PinInput.model_validate({"user": "svc", "password": "…"})
+
+
+@pytest.mark.parametrize(
+    ("op_name", "arguments", "unknown", "shown"),
+    [
+        (
+            "run.compare_revisions",
+            {"api_key": _SECRET, "baseline": "1", "compared": "2"},
+            "unknown 'api_key' — did you mean 'key'?",
+            {"key": "…", "baseline": "1", "compared": "2"},
+        ),
+        (
+            "memory.apply",
+            {"target": {"api_keys": [_SECRET]}, "action": "delete", "reason": "cleanup"},
+            "unknown 'target.api_keys' — did you mean 'target.keys'?",
+            {"target": {"keys": "…"}, "action": "delete", "reason": "cleanup"},
+        ),
+    ],
+    ids=["top-level", "nested"],
+)
+def test_a_value_sent_under_a_credential_name_is_hidden_under_its_corrected_name(
+    op_name: str, arguments: dict[str, Any], unknown: str, shown: dict[str, Any]
+) -> None:
+    """Fails when the example shows a value the caller sent under a name that marks a
+    credential, once a correction gives its key a name that marks none."""
+    message, data = _fail(op_name, arguments)
+    assert unknown in message.splitlines()
+    assert data["example"] == shown
+    assert _from_example(message) == [
+        f"example: {json.dumps(shown, ensure_ascii=False)}",
+        HIDDEN_VALUE_LINE,
+    ]
+    assert _SECRET not in message
+    assert _SECRET not in json.dumps(data)
+
+
+def test_a_correction_inside_a_hidden_object_keeps_the_example() -> None:
+    """Fails when a call whose correction is inside an object under a credential's name
+    gets no example, or one that is not the call."""
+    arguments = {**IDENT, "user": "svc", "password": _SECRET, "credentials": {"usr": "svc"}}
+    op = probe("probe.rotate", _RotateInput, _RotateOutput, _never_run)
+    message, data = feedback(op, arguments, [])
+    assert data["unknown"] == {"credentials.usr": "credentials.user"}
+    assert data["example"] == {"user": "svc", "password": "…", "credentials": "…"}
+    assert _from_example(message)[1:] == [HIDDEN_VALUE_LINE]
+
+
+def test_the_line_about_a_hidden_value_follows_only_an_example_that_hides_one() -> None:
+    """Fails when the line is missing after an example that hides a value the caller
+    sent, is there twice, or changes the text of a call that sent no such value, or when
+    the MCP reference names another line."""
+    assert HIDDEN_VALUE_LINE.isprintable() and len(HIDDEN_VALUE_LINE) < 110
+    reference = Path(__file__).resolve().parents[2] / "docs" / "reference" / "mcp.md"
+    assert f"`{HIDDEN_VALUE_LINE}`" in reference.read_text(encoding="utf-8")
+    nested = {**IDENT, "login": {"password": _SECRET}}
+    message, data = _refused(_RotateInput, nested)
+    assert data["example"] == {"login": {"password": "…"}, "user": "…", "password": "…"}
+    assert _from_example(message) == [
+        'example: {"login": {"password": "…"}, "user": "…", "password": "…"}',
+        HIDDEN_VALUE_LINE,
+    ]
+    assert message.count(HIDDEN_VALUE_LINE) == 1
+    # The only placeholders stand for missing arguments, one of them a credential.
+    message, _ = _fail("tracker.source.rotate", {"name": "ci"})
+    assert message == (
+        "tracker.source.rotate: invalid arguments.\n"
+        "user: Field required [missing]\n"
+        "password: Field required [missing]\n"
+        "required: name, user, password\n"
+        'example: {"namespace": "n", "name": "ci", "user": "…", "password": "…"}'
+    )
+    # No credential argument.
+    message, _ = _fail("working_memory.append", {"text": "hello"})
+    assert message == (
+        "working_memory.append: invalid arguments.\n"
+        "addition: Field required [missing]\n"
+        "unknown 'text' — did you mean 'addition'?\n"
+        "required: addition\n"
+        "optional: block_key, separator\n"
+        'example: {"addition": "hello"}'
+    )
+
+
+@pytest.mark.parametrize("value", ["p" * 400, "p\ud800"], ids=["400-characters", "lone-surrogate"])
+def test_a_credential_no_example_has_room_for_still_gets_an_example(value: str) -> None:
+    """Fails when the length and UTF-8 rules read the call as sent: a credential longer
+    than an example, or one UTF-8 cannot encode, would then leave the example out."""
+    message, data = _fail("tracker.source.rotate", {"name": "ci", "password": value})
+    assert data["example"] == {"namespace": "n", "name": "ci", "password": "…", "user": "…"}
+    assert _from_example(message) == [
+        'example: {"namespace": "n", "name": "ci", "password": "…", "user": "…"}',
+        HIDDEN_VALUE_LINE,
+    ]
+
+
+def test_a_long_value_under_a_misspelled_credential_name_is_hidden() -> None:
+    """Fails when a string of the arguments as sent is counted before its key has the
+    name the example gives it: a long credential under a misspelled name would then
+    leave the example out."""
+    arguments = {**IDENT, "user": "svc", "pasword": "p" * 400}
+    message, data = _refused(_RotateInput, arguments)
+    assert data["unknown"] == {"pasword": "password"}
+    assert data["example"] == {"user": "svc", "password": "…"}
+    assert _from_example(message)[1:] == [HIDDEN_VALUE_LINE]
+
+
+def test_what_an_example_leaves_out_is_not_counted_against_it() -> None:
+    """Fails when the identity MCP fills or a key the transport reads, neither of which
+    an example holds, uses up the example's room."""
+    op = OPERATIONS_BY_NAME["tracker.flaky"]
+    arguments = {"org": "o" * 400, "namespace": "n", "agent": "a", "explain": [0] * 400}
+    missing = [{"type": "missing", "loc": ("test_name",), "msg": "Field required"}]
+    message, data = feedback(op, arguments, missing)
+    assert data["example"] == {"namespace": "n", "test_name": "…"}
+    assert _from_example(message) == ['example: {"namespace": "n", "test_name": "…"}']
+
+
+def test_members_read_before_a_correction_names_them_count_against_the_example() -> None:
+    """Fails when the arguments as sent are read past the members an example has room
+    for: a long array under a misspelled credential name gets no example."""
+    arguments = {**IDENT, "secrts": [0] * 400}
+    message, data = _refused(_SealInput, arguments)
+    assert data["unknown"] == {"secrts": "secrets"}
+    assert "example" not in data and "example:" not in message
+    with pytest.raises(TooLongToShow):
+        masked(_SealInput, arguments, as_sent=True)
+
+
+def test_a_string_longer_than_an_example_is_not_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a call whose kept strings are longer than an example is written as JSON
+    before its example is left out."""
+
+    def _written(*_a: Any, **_k: Any) -> str:
+        raise AssertionError("a call no example has room for is not written")
+
+    monkeypatch.setattr(arg_feedback, "json", types.SimpleNamespace(dumps=_written))
+    arguments = {"name": "n" * 321, "password": _SECRET}
+    message, data = _fail("tracker.source.rotate", arguments)
+    assert "example" not in data and "example:" not in message
+    with pytest.raises(TooLongToShow):
+        masked(None, {"name": "n" * 320})
+    assert masked(None, {"name": "n" * 319}) == {"name": "n" * 319}
+    # The arguments as sent are read for their names: their strings are not counted.
+    assert masked(None, {"name": "n" * 320}, as_sent=True) == {"name": "n" * 320}
 
 
 def test_a_call_too_long_to_show_is_not_read_to_its_end(monkeypatch: pytest.MonkeyPatch) -> None:

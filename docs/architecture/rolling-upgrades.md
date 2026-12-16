@@ -6815,11 +6815,17 @@ full stop covers it.
 350. **The example of a refused MCP call shows `…` for a credential argument on N only**
      (no migration, no stored form): in the `example` of a `VALIDATION_FAILED` tool
      result, in the text and in `structuredContent.example`, N shows `…` in place of a
-     non-empty string, array or object under an argument whose name marks a credential;
-     N-1 shows the value as sent. A client puts the value back where an example reads
-     `…`, as it fills the `…` of a missing required argument on either build. No fleet
-     gate, and a rollback leaves nothing behind. `tests/unit/test_arg_feedback.py` checks
-     N's answers. The mixed-version gate does not check this rule.
+     non-empty string, array or object under an argument whose name marks a credential,
+     as the caller wrote the name and as the example corrects it, unless the op declares
+     the argument with a fixed set of values; N-1 does not. N applies the length and
+     UTF-8 rules to the example as shown, so a call whose credential alone is longer than
+     an example or not valid UTF-8 gets one; N-1 gives it none. After an example that
+     hides a value the caller sent, N adds one line of text that says so, and N-1 has no
+     such line. A client reads the example the same way on both: it puts its own value
+     back where an example reads `…`, as it fills the `…` of a missing required
+     argument. No fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_arg_feedback.py` checks N's answers. The mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

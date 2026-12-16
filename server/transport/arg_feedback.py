@@ -10,7 +10,9 @@ field it most likely meant (nested models too: `target.memory_keys` →
 `target.keys`), the op's required and optional args, and one example call —
 an argument template for missing fields or a validated correction for
 misspelled keys. The example shows `…` in place of the value of an argument
-whose name marks a credential (`masked`).
+whose name marks a credential (`masked`), as the caller wrote the name and as the
+example corrects it, and the line after such an example says so
+(`HIDDEN_VALUE_LINE`).
 """
 
 from __future__ import annotations
@@ -37,6 +39,11 @@ from server.transport.arg_check import (
 _MAX_ERRORS = 4
 _MAX_OPTIONAL = 14
 _MAX_EXAMPLE_CHARS = 320
+# The line after an example that hides a value the caller sent. A missing argument reads
+# `…` too and the error lines name it, so this line tells the two apart for the retry.
+HIDDEN_VALUE_LINE = (
+    'A "…" where you sent a value hides that value: send your own value there again.'
+)
 
 
 def _hidden(info: Any) -> bool:
@@ -225,38 +232,56 @@ def example(
 
 
 class TooLongToShow(Exception):
-    """A call holds more values than an example has characters, or a name longer than one."""
+    """A call holds more members, or more characters of the strings an example keeps, than
+    an example has characters, or a name longer than one."""
 
 
 # The name rule reads a field name in lower snake case; an object with no model holds
-# the caller's own spelling (`Authorization`, `apiKey`, `client-secret`, `DBPassword`).
-_WORD_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[^A-Za-z0-9]+")
+# the caller's own spelling. Each pattern is one reading of where the words of a name
+# break, and a name marks a credential when any reading does. All three break at a
+# character that is no ASCII letter or digit (`client-secret`, `X-Api-Key`). The first
+# also breaks at a capital after a lower-case letter or a digit and at the last capital
+# of a run before a lower-case letter (`apiKey`, `DBPassword`); the second keeps a run
+# of capitals whole before a lower-case word (`APIkey`, `DBpassword`); the third breaks
+# at no capital (`passWord`, `PASSword`).
+_WORD_BREAKS = (
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[^A-Za-z0-9]+"),
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z][A-Z])(?=[a-z])|[^A-Za-z0-9]+"),
+    re.compile(r"[^A-Za-z0-9]+"),
+)
 
 
 def _marks_credential(key: str) -> bool:
-    return is_credential(_WORD_BREAK.sub("_", key).lower())
+    return any(is_credential(breaks.sub("_", key).lower()) for breaks in _WORD_BREAKS)
 
 
-def masked(model: type[BaseModel] | None, value: Any) -> Any:
+def masked(model: type[BaseModel] | None, value: Any, *, as_sent: bool = False) -> Any:
     """`value` as an example shows it: in every object, at any depth, `…` in place of a
     non-empty string, array or object under a name that marks a credential
-    (`audit.is_credential`, on the name in lower snake case). A field `model` declares
-    as a Literal or Enum keeps its value, which names a mode; an object in an array is
-    read with no model. `value` and what it holds are not changed.
+    (`audit.is_credential`, on each reading of the name in lower snake case,
+    `_WORD_BREAKS`). A field `model` declares as a Literal or Enum keeps its value, which
+    names a mode; an object in an array is read with no model. A missing array argument
+    under such a name reads the plain `…`, not the one-item array that is its template.
+    `value` and what it holds are not changed.
 
-    Raises `TooLongToShow` once the objects and arrays read hold more members than an
-    example has characters, or at a name longer than an example. A member is at least
-    one character of the text and a name is in it whole, so no example shows that call,
-    and the rest of it is not read."""
+    Raises `TooLongToShow` once the members of the objects and arrays read and the
+    characters of the strings kept are together more than an example has characters, or
+    at a name longer than an example. A member and a character of a kept string are each
+    at least one character of the text and a name is in it whole, so no example shows
+    that call, and the rest of it is not read. With `as_sent`, `value` is the arguments
+    as sent, read before a correction renames a key: a string kept there can still be
+    hidden under its corrected name, so only members and names are counted."""
     room = _MAX_EXAMPLE_CHARS
+    counted = (dict, list) if as_sent else (dict, list, str)
 
     def walk(model: type[BaseModel] | None, value: Any) -> Any:
         nonlocal room
+        if isinstance(value, counted):
+            room -= len(value)
+            if room < 0:
+                raise TooLongToShow
         if not isinstance(value, dict | list):
             return value
-        room -= len(value)
-        if room < 0:
-            raise TooLongToShow
         if isinstance(value, list):
             return [walk(None, item) for item in value]
         fields = model.model_fields if model is not None else {}
@@ -286,7 +311,9 @@ def _retry_example(
     arguments: Any,
     near: dict[str, str | None],
     errors: list[dict[str, Any]],
-) -> tuple[dict[str, Any], str] | None:
+) -> tuple[dict[str, Any], str, bool] | None:
+    """The example call as shown, its text, and whether the mask changed the call: the
+    example then hides a value the caller sent."""
     if not isinstance(arguments, dict):
         return None
     has_correction = any(near.values())
@@ -300,8 +327,15 @@ def _retry_example(
     call = example(op, arguments, near, fill_missing=not has_correction)
     if call is None:
         return None
+    model = op.input_model
+    # A value is hidden under the name as sent and under the name a correction gives its
+    # key. The first pass reads the arguments an example keeps and no others, so its
+    # copy renames to an object whenever `call` is one.
+    unshown = filled_identity_keys(op) | TRANSPORT_KEYS
+    kept = {k: v for k, v in arguments.items() if k not in unshown}
     try:
-        told = masked(op.input_model, call)
+        sent = masked(model, kept, as_sent=True)
+        told = masked(model, example(op, sent, near, fill_missing=not has_correction))
     except TooLongToShow:
         return None
     shown = json.dumps(told, ensure_ascii=False, default=str)
@@ -312,10 +346,10 @@ def _retry_example(
         # of a credential is not the value a retry sends.
         identity = {k: v for k, v in arguments.items() if k in IDENTITY_KEYS}
         try:
-            op.input_model.model_validate({**identity, **call})
+            model.model_validate({**identity, **call})
         except ValidationError:
             return None
-    return told, shown
+    return told, shown, told != call
 
 
 def _one_line(text: str) -> str:
@@ -371,8 +405,10 @@ def feedback(
     if left_out:
         data["errors_more"] = left_out
     if retry is not None:
-        call, shown = retry
+        call, shown, hides = retry
         lines.append(f"example: {shown}")
+        if hides:
+            lines.append(HIDDEN_VALUE_LINE)
         data["example"] = call
     return "\n".join(lines), data
 

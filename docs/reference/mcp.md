@@ -714,13 +714,19 @@ arguments."` followed by each field error, every unknown key with the field
   it cannot be listed (the rule for a name under Transport errors). The example
   is left out when it cannot be written as UTF-8. In the example, at any depth,
   a non-empty string, array or object under an argument whose name marks a
-  credential (such as `password`, `client_secret` or `access_token`, also
-  written in camel case, in upper case or with another separator:
-  `clientSecret`, `CLIENT_SECRET`, `X-Api-Key`) reads `…`, in the
-  text and in `structuredContent`, so a retry puts the value back; an argument
-  the op declares with a fixed set of values, such as `credential_mode`, keeps
-  its value. An op that changes
-  state (any op that is not read-only) given a near-miss key is refused before
+  credential (such as `password`, `client_secret` or `access_token`) reads `…`,
+  in the text and in `structuredContent`, so a retry puts the value back; an
+  argument the op declares with a fixed set of values, such as
+  `credential_mode`, keeps its value. The name is read both as the caller wrote
+  it and as the example corrects it, and in each of these spellings: lower
+  snake case, camel case, upper case or another separator (`clientSecret`,
+  `CLIENT_SECRET`, `X-Api-Key`), a run of capitals before a lower-case word
+  (`APIkey`) and a capital inside a word (`passWord`). After an example that
+  hides a value the caller sent, the text has one more line,
+  `A "…" where you sent a value hides that value: send your own value there again.`,
+  and `structuredContent` has no member for it: where the example reads `…` in
+  place of a value the caller sent, the retry sends that value. An op that
+  changes state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and
   objects is refused there too, with `VALIDATION_FAILED` and the argument as

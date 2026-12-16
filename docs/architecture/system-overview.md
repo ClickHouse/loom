@@ -329,7 +329,8 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A
    failure is an `isError` result with the field errors, the likely intended field for
    each unknown key, the op's arguments and an example call (`arg_feedback.py`), in which
-   the value of an argument whose name marks a credential reads `…`.
+   a credential argument's string, array or object reads `…`
+   ([wrong arguments](../reference/mcp.md#errors)).
 6. **Authorize** (`_authorize_call`), the shared gate.
 7. **Admission** (`_admission_refusal`): traffic class, the namespace rate tier, what an
    admitted call leaves, read scope, history policy. On a 429 with a short hint the
