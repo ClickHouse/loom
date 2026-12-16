@@ -740,7 +740,7 @@ journal in bulk:
    window owes it a judgement, as a delivery's does.
 3. Each head that serves no search document (deleted, redacted, of high sensitivity or of a
    type search leaves out) has the vectors ClickHouse holds below it retired, and a deleted
-   decision its record.
+   requirement, hypothesis, experiment or decision its record.
 
 When the journal may lack part of that window, every head Postgres holds is republished too,
 in the same way, a deleted one included; its stubs owe the conflict resolver nothing. Each

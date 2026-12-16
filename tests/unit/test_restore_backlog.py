@@ -369,8 +369,8 @@ def test_heads_that_serve_no_document_retire_their_vectors_a_batch_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A bare tombstone for each document below the head, an entity vector's copy with
-    its tombstone for each created no later than the head's second, then the deleted
-    decisions' records a namespace's keys at a time."""
+    its tombstone for each created no later than the head's second, then the deleted kind
+    rows' records a namespace and kind at a time."""
     sent: list[Any] = []
     batches = [[("o", "a")], [("o", "b")]]
 
@@ -378,7 +378,11 @@ def test_heads_that_serve_no_document_retire_their_vectors_a_batch_at_a_time(
         async def query_all(self, sql: str, params: Any = None) -> Any:
             if "system.columns" in sql:
                 return [{"name": "org", "type": "String"}, {"name": "tombstoned_at", "type": "x"}]
-            return [{"org": "o", "namespace": "a", "keys": ["k2", "k1"]}]
+            assert params == {"kinds": ["decision", "experiment", "hypothesis", "requirement"]}
+            return [
+                {"org": "o", "namespace": "a", "memory_type": "decision", "keys": ["k2", "k1"]},
+                {"org": "o", "namespace": "a", "memory_type": "hypothesis", "keys": ["k3"]},
+            ]
 
         async def query_one(self, sql: str, params: Any = None) -> Any:
             assert params["unsearchable"]
@@ -389,16 +393,18 @@ def test_heads_that_serve_no_document_retire_their_vectors_a_batch_at_a_time(
     ) -> None:
         sent.append((table, select, params["batch"], kw["parts_of"]))
 
-    async def writers(org: str, ns: str, keys: list[str], *, durable: bool) -> list[Any]:
+    async def writers(
+        org: str, ns: str, keys: list[str], *, memory_type: str, durable: bool
+    ) -> list[Any]:
         assert durable
-        return [("k1", "a", "u", "-")]
+        return [("k1", "a", "u", "-")] if memory_type == "decision" else []
 
     async def tombstone(org: str, ns: str, keys: list[str], **kw: Any) -> None:
-        sent.append(("records", org, ns, keys, kw["live"]))
+        sent.append(("records", org, ns, keys, kw["schema"], kw["live"]))
 
     monkeypatch.setattr(restore_backlog, "_insert", insert)
-    monkeypatch.setattr(pg_memory, "live_decision_writers", writers)
-    monkeypatch.setattr(restore_backlog, "tombstone_decision_records", tombstone)
+    monkeypatch.setattr(pg_memory, "live_kind_writers", writers)
+    monkeypatch.setattr(restore_backlog, "tombstone_kind_records", tombstone)
     params = {"unsearchable": ["x"]}
     retired = restore_backlog._retire(_Retire(), batches, params, "stamps")  # type: ignore[arg-type]
     assert asyncio.run(retired) == 5
@@ -410,7 +416,8 @@ def test_heads_that_serve_no_document_retire_their_vectors_a_batch_at_a_time(
         ("entity_vectors", entity, batches[0], entities),
         ("memory_embeddings", tombstones, batches[1], docs),
         ("entity_vectors", entity, batches[1], entities),
-        ("records", "o", "a", ["k1", "k2"], [("k1", "a", "u", "-")]),
+        ("records", "o", "a", ["k1", "k2"], "decision", [("k1", "a", "u", "-")]),
+        ("records", "o", "a", ["k3"], "hypothesis", []),
     ]
     assert "h.version AS version" in tombstones and "WHERE e.version < h.version" in tombstones
     assert "e.org AS org, now() AS tombstoned_at" in entity

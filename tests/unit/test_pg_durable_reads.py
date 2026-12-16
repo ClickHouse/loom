@@ -166,7 +166,7 @@ _CALLERS = {
     "serves a key's history; sends nothing",
     "server/memory/store/pg_publish.py": "live decision writers are read durably; a "
     "writer's wait reads its own deliveries and sends nothing",
-    "server/memory/store/restore_backlog.py": "a deleted decision's live writers are read "
+    "server/memory/store/restore_backlog.py": "a deleted kind row's live writers are read "
     "durably before its record retires; a reconcile's bulk republication streams rows with "
     "every server and worker stopped, so none is in flight",
     "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "

@@ -9,7 +9,7 @@ publishes them: the memory rows (`loom.memory_versions` follows through its view
 each head that serves a search document ClickHouse lacks at the head's version, the
 document ClickHouse holds of the same content with the head's mirror columns, or else a
 stub the embedding worker fills; and the audit rows ClickHouse lacks. The heads that
-serve none have their older vectors and a deleted decision's record retired. A revision
+serve none have their older vectors and a deleted kind row's record retired. A revision
 whose delivery is parked owing its memory row is left out: ClickHouse refused it before
 the restore too, and `loom deliveries release` sends it.
 
@@ -42,10 +42,11 @@ from server.core.schema.replicated_mergetree import deployment_uses_replicated_m
 from server.core.vectors.placeholders import placeholder_width
 from server.memory.domain.content_keys import SEALED, key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
-from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
+from server.memory.domain.memory_types import KIND_TYPES, NON_SEARCHABLE_TYPES
+from server.memory.domain.record_kinds import KINDS
 from server.memory.store import pg_memory, pg_publish
 from server.memory.store.conflict_resolver import OWED_MARK
-from server.memory.store.records import tombstone_decision_records
+from server.memory.store.records import tombstone_kind_records
 from server.memory.store.rows import (
     EMBEDDING_PERSISTED_COLS,
     IDENTITY_COLUMNS,
@@ -616,7 +617,7 @@ async def _retire(
     stamps: ExternalData,
 ) -> int:
     """The heads that serve no search document: the documents and entity vectors
-    ClickHouse holds below each retired, a batch at a time, and each deleted decision's
+    ClickHouse holds below each retired, a batch at a time, and each deleted kind row's
     record. Returns how many heads."""
     entity = _names(await _columns(ch, "entity_vectors", None))
     for batch in batches:
@@ -639,25 +640,34 @@ async def _retire(
             stamps=None,
             parts_of=_ENTITY_PARTS,
         )
-    await _retire_decisions(ch)
+    await _retire_kind_records(ch)
     row = await ch.query_one(f"SELECT count() AS n FROM {TABLE} m WHERE {_RETIRED}", params)
     return int(row["n"]) if row else 0
 
 
-async def _retire_decisions(ch: _CHClient) -> None:
-    """Each deleted decision head's record, unless its writer still holds a live decision
-    under the key (`records.tombstone_decision_records`, read durably from Postgres)."""
+async def _retire_kind_records(ch: _CHClient) -> None:
+    """Each deleted kind head's record, unless its writer still holds a live row of that
+    kind under the key (`records.tombstone_kind_records`, read durably from Postgres)."""
     rows = await ch.query_all(
-        f"SELECT org, namespace, groupUniqArray(memory_key) AS keys FROM {TABLE} "
-        "WHERE head = 1 AND memory_type = 'decision' AND tombstoned_at IS NOT NULL "
-        "GROUP BY org, namespace ORDER BY org, namespace"
+        f"SELECT org, namespace, memory_type, groupUniqArray(memory_key) AS keys FROM {TABLE} "
+        "WHERE head = 1 AND memory_type IN {kinds:Array(String)} AND tombstoned_at IS NOT NULL "
+        "GROUP BY org, namespace, memory_type ORDER BY org, namespace, memory_type",
+        {"kinds": sorted(KIND_TYPES)},
     )
     for r in rows:
-        org, namespace = str(r["org"]), str(r["namespace"])
+        org, namespace, kind = str(r["org"]), str(r["namespace"]), str(r["memory_type"])
         for keys in chunks(sorted(r["keys"])):
-            live = await pg_memory.live_decision_writers(org, namespace, keys, durable=True)
-            await tombstone_decision_records(
-                org, namespace, keys, version=next_version(), ch=ch, live=live
+            live = await pg_memory.live_kind_writers(
+                org, namespace, keys, memory_type=kind, durable=True
+            )
+            await tombstone_kind_records(
+                org,
+                namespace,
+                keys,
+                schema=KINDS[kind].schema,
+                version=next_version(),
+                ch=ch,
+                live=live,
             )
 
 

@@ -935,9 +935,7 @@ def test_only_an_applied_postgres_reconcile_sets_the_mirror_latch_again(
     reassert = AsyncMock(return_value=True)
     monkeypatch.setattr(latch_boot, "reassert_after_restore", reassert)
     ch = _CH()
-    rc = asyncio.run(
-        cli_restore.reconcile(restored, _now(), apply=apply, live=True, ch=ch, steps=[])
-    )
+    rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=apply, ch=ch, steps=[]))
     assert rc == 0
     assert reassert.await_args_list == ([((ch,),)] if ran else [])
     out = capsys.readouterr().out
