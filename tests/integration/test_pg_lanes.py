@@ -66,7 +66,7 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
 
 
 async def test_the_migrations_leave_no_write_stamp_table(stores: None) -> None:
-    """The evidence rule reads this process's landings, so migration 070 drops the table of
+    """The evidence rule reads this process's landings, so migration 071 drops the table of
     namespace write stamps that 027 created."""
     assert await pg.fetchval("SELECT to_regclass('loom.namespace_write_stamps')") is None
     applied = await pg.fetch(
@@ -75,7 +75,7 @@ async def test_the_migrations_leave_no_write_stamp_table(stores: None) -> None:
     )
     assert [r["filename"] for r in applied] == [
         "027_namespace_write_stamps.sql",
-        "070_drop_namespace_write_stamps.sql",
+        "071_drop_namespace_write_stamps.sql",
     ]
 
 
