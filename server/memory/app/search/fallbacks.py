@@ -109,8 +109,11 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
             )
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
             if getattr(input, "quality_filter", False):
-                # each pass kept its own hint
-                final_hits = keep_one_hint(final_hits, ctx.actual_work)
+                # Each pass kept its own hint, and the first pass's may be parked for the
+                # next page: one is left across the window and the tail.
+                kept = {id(h) for h in keep_one_hint(final_hits + ctx.page_tail, ctx.actual_work)}
+                final_hits = [h for h in final_hits if id(h) in kept]
+                ctx.page_tail = [h for h in ctx.page_tail if id(h) in kept]
             final_hits.sort(key=hit_sort_key)
             ctx.final_hits = final_hits[: input.top_k]
         except VectorInputTooLargeError:

@@ -654,8 +654,10 @@ def test_actor_names_come_from_the_setting(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("quality_filter", [True, False])
-async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter):
+@pytest.mark.parametrize(
+    ("quality_filter", "parked"), [(True, False), (False, False), (True, True)]
+)
+async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter, parked):
     import server.memory.app.search as search_pkg
     from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
     from server.memory.app import search_llm
@@ -676,6 +678,7 @@ async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter
 
     first = wire("hint:aa", _ENV_HINT, 0.5)  # each pass kept its own closest hint
     retried = wire("hint:bb", _OTHER_HINT, 0.55)
+    fact = wire("user_coffee_type", "User's coffee type is espresso", 0.6)
 
     async def judge(_query, _excerpts):
         return False, "how do I run the tests?"
@@ -699,7 +702,9 @@ async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter
             top_k=5,
             quality_filter=quality_filter,
         ),
-        final_hits=[first],
+        # parked: the first pass's hint ranked below the window, for the next page
+        final_hits=[fact] if parked else [first],
+        page_tail=[first] if parked else [],
         chronological_intent=None,
         llm_free=False,
         search_budget=budget,
@@ -710,7 +715,9 @@ async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter
     monkeypatch.setattr(search_pkg, "handle_memory_search", search)
     await fallbacks._maybe_iterative_retry(ctx)
     keys = [h.memory_key for h in ctx.final_hits]
-    assert keys == (["hint:bb"] if quality_filter else ["hint:bb", "hint:aa"])
+    want = ["hint:bb"] if quality_filter else ["hint:bb", "hint:aa"]
+    assert keys == (["user_coffee_type", "hint:bb"] if parked else want)
+    assert ctx.page_tail == []
     assert ctx.actual_work.get("quality_dropped") == ({"hint": 1} if quality_filter else None)
 
 
@@ -733,7 +740,7 @@ def test_a_hint_line_that_does_not_fit_leaves_the_shorter_lines_after_it():
     assert pack_evidence(items, char_budget=2000).citations == ["memory:n/a", "memory:n/b"]
 
 
-def test_a_recalled_hint_line_is_skipped_when_it_does_not_fit():
+def test_a_recalled_hint_line_is_marked_skip_if_unfit():
     from server.memory.app.context_pack import _hit_evidence
 
     def wire(key):

@@ -216,7 +216,7 @@ class MemorySearchInput(BaseModel):
     # facts (trajectory steps, session narration, code-location trivia, probes,
     # one-moment status — server/memory/domain/fact_quality.py) and restatements
     # of a higher-ranked fact from the pool before the window is cut, so the
-    # window is filled with real facts. The agent-facing reads (loom_search,
+    # window is filled with real facts and notes. The agent-facing reads (loom_search,
     # context.pack) set it; memory.search leaves it off for benches and SDK
     # callers.
     quality_filter: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)

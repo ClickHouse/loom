@@ -270,7 +270,7 @@ def keep_one_hint(hits: list[Any], actual_work: dict[str, Any]) -> list[Any]:
     hints = [
         h
         for h in hits
-        if str(getattr(h, "source", "") or "") == "fact"
+        if str(getattr(h, "source", "fact") or "fact") == "fact"
         and is_hint_key(getattr(h, "memory_key", ""))
     ]
     if len(hints) < 2:

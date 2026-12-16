@@ -80,7 +80,11 @@ def recall_echo_hit(h: Any) -> bool:
 
     if not isinstance(h, dict) or str(h.get("source") or "fact") == "fact":
         return False
-    row = SimpleNamespace(source=h.get("source"), content_excerpt=h.get("content_excerpt") or "")
+    row = SimpleNamespace(
+        source=h.get("source"),
+        memory_key=h.get("memory_key"),
+        content_excerpt=h.get("content_excerpt") or "",
+    )
     return recall_echo(row)
 
 
