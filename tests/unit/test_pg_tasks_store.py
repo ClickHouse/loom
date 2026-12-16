@@ -1,5 +1,5 @@
 """The tasks store's statements under the Postgres authority
-(server/tasks/store/pg_tasks.py, schemas/pg_migrations/071_tasks.sql), on a fake
+(server/tasks/store/pg_tasks.py, schemas/pg_migrations/072_tasks.sql), on a fake
 connection: each write is one guarded statement that stamps every row it changes, the
 rows map to TaskRow as ClickHouse-only reads them, a heartbeat sets no indexed column,
 text Postgres cannot store answers 422 before any statement, the reads walk bounded
@@ -32,7 +32,7 @@ from server.tasks.store import pg_tasks
 from server.tasks.store.rows import TASK_FIELDS
 from tests.unit import test_task_claims_model, test_task_stamp_model
 
-MIGRATION = Path(__file__).parents[2] / "schemas/pg_migrations/071_tasks.sql"
+MIGRATION = Path(__file__).parents[2] / "schemas/pg_migrations/072_tasks.sql"
 ORG = "acme"
 NOW = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
 
