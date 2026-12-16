@@ -328,6 +328,23 @@ async def _answered(
     return {*changed, *await _handed_on(checkout, changed, dirs)}
 
 
+async def _answers_of(
+    answers: dict[str, set[str]],
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    checkout: Path,
+    window: tuple[str, str],
+    dirs: list[str],
+) -> set[str]:
+    """`_answered` for the run over `window` (its base and target), read once a pass:
+    `answers` keeps each base's for the pass's later steps (`_apply_run`,
+    `_mark_unbuilt`)."""
+    base, target = window
+    if base not in answers:
+        answers[base] = await _answered(repo, cfg, checkout, base, target, dirs)
+    return answers[base]
+
+
 async def _changed_paths(
     repo_dir: Path, base: str, head: str, *, deleted_only: bool = False
 ) -> list[str]:
@@ -412,13 +429,14 @@ async def _retry(repo: CodeRepo, cfg: RepoConfig) -> dict[str, str]:
 
 
 async def _known_retry(
-    repo: CodeRepo, cfg: RepoConfig, checkout: Path, retry: dict[str, str]
+    repo: CodeRepo, cfg: RepoConfig, dirs: list[str], retry: dict[str, str]
 ) -> dict[str, str]:
-    """The stored retry map without the keys that are no `go.mod` dir of the checkout.
+    """The stored retry map without the keys that are no `go.mod` dir of the checkout
+    (`dirs`).
     A build that ran beside this one can have stored a name such as `../x`, and every
     retry pass would select it again. The map is rewritten without them; the log
     counts them and does not name them."""
-    known = {d or "." for d in await _module_dirs(checkout)}
+    known = {d or "." for d in dirs}
     kept = {m: base for m, base in retry.items() if m in known}
     if dropped := len(retry) - len(kept):
         logger.warning(
@@ -740,10 +758,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         return await _record_pass(repo, cfg, [], [], [f"{run}: delta refused; {REFUSAL_HELD}"])
     if (checkout := await _checkout_at(cfg, target, result)) is None:
         return False
-    retry = await _known_retry(repo, cfg, checkout, retry)
+    dirs = await _module_dirs(checkout)  # the pass's one listing of the checkout's modules
+    retry = await _known_retry(repo, cfg, dirs, retry)
     kept = owing = await _owe_first(repo, cfg, kept, batch_commit)
 
-    runs, unowned = await _runs(repo, cfg, checkout, (scip_commit, target), retry, owing)
+    window = (scip_commit, target)
+    runs, unowned, answers = await _runs(repo, cfg, checkout, dirs, window, retry, owing)
     if not runs:
         logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
         await _retire(repo, cfg, target, unowned)
@@ -753,7 +773,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
 
     async with _owing(repo, cfg, owing, scip_commit):  # the harness reads the checkout
         broken, unreachable, held, still_failing, applied = await _build(
-            repo, cfg, checkout, runs, target, shape, result
+            repo, cfg, checkout, dirs, answers, runs, target, shape, result
         )
     result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in broken + unreachable)
     await _retire(repo, cfg, target, unowned)
@@ -778,32 +798,35 @@ async def _runs(
     repo: CodeRepo,
     cfg: RepoConfig,
     checkout: Path,
+    dirs: list[str],
     window: tuple[str, str],
     retry: dict[str, str],
     owing: list[str],
-) -> tuple[dict[str, list[str]], set[str]]:
+) -> tuple[dict[str, list[str]], set[str], dict[str, set[str]]]:
     """The pass's runs over its `window` (its watermark, "" for a first run, and its
-    target), base -> the modules to run from it ([] for every module), and the Go files of
-    the window that no module of the target holds, which the pass retires (`_retire`)
-    whatever its runs build: each such file it changed, and each a module it removed
-    handed on (`_handed_on`) with no module above that one. No build at the target
-    compiles them, and their rows describe a module that is gone. A module still to retry
-    runs from the base it failed at, which covers any later window that touched it."""
+    target), base -> the modules to run from it ([] for every module), the Go files of
+    the window that no module of the target (`dirs`) holds, which the pass retires
+    (`_retire`) whatever its runs build, and the paths the window's run answers for,
+    under its base (`_answers_of`). The retired files are each such file the window
+    changed, and each a module it removed handed on (`_handed_on`) with no module above
+    that one: no build at the target compiles them, and their rows describe a module that
+    is gone. A module still to retry runs from the base it failed at, which covers any
+    later window that touched it."""
     scip_commit, target = window
     if not scip_commit:
-        return {"": []}, set()  # first run: the runner walks every go.mod
+        return {"": []}, set(), {}  # first run: the runner walks every go.mod
     runs: dict[str, list[str]] = {}
     for module, base in retry.items():
         runs.setdefault(base, []).append(module)
     if target == scip_commit:
-        return runs, set()
+        return runs, set(), {}
     async with _owing(repo, cfg, owing, scip_commit):
         changed = await _changed_paths(Path(cfg.git_dir), scip_commit, target)
-    dirs = await _module_dirs(checkout)
     if touched := [m for m in modules_for_window(changed, dirs) if m not in retry]:
         runs.setdefault(scip_commit, []).extend(touched)
     reached = {*changed, *await _handed_on(checkout, changed, dirs)}
-    return runs, (await asyncio.to_thread(_by_module, reached, dirs)).get(None, set())
+    unowned = (await asyncio.to_thread(_by_module, reached, dirs)).get(None, set())
+    return runs, unowned, {scip_commit: reached}
 
 
 async def _record_pass(
@@ -855,15 +878,19 @@ async def _build(
     repo: CodeRepo,
     cfg: RepoConfig,
     checkout: Path,
+    dirs: list[str],
+    answers: dict[str, set[str]],
     runs: dict[str, list[str]],
     target: str,
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
 ) -> tuple[list[str], list[str], list[str], dict[str, str], int]:
-    """Run the harness once per base in `runs` and apply each module's delta, retiring the
-    files a module built leaves out (`_apply_run`) and ending the unbuilt marks of the
-    modules each run built (`_end_unbuilt`), then mark the files of every module no run
-    built (`_mark_unbuilt`), which `_run_repo` needs written before the watermark. Returns
+    """Run the harness once per base in `runs` and apply each module's delta, marking or
+    retiring the files a module built leaves out (`_apply_run`) and ending the unbuilt
+    marks of the modules each run built (`_end_unbuilt`), then mark the files of every
+    module no run built (`_mark_unbuilt`), which `_run_repo` needs written before the
+    watermark. The checkout's modules (`dirs`) and each base's answered paths (`answers`,
+    `_answers_of`) are read once a pass. Returns
     the module failure lines (masked, or the failure a module's marker names when the
     output lost its line) that fail the tier, those whose dependency cannot be fetched
     here, a line per module of a held run (`refusal_held`), the modules to run again with
@@ -898,7 +925,7 @@ async def _build(
             # A dependency this host cannot fetch is noted; it is retried only beside a
             # module that failed (below).
             # One delta per module the harness ran over (a full run: every go.mod it lists)
-            expected = modules or await _module_dirs(checkout)
+            expected = modules or dirs
             # The retry map keys the next pass's builds: only a module this run selected
             # enters it, whatever the output names.
             selected = {d or "." for d in expected}
@@ -921,7 +948,17 @@ async def _build(
             # is there, and its output here holds only the job's last MiB.
             built = markers.pop("skip", set())
             built |= await _apply_run(
-                repo, cfg, checkout, (base, target), paths, selected, built, shape, result
+                repo,
+                cfg,
+                checkout,
+                dirs,
+                answers,
+                (base, target),
+                paths,
+                selected,
+                built,
+                shape,
+                result,
             )
             applied += len(paths)
             # The harness runs each module of the run, named or its own listing's, or fails:
@@ -937,13 +974,14 @@ async def _build(
                 not_built.add(m)
             if not_built:
                 unbuilt[base] = not_built
-            await _end_unbuilt(repo, cfg, checkout, base, target, (built & selected) - not_built)
+            await _end_unbuilt(repo, cfg, dirs, base, target, (built & selected) - not_built)
     # A failed or held module's record names the unreachable ones too: they run again
     # with it, so a retry that builds it alone cannot clear their note.
     if held or failed:
         still_failing.update(unfetched)
     for base, names in sorted(unbuilt.items()):
-        await _mark_unbuilt(repo, cfg, checkout, base, target, names)
+        reached = await _answers_of(answers, repo, cfg, checkout, (base, target), dirs)
+        await _mark_unbuilt(repo, cfg, checkout, dirs, reached, base, names)
     return sorted(failed), sorted(unreachable_lines), held, still_failing, applied
 
 
@@ -951,32 +989,34 @@ async def _apply_run(
     repo: CodeRepo,
     cfg: RepoConfig,
     checkout: Path,
+    dirs: list[str],
+    answers: dict[str, set[str]],
     window: tuple[str, str],
     deltas: list[Path],
     selected: set[str],
-    skipped: set[str],
+    nothing_to_build: set[str],
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
 ) -> set[str]:
     """Apply the module deltas a run from `base` to `target` wrote (`deltas`, of its
-    `selected` modules) and return the modules they are of. Each also answers for the
-    files of its module that the run answers for (`_answered`, and every tracked Go file
-    of a module whose own `go.mod` or `go.sum` the window changed, which the harness builds
-    whole) and that it holds no document, skip or deletion for, those with compiler rows
-    (`_left_out`): it deletes the ones git deleted at `target`, and lists the others as
-    skipped documents, so their rows stay, marked at `target` until a delta applies the
-    file. Their rows describe bytes this build did not compile, which the watermark's
-    move, or a run that ends their unbuilt marks (`_end_unbuilt`), would read as current.
-    A full run answers for every file with rows: those of each module with nothing to
-    build (`skipped`) go the same way, and those no module holds, which no build
-    compiles, are retired."""
+    `selected` modules over the checkout's `dirs`) and return the modules they are of.
+    Each also answers for the files of its module that the run answers for
+    (`_answers_of`, read once a pass, and every tracked Go file of a module whose own
+    `go.mod` or `go.sum` the window changed, which the harness builds whole) and that it
+    holds no document, skip or deletion for, those with compiler rows (`_left_out`): it
+    deletes the ones git deleted at `target`, and lists the others as skipped documents,
+    so their rows stay, marked at `target` until a delta applies the file. Their rows
+    describe bytes this build did not compile, which the watermark's move, or a run that
+    ends their unbuilt marks (`_end_unbuilt`), would read as current.
+    A full run answers for every file with rows: those of each module the harness found
+    nothing to build in (`nothing_to_build`) go the same way, and those no module holds,
+    which no build compiles, are retired."""
     from server.code.app.index.scip_delta import apply_delta
 
     base, target = window
     if base and not deltas:
         return set()
-    dirs = await _module_dirs(checkout)
-    reached = await _answered(repo, cfg, checkout, base, target, dirs)
+    reached = await _answers_of(answers, repo, cfg, checkout, window, dirs)
     answered = await asyncio.to_thread(_by_module, reached, dirs)  # a full run's every path
     # only a module this run selected answers for its files, whatever the output names
     asked = {m: answered.get(m, set()) for m in selected}
@@ -986,7 +1026,6 @@ async def _apply_run(
         for m, files in (await asyncio.to_thread(_by_module, tracked, dirs)).items():
             if m in whole:
                 asked[m] |= files
-    del reached
     built: set[str] = set()
     for path in deltas:
         module = _output_module(path, selected)
@@ -1004,41 +1043,45 @@ async def _apply_run(
             "code_scip_go_delta: %s module %s applied %s", cfg.namespace, module, stats.model_dump()
         )
     if not base:  # a window's module with nothing to build has no Go change in it
-        rest = {p for m in skipped for p in asked.get(m, ())}
+        rest = {p for m in nothing_to_build for p in asked.get(m, ())}
         gone, stale = await _left_out(repo, cfg, target, rest)
         await _retire(repo, cfg, target, [*gone, *answered.get(None, ())], stale=stale)
     return built
 
 
 async def _mark_unbuilt(
-    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str, modules: set[str]
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    checkout: Path,
+    dirs: list[str],
+    reached: set[str],
+    base: str,
+    modules: set[str],
 ) -> None:
-    """Mark stale (`SCIP_STALE_PREFIX`) the Go files of `modules`, which the run from
-    `base` did not build, that the tier holds rows for and the run changed or a module it
-    removed handed on (`_answered`; in a full run, or for a module whose own `go.mod` or
-    `go.sum` it changed, every one). The watermark moves to `target` past those changes
-    while the rows still describe the module's last build, or the removed module's. A
-    delta of the module that applies a file empties its mark
-    (`apply_delta`), and so does a later run from `base` that builds the module
-    (`_end_unbuilt`). A file with no rows has no edge to read as current. A mark in force
+    """Mark stale (`SCIP_STALE_PREFIX`) the Go files of `modules` (of the checkout's
+    `dirs`), which the run from `base` did not build, that the tier holds rows for and the
+    run answers for (`reached`, `_answered`: the files it changed or a module it removed
+    handed on; in a full run, or for a module whose own `go.mod` or `go.sum` it changed,
+    every one). The watermark moves to the target past those changes while the rows
+    still describe the module's last build, or the removed module's. A delta of the module
+    that applies a file empties its mark (`apply_delta`), and so does a later run from
+    `base` that builds the module (`_end_unbuilt`). A file with no rows has no edge to
+    read as current. A mark in force
     stands, a skipped document's, which ends only when its file is applied, or an unbuilt
     one from another base, but not a build's for a row it did not compile
     (`REVISION_MARK`): the move ends that mark once the row holds the build's bytes again
     (`end_tied_marks`), while the module's rows still miss a change no build compiled. The
     pass claims the tier's rows first, also when it applied nothing (`claim_tier_rows`)."""
     await claim_tier_rows(repo, cfg.org, cfg.namespace)
-    dirs = await _module_dirs(checkout)
     if base:
-        changed = await _answered(repo, cfg, checkout, base, target, dirs)
-        paths = await asyncio.to_thread(module_files, changed, dirs, modules)
-        if whole := {m for m in modules if _module_file_changed(m, changed)}:
+        paths = await asyncio.to_thread(module_files, reached, dirs, modules)
+        if whole := {m for m in modules if _module_file_changed(m, reached)}:
             tracked = await _tracked_files(checkout, whole)
             paths += await asyncio.to_thread(module_files, tracked, dirs, whole)
         to_mark = set(await repo.scip_rowed_paths(cfg.org, cfg.namespace, sorted(set(paths))))
     else:
-        live = await repo.live_scip_paths(cfg.org, cfg.namespace)
         # off the event loop: the rows lease this pass holds renews on it
-        to_mark = set(await asyncio.to_thread(module_files, live, dirs, modules))
+        to_mark = set(await asyncio.to_thread(module_files, reached, dirs, modules))
     if to_mark:
         # a skipped document's mark this read missed would be overwritten with an unbuilt
         # one, which the module's next build ends before any delta applies the file
@@ -1054,11 +1097,12 @@ async def _mark_unbuilt(
 
 
 async def _end_unbuilt(
-    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str, built: set[str]
+    repo: CodeRepo, cfg: RepoConfig, dirs: list[str], base: str, target: str, built: set[str]
 ) -> None:
-    """Empty the marks `_mark_unbuilt` wrote from `base` for the files of `built`, which a
-    run from that base has just built at `target`. Each marked file this run did not apply
-    holds what it held at `base`, which the module's rows describe: a window that reverts a
+    """Empty the marks `_mark_unbuilt` wrote from `base` for the files of `built` (modules
+    of the checkout's `dirs`), which a run from that base has just built at `target`.
+    Each marked file this run did not apply holds what it held at `base`, which the
+    module's rows describe: a window that reverts a
     change to a module that would not build names none of its files, one that changes the
     module's `go.mod` or `go.sum` builds it whole and applies every file its index holds
     (`run_go_monorepo_delta.sh`), and the module's delta marked each file the run answers
@@ -1083,7 +1127,7 @@ async def _end_unbuilt(
     if not marked:
         return
     # a full run's marks can hold every file of the module: off the event loop
-    ended = await asyncio.to_thread(module_files, marked, await _module_dirs(checkout), built)
+    ended = await asyncio.to_thread(module_files, marked, dirs, built)
     if ended:
         untied = await scip_delta.uncovered_of(repo, cfg.org, cfg.namespace, target, ended)
         marks = {

@@ -1063,25 +1063,44 @@ async def test_a_module_listing_git_fails_raises(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_listing_that_fails_after_a_module_did_not_build_keeps_the_watermark(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """The listing `_mark_unbuilt` reads fails after `svc` did not build: no module would
-    hold a changed file, so the pass would mark none of `svc`'s and move past them."""
+async def test_a_module_listing_that_fails_keeps_the_watermark(monkeypatch, tmp_path: Path) -> None:
+    """The pass lists the checkout's modules once, and its window's modules, its runs and
+    the marks of a module that did not build (`_mark_unbuilt`) all read that listing. A
+    listing git fails raises: read as no module, it would place no changed file in one, so
+    the pass would mark none of `svc`'s and move past them. The watermark and the marks
+    stay as they were."""
     state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
     listing = w._module_dirs
     gone = tmp_path / "missing"  # git cannot change to it: exit 128
 
     async def module_dirs(checkout: Path) -> list[str]:
-        # the retry map's check, the window's modules, the run's apply of what built, then
-        # `_mark_unbuilt`'s after the build
-        return _MODULES if dirs.await_count < 4 else await listing(gone)
+        return await listing(gone)
 
     dirs = AsyncMock(side_effect=module_dirs)
     await _marking_pass(monkeypatch, tmp_path, state, "broken", {"svc/old.go"}, dirs=dirs)
-    assert dirs.await_count == 4
+    assert dirs.await_count == 1
     assert state["scip_commit_go"] == "b" * 40
     assert not _marks(state)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("svc", "windows"), [("broken", 1), ("held", 2)])
+async def test_a_pass_reads_its_module_listing_once_and_each_base_s_window_once(
+    monkeypatch, tmp_path: Path, svc: str, windows: int
+) -> None:
+    """`lib` and `svc/sub` build and `svc` does not: the run's apply, the end of the unbuilt
+    marks and `_mark_unbuilt` read the listing the pass took and the paths the window
+    answers for as the pass first read them (`_answers_of`), so git lists the modules
+    once and diffs each base once: the window's, and a held retry's own base."""
+    state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
+    if svc == "held":
+        state["scip_commit_go_retry"] = json.dumps({"svc": "a" * 40})
+    rows = {"lib/a.go", "svc/old.go", "svc/sub/x.go"}
+    await _marking_pass(monkeypatch, tmp_path, state, svc, rows)
+    assert w._module_dirs.await_count == 1
+    assert w._changed_paths.await_count == windows
+    base = "a" * 40 if svc == "held" else "b" * 40
+    assert state["scip_stale:go:svc/old.go"] == f"unbuilt:{base}"
 
 
 @pytest.mark.asyncio
