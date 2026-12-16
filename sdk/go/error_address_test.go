@@ -328,7 +328,10 @@ func TestASessionRenewalThatGotNoAnswerNamesItsEndpointByHostAndPath(t *testing.
 	dead := "http://" + deadHost(t)
 	for i, tc := range []struct{ server, method, shown, message string }{
 		{dead + "/base?key=word", "Get", dead + "/base/.well-known/oauth-authorization-server", "cannot discover session endpoints"},
-		{live.URL, "Post", live.URL + "/oauth/token", "session exchange failed; run loom login if it persists"},
+		{
+			live.URL, "Post", live.URL + "/oauth/token",
+			"session exchange failed; run `loom login --server " + live.URL + " --profile work` if it persists",
+		},
 	} {
 		// The stored access token has expired, so the call renews the session first.
 		saveTestSession(t, path, tc.server, -60)
