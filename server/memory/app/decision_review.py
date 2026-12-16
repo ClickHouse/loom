@@ -45,7 +45,7 @@ from fastapi import HTTPException
 from server.auth import aliases, machines
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.core import ch, leases, org_registry
+from server.core import ch, leases, org_registry, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import parse_iso_dt, to_naive_utc, utc_now
 from server.core.errors import (
@@ -650,13 +650,21 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         return await _review(input, row, actor)
 
 
+def _not_found(memory_id: str) -> NotFoundError:
+    """The refusal for a decision that is not there. It is the refusal for an id no
+    namespace holds, so the call's ledger row names no namespace the lookup noted
+    (`request_work.drop_row_namespace`)."""
+    request_work.drop_row_namespace()
+    return NotFoundError(_NOT_FOUND, memory_id=memory_id)
+
+
 async def _reviewed_row(org: str, memory_id: str) -> MemoryRow:
     """The decision `memory_id` names, in the one namespace holding it that the caller
     reads: a row the caller cannot read answers as a missing one."""
     ns = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
     row = await live_head_by_id(org, ns, memory_id) if ns is not None else None
     if row is None:
-        raise NotFoundError(_NOT_FOUND, memory_id=memory_id)
+        raise _not_found(memory_id)
     if row.memory_type != "decision":
         message = ERROR_COPY[NOT_A_DECISION].format(memory_type=row.memory_type)
         raise ValidationError(message, reason=NOT_A_DECISION)
@@ -708,7 +716,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     reads = await _review_reads(row)
     head = reads.head
     if head is None:
-        raise NotFoundError(_NOT_FOUND, memory_id=input.memory_id)
+        raise _not_found(input.memory_id)
     action = input.action
     if action in _HASHED:
         sha = _check_hash(head, input.if_match_sha256)
@@ -975,7 +983,7 @@ async def _correct(
         raise _changed(await _head(head.org, head.namespace, str(head.memory_id))) from None
     new = await _head(head.org, head.namespace, str(head.memory_id))
     if new is None:
-        raise NotFoundError(_NOT_FOUND, memory_id=str(head.memory_id))
+        raise _not_found(str(head.memory_id))
     record = _new_record(
         new,
         records,
@@ -1025,7 +1033,7 @@ async def _write_reject(
     if undo:
         await _not_applied(head, records, record, "gone" if fresh is None else "changed")
     if fresh is None:
-        raise NotFoundError(_NOT_FOUND, memory_id=mid)
+        raise _not_found(mid)
     raise _changed(fresh)
 
 

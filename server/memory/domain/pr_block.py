@@ -40,7 +40,7 @@ MAX_ALTERNATIVES: Final = 5  # not a setting: the block's format shows at most f
 ZWSP: Final = "\u200b"
 
 Stage = Literal["decided", "proposed"]
-BrokenReason = Literal["one_marker", "two_blocks", "end_first", "bad_start"]
+BrokenReason = Literal["one_marker", "two_blocks", "end_first", "bad_start", "bad_end"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,11 +72,11 @@ class Found:
     """A well-formed block in a body."""
 
     start: int  # offset in the sent body of the start marker line
-    end: int  # offset just past the closing "-->" (its newline stays outside)
+    end: int  # offset just past the "-->" or "--!>" that closes the end comment
     version: int
     keys: tuple[str, ...]  # the marker's keys=, each once
     sha: str  # the marker's sha256=
-    below: str  # LF text after the start line through the closing "-->"
+    below: str  # LF text after the start line through that close
     entries: tuple[SentEntry, ...]
     run_ids: tuple[str, ...]  # its Loom-Run lines, at most MAX_RUN_LINES
 
@@ -116,7 +116,10 @@ START_RE = re.compile(
     r" sha256=(?P<sha>[0-9a-f]{12}) -->[ \t]*$"
 )
 _END_LOOSE = re.compile(r"<!-- loom:decisions-end\b[^\n]*")
-_CLOSE = re.compile(r"^-->[ \t]*$", re.M)
+# HTML ends a comment at the first `-->` or `--!>`, and GitHub shows the text after it.
+# Loom writes `-->` alone on a line and a run id holds no `>`: a rendered block closes there.
+_CLOSE = re.compile(r"--!?>")
+_OPEN_CHARS: Final = len("<!--")
 # One fold. Its lines between the summary and the key line never start a fold, so a fold
 # with no key line is no entry and never swallows the next one.
 _FOLD = re.compile(
@@ -193,6 +196,11 @@ def _markers(lf: str) -> tuple[list[re.Match[str]], list[re.Match[str]]]:
     )
 
 
+def _close(lf: str, end: re.Match[str]) -> re.Match[str] | None:
+    """The close of the comment the end line `end` opens, in the LF text `lf`."""
+    return _CLOSE.search(lf, end.start() + _OPEN_CHARS)
+
+
 def _plain(text: str) -> str:
     """`text` with the dollar spans undone, then the entities, `&amp;` last, and the
     zero-width spaces dropped."""
@@ -224,9 +232,13 @@ def find_block(body: str) -> Found | Broken | None:
     if e.start() < s.start():
         return Broken("end_first")
     m = START_RE.match(s.group(0))
-    close = _CLOSE.search(lf, e.end())
-    if m is None or close is None:
+    if m is None:
         return Broken("bad_start")
+    close = _close(lf, e)
+    # Loom writes no `<!--` inside the end comment: one there is another comment's opener,
+    # reached because the end comment lost its own close, and a splice would delete it.
+    if close is None or "<!--" in lf[e.start() + _OPEN_CHARS : close.start()]:
+        return Broken("bad_end")
     return Found(
         start=_offset(body, s.start()),
         end=_offset(body, close.end()),
@@ -450,9 +462,9 @@ def splice(body: str, rendered: Rendered, found: Found | Broken | None) -> Splic
 
 def strip_block(body: str) -> str:
     """`body` without the block: from the first start line through the first closing
-    `-->` after an end line, or through the end of the text when it has none (an excerpt
-    cut inside the block). Text outside comes back unchanged, CR included, and so does a
-    block quoted in a closed code fence."""
+    `-->` or `--!>` after an end line's `<!--`, or through the end of the text when it has none
+    (an excerpt cut inside the block). Text outside comes back unchanged, CR included, and
+    so does a block quoted in a closed code fence."""
     if _START_WORDS not in body:
         return body
     lf = body.replace("\r\n", "\n")
@@ -461,7 +473,7 @@ def strip_block(body: str) -> str:
         return body
     s = starts[0]
     e = next((m for m in ends if m.start() > s.start()), None)
-    close = _CLOSE.search(lf, e.end()) if e else None
+    close = _close(lf, e) if e else None
     head = body[: _offset(body, s.start())]
     return head if close is None else head + body[_offset(body, close.end()) :]
 

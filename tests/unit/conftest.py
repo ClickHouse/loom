@@ -145,14 +145,19 @@ def _no_vector_index_state() -> Iterator[None]:
 def mirror_latch_world(monkeypatch):
     """A fresh control-plane store, separate from a test's business-domain client.
 
-    Admission uses its real store algorithm; this models the CH boundary and
-    makes no claim about native Keeper ordering or real checked HTTP sessions.
+    Admission uses its real store algorithm; this models the CH boundary and the Postgres
+    latch row, and makes no claim about native Keeper ordering, real checked HTTP sessions
+    or Postgres's own statements.
     """
     from server.knowledge.store import mirror_latch
     from tests.unit.mirror_latch_fake import KeeperWorld
 
     world = KeeperWorld()
     monkeypatch.setattr(mirror_latch, "get_client", lambda: world)
+    # Under a patched Postgres authority the proofs read the same latch. The real module
+    # stays as it is: a test of its statements hands it back (`pg_latch_fake.installed`).
+    fake = types.SimpleNamespace(read=world.pg_read, ensure=world.pg_ensure)
+    monkeypatch.setattr(mirror_latch, "pg_mirror_latch", fake)
     yield world
 
 
@@ -1825,6 +1830,18 @@ def _request_work_left_as_found() -> Iterator[None]:
     token = _current.set(None)
     yield
     _current.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _election_term_left_as_found() -> Iterator[None]:
+    """Start every test in no workers term, and put back what was there: a sync test that
+    begins a pass under a held or `on` lease binds its term in the main thread's context,
+    and every later test's leader-only write would then carry its token or none."""
+    from server.core.election_fence import NO_TERM, _term
+
+    token = _term.set(NO_TERM)
+    yield
+    _term.reset(token)
 
 
 @pytest.fixture(autouse=True)

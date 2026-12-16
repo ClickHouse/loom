@@ -47,7 +47,7 @@ from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
-from server.memory.domain.memory_types import is_definition
+from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.trust import canonical_content_sha256, row_content_hash
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_batch, pg_publish
@@ -830,8 +830,8 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
     """The peer rows a Postgres-authority verdict is reached against, fetched here and
     passed in so a commit landing during the check can be added to them
     (`pg_admission.absorb`) instead of reading them all again; returns the namespace's
-    conflict policy, resolved first (an `append_only` namespace, or a definition, reads no
-    peer). The vectors are scanned with sequential consistency: every row the captured
+    conflict policy, resolved first (an `append_only` namespace, or a row judged alone,
+    reads no peer). The vectors are scanned with sequential consistency: every row the captured
     watermark counts as published is visible to the check, on any replica. The scoped
     peers' rows are then read from their heads, which no projection trails; a head that
     moved since the capture is in the gap the commit reads."""
@@ -844,8 +844,8 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
         input.org, input.namespace, ch=get_client()
     )
     if w.peer_rows is None:
-        if is_definition(input):
-            w.peer_rows = []  # a definition's verdict reads no peer, and has no reach
+        if judged_alone(input):
+            w.peer_rows = []  # a verdict judged alone reads no peer, and has no reach
         else:
             w.max_distance = await peer_distance(input.org, input.namespace, input.memory_type, cfg)
             if policy == APPEND_ONLY_POLICY:

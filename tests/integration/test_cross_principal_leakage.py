@@ -12088,6 +12088,40 @@ def test_a_token_scoped_to_namespaces_reads_only_their_audit_rows(
         assert nonce not in r.text
 
 
+def test_only_the_namespace_s_admin_checks_one_of_its_documents(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """`audit.list` with `document` answers a viewer of the namespace AUTH_INSUFFICIENT,
+    and an admin of another org no row of it: the admin check is on the caller's own org."""
+    from server.knowledge.app.removal_audit import REMOVED, RemovedRow, audit_removed
+
+    org, other, nonce = unique_org("leak-check-doc"), unique_org("leak-check-doc"), _canary()
+    ns, uri = f"legal-{nonce}", f"docs://{nonce}.pdf"
+    row = RemovedRow(org, ns, uri, "other_document", None, "retention", "")
+    _in_process.run(lambda: audit_removed([row], event_type=REMOVED, pass_id="p_1", actor="w:t"))
+    check = {"namespace": ns, "document": uri, "limit": 100}
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="ana")
+    wait_until(
+        lambda: (
+            _past_own_pace(control_plane_url, admin, "audit.list", {"org": org, **check})
+            .json()
+            .get("rows")
+        ),
+        description="the owner's admin to find the removal",
+    )
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="val")
+    r = _past_own_pace(control_plane_url, viewer, "audit.list", {"org": org, **check})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
+    stranger = mint_test_token(
+        org=other, namespaces=["*"], roles=["admin", "writer"], subject="eve"
+    )
+    r = _past_own_pace(control_plane_url, stranger, "audit.list", {"org": org, **check})
+    assert nonce not in r.text, f"another org's admin reads the check: {r.text[:300]}"
+    assert r.status_code in (200, 403), r.text[:300]
+    if r.status_code == 200:
+        assert r.json()["rows"] == []
+
+
 def test_a_token_scoped_to_namespaces_lists_only_their_erasures(
     control_plane_url: str, mint_test_token
 ) -> None:

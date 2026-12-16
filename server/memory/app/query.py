@@ -35,6 +35,7 @@ from server.memory.api.models_crud import (
     _MemoryListEntry,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import (
     MemoryAggregateInput,
     MemoryAggregateOutput,
@@ -479,6 +480,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                 last_recalled_at=r.last_recalled_at,
                 sensitivity=r.sensitivity,
                 tags=list(r.tags or []),
+                kind_state=kind_state(r.memory_type, r.tags),
                 # A row labelled high after the extractor ran keeps entities mined from
                 # its value.
                 entities=[] if r.sensitivity == "high" else public_entities(r.entities),
@@ -817,6 +819,7 @@ def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEn
         recall_count=int(r.get("recall_count") or 0),
         last_recalled_at=r.get("last_recalled_at"),
         tags=list(r.get("tags") or []),
+        kind_state=kind_state(r["memory_type"], r.get("tags") or ()),
         entities=[] if high else public_entities(r.get("entities")),
         agent=r.get("agent") or "",
         user_id=r.get("user_id") or "",

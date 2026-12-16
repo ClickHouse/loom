@@ -24,6 +24,7 @@ import pytest
 from server.auth import authz, machines
 from server.core import leases
 from server.knowledge.app import legal_holds
+from server.knowledge.app import sources as sources_app
 from server.knowledge.domain.legal_holds import Target, source_names_of, target_key
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import sources as sources_store
@@ -75,6 +76,7 @@ class HoldsWorld:
     # uri -> (unfrozen, frozen) decisions a removal acts on; removal_effects calls
     effects: dict[str, tuple[int, int]] = field(default_factory=dict)
     effects_reads: list[list[str]] = field(default_factory=list)
+    resolved: dict[str, str] = field(default_factory=dict)  # link -> the address it names
 
     # ---- seeding ----
 
@@ -400,6 +402,13 @@ class HoldsWorld:
     async def latest_source(self, org: str, ns: str, name: str) -> SimpleNamespace | None:
         return next((s for s in self.sources.get((org, ns), []) if s.name == name), None)
 
+    async def document_addresses_in(
+        self, org: str, ns: str, values: Sequence[str]
+    ) -> dict[str, str | None]:
+        """No link resolves unless `resolved` names it: a value no document holds stays
+        missing, as `sources.document_addresses_in` answers for it."""
+        return {v: self.resolved.get(v) for v in values}
+
     async def removal_effects(
         self, org: str, ns: str, uris: Sequence[str]
     ) -> dict[str, tuple[int, int]]:
@@ -538,6 +547,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
         monkeypatch.setattr(sources_store, name, _counted(w, name, getattr(w, name)))
     monkeypatch.setattr(
         decision_lineage, "removal_effects", _counted(w, "removal_effects", w.removal_effects)
+    )
+    monkeypatch.setattr(
+        sources_app,
+        "document_addresses_in",
+        _counted(w, "document_addresses_in", w.document_addresses_in),
     )
     monkeypatch.setattr(leases, "cluster_lease", w.cluster_lease)
     monkeypatch.setattr(legal_holds, "account_change", w.account_change)

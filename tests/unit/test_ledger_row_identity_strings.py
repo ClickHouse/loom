@@ -65,8 +65,9 @@ _CODE = {
     "failed": "INTERNAL_ERROR",
     "interrupted": "REQUEST_INTERRUPTED",
 }
-# An op whose input declares the five identity fields, and one whose input has none.
-_DECLARES_ALL, _DECLARES_NONE = "memory.set", "erasure.status"
+# An op whose input declares the five identity fields, and one whose input has none and
+# that is not addressed by a row's id, so its row keeps a text-class argument.
+_DECLARES_ALL, _DECLARES_NONE = "memory.set", "org.get"
 _LABELS = ("agent", "user_id", "session_id")
 _UNSET = dict.fromkeys(("org", "namespace", *_LABELS), "-")
 

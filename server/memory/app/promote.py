@@ -48,6 +48,7 @@ from server.memory.domain.definitions import (
 from server.memory.domain.memory_types import (
     is_definition,
     is_searchable_type,
+    judged_alone,
 )
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.search_types import SHARED_AGENT
@@ -140,10 +141,12 @@ async def handle_memory_promote(
             )
             embedding = []
 
-        if embedding and not is_definition_promotion:
+        if embedding and not is_definition_promotion and not judged_alone(src):
             # A close shared row under a *different* key means promoting this
             # value would contradict the namespace's agreed knowledge — refuse. A
-            # definition's names decide instead (`_check_shared_definitions`).
+            # definition's names decide instead (`_check_shared_definitions`), and a
+            # requirement, hypothesis or experiment is judged against no row under
+            # another key.
             from server.memory.app import conflicts
 
             peers = await conflicts.check_against_shared(

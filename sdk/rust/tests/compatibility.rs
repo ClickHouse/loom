@@ -1,7 +1,8 @@
 use clickhouse_loom::{
-    Client, DeleteResponse, GetResponse, GuidanceFreshnessUpstream, MemorySearchHit, SearchHit,
-    SearchRequest, SearchResponse, SetRequest, SetResponse, SettledNote, SettledNoteChange,
-    UpstreamChange, UpstreamChangeChange, UpstreamFlag, UpstreamFlagChange, UseGuidanceReasonsItem,
+    Client, DeleteResponse, GetResponse, GuidanceFreshnessUpstream, KindState, KindStateKind,
+    MemorySearchHit, SearchHit, SearchRequest, SearchResponse, SetAsideReason, SetRequest,
+    SetResponse, SettledNote, SettledNoteChange, UpstreamChange, UpstreamChangeChange,
+    UpstreamFlag, UpstreamFlagChange, UseGuidanceReasonsItem,
 };
 use serde_json::{json, Value};
 
@@ -279,4 +280,35 @@ fn an_upstream_change_kind_this_build_does_not_know_reads_unknown() {
         let parsed: SettledNote = serde_json::from_value(with(settled.clone())).unwrap();
         assert_eq!(parsed.change, SettledNoteChange::Unknown);
     }
+}
+
+// A row's kind state as the server serves it, and a kind or set-aside reason a newer server
+// adds read as `Unknown` instead of failing the response.
+#[test]
+fn a_kind_state_reads_an_unknown_kind_and_reason_as_unknown() {
+    let state: KindState = serde_json::from_value(json!({
+        "kind": "hypothesis",
+        "status": "refuted",
+        "status_by": "exp:ledger-latency",
+        "status_on": "2026-12-14",
+        "set_aside": {"reason": "premise", "note": "", "on": "2026-12-15"}
+    }))
+    .unwrap();
+    assert_eq!(state.kind, KindStateKind::Hypothesis);
+    assert_eq!(state.status_by, "exp:ledger-latency");
+    assert_eq!(
+        state.set_aside.expect("set aside").reason,
+        SetAsideReason::Premise
+    );
+    let newer: KindState = serde_json::from_value(json!({
+        "kind": "a_kind_this_build_does_not_know",
+        "set_aside": {"reason": "a_reason_this_build_does_not_know", "on": "2026-12-15"}
+    }))
+    .unwrap();
+    assert_eq!(newer.kind, KindStateKind::Unknown);
+    assert_eq!(newer.status, "");
+    assert_eq!(
+        newer.set_aside.expect("set aside").reason,
+        SetAsideReason::Unknown
+    );
 }

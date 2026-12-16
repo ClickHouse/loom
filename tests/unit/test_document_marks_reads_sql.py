@@ -116,6 +116,16 @@ async def test_a_repository_filter_reads_each_keys_newest_version(ch: KeptCH) ->
     assert await document_marks.repo_namespaces_page("acme", "r1", after="", ch=ch) == ["docs"]
 
 
+async def test_a_repositorys_namespaces_hold_its_documents_decision_marks(ch: KeptCH) -> None:
+    """A decision part names no repository: the namespace of a repository's own document
+    marked only by a decision is still read for that repository, and no other's."""
+    await _mark(ch, 1, "repo-doc:r1:docs/a.md", namespace="team", repos=(), cause="decision")
+    await _mark(ch, 2, "repo-doc:r2:docs/b.md", namespace="other", repos=(), cause="decision")
+    await _mark(ch, 3, "doc://c.md", namespace="docs")
+    page = await document_marks.repo_namespaces_page("acme", "r1", after="", ch=ch)
+    assert page == ["docs", "team"]
+
+
 async def test_the_stale_page_takes_a_documents_term(ch: KeptCH) -> None:
     await _mark(ch, 1, "doc://a.md")
     await _mark(ch, 2, "doc://b.md")

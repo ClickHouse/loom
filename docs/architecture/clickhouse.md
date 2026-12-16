@@ -138,10 +138,12 @@ two groups:
   deduplication dropped its first write, the `conversation_embeddings` rows
   (`conversation.append`, `conversation.save_message`, `conversation.compact`; under the
   width rule below), the `agent_events` flush, `memory_webhook_outbox`, `memory_evidence`,
-  `memory_belief_sources`, `policy_decisions`, `operator_edges` and `session_briefs` (with
-  the `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
-  committed: one worker writes it twice a pass, one insert after the other, so batching
-  would save no parts.
+  `memory_belief_sources`, `policy_decisions`, `operator_edges` and a brief deletion's
+  `session_briefs` row (with the `session_brief_revisions` row its view writes). A brief
+  save is committed (`mirrored_insert_settings`): it inserts under the brief's claim,
+  which it holds until the insert is answered. `memory_webhook_attempts` stays committed:
+  one worker writes it twice a pass, one insert after the other, so batching would save no
+  parts.
 - **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the policy
   witness's `agent_events` and `memory_exposures` rows, `memory_projection_failures`, the
   graph Undo markers, the `namespace_write_marks` flush, the usage-event flush, the

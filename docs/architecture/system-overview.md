@@ -178,7 +178,20 @@ naming its path), so a misspelt predicate cannot widen a filter.
 
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of the
 call. Its `org` and `namespace` are the ones the gate admitted the call in, and the body is
-not read for them. Before admission the row takes an `org` or a `namespace` only where the
+not read for them. A call addressed by a row's id is filed in the namespace that holds the
+row once the handler has admitted the caller on it: `memory.get_by_id`,
+`memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
+`decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
+erasure of a namespace or of a session, read with a token. `memory.copy_to` and
+`memory.cross_promote` are filed in the namespace they write to. The check names the
+namespace of such a row and never its org, and only in the org the row is filed under. A
+call answered as for an id no namespace holds (a row outside the caller's read scope, past
+its retention or gone) is filed as the gate admitted it. Until a handler has named that
+namespace, the row of an op addressed by a row's id holds no text-class argument (the
+`value` of `memory.update_by_id`, the `reason` of `memory.redact`, `decision.review` and
+`blacklist.remove`): whether the namespace is restricted is not known there, and a
+restricted namespace's row holds none. Before admission the row takes an `org` or a
+`namespace` only where the
 op's input has the field, and takes no org the token may not act in; a namespace sent with
 an org the row does not take names nothing either. An org that stays absent is the token's
 own, or with no token the install's own on a single-user server. A row whose org is still
@@ -222,12 +235,12 @@ protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `init
 echoes the client's version when supported and the latest otherwise. There are no
 server-initiated events.
 
-| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                    |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections and, on the `core`, `atomic`, `readonly` and `all` toolsets, the default namespace's pinned and newest memories the token may read. The same primer, without those memories, is the `loom://primer` resource, the `loom` prompt and the `loom_activate` tool. |
-| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                 |
-| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                     |
-| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                               |
+| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections and, on the `core`, `atomic`, `readonly` and `all` toolsets, the default namespace's pinned and newest memories the token may read. The `loom://primer` resource, the `loom` prompt and the `loom_activate` tool return the full primer without those memories; on a toolset without `coding`, other than `assistant`, `initialize` carries a short form of its rules. |
+| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                                                                          |
+| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
 but notifications), `discovery_only` (only `tools/call`) or `open`. A refusal carries a

@@ -809,7 +809,7 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     from server.auth.authz import row_in_scope
     from server.operations.base import Role as _Role
 
-    if not await row_in_scope(input.org, target.namespace, _Role.ADMIN):
+    if not await row_in_scope(input.org, target.namespace, _Role.ADMIN, files_row=True):
         return MemoryRedactOutput(redacted=False)
 
     return await redact_version(

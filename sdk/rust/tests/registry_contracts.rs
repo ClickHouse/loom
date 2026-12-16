@@ -2308,6 +2308,11 @@ fn memory_get_by_id() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["kind_state"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:kind_state"
+    );
+    assert_eq!(
         encoded["origin"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:origin"
@@ -9117,6 +9122,11 @@ fn audit_list() {
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.list:next_cursor"
+    );
+    assert_eq!(
+        encoded["document_sha256s"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.list:document_sha256s"
     );
 }
 #[test]

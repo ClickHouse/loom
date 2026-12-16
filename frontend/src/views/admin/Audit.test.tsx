@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import type { AuditEntry } from "../../api";
+import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { useStore } from "../../lib/state";
 import { Audit, eventLabel, slackAudit, summarize } from "./Audit";
 import { ProblemsBanner } from "../../components/ProblemsBanner";
@@ -23,6 +24,12 @@ vi.mock("../../api", async (importOriginal) => {
     getExposureSummary: vi.fn(async () => ({ namespace_rows: 0, rows: [] })),
   };
 });
+
+// The namespace's sources, whose kinds name a store in a group's words.
+vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/knowledgeSources")>()),
+  listKnowledgeSources: vi.fn(async () => ({ sources: [] })),
+}));
 
 // The health answer the page and the problem notice both read: none, unless a case says so.
 const health = vi.hoisted(() => ({
@@ -1212,5 +1219,124 @@ describe("Slack rows", () => {
     );
     // The check that wrote nothing carries no statement and has no Slack row.
     expect(slackAudit("knowledge.source.update", { ...subject, members_notified: false }, "ada")).toBeNull();
+  });
+});
+
+describe("Audit previews and passes", () => {
+  const retention = (action: string): AuditEntry =>
+    row("ana", JSON.stringify({ name: "board-calls", action }), "knowledge.source.set_retention");
+
+  it("hides previews until Show previews is on, without reading again", async () => {
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [retention("preview"), retention("preview"), retention("set"), retention("preview")],
+    });
+    render(<Audit />);
+    expect(await screen.findByText("Retention changed for board-calls")).toBeTruthy();
+    expect(screen.queryByText("Retention previewed for board-calls")).toBeNull();
+    expect(screen.getByText("3 previews hidden")).toBeTruthy();
+    await userEvent.click(screen.getByRole("switch", { name: "Show previews" }));
+    expect(await screen.findAllByText("Retention previewed for board-calls")).toHaveLength(3);
+    expect(screen.queryByText("3 previews hidden")).toBeNull();
+    expect(api.listAuditLog).toHaveBeenCalledTimes(1);
+  });
+
+  it("draws an automatic pass's rows as one line", async () => {
+    const removal = (cause: string) =>
+      row(
+        "worker:knowledge-source-retention",
+        JSON.stringify({
+          address_sha256: "h",
+          item_time: "2026-11-04T15:00:00",
+          item_type: "meeting_transcript",
+          cause,
+          pass_id: "p_1",
+          source: "weekly-planning",
+        }),
+        "knowledge.document.removed",
+      );
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [removal("retention"), removal("retention"), removal("rule")],
+    });
+    render(<Audit />);
+    const line = (text: string) => (_: string, el: Element | null) => el?.tagName === "DIV" && el.textContent === text;
+    expect(
+      await screen.findByText(
+        line("2 meeting transcripts deleted for good from weekly-planning by the source's retention"),
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(line("1 meeting transcript deleted for good from weekly-planning by an exclusion rule")),
+    ).toBeTruthy();
+  });
+
+  // Fails when an org-wide reader's group of another namespace's rows takes a store's name
+  // from a source of the same name in the selected namespace, of another kind.
+  it("names a store only for a pass of the selected namespace", async () => {
+    // A namespace no other case reads: the page keeps one source list per namespace.
+    useStore.setState({
+      identity: { org: "dev", namespace: "kinds-ns", agent: "loom-ui" },
+      whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"] },
+    });
+    // Only the name and the kind are read.
+    vi.mocked(listKnowledgeSources).mockResolvedValueOnce({
+      enabled: true,
+      sources: [{ name: "meetings", kind: "recording" } as never],
+    });
+    const removal = (namespace: string, pass_id: string) => ({
+      ...row(
+        "worker:knowledge-source-sync",
+        JSON.stringify({
+          address_sha256: `h-${namespace}`,
+          item_time: "2026-11-04T15:00:00",
+          item_type: "meeting_transcript",
+          cause: "store_deleted",
+          pass_id,
+          source: "meetings",
+        }),
+        "knowledge.document.removed",
+      ),
+      namespace,
+    });
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [removal("kinds-ns", "p_1"), removal("other-ns", "p_2")],
+    });
+    render(<Audit />);
+    const line = (text: string) => (_: string, el: Element | null) => el?.tagName === "DIV" && el.textContent === text;
+    expect(
+      await screen.findByText(line("1 meeting transcript deleted for good from meetings after deletion at Zoom")),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(line("1 meeting transcript deleted for good from meetings after deletion at the source")),
+    ).toBeTruthy();
+  });
+
+  it("offers Check a document to a namespace admin only", async () => {
+    render(<Audit />);
+    await screen.findByText(/Memory deletes, promotions/);
+    expect(screen.queryByRole("button", { name: "Check a document" })).toBeNull();
+    cleanup();
+    act(() => {
+      useStore.setState({
+        whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"], namespaces: ["ns1"] },
+      });
+    });
+    render(<Audit />);
+    await userEvent.click(await screen.findByRole("button", { name: "Check a document" }));
+    expect(await screen.findByRole("dialog", { name: "Check a document" })).toBeTruthy();
+    expect(screen.getByLabelText("Address or link")).toBeTruthy();
+  });
+
+  it("starts Check a document afresh in another namespace", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"], namespaces: ["ns1"] },
+    });
+    render(<Audit />);
+    await userEvent.click(await screen.findByRole("button", { name: "Check a document" }));
+    await userEvent.type(await screen.findByLabelText("Address or link"), "docs://contract.pdf");
+    expect(screen.getByLabelText("Address or link")).toHaveValue("docs://contract.pdf");
+    act(() => {
+      useStore.setState({ identity: { org: "dev", namespace: "ns2", agent: "loom-ui" } });
+    });
+    await waitFor(() => expect(screen.getByLabelText("Address or link")).toHaveValue(""));
   });
 });

@@ -124,7 +124,7 @@ Revise (or start) one brief.
 | `events` | `list[BriefEvent]` | *(computed)* | What happened since the last save (at most 4000 events), condensed into the revision. |
 | `sections` | `BriefSections \| None` | `None` | A brief the calling agent wrote from its own context: filled sections replace the stored ones, constraints and pointers merge into them, and decisions, dead ends and done items append. |
 | `event_cursor` | `str` | `''` | Opaque client position the events end at (a transcript line index). |
-| `if_revision` | `int \| None` | `None` | Refuse (409) unless the stored revision is this one; no lock is held up to the insert, so two saves that read the same revision can both pass. |
+| `if_revision` | `int \| None` | `None` | Refuse (409) unless the stored revision is this one, read again under the brief's claim just before the insert. |
 | `use_llm` | `bool \| None` | `None` | Force the deterministic builder (False) or the model (True); None = the deployment setting. |
 
 | Output field | Type | Meaning |
