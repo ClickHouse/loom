@@ -769,7 +769,8 @@ INTERNAL = "https://git.example.internal/acme/widgets.git"
 @pytest.mark.parametrize(
     ("cause", "remote", "entry"),
     [
-        ("forge_unsupported", INTERNAL, {}),
+        ("forge_unsupported", INTERNAL, {"indexer": "external"}),
+        ("forge_merged_only", INTERNAL, {}),
         ("forge_merged_only", INTERNAL, {"forge": "forgejo"}),
         ("awaiting_first_index", WIDGETS, {"source": "operator"}),
         ("added_without_token", WIDGETS, {"github_token": ""}),

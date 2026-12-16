@@ -3475,7 +3475,7 @@
         },
         {
          "dest": "backfill-prs",
-         "help": "Merged-PR history from GitHub or a Forgejo host.",
+         "help": "Merged-PR history from GitHub, a Forgejo host or the git history.",
          "metavar": "backfill-prs"
         },
         {

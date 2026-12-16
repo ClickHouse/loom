@@ -858,15 +858,15 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
 
-| Table                                                  | Writer                                                      | Holds                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST)                  | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
-| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand             | Per-PR context pack and reviewer's brief.                                                          |
-| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)     | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
-| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`           | Test↔source map, symbol fan-in, per-unit risk.                                                     |
-| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import` | Per source file, the line ranges a per-test coverage run executed.                                 |
-| `qa_link_candidates`                                   | `tracker_links` (daily)                                     | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
-| `qa_item_embeddings`                                   | `tracker_embed`                                             | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
+| Table                                                  | Writer                                                                  | Holds                                                                                              |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
+| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                          |
+| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
+| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk.                                                     |
+| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                 |
+| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
+| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
 
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the

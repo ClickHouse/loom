@@ -170,11 +170,14 @@ class RepoConfig:
 
     @property
     def pr_source(self) -> str:
-        """Where the entry's merged-PR history is read from: `github`, `forgejo`, or ''
-        for a host with no PR source."""
+        """Where the entry's merged-PR history is read from: `github`, `forgejo`, `git`
+        (the mirror's first-parent history, for any other host this deployment indexes
+        itself), or '' for an entry on such a host that another Loom indexes."""
         if self.forge == "forgejo":
             return "forgejo"
-        return "github" if self.provider == "github" else ""
+        if self.provider == "github":
+            return "github"
+        return "git" if self.indexer == "local" else ""
 
     @property
     def profile(self) -> str:

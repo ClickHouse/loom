@@ -34,9 +34,17 @@ def _entry(namespace: str, repo: str, remote: str, **fields: Any) -> Any:
 GITHUB = _entry("code-r", "o/r", "https://github.com/o/r.git")
 NO_TOKEN = _entry("code-s", "o/s", "https://github.com/o/s.git", github_token="")
 NO_TOKEN_2 = _entry("code-t", "o/t", "https://github.com/o/t.git", github_token="")
-INTERNAL = _entry("code-u", "git.example.internal/o/u", "https://git.example.internal/o/u.git")
-INTERNAL_2 = _entry("code-v", "git.example.internal/o/v", "https://git.example.internal/o/v.git")
-OTHER_HOST = _entry("code-w", "scm.example.internal/o/w", "git@scm.example.internal:o/w.git")
+# Hosts with no PR API whose index another Loom ships: no PR history here.
+_ELSEWHERE = {"indexer": "external"}
+INTERNAL = _entry(
+    "code-u", "git.example.internal/o/u", "https://git.example.internal/o/u.git", **_ELSEWHERE
+)
+INTERNAL_2 = _entry(
+    "code-v", "git.example.internal/o/v", "https://git.example.internal/o/v.git", **_ELSEWHERE
+)
+OTHER_HOST = _entry(
+    "code-w", "scm.example.internal/o/w", "git@scm.example.internal:o/w.git", **_ELSEWHERE
+)
 
 
 class _Reads:

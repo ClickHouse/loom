@@ -589,10 +589,11 @@ def _removed(d: Departed, sent: Found | None) -> PrBlockRemoved:
 
 
 def _forge(readable: ReadableRepository | None, ref_text: str) -> Forge:
-    """Where the repository's PRs live: its configured PR source when the caller reads
-    it, else `github` for a `github.com/<owner>/<name>` reference, else not known."""
+    """Where the repository's PRs live: its configured forge when the caller reads it
+    (not known for history read from git), else `github` for a
+    `github.com/<owner>/<name>` reference, else not known."""
     if readable is not None:
-        source: Forge = readable.cfg.pr_source
-        return source
+        source = readable.cfg.pr_source
+        return "github" if source == "github" else "forgejo" if source == "forgejo" else ""
     parts = remote_parts(ref_text)
     return "github" if len(parts) >= 3 and parts[0] == "github.com" else ""

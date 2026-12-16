@@ -206,7 +206,8 @@ def forgejo_api_repo(remote: str) -> str:
 def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "") -> str:
     """The web page of pull request `number`: for a Forgejo entry (`forge`), Forgejo's
     `/pulls/N` on the host and port of its `git_remote`, the API's own; otherwise from
-    `repo` as configured, GitHub's `/pull/N` for `owner/name` and `/pulls/N` for
+    `repo` as configured, GitHub's `/pull/N` for `owner/name`, gitlab.com's
+    `/-/merge_requests/N`, bitbucket.org's `/pull-requests/N`, and `/pulls/N` for any other
     `host/owner/name`. '' without a repository or number."""
     if not number:
         return ""
@@ -218,7 +219,12 @@ def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "")
         return f"{origin}/{owner}/{name}/pulls/{number}"
     if not repo:
         return ""
-    if "." in repo.split("/", 1)[0]:
+    host = repo.split("/", 1)[0]
+    if _KNOWN_HOSTS.get(host) == "gitlab":
+        return f"https://{repo}/-/merge_requests/{number}"
+    if _KNOWN_HOSTS.get(host) == "bitbucket":
+        return f"https://{repo}/pull-requests/{number}"
+    if "." in host:
         return f"https://{repo}/pulls/{number}"
     return f"https://github.com/{repo}/pull/{number}"
 

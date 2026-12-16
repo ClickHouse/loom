@@ -44,8 +44,14 @@ def _entry(**fields: Any) -> Any:
 # Each case also holds the condition of the cause after it, so every cause is shown to win
 # over the next one.
 _IN_ORDER: list[tuple[str, dict[str, Any], dict[str, Any], bool]] = [
-    # the forge comes before the switches: turning PR history on cures nothing there
-    ("forge_unsupported", {"git_remote": _GITLAB}, {"code_pr_history_enabled": False}, False),
+    # the forge comes before the switches: turning PR history on cures nothing for an
+    # entry another Loom indexes on a host with no PR API
+    (
+        "forge_unsupported",
+        {"git_remote": _GITLAB, "indexer": "external"},
+        {"code_pr_history_enabled": False},
+        False,
+    ),
     (
         "pr_history_off",
         {},
@@ -85,8 +91,12 @@ def test_unsupported_forge_wins_over_switches(monkeypatch: pytest.MonkeyPatch) -
     """Turning a switch on would change nothing for a forge Loom reads no PR history from."""
     for name in ("code_pr_history_enabled", "memory_code_links_enabled", "code_gh_items_enabled"):
         monkeypatch.setattr(settings, name, False)
-    entry = _entry(git_remote=_GITLAB, github_token="")
+    entry = _entry(git_remote=_GITLAB, github_token="", indexer="external")
     assert coverage_cause(entry, has_head=False) == "forge_unsupported"
+
+
+def test_a_host_read_from_its_git_history_has_merged_prs_only() -> None:
+    assert coverage_cause(_entry(git_remote=_GITLAB), has_head=True) == "forge_merged_only"
 
 
 def test_a_repository_not_indexed_comes_first() -> None:

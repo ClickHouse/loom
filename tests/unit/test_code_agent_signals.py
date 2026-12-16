@@ -5,6 +5,7 @@ and anonymous PR-history sync."""
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -234,11 +235,16 @@ async def test_pr_history_skips_every_github_leg_for_other_providers(
         path_prefixes=(),
         github_token="",
     )
+    synced = AsyncMock(return_value=False)
     monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
-    monkeypatch.setattr(w, "_sync_repo", lambda *_args: pytest.fail("GitHub sync called"))
+    monkeypatch.setattr(
+        "server.code.app.index.bootstrap.awaits_first_index", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(w, "_sync_repo", synced)
+    monkeypatch.setattr(w.run_links, "resolve_pending", AsyncMock())
     monkeypatch.setattr(w, "_sync_items", lambda *_args: pytest.fail("GitHub items called"))
     monkeypatch.setattr(w, "_fill_pr_heads", lambda *_args: pytest.fail("GitHub heads called"))
 
     result = w.CodePrHistoryResult()
     await w._run(result)
-    assert result.note == "PR history is not available for git remotes"
+    assert cfg.pr_source == "git" and synced.await_count == 1  # the mirror's history only

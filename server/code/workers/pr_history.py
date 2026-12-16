@@ -1,4 +1,5 @@
-"""Merged-PR history sync from the GitHub REST API, or a Forgejo host's (cursor-resumable).
+"""Merged-PR history sync from the GitHub REST API, a Forgejo host's, or for any other
+host the mirror's first-parent history (cursor-resumable).
 
 Keeps `loom.code_pr_history` current so code.history / code.examples /
 context packs can rank by ownership and recency. Each pass syncs the PRs updated
@@ -21,7 +22,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from server.code.app import run_links
@@ -135,7 +136,9 @@ async def _run(result: CodePrHistoryResult) -> None:
         pass_context.set_cursor(nxt.namespace)
         pass_context.set_namespace(cfg.namespace)
         if not cfg.pr_source:
-            result.note = f"PR history is not available for {cfg.provider} remotes"
+            result.note = (
+                f"PR history is not available for {cfg.provider} remotes indexed elsewhere"
+            )
             continue
         try:
             if await awaits_first_index(cfg, repo):
@@ -397,8 +400,10 @@ async def pr_rows(repo: Any, org: str, ns: str, prs: list[Any]) -> list[dict[str
     ]
 
 
-async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
+async def _merged_prs(cfg: Any, repo: Any, since: datetime) -> list[Any]:
     """The PRs merged into the entry's branch since `since`, from its PR source."""
+    if cfg.pr_source == "git":
+        return await git_merged_prs(cfg, repo, since)
     if cfg.pr_source == "forgejo":
         from server.clients import forgejo
         from server.code.domain.index.remote import forgejo_api_repo
@@ -412,6 +417,56 @@ async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
     return await merged_prs_since(
         cfg.repo, cfg.github_token, since, max_prs=40, base=cfg.git_branch
     )
+
+
+async def git_merged_prs(cfg: Any, repo: Any, since: datetime) -> list[Any]:
+    """The changes merged into the entry's branch since `since` (naive UTC) that the
+    mirror's first-parent history names (`git_history.merged_change`), newest first, one
+    per number. The log stops at the indexed head (`git_head`), so the ledger never runs
+    ahead of the index; none before the first index."""
+    from server.clients.github import MergedPR
+    from server.code.app.index import gitrepo
+    from server.code.domain.index import git_history as gh
+
+    head = str(await repo.get_state(cfg.org, cfg.namespace, "git_head") or "")
+    if not head:
+        return []
+    text = await gitrepo.run(
+        cfg.git_dir,
+        "log",
+        "--first-parent",
+        "--diff-merges=first-parent",
+        "--numstat",
+        "--no-renames",
+        f"--since={since.strftime('%Y-%m-%dT%H:%M:%S')}+00:00",
+        f"--format={gh.LOG_FORMAT}",
+        "--end-of-options",
+        head,
+    )
+    out: dict[int, Any] = {}
+    commits = gh.parse_log(text)
+    provider = gh.host_kind(cfg.provider, commits)
+    for c in commits:
+        change = gh.merged_change(c.subject, c.body, provider=provider)
+        if change is None or change[0] in out or not c.files:
+            continue
+        number, title, body = change
+        at = datetime.fromtimestamp(c.at, UTC).replace(tzinfo=None)
+        out[number] = MergedPR(
+            number=number,
+            title=title[: gh.TITLE_CHARS],
+            author=c.author,
+            labels=[],
+            merge_commit_sha=c.sha,
+            merged_at=at,
+            updated_at=at,
+            additions=c.additions,
+            deletions=c.deletions,
+            files=list(c.files[: gh.FILES_CAP]),
+            body=body,
+            target_branch=cfg.git_branch,
+        )
+    return list(out.values())
 
 
 async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
@@ -444,7 +499,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
     try:
         # Only PRs merged INTO this entry's branch: a release-branch namespace
         # is about its backports, not master's firehose.
-        prs = await _merged_prs(cfg, since)
+        prs = await _merged_prs(cfg, repo, since)
     except RateLimited as e:
         result.note = f"rate limited: {e}"
         return False
