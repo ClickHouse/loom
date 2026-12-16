@@ -707,6 +707,12 @@ type CodeRepoGroupSetInput = wire.CodeRepoGroupSetInput
 // CodeRepoGroupSetOutput is the response from code.repo_group.set.
 type CodeRepoGroupSetOutput = wire.CodeRepoGroupSetOutput
 
+// CodeRepoPrDecisions is a model used by Loom operations.
+type CodeRepoPrDecisions = wire.CodeRepoPrDecisions
+
+// CodeRepoPrDecisionsEffects is a model used by Loom operations.
+type CodeRepoPrDecisionsEffects = wire.CodeRepoPrDecisionsEffects
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput = wire.CodeRepoRemoteBranchesInput
 
@@ -739,6 +745,12 @@ type CodeRepoSetDocumentsInput = wire.CodeRepoSetDocumentsInput
 
 // CodeRepoSetDocumentsOutput is the response from code.repo.set_documents.
 type CodeRepoSetDocumentsOutput = wire.CodeRepoSetDocumentsOutput
+
+// CodeRepoSetPrDecisionsInput is the request to code.repo.set_pr_decisions.
+type CodeRepoSetPrDecisionsInput = wire.CodeRepoSetPrDecisionsInput
+
+// CodeRepoSetPrDecisionsOutput is the response from code.repo.set_pr_decisions.
+type CodeRepoSetPrDecisionsOutput = wire.CodeRepoSetPrDecisionsOutput
 
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput = wire.CodeRepoSetSourceInput
@@ -6850,6 +6862,19 @@ func (s CodeService) RepoSetDocuments(ctx context.Context, enabled bool, opts ..
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoSetDocumentsOutput](s.client, ctx, "code.repo.set_documents", in)
+}
+
+// RepoSetPrDecisions calls code.repo.set_pr_decisions.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoSetPrDecisions(ctx context.Context, opts ...Option[CodeRepoSetPrDecisionsInput]) (*CodeRepoSetPrDecisionsOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoSetPrDecisionsOutput](s.client, ctx, "code.repo.set_pr_decisions", in)
 }
 
 // RepoSetSource calls code.repo.set_source.
@@ -13281,6 +13306,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.remove_all":                   {idempotent: true, readOnly: false},
 	"code.repo.set_access":                   {idempotent: true, readOnly: false},
 	"code.repo.set_documents":                {idempotent: true, readOnly: false},
+	"code.repo.set_pr_decisions":             {idempotent: true, readOnly: false},
 	"code.repo.set_source":                   {idempotent: true, readOnly: false},
 	"code.repo_group.delete":                 {idempotent: true, readOnly: false},
 	"code.repo_group.list":                   {idempotent: true, readOnly: true},

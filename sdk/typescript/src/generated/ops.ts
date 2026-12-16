@@ -2570,6 +2570,25 @@ export interface CodeRepoSetDocumentsOutput {
   previous_body_marks?: "demote" | "label";
 }
 
+export interface CodeRepoSetPrDecisionsInput {
+  org: string;
+  namespace: string;
+  offers?: boolean | null;
+}
+
+export interface CodeRepoPrDecisionsEffects {
+  offers?: string;
+}
+
+export interface CodeRepoSetPrDecisionsOutput {
+  org: string;
+  namespace: string;
+  offers: boolean;
+  previous_offers: boolean;
+  effects: CodeRepoPrDecisionsEffects;
+  set_at?: string;
+}
+
 export interface CodeRepoSetSourceInput {
   org: string;
   namespace: string;
@@ -2684,6 +2703,7 @@ export interface CodeRepoSummary {
   primary_namespace?: string;
   bound_trackers?: string[] | null;
   documents?: CodeRepoDocuments | null;
+  pr_decisions?: CodeRepoPrDecisions | null;
   matched_via?: string | null;
   checkout_slug?: string | null;
 }
@@ -2703,6 +2723,14 @@ export interface CodeRepoDocuments {
   can_enable?: boolean;
   notice?: string;
   enable_effects?: string;
+}
+
+export interface CodeRepoPrDecisions {
+  namespace: string;
+  offers?: boolean;
+  effects?: CodeRepoPrDecisionsEffects;
+  undecided?: number | null;
+  set_at?: string;
 }
 
 export interface CodeReposOutput {
@@ -4816,6 +4844,7 @@ export interface DecisionPrBlockOutput {
   runs_from?: Array<"linked" | "run" | "block" | "branch">;
   edited?: boolean;
   forge?: "github" | "forgejo" | "";
+  inactive_because?: "offers_off"[];
   degraded?: string[];
   ignored_args?: string[];
 }
@@ -20026,6 +20055,7 @@ export type OpName =
   | "code.repo.remove_all"
   | "code.repo.set_access"
   | "code.repo.set_documents"
+  | "code.repo.set_pr_decisions"
   | "code.repo.set_source"
   | "code.repo_group.delete"
   | "code.repo_group.list"
@@ -20565,6 +20595,7 @@ export interface OpMap {
   "code.repo.remove_all": { input: CodeRepoRemoveAllInput; output: CodeRepoRemoveAllOutput };
   "code.repo.set_access": { input: CodeRepoSetAccessInput; output: CodeRepoSetAccessOutput };
   "code.repo.set_documents": { input: CodeRepoSetDocumentsInput; output: CodeRepoSetDocumentsOutput };
+  "code.repo.set_pr_decisions": { input: CodeRepoSetPrDecisionsInput; output: CodeRepoSetPrDecisionsOutput };
   "code.repo.set_source": { input: CodeRepoSetSourceInput; output: CodeRepoSetSourceOutput };
   "code.repo_group.delete": { input: CodeRepoGroupDeleteInput; output: CodeRepoGroupDeleteOutput };
   "code.repo_group.list": { input: CodeRepoGroupListInput; output: CodeRepoGroupListOutput };
@@ -21104,6 +21135,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.remove_all", group: "code", method: "repoRemoveAll", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 120000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "code.repo.set_access", group: "code", method: "repoSetAccess", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""} },
+  { name: "code.repo.set_pr_decisions", group: "code", method: "repoSetPrDecisions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "code.repo_group.delete", group: "code", method: "repoGroupDelete", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },

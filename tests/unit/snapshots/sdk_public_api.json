@@ -528,6 +528,10 @@
               "body",
               "options"
             ],
+            "repo_set_pr_decisions": [
+              "body",
+              "options"
+            ],
             "repo_set_source": [
               "body",
               "options"

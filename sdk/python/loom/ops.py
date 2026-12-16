@@ -104,6 +104,7 @@ OpName = Literal[
     "code.repo.remove_all",
     "code.repo.set_access",
     "code.repo.set_documents",
+    "code.repo.set_pr_decisions",
     "code.repo.set_source",
     "code.repo_group.delete",
     "code.repo_group.list",
@@ -643,6 +644,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.remove_all",
     "code.repo.set_access",
     "code.repo.set_documents",
+    "code.repo.set_pr_decisions",
     "code.repo.set_source",
     "code.repo_group.delete",
     "code.repo_group.list",
@@ -1837,6 +1839,18 @@ OPS: dict[str, OpSpec] = {
         "CodeRepoSetDocumentsInput",
         "CodeRepoSetDocumentsBody",
         "CodeRepoSetDocumentsOutput",
+        True,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
+    "code.repo.set_pr_decisions": OpSpec(
+        "code.repo.set_pr_decisions",
+        "CodeRepoSetPrDecisionsInput",
+        "CodeRepoSetPrDecisionsBody",
+        "CodeRepoSetPrDecisionsOutput",
         True,
         "admin",
         "experimental",
@@ -11199,6 +11213,35 @@ class CodeRepoSetDocumentsOutput(TypedDict, total=False):
     previous_body_marks: NotRequired[Literal["demote", "label"]]
 
 
+class CodeRepoSetPrDecisionsInput(TypedDict, total=False):
+    "A maintainer turns decision offers on or off for one repository. `namespace` is the"
+
+    org: Required[str]
+    namespace: Required[str]
+    offers: NotRequired[Optional[bool]]
+
+
+class CodeRepoSetPrDecisionsBody(TypedDict, total=False):
+    "A maintainer turns decision offers on or off for one repository. `namespace` is the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    offers: NotRequired[Optional[bool]]
+
+
+class CodeRepoSetPrDecisionsOutput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    offers: Required[bool]
+    previous_offers: Required[bool]
+    effects: Required["CodeRepoPrDecisionsEffects"]
+    set_at: NotRequired[str]
+
+
+class CodeRepoPrDecisionsEffects(TypedDict, total=False):
+    offers: NotRequired[str]
+
+
 class CodeRepoSetSourceInput(TypedDict, total=False):
     "A maintainer sets the trackers this repository reads (records of issues, PRs,"
 
@@ -11373,6 +11416,7 @@ class CodeRepoSummary(TypedDict, total=False):
     primary_namespace: NotRequired[str]
     bound_trackers: NotRequired[Optional[list[str]]]
     documents: NotRequired[Optional["CodeRepoDocuments"]]
+    pr_decisions: NotRequired[Optional["CodeRepoPrDecisions"]]
     matched_via: NotRequired[Optional[str]]
     checkout_slug: NotRequired[Optional[str]]
 
@@ -11394,6 +11438,16 @@ class CodeRepoDocuments(TypedDict, total=False):
     can_enable: NotRequired[bool]
     notice: NotRequired[str]
     enable_effects: NotRequired[str]
+
+
+class CodeRepoPrDecisions(TypedDict, total=False):
+    "The repository's PR decision switches, served to its maintainers only."
+
+    namespace: Required[str]
+    offers: NotRequired[bool]
+    effects: NotRequired["CodeRepoPrDecisionsEffects"]
+    undecided: NotRequired[Optional[int]]
+    set_at: NotRequired[str]
 
 
 class CodeReviewBriefInput(TypedDict, total=False):
@@ -14446,6 +14500,7 @@ class DecisionPrBlockOutput(TypedDict, total=False):
     runs_from: NotRequired[list[Literal["linked", "run", "block", "branch"]]]
     edited: NotRequired[bool]
     forge: NotRequired[Literal["github", "forgejo", ""]]
+    inactive_because: NotRequired[list[Literal["offers_off"]]]
     degraded: NotRequired[list[str]]
     ignored_args: NotRequired[list[str]]
 
