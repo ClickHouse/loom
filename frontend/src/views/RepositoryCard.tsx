@@ -29,7 +29,7 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Select } from "@clickhouse/click-ui/Select";
 import { SplitButton } from "../components/ui/SplitButton";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
-import type { CodeRepoSummary, WhoAmI } from "../api";
+import type { CodeRepoPrDecisions, CodeRepoSummary, WhoAmI } from "../api";
 import { absoluteTime, fmtInt, listTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { BUILDING_STAGES, stageLabel } from "../lib/codeStage";
@@ -69,8 +69,8 @@ import {
 import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
 import { RepoDocumentChecks } from "./RepoDocumentChecks";
-import { RepoMarkdownDocuments, sameOption, type StoredOption } from "./RepoMarkdownDocuments";
-import { RepoPrDecisions } from "./RepoPrDecisions";
+import { RepoMarkdownDocuments, sameOption } from "./RepoMarkdownDocuments";
+import { RepoPrDecisions, sameSwitches, type StoredSwitches } from "./RepoPrDecisions";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
@@ -698,15 +698,18 @@ function Settings({
   busy,
   code,
   adminOpsPresent,
+  prDecisions,
+  onPrDecisionsSaved,
 }: {
   card: CardModel;
   busy: boolean;
   code: CodeActions;
   adminOpsPresent: boolean;
+  /** The PR decision switches as the card shows them; null for a caller the op refuses. */
+  prDecisions: CodeRepoPrDecisions | null;
+  onPrDecisionsSaved: (stored: StoredSwitches) => void;
 }) {
   const access = card.code && code.onSetAccess && card.code.branches.some((b) => b.my_role === "admin");
-  // Sent only to a caller the op admits on the trunk.
-  const prDecisions = card.code?.branches.find((b) => b.pr_decisions)?.pr_decisions;
   const [open, setOpen] = useState(false);
   const bodyId = useId();
   return (
@@ -729,7 +732,7 @@ function Settings({
             repo={card.repo}
             entry={prDecisions}
             busy={busy}
-            onSaved={() => code.onDocumentsChanged?.()}
+            onSaved={onPrDecisionsSaved}
           />
         )}
         {card.code && (
@@ -945,6 +948,30 @@ function RowAction({
   );
 }
 
+/**
+ * A repository option as the card shows it: the listing's `row`, with the fields the last
+ * save here stored over it while the row says a value the saves here replaced. Each server
+ * process serves the option from its own cached status, so such a row is an old answer; a
+ * row that says anything else is another writer's. The card holds this because the section
+ * that saves goes when the card folds. `same` compares the stored fields.
+ */
+function useStoredOver<A extends object, R extends A>(
+  row: R | null,
+  same: (a: A, b: A) => boolean,
+): [R | null, (answer: A) => void] {
+  const [stored, setStored] = useState<{ answer: A; replaced: A[] } | null>(null);
+  const old = !!row && !!stored && stored.replaced.some((o) => same(row, o));
+  useEffect(() => {
+    if (stored && row && !old && !same(row, stored.answer)) setStored(null);
+  }, [stored, row, old, same]);
+  const shown = row && stored && old ? { ...row, ...stored.answer } : row;
+  const save = (answer: A) => {
+    // What the save replaced: the row, and the answer the card showed over it.
+    if (row && shown) setStored({ answer, replaced: [...(stored?.replaced ?? []), row, shown] });
+  };
+  return [shown, save];
+}
+
 export const RepositoryCard = memo(function RepositoryCard({
   card,
   busy,
@@ -974,23 +1001,17 @@ export const RepositoryCard = memo(function RepositoryCard({
   const docsNs = card.code?.branches.find((b) => b.docs_namespace)?.docs_namespace ?? "";
   const docs = docsNs ? (card.code?.branches.find((b) => b.namespace === docsNs) ?? null) : null;
   const whoami = useStore((s) => s.whoami);
-  // The Markdown files option a save here stored, and the options the saves here replaced.
-  // Each server process serves the option from its own cached status, so a row that says a
-  // replaced option is an old answer; a row that says anything else is another writer's. The
-  // section's own state goes when the card folds.
-  const [stored, setStored] = useState<{ answer: StoredOption; replaced: StoredOption[] } | null>(null);
-  const row = docs?.documents ?? null;
-  const old = !!row && !!stored && stored.replaced.some((o) => sameOption(row, o));
-  useEffect(() => {
-    if (stored && row && !old && !sameOption(row, stored.answer)) setStored(null);
-  }, [stored, row, old]);
-  const documents = row && stored && old ? { ...row, ...stored.answer } : row;
-  // `pr_decisions` follows the server's own admin check, which also admits an admin role
-  // the token claims: that answer opens Settings too.
+  const [documents, storeDocuments] = useStoredOver(docs?.documents ?? null, sameOption);
+  // Sent only to a caller `code.repo.set_pr_decisions` admits on the trunk, which also
+  // admits an admin role the token claims: that answer opens Settings too.
+  const [prDecisions, storePrDecisions] = useStoredOver(
+    card.code?.branches.find((b) => b.pr_decisions)?.pr_decisions ?? null,
+    sameSwitches,
+  );
   const settings =
     card.maintained ||
     (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin")) ||
-    !!card.code?.branches.some((b) => b.pr_decisions);
+    !!prDecisions;
 
   return (
     <section aria-label={card.repo}>
@@ -1041,7 +1062,19 @@ export const RepositoryCard = memo(function RepositoryCard({
             {card.code && <BranchTable facet={card.code} busy={anyBusy} actions={code} />}
             {card.code && <TierFailures facet={card.code} />}
             <TrackerLine card={card} busy={anyBusy} code={code} record={record} trackerNote={trackerNote} />
-            {settings && <Settings card={card} busy={anyBusy} code={code} adminOpsPresent={adminOpsPresent} />}
+            {settings && (
+              <Settings
+                card={card}
+                busy={anyBusy}
+                code={code}
+                adminOpsPresent={adminOpsPresent}
+                prDecisions={prDecisions}
+                onPrDecisionsSaved={(answer) => {
+                  storePrDecisions(answer);
+                  code.onDocumentsChanged?.();
+                }}
+              />
+            )}
             {docs && (
               // The documents agents read before changing this code
               <FacetRow icon="document" label="Docs">
@@ -1062,8 +1095,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                     editable={canCallOn("code.repo.set_documents", docs, whoami)}
                     busy={anyBusy}
                     onSaved={(answer) => {
-                      // What the save replaced: the row, and the answer the card showed over it.
-                      if (row) setStored({ answer, replaced: [...(stored?.replaced ?? []), row, documents] });
+                      storeDocuments(answer);
                       code.onDocumentsChanged?.();
                     }}
                   />

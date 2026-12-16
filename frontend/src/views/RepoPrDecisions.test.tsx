@@ -5,7 +5,7 @@ import { setCodePrDecisions, type CodeRepoPrDecisions, type CodeRepoSetPrDecisio
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { axeViolations, unlabeledControls } from "../test/axe";
-import { RepoPrDecisions } from "./RepoPrDecisions";
+import { RepoPrDecisions, type StoredSwitches } from "./RepoPrDecisions";
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -36,12 +36,13 @@ function answer(offers: boolean): CodeRepoSetPrDecisionsResult {
 }
 
 function mount(over: Partial<CodeRepoPrDecisions> = {}, busy = false) {
-  const onSaved = vi.fn();
-  const utils = render(
-    <RepoPrDecisions org="acme" repo="acme/shop" entry={entry(over)} busy={busy} onSaved={onSaved} />,
+  const view = (next: Partial<CodeRepoPrDecisions>) => (
+    <RepoPrDecisions org="acme" repo="acme/shop" entry={entry(next)} busy={busy} onSaved={onSaved} />
   );
-  const rerender = (next: Partial<CodeRepoPrDecisions>) =>
-    utils.rerender(<RepoPrDecisions org="acme" repo="acme/shop" entry={entry(next)} busy={busy} onSaved={onSaved} />);
+  // As the card does, the switches a save stored come back in `entry`.
+  const onSaved = vi.fn((stored: StoredSwitches) => utils.rerender(view({ ...over, ...stored })));
+  const utils = render(view(over));
+  const rerender = (next: Partial<CodeRepoPrDecisions>) => utils.rerender(view(next));
   return {
     ...utils,
     onSaved,
@@ -109,21 +110,9 @@ describe("RepoPrDecisions", () => {
     vi.mocked(setCodePrDecisions).mockResolvedValue(answer(false));
     const { group, onSaved } = mount();
     await user.click(within(group()).getByRole("switch", { name: SWITCH }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    await waitFor(() => expect(onSaved).toHaveBeenCalledExactlyOnceWith({ offers: false }));
     expect(setCodePrDecisions).toHaveBeenCalledExactlyOnceWith("acme", "code-shop", { offers: false });
     expect(toast).toHaveBeenCalledExactlyOnceWith("Decisions blocks are off for acme/shop", "ok");
-    expect(within(group()).getByRole("switch", { name: SWITCH })).not.toBeChecked();
-  });
-
-  it("a row older than a save does not undo it", async () => {
-    const user = userEvent.setup();
-    vi.mocked(setCodePrDecisions).mockResolvedValue(answer(false));
-    const { group, onSaved, rerender } = mount();
-    await user.click(within(group()).getByRole("switch", { name: SWITCH }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-    // One process answers with the saved switch; another still serves the status it cached.
-    rerender({ offers: false });
-    rerender({ offers: true });
     expect(within(group()).getByRole("switch", { name: SWITCH })).not.toBeChecked();
   });
 
