@@ -48,13 +48,13 @@ curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.s
 ```
 
 <p align="center">
-  <img src="./docs/assets/readme/before-edit.gif" width="100%" alt="Before an edit of billing.py, ClickHouse Loom prints the lesson and marks it changed since a commit">
+  <img src="./docs/assets/readme/before-edit.gif" width="100%" alt="Before Claude Code edits payments/refunds.py, ClickHouse Loom prints the payments/fx/rounding lesson, marked changed since commit 2d71c9e">
 </p>
 
 <p align="center">The same flag, in the agent before an edit and in the dashboard.</p>
 
 <p align="center">
-  <img src="./docs/assets/readme/dashboard.gif" width="100%" alt="In the ClickHouse Loom dashboard, a lesson's linked code: one definition current, one changed since a commit">
+  <img src="./docs/assets/readme/dashboard.gif" width="100%" alt="The same lesson in the ClickHouse Loom dashboard: payments.fx.convert current, payments.refunds.refund changed since 2d71c9e">
 </p>
 
 When a function is renamed or moved, the lesson follows it and says where the code is now:
@@ -112,7 +112,7 @@ ClickHouse Loom indexes definitions, callers and impact in Python, TypeScript, G
   <img src="./docs/assets/readme/code-intelligence.gif" width="100%" alt="In the ClickHouse Loom dashboard, payments.fx.convert with its definition and the functions that call it">
 </p>
 
-<p align="center">Search a symbol, then read its definition and the functions that call it.</p>
+<p align="center">Ask in plain words, then open a function's definition and the functions that call it.</p>
 
 <a id="you-run-it"></a>
 
@@ -157,7 +157,7 @@ Both coding setups use Claude Code (`claude-sonnet-5`) on the ClickHouse codebas
 
 The memory row uses the same `gpt-5` reader. Token savings exclude memory construction; the 94% vs 90% gap is descriptive, not statistically established.
 
-On SWE-bench issues, code search returned a hit with a changed file in the first 10 results 82% of the time, against 57% for keyword search. That is file localization, not issue resolution. [Results ledger](./docs/benchmarks/results.md)
+On 200 SWE-bench Verified issues, code search ranked a result with a changed file in the first 10 for 82% of issues, against 57% for keyword search over every file (79% when keyword search sees only .py files). That is file localization, not issue resolution. [Results ledger](./docs/benchmarks/results.md)
 
 <a id="connect-your-agent"></a>
 

@@ -1162,16 +1162,42 @@ async function installDemoApi(page: Page): Promise<void> {
         return route.fulfill({ status: 200, contentType: "text/event-stream", body: assistantStream() });
       case "/v1/ui.vitals":
         return json({ recorded: true, route: body.route ?? "" });
-      case "/v1/knowledge.covering":
+      case "/v1/knowledge.covering": {
         // Explore asks which documents cover the open symbol. An empty answer still
         // carries `checked`; without it the panel reads `checked.reason` and crashes.
+        // A symbol query names one section, so the panel does not show the empty line.
+        const symbol = typeof body.symbol === "string" ? body.symbol : "";
+        const rows = symbol
+          ? [
+              {
+                namespace: "acme",
+                source_uri: "docs/fx.md",
+                title: "FX conversion",
+                text_owner: { kind: "loom" },
+                location: "docs/fx.md · Rounding",
+                section: "Rounding",
+                section_path: ["Rounding"],
+                anchor: {
+                  declared: symbol,
+                  channel: "inline",
+                  kind: "symbol",
+                  path: "payments/fx.py",
+                  name: symbol,
+                },
+                mark: null,
+                in_hook: true,
+                not_in_hook: "",
+              },
+            ]
+          : [];
         return json({
           repo: CODE_NS,
           code_namespace: CODE_NS,
-          rows: [],
-          total: 0,
+          rows,
+          total: rows.length,
           checked: { state: "ok", reason: "", note: "" },
         });
+      }
       default:
         break;
     }
@@ -1512,11 +1538,55 @@ test.describe("readme gifs", () => {
 
   test("code intelligence", async ({ browser }) => {
     await record(browser, "code-intelligence", async (page) => {
-      await steps.codeCallers(page, true);
-      await beat(page, 1800);
+      await page.goto(`/repositories?repo=${CODE_NS}`);
+      await page.getByRole("tab", { name: "Explore" }).click();
+      const search = page.getByRole("textbox", { name: "Search code" });
+      await expect(search).toBeVisible();
+      const started = Date.now();
+      const until = async (ms: number) => {
+        const left = ms - (Date.now() - started);
+        if (left > 0) await page.waitForTimeout(left);
+      };
+      await search.click();
+      await search.pressSequentially("where are refunds converted to USD", { delay: 28 });
+      await until(1500);
+      await page.getByRole("button", { name: "Search", exact: true }).click();
+      await expect(page.getByText("payments.fx.convert").first()).toBeVisible();
+      await until(3500);
+      await page.getByRole("button", { name: "payments.fx.convert", exact: true }).first().click();
+      const signature = page.getByText("def convert(amount: Decimal, source: str, target: str) -> Decimal");
+      await expect(signature).toBeVisible();
+      // The page scrolls inside its own pane, not the document. Ease that pane so the
+      // detail panel's top edge sits at the top of the frame.
+      await signature.evaluate((el) => {
+        const panel = el.closest(".rounded-xl");
+        if (!panel) return Promise.resolve();
+        let scroller: HTMLElement | null = panel.parentElement;
+        while (scroller && scroller !== document.body) {
+          const style = getComputedStyle(scroller);
+          if (/(auto|scroll)/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight) break;
+          scroller = scroller.parentElement;
+        }
+        if (!scroller || scroller === document.body) return Promise.resolve();
+        const start = scroller.scrollTop;
+        const dist = panel.getBoundingClientRect().top - scroller.getBoundingClientRect().top + start;
+        const t0 = performance.now();
+        return new Promise<void>((resolve) => {
+          const step = (now: number) => {
+            const p = Math.min(1, (now - t0) / 1400);
+            const eased = 1 - (1 - p) ** 3;
+            scroller!.scrollTop = start + (dist - start) * eased;
+            if (p < 1) requestAnimationFrame(step);
+            else resolve();
+          };
+          requestAnimationFrame(step);
+        });
+      });
       const callers = page.getByText(/^Callers/);
-      await callers.scrollIntoViewIfNeeded();
-      await beat(page, 3200);
+      await expect(callers).toBeVisible();
+      const box = await callers.boundingBox();
+      if (!box || box.y < 0 || box.y > 640) throw new Error(`callers are outside the frame (${box?.y})`);
+      await until(10000);
     });
   });
 });
