@@ -7,10 +7,14 @@
 //   { appends: [<conversation.append body>], cursorPath, advanceTo }
 //       sent one at a time, in transcript order (appendInOrder); the flusher
 //       moves the cursor to advanceTo only when every append landed
-//   { posts: [{ op, body }] }
-//       any wire op, no cursor
-//   { posts, cursorPath, advanceTo, rollbackTo }
-//       the sender already moved the cursor; a failed post restores rollbackTo
+//   { posts: [{ op, body, headers? }] }
+//       any wire op, no cursor; `headers` are added to that request alone
+//   { posts, cursorPath, advanceTo, rollbackTo, lease? }
+//       the sender already moved the cursor. A post the server refused or
+//       never got restores rollbackTo; one whose outcome is unknown keeps the
+//       moved cursor and is not resent (outcomeOf). `lease` ({path, id}) is
+//       the sender's cursor lease (lib/cursor-lease.mjs), released once the
+//       cursor is settled.
 //
 // hooks/loom-record.mjs hands a whole hook payload to a detached copy of
 // itself the same way (spawnDetached). That file is not a flusher job: the
@@ -26,6 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { releaseLease } from "./cursor-lease.mjs";
 import { writePrivateFile } from "./tmp-state.mjs";
 
 const FLUSHER = fileURLToPath(new URL("../hooks/loom-flush.mjs", import.meta.url));
@@ -111,40 +116,103 @@ export async function appendInOrder(appends, post, startBy = Infinity) {
   return replies;
 }
 
+/** @typedef {"ok"|"refused"|"unreached"|"unknown"} Outcome
+ *  @typedef {{status: number, body: any, error?: string, code?: string}} WireResult */
+
+/** Failure codes of a request that never reached the server: a connect or
+ *  name lookup that failed, a send the off-record gate held, no token, or a
+ *  post that threw before sending (an invalid endpoint). */
+export const UNREACHED_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "OFF_RECORD",
+  "NO_TOKEN",
+  "CLIENT_ERROR",
+]);
+// A TLS handshake that failed: nothing was sent.
+const TLS_FAILURE_RE = /^(CERT_|ERR_TLS_|ERR_SSL_)|SELF_SIGNED|UNABLE_TO_(VERIFY|GET)/;
+
+/**
+ * What a post's answer says about the request:
+ *   ok        2xx with a JSON body
+ *   refused   the server answered without keeping it: any 4xx (429 too), a 3xx
+ *             (never followed), or a 5xx with a Loom error body that does not
+ *             say the outcome is unknown
+ *   unreached no request reached the server (UNREACHED_CODES, a TLS failure)
+ *   unknown   it may have been kept: a 2xx whose body was cut off, a 5xx
+ *             without a Loom error body (a proxy may have forwarded it), a
+ *             queue that could not confirm it (EXTRACTION_QUEUE_UNAVAILABLE),
+ *             `outcome_unknown`, and every other failure with no answer
+ *             (a timeout, a reset)
+ * @param {WireResult} res
+ * @returns {Outcome}
+ */
+export function outcomeOf(res) {
+  const status = Number(res?.status) || 0;
+  const body = res?.body;
+  if (status >= 200 && status < 300) return body !== null && typeof body === "object" ? "ok" : "unknown";
+  if (status >= 500) {
+    const detail = body?.detail;
+    if (detail?.code === "EXTRACTION_QUEUE_UNAVAILABLE" || detail?.outcome_unknown === true) return "unknown";
+    return typeof detail?.code === "string" ? "refused" : "unknown";
+  }
+  if (status > 0) return "refused";
+  const code = String(res?.code ?? "");
+  return UNREACHED_CODES.has(code) || TLS_FAILURE_RE.test(code) ? "unreached" : "unknown";
+}
+
+/** The body of an `ok` answer, else null. */
+export function bodyOf(res) {
+  return outcomeOf(res) === "ok" ? res.body : null;
+}
+
+/** The answer of a post that threw before it was sent. */
+const CLIENT_ERROR = { status: 0, body: null, code: "CLIENT_ERROR" };
+
 /**
  * Deliver one job; the flusher's policy, with its I/O injected:
- *   post(op, body)          → the reply body, or null on any failure
+ *   post(op, body, headers) → a WireResult
  *   cursor.read(path)       → the cursor file's text ("" when missing)
  *   cursor.write(path, n)
+ *   release(path, id)       — removes the job's cursor lease
  *   noteRecording(appends, replies) — what the replies said about recording
  *   appendsStartBy          — epoch ms after which no append starts
- * Returns { postsOk, appendsOk }.
+ * Returns { postsOk, appendsOk, outcomes, results }: each post's Outcome and answer.
  */
-export async function runFlushJob(input, { post, cursor, noteRecording = () => {}, appendsStartBy = Infinity }) {
+export async function runFlushJob(
+  input,
+  { post, cursor, release = releaseLease, noteRecording = () => {}, appendsStartBy = Infinity },
+) {
   const job = input && typeof input === "object" ? input : {};
   const appends = Array.isArray(job.appends) ? job.appends : [];
   const posts = (Array.isArray(job.posts) ? job.posts : []).filter((p) => p && typeof p.op === "string" && p.body);
-  let postsOk = false;
-  if (posts.length) {
-    const replies = (await Promise.allSettled(posts.map((p) => post(p.op, p.body)))).map((r) =>
-      r.status === "fulfilled" ? r.value : null,
-    );
-    postsOk = replies.every(Boolean);
-  }
-  // A sender that moved its cursor ahead optimistically names rollbackTo: on
-  // failure the cursor goes back, unless a later job has moved it on since.
-  if (!appends.length && job.cursorPath && Number.isInteger(job.rollbackTo) && !postsOk) {
+  const results = (await Promise.allSettled(posts.map((p) => post(p.op, p.body, p.headers)))).map((r) =>
+    r.status === "fulfilled" ? r.value : CLIENT_ERROR,
+  );
+  const outcomes = results.map(outcomeOf);
+  const postsOk = outcomes.length > 0 && outcomes.every((o) => o === "ok");
+  // A sender that moved its cursor ahead optimistically names rollbackTo: a
+  // post the server refused or never got puts it back, unless a later job has
+  // moved it on since. An unknown outcome keeps it, since the post may have
+  // been kept.
+  const rollback = outcomes.some((o) => o === "refused" || o === "unreached");
+  if (!appends.length && job.cursorPath && Number.isInteger(job.rollbackTo) && rollback) {
     if (cursor.read(job.cursorPath).trim() === String(job.advanceTo)) cursor.write(job.cursorPath, job.rollbackTo);
   }
+  // The cursor is settled: the next hand-off may read it.
+  if (typeof job.lease?.path === "string" && typeof job.lease.id === "string") release(job.lease.path, job.lease.id);
 
   let appendsOk = false;
   if (appends.length) {
-    const replies = await appendInOrder(appends, post, appendsStartBy);
+    const replies = await appendInOrder(appends, async (op, body) => bodyOf(await post(op, body)), appendsStartBy);
     appendsOk = replies.length === appends.length;
     noteRecording(appends, replies);
     // The cursor moves only when every turn landed; otherwise the next Stop
     // re-reads and retries (msg_id makes a resend idempotent).
     if (appendsOk && job.cursorPath && Number.isInteger(job.advanceTo)) cursor.write(job.cursorPath, job.advanceTo);
   }
-  return { postsOk, appendsOk };
+  return { postsOk, appendsOk, outcomes, results };
 }

@@ -30,13 +30,13 @@ import {
   transcriptEvents,
   worthSaving,
 } from "../lib/session-brief.mjs";
+import { briefCursorPath } from "../lib/session-handoff.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
 const { formatList, isListNumber, localTranscript, parseArgs, renderTranscript, sinceLines } = await import(
   "../bin/loom-brief.mjs"
 );
-const { cursorPath } = await import("../hooks/loom-session-brief.mjs");
 delete process.env.LOOM_HOOK_NO_MAIN;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -802,7 +802,8 @@ async function until(pred, ms = 8000) {
 
 for (const [label, status] of [
   ["lands and keeps the cursor", 200],
-  ["fails and restores the cursor", 500],
+  ["is refused and restores the cursor", 422],
+  ["gets an answer that may have kept it and keeps the cursor", 502],
 ]) {
   test(`the hook's save ${label}`, async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-brief-test-"));
@@ -829,8 +830,8 @@ for (const [label, status] of [
       const size = String(fs.statSync(transcript).size);
       assert.equal(save.event_cursor, size);
       assert.equal(save.events.length, 13);
-      const cp = cursorPath(sessionId, tmp);
-      const want = status === 200 ? size : "0";
+      const cp = briefCursorPath(sessionId, { tmp });
+      const want = status === 422 ? "0" : size;
       assert.ok(
         await until(() => {
           try {
@@ -871,7 +872,10 @@ test("with recording off the hook sends nothing and moves past the window", asyn
     await runHook(env, { session_id: "s-rec", transcript_path: transcript, cwd: tmp });
     await new Promise((r) => setTimeout(r, 400));
     assert.equal(posts.filter((p) => p.url === "/v1/session.brief_save").length, 0);
-    assert.equal(fs.readFileSync(cursorPath("s-rec", tmp), "utf8").trim(), String(fs.statSync(transcript).size));
+    assert.equal(
+      fs.readFileSync(briefCursorPath("s-rec", { tmp }), "utf8").trim(),
+      String(fs.statSync(transcript).size),
+    );
   });
   fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -887,7 +891,7 @@ async function briefRun(rows) {
       await runHook(env, { session_id: "s-off", transcript_path: transcript, cwd: tmp });
       await until(() => posts.some((p) => p.url === "/v1/session.brief_save"), 1500);
       const record = readDurable(durablePath("sessions", "s-off", { env: { HOME: tmp } }));
-      return { posts, cursor: fs.readFileSync(cursorPath("s-off", tmp), "utf8").trim(), record, transcript };
+      return { posts, cursor: fs.readFileSync(briefCursorPath("s-off", { tmp }), "utf8").trim(), record, transcript };
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

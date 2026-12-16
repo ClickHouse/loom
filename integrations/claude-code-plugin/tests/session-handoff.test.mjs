@@ -1,0 +1,329 @@
+// The session hand-off: one window per session cursor in flight, each turn
+// sent once, and a window whose post had no answer in time not sent again.
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { leasePath, takeLease } from "../lib/cursor-lease.mjs";
+import { runFlushJob } from "../lib/flush-job.mjs";
+import { offView } from "../lib/session-switches.mjs";
+import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
+
+// Every state file goes to this process's own temp directory.
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "loom-handoff-"));
+process.on("exit", () => fs.rmSync(TMP, { recursive: true, force: true }));
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+Object.assign(process.env, {
+  TMPDIR: TMP,
+  TEMP: TMP,
+  TMP,
+  LOOM_BASE_URL: "http://127.0.0.1:9",
+  LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t" })}.sig`,
+  LOOM_NAMESPACE: "coding",
+  LOOM_PROJECT_NAME: "x",
+  LOOM_HOOK_TIMEOUT_MS: "500",
+  // Read at import: a Stop hands off once four turns follow the cursor.
+  LOOM_SESSION_MEMORY_EVERY_TURNS: "4",
+  LOOM_SESSION_MEMORY_IDLE_MINUTES: "30",
+});
+const { briefCursorPath, briefHandOff, handedOffAt, memoryCursorPath, memoryHandOff } = await import(
+  "../lib/session-handoff.mjs"
+);
+
+let said = 0;
+let sessions = 0;
+
+/** A fresh session: its id, its transcript and the hook payload naming them. */
+function session() {
+  const sid = `handoff-${++sessions}`;
+  const transcript = path.join(TMP, `${sid}.jsonl`);
+  fs.writeFileSync(transcript, "");
+  return { sid, transcript, payload: { session_id: sid, transcript_path: transcript, cwd: TMP } };
+}
+
+/** Append `n` turns, a prompt first, stamped `at` (epoch ms); the texts, in order. */
+function say(s, n, at = Date.now()) {
+  const texts = [];
+  for (let i = 0; i < n; i++) {
+    const text = `turn ${++said}: the parser reads one header a line`;
+    const timestamp = new Date(at + i).toISOString();
+    const row =
+      i % 2 === 0
+        ? { type: "user", timestamp, message: { role: "user", content: text } }
+        : { type: "assistant", timestamp, message: { role: "assistant", content: [{ type: "text", text }] } };
+    fs.appendFileSync(s.transcript, `${JSON.stringify(row)}\n`);
+    texts.push(text);
+  }
+  return texts;
+}
+
+/** A dispatch that records each job and answers `ok`, as a started or failed spawn. */
+function flusher(ok = true) {
+  const jobs = [];
+  return { jobs, dispatch: (job, opts) => (jobs.push({ ...job, timeoutMs: opts?.timeoutMs }), ok) };
+}
+
+/** Deliver `job` as the flusher does, every post answered `res`. */
+const deliver = (job, res) =>
+  runFlushJob(job, { post: async () => res, cursor: { read: (p) => fs.readFileSync(p, "utf8"), write: writeCursor } });
+
+const texts = (job) => job.posts[0].body.messages.map((m) => m.content);
+const memoryLease = (sid) => leasePath("memory", sid);
+const NOTHING = { status: "nothing", turns: 0, offLeftOut: false, lastAt: null, busySince: null, id: "" };
+
+test("a Stop with no hand-off configured answers nothing", async () => {
+  process.env.LOOM_SESSION_MEMORY_EVERY_TURNS = "0";
+  process.env.LOOM_SESSION_MEMORY_IDLE_MINUTES = "0";
+  const off = await import("../lib/session-handoff.mjs?no-stop-rule");
+  process.env.LOOM_SESSION_MEMORY_EVERY_TURNS = "4";
+  process.env.LOOM_SESSION_MEMORY_IDLE_MINUTES = "30";
+  const s = session();
+  say(s, 60, Date.now() - 3 * 3600_000);
+  const f = flusher();
+  const r = await off.memoryHandOff("Stop", s.payload, { view: offView(s.payload), dispatch: f.dispatch });
+  assert.deepEqual(r, NOTHING);
+  assert.deepEqual(f.jobs, []);
+  assert.equal(fs.existsSync(memoryLease(s.sid)), false, "no lease taken");
+});
+
+test("a Stop below the due rules sends nothing, keeps the cursor and releases the lease", async () => {
+  const s = session();
+  say(s, 2);
+  const f = flusher();
+  const r = await memoryHandOff("Stop", s.payload, { view: offView(s.payload), dispatch: f.dispatch });
+  assert.deepEqual(r, NOTHING);
+  assert.deepEqual(f.jobs, []);
+  assert.equal(fs.existsSync(memoryCursorPath(s.sid)), false);
+  assert.equal(fs.existsSync(memoryLease(s.sid)), false);
+});
+
+test("a Stop while another hand-off holds the lease answers busy and sends nothing", async () => {
+  const s = session();
+  say(s, 4);
+  const at = Date.now() - 5000;
+  takeLease("memory", s.sid, { trigger: "PreCompact", untilMs: Date.now() + 25_000, now: at });
+  const f = flusher();
+  const r = await memoryHandOff("Stop", s.payload, { view: offView(s.payload), dispatch: f.dispatch });
+  assert.deepEqual(r, { ...NOTHING, status: "busy", busySince: at });
+  assert.deepEqual(f.jobs, []);
+  assert.equal(fs.existsSync(memoryCursorPath(s.sid)), false);
+});
+
+test("two hand-offs racing one window send each turn once", async () => {
+  const s = session();
+  const first = say(s, 4);
+  const f = flusher();
+  const view = offView(s.payload);
+  const a = await memoryHandOff("Stop", s.payload, { view, dispatch: f.dispatch });
+  assert.equal(a.status, "sent");
+  assert.equal(a.turns, 4);
+  assert.match(a.id, /^[0-9a-f]{12}$/);
+  // The first job's flusher has not answered: the compaction finds its lease.
+  const [job] = f.jobs;
+  assert.deepEqual(job.lease, { path: memoryLease(s.sid), id: job.lease.id });
+  assert.equal(job.timeoutMs, 15_000);
+  const b = await memoryHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch });
+  assert.equal(b.status, "busy");
+  assert.equal(f.jobs.length, 1);
+  await deliver(job, { status: 200, body: { stored: true } });
+  assert.equal(fs.existsSync(memoryLease(s.sid)), false, "the flusher released it");
+  const later = say(s, 2);
+  const c = await memoryHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch });
+  assert.equal(c.status, "sent");
+  assert.deepEqual(f.jobs.map(texts), [first, later]);
+  assert.deepEqual(
+    f.jobs[1].posts[0].body.last_messages.map((m) => m.content),
+    first,
+  );
+});
+
+test("the lease records the window it covers and lasts the request bound plus slack", async () => {
+  const s = session();
+  say(s, 2);
+  const f = flusher();
+  const now = Date.now();
+  await memoryHandOff("PreCompact", s.payload, {
+    view: offView(s.payload),
+    dispatch: f.dispatch,
+    now,
+    timeoutMs: 1000,
+  });
+  const lease = JSON.parse(fs.readFileSync(memoryLease(s.sid), "utf8"));
+  const size = fs.statSync(s.transcript).size;
+  assert.deepEqual([lease.trigger, lease.from, lease.to, lease.until], ["PreCompact", 0, size, now + 1000 + 10_000]);
+  assert.equal(f.jobs[0].timeoutMs, 1000);
+  assert.deepEqual([f.jobs[0].advanceTo, f.jobs[0].rollbackTo, readCursor(memoryCursorPath(s.sid))], [size, 0, size]);
+});
+
+test("SessionEnd proceeds past a live lease, removes the cursor and sends extra posts with or without a window", async () => {
+  const s = session();
+  const rest = say(s, 2);
+  writeCursor(memoryCursorPath(s.sid), 0);
+  const holder = takeLease("memory", s.sid, { trigger: "Stop", untilMs: Date.now() + 25_000 });
+  const extra = { op: "memory.set", body: { key: "repo/test-cost" } };
+  const f = flusher();
+  const r = await memoryHandOff("SessionEnd", s.payload, {
+    view: offView(s.payload),
+    dispatch: f.dispatch,
+    extraPosts: [extra],
+  });
+  assert.equal(r.status, "sent");
+  assert.deepEqual(
+    f.jobs[0].posts.map((p) => p.op),
+    ["memory.set_from_messages", "memory.set"],
+  );
+  assert.deepEqual(texts(f.jobs[0]), rest);
+  assert.equal("cursorPath" in f.jobs[0], false, "nothing is left to roll back to");
+  assert.equal(fs.existsSync(memoryCursorPath(s.sid)), false);
+  assert.ok(fs.existsSync(holder.path), "the holder's lease stays its own");
+  const empty = session();
+  const g = flusher();
+  const none = await memoryHandOff("SessionEnd", empty.payload, {
+    view: offView(empty.payload),
+    dispatch: g.dispatch,
+    extraPosts: [extra],
+  });
+  assert.equal(none.status, "nothing");
+  assert.deepEqual(
+    g.jobs.map((j) => j.posts),
+    [[extra]],
+  );
+});
+
+test("a window that reaches an off span counts offLeftOut and leaves those turns out", async () => {
+  const t0 = Date.now() - 60_000;
+  const rows = [
+    ["user", "Fix the flaky test in the ingest queue.", t0],
+    ["assistant", "The test raced the queue; pinned the order.", t0 + 100],
+    ["user", "loom: help", t0 + 200],
+    ["user", "OFF-SECRET: the staging password rotates daily.", t0 + 300],
+    ["assistant", "Noted the rotation schedule for staging.", t0 + 400],
+  ];
+  /** The hand-off of a session holding `rows`, read with `spans` off the record. */
+  const handOff = async (spans) => {
+    const s = session();
+    for (const [role, text, at] of rows) {
+      const content = role === "user" ? text : [{ type: "text", text }];
+      const row = { type: role, timestamp: new Date(at).toISOString(), message: { role, content } };
+      fs.appendFileSync(s.transcript, `${JSON.stringify(row)}\n`);
+    }
+    const f = flusher();
+    const view = { ...offView(s.payload), everOff: true, spans };
+    return {
+      r: await memoryHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch }),
+      body: f.jobs[0].posts[0].body,
+    };
+  };
+  // A span over the switch row alone leaves no turn out.
+  assert.equal((await handOff([[t0 + 150, t0 + 250]])).r.offLeftOut, false);
+  const { r, body } = await handOff([[t0 + 250, t0 + 350]]);
+  assert.deepEqual([r.status, r.offLeftOut, r.turns], ["sent", true, 3]);
+  const sent = JSON.stringify(body);
+  assert.equal(sent.includes("OFF-SECRET"), false);
+  assert.equal(sent.includes("loom: help"), false);
+});
+
+test("a window too small for a body releases the lease and keeps the cursor", async () => {
+  const s = session();
+  say(s, 1);
+  const f = flusher();
+  const r = await memoryHandOff("PreCompact", s.payload, { view: offView(s.payload), dispatch: f.dispatch });
+  assert.deepEqual(r, NOTHING);
+  assert.deepEqual(f.jobs, []);
+  assert.equal(fs.existsSync(memoryCursorPath(s.sid)), false);
+  assert.equal(fs.existsSync(memoryLease(s.sid)), false);
+});
+
+test("a spawn failure rolls the cursor back and releases the lease", async () => {
+  const s = session();
+  say(s, 2);
+  const f = flusher(false);
+  const r = await memoryHandOff("PreCompact", s.payload, { view: offView(s.payload), dispatch: f.dispatch });
+  assert.equal(r.status, "failed");
+  assert.equal(f.jobs.length, 1);
+  assert.equal(readCursor(memoryCursorPath(s.sid)), 0);
+  assert.equal(fs.existsSync(memoryLease(s.sid)), false);
+});
+
+test("handedOffAt is the cursor file's mtime and null without one", async () => {
+  const s = session();
+  assert.equal(handedOffAt(s.sid), null);
+  writeCursor(memoryCursorPath(s.sid), 0);
+  const then = new Date(Date.now() - 31 * 60_000);
+  fs.utimesSync(memoryCursorPath(s.sid), then, then);
+  assert.equal(handedOffAt(s.sid), fs.statSync(memoryCursorPath(s.sid)).mtimeMs);
+  // A hand-off answers the time it found, and a Stop counts the idle rule from it.
+  const before = handedOffAt(s.sid);
+  say(s, 2);
+  const f = flusher();
+  const r = await memoryHandOff("Stop", s.payload, { view: offView(s.payload), dispatch: f.dispatch });
+  assert.deepEqual([r.status, r.lastAt], ["sent", before]);
+  assert.ok(handedOffAt(s.sid) > before, "the hand-off moved the cursor");
+});
+
+/** A Claude Code transcript of one ask and one reply, stamped `at`. */
+function ask(s, text, at = Date.now()) {
+  const ts = (ms) => new Date(ms).toISOString();
+  fs.appendFileSync(
+    s.transcript,
+    `${JSON.stringify({ type: "user", timestamp: ts(at), message: { role: "user", content: text } })}\n` +
+      `${JSON.stringify({ type: "assistant", timestamp: ts(at + 1), message: { role: "assistant", content: [{ type: "text", text: `Done: ${text}` }] } })}\n`,
+  );
+}
+
+test("briefHandOff maps save to stop and uses the later-save bar", async () => {
+  const s = session();
+  ask(s, "Rename the parser's header field.");
+  const view = offView(s.payload);
+  const f = flusher();
+  // One ask and no edit is under a first save's bar.
+  assert.equal((await briefHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch })).status, "nothing");
+  assert.equal(fs.existsSync(leasePath("brief", s.sid)), false);
+  const r = await briefHandOff("save", s.payload, { view, dispatch: f.dispatch });
+  assert.equal(r.status, "sent");
+  const [job] = f.jobs;
+  assert.equal(job.posts[0].op, "session.brief_save");
+  assert.equal(job.posts[0].body.trigger, "stop");
+  assert.equal(job.timeoutMs, 90_000);
+  const size = fs.statSync(s.transcript).size;
+  assert.deepEqual(
+    [job.cursorPath, job.advanceTo, job.rollbackTo, job.lease.path],
+    [briefCursorPath(s.sid), size, 0, leasePath("brief", s.sid)],
+  );
+  // The brief's lease is held apart from the memory cursor's.
+  assert.equal((await briefHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch })).status, "busy");
+  assert.equal(fs.existsSync(memoryLease(s.sid)), false);
+});
+
+test("briefHandOff passes over a window that touches an off span and moves its cursor", async () => {
+  const s = session();
+  const t0 = Date.now() - 60_000;
+  ask(s, "Fix the parser. OFF-SECRET", t0);
+  const view = { ...offView(s.payload), everOff: true, spans: [[t0 - 1, t0 + 10]] };
+  const f = flusher();
+  const r = await briefHandOff("save", s.payload, { view, dispatch: f.dispatch });
+  assert.equal(r.status, "nothing");
+  assert.deepEqual(f.jobs, []);
+  assert.equal(readCursor(briefCursorPath(s.sid)), fs.statSync(s.transcript).size);
+  assert.equal(fs.existsSync(leasePath("brief", s.sid)), false);
+});
+
+test("a brief window whose post timed out is not sent again", async () => {
+  const s = session();
+  ask(s, "First: rename the parser's header field.");
+  const view = offView(s.payload);
+  const f = flusher();
+  assert.equal((await briefHandOff("save", s.payload, { view, dispatch: f.dispatch })).status, "sent");
+  await deliver(f.jobs[0], { status: 0, body: null, code: "TIMEOUT" });
+  // The server may have kept it: the cursor stays past it and the lease is free.
+  assert.equal(readCursor(briefCursorPath(s.sid)), fs.statSync(s.transcript).size);
+  assert.equal(fs.existsSync(leasePath("brief", s.sid)), false);
+  ask(s, "Second: add the header test.");
+  assert.equal((await briefHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch })).status, "sent");
+  const events = JSON.stringify(f.jobs[1].posts[0].body.events);
+  assert.equal(events.includes("First:"), false);
+  assert.ok(events.includes("Second:"));
+  assert.equal(f.jobs[1].posts[0].body.trigger, "precompact");
+});
